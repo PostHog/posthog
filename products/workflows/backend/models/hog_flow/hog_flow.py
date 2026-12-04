@@ -24,6 +24,11 @@ from products.workflows.backend.facade.enums import (
     HogFlowOriginProduct,
     HogFlowState,
 )
+from products.workflows.backend.services.workflow_classification import (
+    MESSAGING_ACTION_TYPES as MESSAGING_ACTION_TYPES,
+    SANDBOX_EMAIL_ACTION_TYPE,
+    TRIGGER_TYPES as TRIGGER_TYPES,
+)
 
 if TYPE_CHECKING:
     pass
@@ -36,8 +41,6 @@ logger = structlog.get_logger(__name__)
 # A type absent here has no handler, so the run dies on reaching it with "Action type 'x' not
 # supported" - and unless that step sets on_error: continue, everything downstream never happens.
 # Ordered longest-lived first so the generated API/MCP enum reads in a sensible order.
-SANDBOX_EMAIL_ACTION_TYPE: Final = "email_sandbox"
-
 SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "trigger",
     "function",
@@ -51,28 +54,9 @@ SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "random_cohort_branch",
     "exit",
     SANDBOX_EMAIL_ACTION_TYPE,
+    "ab_test",
 ]
 
-# The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
-# Callers confuse the two (a stored workflow had an action of type "webhook", which is a trigger
-# kind), so the rejection message can say which mistake was made. Mirrors HogFlowTriggerSchema in
-# nodejs/src/cdp/schema/hogflow.ts.
-TRIGGER_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "event",
-        # A transactional email: one authenticated API call runs the workflow once.
-        "api",
-        "schedule",
-        "manual",
-        "batch",
-        "tracking_pixel",
-        "webhook",
-        "data-warehouse-table",
-        "data-warehouse-view",
-        "internal-event",
-        "cohort",
-    }
-)
 
 # Membership changes a cohort trigger can start a run on.
 COHORT_TRIGGER_TRANSITIONS: Final[tuple[str, ...]] = ("entered", "left")
@@ -101,23 +85,13 @@ BILLABLE_ACTION_TYPES: Final[set[str]] = {
     "function_push",  # Push notification actions
 }
 
-# Action types that send a message to a person. A workflow containing at least one of these is a
-# "messaging" workflow; everything else is an "automation". Keep in sync with the frontend's
-# MESSAGING_ACTION_TYPES (products/workflows/frontend/Workflows/workflowTypeFilters.ts), which the list's
-# type tag and the template type filter use, and the list API's `type` filter, which queries on it.
-MESSAGING_ACTION_TYPES: Final[list[str]] = [
-    "function_email",
-    "function_sms",
-    "function_push",
-    SANDBOX_EMAIL_ACTION_TYPE,
-]
-
 # Action types that read person data and therefore cannot be used in person-less ("row-scoped")
 # workflows such as those triggered by a data warehouse table row sync. Keep in sync with the
 # frontend's PERSON_DEPENDENT_ACTION_TYPES.
 PERSON_DEPENDENT_ACTION_TYPES: Final[set[str]] = {
     "wait_until_condition",
     "random_cohort_branch",
+    "ab_test",
 }
 
 # Trigger types that start a run with no person attached: a synced warehouse row and a Slack message

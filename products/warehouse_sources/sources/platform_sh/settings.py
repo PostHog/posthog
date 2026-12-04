@@ -6,13 +6,13 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # Endpoint catalog for Platform.sh / Upsun. Two API surfaces feed these tables:
 #
 # - Organization-level lists (/organizations, /organizations/{id}/projects, .../members,
-#   .../subscriptions) return an `{"items": [...], "_links": {...}}` envelope with cursor
+#   .../subscriptions, and /teams filtered to one organization) return an `{"items": [...], "_links": {...}}` envelope with cursor
 #   pagination (`page[size]` 1-100, `_links.next.href`). /regions uses the same envelope but names
 #   its list `regions`. The billing lists (invoices, usage records) page with a `page` number, and
 #   the spec documents no `_links` on invoices, so they fall back to incrementing `page`.
 # - Project-scoped lists (/projects/{id}/environments, /projects/{id}/activities,
-#   /projects/{id}/environments/{id}/deployments) return a bare JSON array. Environments and
-#   deployments are unpaginated; activities page backwards through history with the `count` +
+#   /projects/{id}/domains, and the per-environment deployments, backups and routes) return a bare
+#   JSON array. All of them except activities are unpaginated; activities page backwards through history with the `count` +
 #   `starts_at` params (undocumented in the OpenAPI spec but used by the official Platform.sh PHP
 #   client and CLI).
 #
@@ -43,9 +43,15 @@ class PlatformShEndpointConfig:
     # order, but they're all full refresh so no watermark ever depends on it.
     sort_mode: Literal["asc", "desc"] = "asc"
     should_sync_default: bool = True
-    # Fan-out: the endpoint whose rows seed this child's path ("organizations", "projects" or
-    # "environments").
+    # Fan-out: the endpoint whose rows seed this child's path ("organizations", "teams", "projects"
+    # or "environments").
     fan_out_parent: Optional[str] = None
+    # Query param that scopes a platform-wide list to one organization. Rows of another
+    # organization are also dropped client-side, so an ignored filter can't duplicate rows.
+    organization_filter_param: Optional[str] = None
+    # Skip environments with status "inactive" in an environment fan-out: nothing runs there, so
+    # there is no deployment or route to read.
+    skip_inactive_environments: bool = False
     # True when the response is the `{"items": [...], "_links": {...}}` envelope with cursor
     # pagination; False for project-scoped endpoints that return a bare JSON array.
     response_envelope: bool = True
@@ -157,6 +163,7 @@ PLATFORM_SH_ENDPOINTS: dict[str, PlatformShEndpointConfig] = {
         response_envelope=False,
         page_size=None,
         include_parent_fields={"project_id": "project_id", "id": "environment_id"},
+        skip_inactive_environments=True,
         # Variable values can hold secrets even when the variable isn't flagged sensitive, and they
         # appear at the top level and under each app and worker.
         strip_keys_recursive=["basic_auth", "variables"],
@@ -195,6 +202,56 @@ PLATFORM_SH_ENDPOINTS: dict[str, PlatformShEndpointConfig] = {
         path="/regions",
         partition_key=None,
         items_key="regions",
+    ),
+    "backups": PlatformShEndpointConfig(
+        name="backups",
+        # Backups outlive a deactivated environment until they expire, so inactive environments are
+        # still read. The spec doesn't say whether backup ids are unique across environments.
+        path="/projects/{project_id}/environments/{environment_id}/backups",
+        primary_keys=["project_id", "environment_id", "id"],
+        fan_out_parent="environments",
+        response_envelope=False,
+        page_size=None,
+        include_parent_fields={"project_id": "project_id", "id": "environment_id"},
+    ),
+    "domains": PlatformShEndpointConfig(
+        name="domains",
+        # The spec requires `name` on every domain but not `id`.
+        path="/projects/{project_id}/domains",
+        primary_keys=["project_id", "name"],
+        fan_out_parent="projects",
+        response_envelope=False,
+        page_size=None,
+        include_parent_fields={"id": "project_id"},
+    ),
+    "routes": PlatformShEndpointConfig(
+        name="routes",
+        # A route id is its URL template ("https://{default}/"), the same in every environment.
+        path="/projects/{project_id}/environments/{environment_id}/routes",
+        primary_keys=["project_id", "environment_id", "id"],
+        # Routes carry no timestamps.
+        partition_key=None,
+        fan_out_parent="environments",
+        response_envelope=False,
+        page_size=None,
+        include_parent_fields={"project_id": "project_id", "id": "environment_id"},
+        skip_inactive_environments=True,
+    ),
+    "teams": PlatformShEndpointConfig(
+        name="teams",
+        # /teams lists every team the user can see; team rows carry organization_id natively.
+        path="/teams",
+        fan_out_parent="organizations",
+        organization_filter_param="filter[organization_id][eq]",
+    ),
+    "team_members": PlatformShEndpointConfig(
+        name="team_members",
+        # Membership rows carry team_id and user_id and have no id of their own. The endpoint
+        # documents no page size param, only the `_links` cursor.
+        path="/teams/{team_id}/members",
+        primary_keys=["team_id", "user_id"],
+        fan_out_parent="teams",
+        page_size=None,
     ),
 }
 

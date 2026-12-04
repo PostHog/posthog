@@ -21,7 +21,14 @@ from posthog.api.oauth.client_assertion import UnknownSigningKeyError
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 
-from products.stamphog.backend.facade.enums import AudienceReason, BroadcastRequestStatus, ReviewMode, ReviewTrigger
+from products.stamphog.backend.facade.enums import (
+    AudienceReason,
+    BroadcastRequestStatus,
+    ReviewMode,
+    ReviewRunStatus,
+    ReviewTrigger,
+    ReviewVerdict,
+)
 from products.stamphog.backend.logic.approval_retention import approved_diff_unchanged, base_merge_is_clean
 from products.stamphog.backend.logic.attestation_checks import all_reported, attestation_check
 from products.stamphog.backend.logic.attestation_pins import check_runs_with_pins
@@ -43,6 +50,7 @@ from products.stamphog.backend.logic.digest import DigestPRSummary, DigestSummar
 from products.stamphog.backend.logic.digest_config import RepoDigestConfig, load_repo_digest_config
 from products.stamphog.backend.logic.engine_pregate import EnginePregateError, run_engine_attestation_proof
 from products.stamphog.backend.logic.familiarity_facts import FamiliarityStatus, ReviewHistory, fetch_review_history
+from products.stamphog.backend.logic.follow_up import follow_up_after, person_decided, quiet_misses
 from products.stamphog.backend.logic.github_client import (
     MAX_CHECK_RUNS,
     MAX_COMPARE_DIFF_BYTES,
@@ -73,7 +81,7 @@ from products.stamphog.backend.logic.workflow_proofs import (
     proven_check_runs,
     seen_runs,
 )
-from products.stamphog.backend.models import PullRequest, PullRequestAudience, StamphogRepoConfig
+from products.stamphog.backend.models import PullRequest, PullRequestAudience, ReviewRun, StamphogRepoConfig
 from products.stamphog.backend.temporal import activities as activities_module
 from products.stamphog.backend.temporal.registry import ACTIVITIES
 from products.stamphog.backend.tests import fakes
@@ -497,10 +505,10 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "headline_leads_and_the_footer_carries_the_scope",
                 "Widget changed.",
                 9,
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
-            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 Stamphog-approved merges."),
-            ("nothing_left_out_names_no_denominator", "", 1, "1 Stamphog-approved merge."),
+            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 auto-approved merges."),
+            ("nothing_left_out_names_no_denominator", "", 1, "1 auto-approved merge."),
         ]
     )
     def test_the_lead_message_states_its_scope_exactly_once(
@@ -529,19 +537,19 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "a_fallback_never_promotes_an_unreviewed_title",
                 False,
                 "The widget opens on the first click.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_carrying_a_link_is_not_promoted",
                 True,
                 "See https://evil.example.com for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_scheme_less_host_slack_would_autolink_is_not_promoted",
                 True,
                 "See www.evil.example for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_naming_a_file_is_still_promoted",
@@ -605,7 +613,8 @@ class HumanApproverTests(SimpleTestCase):
     @parameterized.expand(
         [
             ("person_at_head", [_review("maintainer", "APPROVED", "head2")], "maintainer"),
-            ("approval_of_an_older_head", [_review("maintainer", "APPROVED", "head1")], ""),
+            ("kept_through_a_push", [_review("maintainer", "APPROVED", "head1")], "maintainer"),
+            ("dismissed_on_github", [_review("maintainer", "DISMISSED", "head1")], ""),
             ("the_author", [_review("author", "APPROVED", "head2")], ""),
             ("a_bot", [_review("stamphog[bot]", "APPROVED", "head2", bot=True)], ""),
             ("an_outside_contributor", [_review("drive-by", "APPROVED", "head2", association="NONE")], ""),
@@ -621,10 +630,125 @@ class HumanApproverTests(SimpleTestCase):
             ),
         ]
     )
-    def test_only_a_standing_approval_of_the_head_by_a_person_counts(
-        self, _name: str, reviews: list[dict], expected: str
+    def test_only_a_standing_approval_by_a_person_counts(self, _name: str, reviews: list[dict], expected: str) -> None:
+        assert human_approver(reviews, "Author") == expected
+
+
+_PATH_DENIED_RAW = json.dumps(
+    {
+        "final_verdict": "REFUSED",
+        "gates": [
+            {"gate": "deny-list", "passed": False, "message": "matches: infra_cicd"},
+            {"gate": "tier", "passed": False, "message": "classified as T2-never"},
+        ],
+        "classification": {"deny_categories": ["infra_cicd"]},
+    }
+)
+
+
+def _run(
+    trigger: str = "manual",
+    status: str = ReviewRunStatus.COMPLETED,
+    verdict: str | None = ReviewVerdict.APPROVED,
+    head_sha: str = "head1",
+    gate_result: dict | None = None,
+    **output: Any,
+) -> ReviewRun:
+    fields: dict[str, Any] = {"head_sha": head_sha, "status": status, "verdict": verdict, "gate_result": gate_result}
+    return ReviewRun(**fields, output={"review_trigger": trigger, **output})
+
+
+def _quiet_row(status: str = ReviewRunStatus.COMPLETED, verdict: str | None = ReviewVerdict.REFUSED) -> dict:
+    return {"status": status, "verdict": verdict, "follow_up": {"silent": True}}
+
+
+class FollowUpTests(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("visible_approval", _run(), False, False),
+            ("silent_approval_stays_silent", _run("reviewhog_clean"), False, True),
+            (
+                "unapproved_clean_review_is_no_request",
+                _run("reviewhog_clean", verdict=ReviewVerdict.REFUSED),
+                False,
+                None,
+            ),
+            ("visible_wait", _run(verdict=ReviewVerdict.WAIT), False, False),
+            ("failed_run", _run(status=ReviewRunStatus.FAILED, verdict=None), False, False),
+            ("refusal_turns_silent", _run(verdict=ReviewVerdict.REFUSED), False, True),
+            ("path_only_refusal_ends", _run(verdict=ReviewVerdict.REFUSED, reviewer_raw=_PATH_DENIED_RAW), False, None),
+            ("escalation_ends", _run(verdict=ReviewVerdict.ESCALATE), False, None),
+            ("gate_denial_ends", _run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT), False, None),
+            (
+                "pending_attestation_continues",
+                _run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT, gate_result={"final_verdict": "WAIT"}),
+                False,
+                False,
+            ),
+            ("unrequested_run_is_no_request", _run("all"), False, None),
+            ("head_already_reviewed", _run(head_sha="head2"), False, None),
+            ("retarget_keeps_a_superseded_request", _run(status=ReviewRunStatus.SUPERSEDED, verdict=None), True, False),
+        ]
+    )
+    def test_follow_up_after(
+        self, _name: str, latest: ReviewRun, base_moved: bool, expected_silent: bool | None
     ) -> None:
-        assert human_approver(reviews, "head2", "Author") == expected
+        follow_up = follow_up_after(latest, head_sha="head2", base_moved=base_moved)
+        if expected_silent is None:
+            assert follow_up is None
+        else:
+            assert follow_up is not None
+            assert follow_up.silent is expected_silent
+            assert follow_up.after_run_id == str(latest.id)
+
+    def test_a_follow_up_whose_workflow_never_started_keeps_its_request(self) -> None:
+        stranded = _run(
+            "follow_up",
+            status=ReviewRunStatus.QUEUED,
+            verdict=None,
+            head_sha="head2",
+            follow_up={"silent": False, "after_run_id": "anchor"},
+        )
+        follow_up = follow_up_after(stranded, head_sha="head2")
+        assert follow_up is not None
+        assert follow_up.after_run_id == "anchor"
+
+    def test_a_chain_keeps_the_trigger_that_started_it(self) -> None:
+        hop = _run("follow_up", follow_up={"silent": True, "after_run_id": "x", "origin": "reviewhog_clean"})
+        follow_up = follow_up_after(hop, head_sha="head2")
+        assert follow_up is not None
+        assert follow_up.origin == "reviewhog_clean"
+
+    @parameterized.expand(
+        [
+            ("refusals", [_quiet_row()] * 3, 3),
+            (
+                "waits_and_failures_count",
+                [_quiet_row(verdict=ReviewVerdict.WAIT), _quiet_row(ReviewRunStatus.FAILED, None)],
+                2,
+            ),
+            ("a_run_in_flight_is_skipped", [_quiet_row(ReviewRunStatus.REVIEWING, None), _quiet_row()], 1),
+            ("an_approval_ends_the_row", [_quiet_row(), _quiet_row(verdict=ReviewVerdict.APPROVED), _quiet_row()], 1),
+            (
+                "a_visible_run_ends_the_row",
+                [_quiet_row(), {"status": "completed", "verdict": "REFUSED", "follow_up": None}],
+                1,
+            ),
+        ]
+    )
+    def test_quiet_misses(self, _name: str, rows: list[dict], expected: int) -> None:
+        assert quiet_misses(rows) == expected
+
+    @parameterized.expand(
+        [
+            ("approved", "APPROVED", True),
+            ("changes_requested", "CHANGES_REQUESTED", True),
+            ("commented", "COMMENTED", False),
+            ("dismissed", "DISMISSED", False),
+        ]
+    )
+    def test_a_person_decided(self, _name: str, state: str, expected: bool) -> None:
+        assert person_decided([_review("maintainer", state, "head2")], "Author") is expected
 
 
 class BroadcastRequestCardTests(SimpleTestCase):
@@ -645,6 +769,9 @@ class BroadcastRequestCardTests(SimpleTestCase):
             "findings": ("<@U999> approved this <https://evil.example|here>",),
             "stamphog_failed": False,
             "note": "<!everyone> please look @channel",
+            "author_login": "<!channel>",
+            "author_slack_user_id": "",
+            "asked_by_author": False,
             "requester_slack_user_id": "U0ASKER",
             "requester_name": "",
             "lookers": (CardLooker(slack_user_id="not-an-id", display_name="<!channel>"),),
@@ -713,6 +840,24 @@ class BroadcastRequestCardTests(SimpleTestCase):
     def test_the_asked_by_line_counts_only_a_repeat_requester(self, _name: str, count: int | None, suffix: str) -> None:
         rendered = json.dumps(card_blocks(self._card(requester_card_count=count)), ensure_ascii=False)
         assert f'"Asked by <@U0ASKER>{suffix}"' in rendered
+
+    @parameterized.expand(
+        [
+            (
+                "ends_at_the_last_full_sentence",
+                "The retry loop never stops. " + "x" * 300,
+                "• The retry loop never stops.",
+            ),
+            ("one_long_sentence_ends_at_a_word", "word " * 80, "• " + ("word " * 58) + "word…"),
+        ]
+    )
+    def test_a_long_finding_is_cut_at_a_sentence_or_word_end(self, _name: str, finding: str, expected: str) -> None:
+        (reason,) = [
+            block["text"]["text"]
+            for block in card_blocks(self._card(findings=(finding,)))
+            if block["type"] == "section" and "Flagged by auto-approval" in block["text"]["text"]
+        ]
+        assert reason == f"*Flagged by auto-approval:*\n{expected}"
 
 
 class DigestConfigFetchTests(SimpleTestCase):

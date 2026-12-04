@@ -324,12 +324,14 @@ class RatioQueryBuilder:
                 source=self._b.metric.numerator,
                 entity_id_sql=self._b.context.precomputed_entity_id_sql(),
                 job_ids_placeholder="numerator_job_ids",
+                aggregate_in_order=self._b.context.precomputed_metric_events_aggregate_in_order(),
             )
             denominator_events_cte = build_precomputed_metric_events_cte(
                 cte_name="denominator_events",
                 source=self._b.metric.denominator,
                 entity_id_sql=self._b.context.precomputed_entity_id_sql(),
                 job_ids_placeholder="denominator_job_ids",
+                aggregate_in_order=self._b.context.precomputed_metric_events_aggregate_in_order(),
             )
         else:
             numerator_events_cte = """

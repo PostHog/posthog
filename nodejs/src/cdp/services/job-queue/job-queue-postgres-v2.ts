@@ -33,7 +33,12 @@ import {
     v2JobToInvocation,
 } from '../cyclotron-v2/job-codec'
 import { IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS } from '../cyclotron-v2/manager'
-import { CyclotronV2IdempotencyKey, CyclotronV2IdempotentClaim, CyclotronV2WorkerConfig } from '../cyclotron-v2/types'
+import {
+    CyclotronV2IdempotencyKey,
+    CyclotronV2IdempotentClaim,
+    CyclotronV2PoolConfig,
+    CyclotronV2WorkerConfig,
+} from '../cyclotron-v2/types'
 import { IdempotentInvocation, IdempotentJobQueue } from './job-queue.interface'
 import { cdpJobSizeCompressedKb, cdpJobSizeKb, createInvocationSanitizer, observeConsumedBatch } from './shared'
 
@@ -117,9 +122,11 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             | 'CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS'
             | 'CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK'
             | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY'
+            | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS'
             | 'CDP_SEALED_STATE_KEYS'
         > &
-            Pick<CommonConfig, 'ENCRYPTION_SALT_KEYS'>
+            Pick<CommonConfig, 'ENCRYPTION_SALT_KEYS'>,
+        private producerPoolOptions?: Omit<CyclotronV2PoolConfig, 'dbUrl'>
     ) {
         this.sanitizer = createInvocationSanitizer(config)
         this.stateOpener = new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
@@ -134,7 +141,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         }
 
         this.manager = new CyclotronV2Manager({
-            pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL },
+            pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL, ...this.producerPoolOptions },
             depthLimit: this.config.CYCLOTRON_SHARD_DEPTH_LIMIT,
             backgroundDepthCheck: this.config.CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK,
             ...CYCLOTRON_QUEUE_ROLES,
@@ -172,6 +179,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
             boundedFairDequeue: this.config.CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE,
             releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+            releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
             includeEmptyBatches: true,
         })
 
@@ -445,11 +453,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                 }
             })
         )
-    }
-
-    public async stillOwns(invocation: CyclotronJobInvocation): Promise<boolean> {
-        const job = this.pendingJobOf(invocation)
-        return job ? await job.stillOwned() : !invocation.queueLockId
     }
 
     public async heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void> {

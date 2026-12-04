@@ -8,9 +8,9 @@ import { AiVisibilityEnginesTable } from './AiVisibilityEnginesTable'
 import { FREQUENCY_OPTIONS } from './engineFrequency'
 import { unavailableEngineReason } from './utils'
 
-const FREQUENCY_TOOLTIP =
+export const FREQUENCY_TOOLTIP =
     'Every 72 hours checks a third of your prompts each day, and weekly a seventh, so every prompt gets one check per period.'
-const NO_SEARCH_NOTE =
+export const NO_SEARCH_NOTE =
     'Answers from what the model already knows, without searching the web. It never cites pages, so compare its mention rate.'
 
 /** Which answer engines check the project's prompts, and how often. Each engine gets its own column in the reports. */

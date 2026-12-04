@@ -1,8 +1,9 @@
 import { AddressInfo, Socket, connect, createServer } from 'net'
-import { Client, Pool, PoolClient } from 'pg'
+import { Client, DatabaseError, Pool, PoolClient } from 'pg'
 import { Histogram, register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
+import { PostgresProxy } from '~/cdp/_tests/email-delivery-fakes'
 import { HOG_INVOCATION_RESULTS_OUTPUT } from '~/common/outputs'
 import { IngestionOutput } from '~/common/outputs/ingestion-output'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
@@ -18,6 +19,7 @@ import {
     deserializeResolverState,
     serializeResolverState,
 } from '../hogflows/batch-resolver.types'
+import { CyclotronJobQueuePostgresV2 } from '../job-queue/job-queue-postgres-v2'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
@@ -25,7 +27,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronV2Manager } from './manager'
+import { CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -803,6 +805,74 @@ describe('Cyclotron V2', () => {
             } finally {
                 await smallManager.disconnect()
             }
+        })
+
+        describe('telling a refused enqueue from an unclear one', () => {
+            const enqueueError = async (manager: CyclotronV2Manager): Promise<unknown> => {
+                try {
+                    return await manager.createJob({ teamId: 1, queueName: QUEUE }).then(
+                        () => undefined,
+                        (error: unknown) => error
+                    )
+                } finally {
+                    await manager.disconnect()
+                }
+            }
+
+            const closedPortUrl = async (): Promise<string> => {
+                const server = createServer()
+                await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                const { port } = server.address() as AddressInfo
+                await new Promise((resolve) => server.close(resolve))
+                const url = new URL(DB_URL)
+                url.host = `127.0.0.1:${port}`
+                return url.toString()
+            }
+
+            const answeredByPostgres = (code: string, severity = 'ERROR'): DatabaseError =>
+                Object.assign(new DatabaseError('answered by Postgres', 0, 'error'), { code, severity })
+
+            it.each([
+                { name: 'a full queue', error: () => enqueueError(createManager({ depthLimit: 0 })), definite: true },
+                {
+                    name: 'a refused connect',
+                    error: async () => enqueueError(createManager({ pool: { dbUrl: await closedPortUrl() } })),
+                    definite: true,
+                },
+                {
+                    name: 'a server still starting up',
+                    error: () => answeredByPostgres('57P03', 'FATAL'),
+                    definite: true,
+                },
+                { name: 'an undefined table', error: () => answeredByPostgres('42P01'), definite: true },
+                { name: 'a statement timeout', error: () => answeredByPostgres('57014'), definite: true },
+                { name: 'a terminated backend', error: () => answeredByPostgres('57P01', 'FATAL'), definite: false },
+                { name: 'a connection failure', error: () => answeredByPostgres('08006', 'FATAL'), definite: false },
+                {
+                    name: 'an error after the commit',
+                    error: () => answeredByPostgres('XX000', 'PANIC'),
+                    definite: false,
+                },
+                { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
+                { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
+                {
+                    name: 'a protocol violation from a pooler',
+                    error: () => answeredByPostgres('08P01'),
+                    definite: false,
+                },
+                {
+                    name: 'a lost connection',
+                    error: () => new Error('Connection terminated unexpectedly'),
+                    definite: false,
+                },
+                {
+                    name: 'a broken pipe',
+                    error: () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
+                    definite: false,
+                },
+            ])('$name is a definite refusal: $definite', async ({ error, definite }) => {
+                expect(isDefiniteRefusal(await error())).toBe(definite)
+            })
         })
 
         it.each([false, true])(
@@ -3194,7 +3264,6 @@ describe('Cyclotron V2', () => {
             expect(await heartbeatIsFresh(id)).toBe(true)
             expect((await queryJob(id)).status).toBe('running')
             expect(await staleCommitCount('heartbeat')).toBe(staleHeartbeatsBefore)
-            await expect(job.stillOwned()).resolves.toBe(true)
         }, 10_000)
 
         it('heartbeat() that overlaps the worker releasing its own job counts no stale commit', async () => {
@@ -3252,7 +3321,7 @@ describe('Cyclotron V2', () => {
                 const janitor = createJanitor({ stallTimeoutMs: 0 })
                 await janitor.runOnce()
                 await janitor.stop()
-                const [secondClaim] = await dequeueOneBatch(createWorker())
+                await dequeueOneBatch(createWorker())
                 const secondLock = (await queryJob(id)).lock_id
                 const staleBefore = await staleCommitCount(operation)
 
@@ -3261,8 +3330,6 @@ describe('Cyclotron V2', () => {
                 const row = await queryJob(id)
                 expect({ status: row.status, lock_id: row.lock_id }).toEqual({ status: 'running', lock_id: secondLock })
                 expect(await staleCommitCount(operation)).toBe(staleBefore + 1)
-                await expect(firstClaim.stillOwned()).resolves.toBe(false)
-                await expect(secondClaim.stillOwned()).resolves.toBe(true)
             }
         )
 
@@ -5258,6 +5325,8 @@ describe('Cyclotron V2', () => {
                 [id],
             ]
 
+            type Interrupt = 'pg_terminate_backend' | 'pg_cancel_backend'
+
             async function interruptReleaseWrite(
                 release: () => Promise<void>,
                 {
@@ -5267,7 +5336,7 @@ describe('Cyclotron V2', () => {
                     beforeRetry = (holder) => holder.query('ROLLBACK'),
                 }: {
                     lock: [string, unknown[]]
-                    interrupt?: 'pg_terminate_backend' | 'pg_cancel_backend'
+                    interrupt?: Interrupt | Interrupt[]
                     interrupts?: number
                     beforeRetry?: (holder: PoolClient) => Promise<unknown>
                 }
@@ -5290,7 +5359,9 @@ describe('Cyclotron V2', () => {
                     for (let i = 0; i < interrupts; i++) {
                         let pid: number | undefined
                         await waitForExpect(async () => expect((pid = await waitingWrite())).toBeDefined(), 2000, 10)
-                        await assertPool.query(`SELECT ${interrupt}($1)`, [pid])
+                        await assertPool.query(`SELECT ${Array.isArray(interrupt) ? interrupt[i] : interrupt}($1)`, [
+                            pid,
+                        ])
                         await waitForExpect(async () => expect(await waitingWrite()).not.toBe(pid), 2000, 10)
                     }
                     await beforeRetry(holder)
@@ -5523,12 +5594,29 @@ describe('Cyclotron V2', () => {
                     1,
                 ],
                 [
+                    'the statement was canceled on a live connection, for a team on the retry-until-limit list',
+                    'pg_cancel_backend' as const,
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '1' },
+                    1,
+                ],
+                [
+                    'a retry for a team on the retry-until-limit list has its statement canceled after the write lost its connection',
+                    ['pg_terminate_backend', 'pg_cancel_backend'] as Interrupt[],
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '1' },
+                    2,
+                ],
+                [
                     'the write outlived the heartbeat limit',
                     'pg_terminate_backend' as const,
                     { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: -1 },
                     1,
                 ],
-                ['the retry loses its connection too', 'pg_terminate_backend' as const, { releaseWriteRetry: true }, 2],
+                [
+                    'the retry loses its connection too, for a team outside the retry-until-limit list',
+                    'pg_terminate_backend' as const,
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '2' },
+                    2,
+                ],
             ])('leaves the job to the janitor when %s', async (_case, interrupt, overrides, interrupts) => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                 const job = await dequeueOnDropTestPool(overrides)
@@ -5540,6 +5628,292 @@ describe('Cyclotron V2', () => {
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)
             })
+
+            async function dequeueBehindProxy(
+                overrides: Record<string, unknown>,
+                queueName = QUEUE,
+                upstream = new URL(DROP_DB_URL)
+            ): Promise<{ proxy: PostgresProxy; job: CyclotronV2DequeuedJob }> {
+                const proxy = await PostgresProxy.start(upstream)
+                stops.push(() => proxy.close())
+                const worker = createWorker(queueName, {
+                    pool: { dbUrl: proxy.url },
+                    releaseWriteRetry: true,
+                    releaseWriteRetryUntilLimitTeams: '1',
+                    ...overrides,
+                })
+                stops.push(() => worker.disconnect())
+                const [job] = await dequeueOneBatch(worker)
+                return { proxy, job }
+            }
+
+            async function roleThatTurnsReadOnly(): Promise<{
+                url: URL
+                readOnly: (on: boolean) => Promise<unknown>
+            }> {
+                const role = `cyclotron_read_only_${process.pid}`
+                await assertPool.query(`DROP ROLE IF EXISTS ${role}`)
+                await assertPool.query(`CREATE ROLE ${role} LOGIN PASSWORD '${role}' IN ROLE posthog`)
+                stops.push(async () => {
+                    await assertPool.query(
+                        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1',
+                        [role]
+                    )
+                    await assertPool.query(`DROP ROLE ${role}`)
+                })
+                const url = new URL(DROP_DB_URL)
+                url.username = role
+                url.password = role
+                const readOnly = (on: boolean): Promise<unknown> =>
+                    assertPool.query(
+                        `ALTER ROLE ${role} ${on ? 'SET default_transaction_read_only = on' : 'RESET default_transaction_read_only'}`
+                    )
+                return { url, readOnly }
+            }
+
+            const writesJob = (request: string): boolean => request.includes('UPDATE cyclotron_jobs')
+
+            it('lands an ack across a writer failover that refuses several retries but ends inside the heartbeat limit', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
+
+                proxy.failOver(3)
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+                expect(await janitorResets(id)).toBe(0)
+            }, 10_000)
+
+            it('lands an ack on a writer that answers the write and its first retry read-only, then recovers', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { url, readOnly } = await roleThatTurnsReadOnly()
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 }, QUEUE, url)
+                await readOnly(true)
+                await dropIdleClients('worker')
+                void proxy.hold(writesJob).then((write) => {
+                    write.release()
+                    void proxy.hold(writesJob).then(async (firstRetryWrite) => {
+                        await readOnly(false)
+                        firstRetryWrite.release()
+                    })
+                })
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+                expect(await janitorResets(id)).toBe(0)
+            }, 10_000)
+
+            it('tries a writer that recovers between the last full backoff and the heartbeat limit', async () => {
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 4_000 })
+
+                proxy.failOver(5)
+                const startedAt = Date.now()
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(3_000)
+                expect(proxy.refusedConnections).toBe(5)
+                expect((await queryJob(id)).status).toBe('completed')
+            }, 10_000)
+
+            it('gives up instead of writing when a backoff wakes after the heartbeat limit', async () => {
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+
+                proxy.failOver(Infinity)
+                const realNow = Date.now.bind(Date)
+                let pastTheLimitMs = 0
+                const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + pastTheLimitMs)
+                stops.push(() => Promise.resolve(clock.mockRestore()))
+                let jumpPastTheLimit: NodeJS.Timeout | undefined
+                const duringSecondBackoff = setInterval(() => {
+                    if (proxy.refusedConnections >= 2) {
+                        clearInterval(duringSecondBackoff)
+                        jumpPastTheLimit = setTimeout(() => {
+                            fullBackoff.mockRestore()
+                            proxy.recover()
+                            pastTheLimitMs = 1_000
+                        }, 100)
+                    }
+                }, 5)
+                stops.push(() => Promise.resolve([clearInterval(duringSecondBackoff), clearTimeout(jumpPastTheLimit)]))
+
+                await expect(job.ack()).rejects.toThrow('reached the heartbeat limit before it started')
+                clock.mockRestore()
+                expect((await queryJob(id)).status).toBe('running')
+            }, 10_000)
+
+            it('rejects a read-only answer without retrying for a team off the allowlist', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { url, readOnly } = await roleThatTurnsReadOnly()
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteRetryUntilLimitTeams: '2' }, QUEUE, url)
+                await readOnly(true)
+                await dropIdleClients('worker')
+                void proxy.hold(writesJob).then(async (write) => {
+                    await readOnly(false)
+                    write.release()
+                })
+
+                await expect(job.ack()).rejects.toMatchObject({ code: '25006' })
+                expect((await queryJob(id)).status).toBe('running')
+            })
+
+            it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+
+                proxy.failOver(Infinity)
+                const startedAt = Date.now()
+
+                await expect(job.ack()).rejects.toThrow()
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(950)
+                expect(proxy.refusedConnections).toBeGreaterThan(1)
+                expect((await queryJob(id)).status).toBe('running')
+                expect(await janitorResets(id)).toBe(1)
+                const nextWorker = createWorker(QUEUE)
+                stops.push(() => nextWorker.disconnect())
+                const rerun = await dequeueOneBatch(nextWorker)
+                expect(rerun.map((j) => j.id)).toEqual([id])
+                await rerun[0].ack()
+                expect((await queryJob(id)).status).toBe('completed')
+            }, 10_000)
+
+            it('reserves a fresh email slot on each retry, so a slot a dropped retry rolled back never reaches the job', async () => {
+                const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                const { proxy, job } = await dequeueBehindProxy({}, 'email')
+                const touchesSlot = (request: string): boolean => request.includes('cyclotron_email_team_seq')
+                void proxy.hold(touchesSlot).then((poolReservation) => poolReservation.drop())
+                void proxy.hold(touchesSlot).then((firstRetrySlot) => {
+                    firstRetrySlot.release()
+                    void proxy.hold(writesJob).then((firstRetryWrite) => firstRetryWrite.drop())
+                })
+                let enqueuedMeanwhile = ''
+                void proxy.hold(touchesSlot).then(async (secondRetrySlot) => {
+                    ;[enqueuedMeanwhile] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                    secondRetrySlot.release()
+                })
+
+                await job.defer({ scheduledAt: new Date() })
+
+                const [deferred, enqueued] = await Promise.all([queryJob(id), queryJob(enqueuedMeanwhile)])
+                expect(deferred.dequeue_seq).not.toEqual(enqueued.dequeue_seq)
+            })
+        })
+    })
+
+    describe('named transactional writer pool', () => {
+        const baseQueueConfig = (dbUrl: string) => ({
+            CYCLOTRON_NODE_DATABASE_URL: dbUrl,
+            CYCLOTRON_SHARD_DEPTH_LIMIT: 1_000_000,
+            CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
+            CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,
+            CDP_CYCLOTRON_BOUNDED_POLLS: false,
+            CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE: false,
+            CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: 100,
+            CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: false,
+            CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+            CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
+            CDP_SEALED_STATE_KEYS: '',
+            ENCRYPTION_SALT_KEYS: '',
+        })
+
+        const transactionalInvocation = (id: string) => ({
+            id,
+            teamId: 1,
+            functionId: uuidv7(),
+            queue: 'email' as const,
+            queuePriority: 0,
+            state: null,
+        })
+
+        it('registers the pool under transactional_writer and cancels writes past statementTimeoutMs', async () => {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
+                poolName: 'transactional_writer',
+                maxConnections: 2,
+                statementTimeoutMs: 100,
+                connectionTimeoutMs: 500,
+            })
+            const locker = await assertPool.connect()
+            try {
+                await queue.startAsProducer()
+                const metrics = await register.getSingleMetric('cdp_cyclotron_v2_pg_pool_clients')!.get()
+                const transactionalTotal = metrics.values.find(
+                    (sample) => sample.labels.pool === 'transactional_writer' && sample.labels.state === 'total'
+                )
+                expect(transactionalTotal?.value).toBeGreaterThanOrEqual(1)
+
+                const id = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(id)])
+
+                await locker.query('BEGIN')
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [id])
+
+                await expect(
+                    queue.queueInvocations([transactionalInvocation(id)], { overwriteExisting: true })
+                ).rejects.toMatchObject({ code: '57014' })
+            } finally {
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
+                await queue.stopProducer()
+            }
+        })
+
+        it('fails pool acquisition at connectionTimeoutMs when all connections are busy', async () => {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
+                poolName: 'transactional_writer',
+                maxConnections: 1,
+                statementTimeoutMs: 5000,
+                connectionTimeoutMs: 100,
+            })
+            const locker = await assertPool.connect()
+            try {
+                await queue.startAsProducer()
+                const lockedId = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(lockedId)])
+
+                await locker.query('BEGIN')
+                const {
+                    rows: [{ pid: lockerPid }],
+                } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                await locker.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [lockedId])
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [lockedId])
+
+                const firstWrite = queue.queueInvocations([transactionalInvocation(lockedId)], {
+                    overwriteExisting: true,
+                })
+
+                const deadline = Date.now() + 3_000
+                let blockedInPostgres = false
+                while (Date.now() < deadline) {
+                    const { rows } = await assertPool.query(
+                        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND array_position(pg_blocking_pids(pid), $1) IS NOT NULL LIMIT 1`,
+                        [lockerPid]
+                    )
+                    if (rows.length > 0) {
+                        blockedInPostgres = true
+                        break
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 10))
+                }
+                expect(blockedInPostgres).toBe(true)
+
+                await expect(queue.queueInvocations([transactionalInvocation(uuidv7())])).rejects.toThrow(/timeout/i)
+
+                await locker.query('COMMIT')
+                await firstWrite
+            } finally {
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
+                await queue.stopProducer()
+            }
         })
     })
 })

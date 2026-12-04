@@ -34,9 +34,9 @@ from posthog.helpers.trigram_search import (
     drop_similar_when_exact_exists,
     normalize_search_term,
 )
-from posthog.helpers.verified_domain_enforcement import verified_domain_email_q
+from posthog.helpers.verified_domain_enforcement import domain_enforcement_admitted_q
 from posthog.models import OrganizationMembership
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
 from posthog.permissions import TimeSensitiveActionPermission, extract_organization
@@ -62,7 +62,7 @@ DEFAULT_ORDERING = "-joined_at"
 
 
 def organization_members_base_queryset() -> QuerySet:
-    """Active, non-bot organization memberships with their user prefetched.
+    """Active human organization memberships with their user prefetched.
 
     Shared base for organization-member listings (core admin view and the
     customer-analytics account view) so the exclusion and active-user filter
@@ -70,7 +70,7 @@ def organization_members_base_queryset() -> QuerySet:
     """
     return (
         OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX)
-        .filter(user__is_active=True)
+        .filter(user__is_active=True, user__type=UserType.HUMAN)
         .select_related("user")
     )
 
@@ -153,6 +153,26 @@ class OrganizationMemberGithubLoginSerializer(serializers.Serializer):
     )
 
 
+class MemberScopedApiKeySerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="The key's label.")
+    last_used_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the key was last used. Null when it has never been used."
+    )
+
+
+class MemberScopedApiKeysSerializer(serializers.Serializer):
+    has_keys = serializers.BooleanField(
+        help_text="Whether the member has personal API keys that can reach this organization."
+    )
+    has_keys_active_last_week = serializers.BooleanField(
+        help_text="Whether any of those keys was used in the last 7 days."
+    )
+    keys = MemberScopedApiKeySerializer(
+        many=True,
+        help_text="The member's personal API keys that are scoped to this organization, one of its projects, or everything.",
+    )
+
+
 class MemberOffboardingResourceKind(TextChoices):
     DASHBOARD = "dashboard", "Dashboard"
     INSIGHT = "insight", "Insight"
@@ -160,6 +180,8 @@ class MemberOffboardingResourceKind(TextChoices):
     RECORDING = "recording", "Session recording"
     SUBSCRIPTION = "subscription", "Subscription"
     ALERT = "alert", "Alert"
+    MCP_SHARED_CONNECTION = "mcp_shared_connection", "Shared MCP connection"
+    MCP_AGENT_GRANT = "mcp_agent_grant", "MCP connection shared with an agent"
 
 
 class MemberOffboardingResourceSerializer(serializers.Serializer):
@@ -167,7 +189,7 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     resource_id = serializers.CharField(help_text="Identifier accepted by the resource’s own API.")
     kind = serializers.ChoiceField(
         choices=MemberOffboardingResourceKind.choices,
-        help_text="The kind of public object or automated delivery.",
+        help_text="The kind of public object, automated delivery, or MCP connection others rely on.",
     )
     name = serializers.CharField(help_text="The resource's display name.")
     team_id = serializers.IntegerField(help_text="Project containing the resource.")
@@ -180,6 +202,21 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     )
     destination = serializers.CharField(
         required=False, allow_null=True, help_text="Subscription recipients, Slack channels, or safe webhook host."
+    )
+    agent_name = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Name of the agent that uses this MCP connection. Set only for MCP agent grants.",
+    )
+    server_url = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="URL of the MCP server. Set only for MCP connections.",
+    )
+    icon_domain = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.",
     )
     password_protected = serializers.BooleanField(help_text="Whether all active public links require a password.")
     url = serializers.CharField(allow_null=True, help_text="Project-scoped path to open the resource in PostHog.")
@@ -305,9 +342,7 @@ class OrganizationMemberViewSet(
                 queryset = queryset.filter(user__email__iendswith=f"@{params['email_domain']}")
 
             if params.get("outside_verified_domains") == "true":
-                admitted = verified_domain_email_q(organization)
-                if admitted is not None:
-                    queryset = queryset.exclude(admitted)
+                queryset = queryset.exclude(domain_enforcement_admitted_q(organization))
 
             if "levels" in params:
                 try:
@@ -373,9 +408,10 @@ class OrganizationMemberViewSet(
             organization=instance.organization,
         )
         requesting_membership.validate_update(instance)
-        if instance.user_id == request.user.id:
-            return Response([])
-        resources = OrganizationOffboarding(instance).resources()
+        offboarding = OrganizationOffboarding(instance)
+        # Leaving keeps your links and subscriptions as they are, so there is nothing to review, but it still
+        # removes your MCP connections.
+        resources = offboarding.mcp_connections() if instance.user_id == request.user.id else offboarding.resources()
         return Response(MemberOffboardingResourceSerializer(resources, many=True).data)
 
     @extend_schema(responses=OrganizationMemberGithubLoginSerializer)
@@ -384,15 +420,8 @@ class OrganizationMemberViewSet(
         instance = cast(OrganizationMembership, self.get_object())
         return Response({"github_login": instance.user.get_github_login()})
 
+    @extend_schema(responses=MemberScopedApiKeysSerializer)
     @action(detail=True, methods=["get"])
-    def scoped_api_keys(self, request, *args, **kwargs):
-        instance = self.get_object()
-        api_keys_data = instance.get_scoped_api_keys()
-
-        return Response(
-            {
-                "has_keys": api_keys_data["has_keys"],
-                "has_keys_active_last_week": api_keys_data["has_keys_active_last_week"],
-                "keys": api_keys_data["keys"],
-            }
-        )
+    def scoped_api_keys(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        instance = cast(OrganizationMembership, self.get_object())
+        return Response(MemberScopedApiKeysSerializer(instance.get_scoped_api_keys()).data)

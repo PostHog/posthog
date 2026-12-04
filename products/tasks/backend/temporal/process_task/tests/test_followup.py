@@ -10,6 +10,7 @@ from temporalio.common import RetryPolicy
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
+from products.tasks.backend.constants import DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 from products.tasks.backend.temporal.process_task.activities.create_resume_snapshot import (
     CreateResumeSnapshotInput,
     CreateResumeSnapshotOutput,
@@ -275,6 +276,7 @@ _ci_context_overrides: dict = {}
 _ci_followup_calls: list[str] = []
 _pr_context_overrides: dict = {}
 _snapshot_events: list[str] = []
+_snapshot_ttl_days: list[int] = []
 _snapshot_failures_remaining = 0
 
 
@@ -293,6 +295,9 @@ def _mock_get_context_configurable(_input) -> TaskProcessingContext:
         pr_loop_enabled=_ci_context_overrides.get("pr_loop_enabled", True),
         ci_prompt=_ci_context_overrides.get("ci_prompt"),
         use_modal_resume_snapshots=_ci_context_overrides.get("use_modal_resume_snapshots", False),
+        resume_snapshot_ttl_days=_ci_context_overrides.get(
+            "resume_snapshot_ttl_days", DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
+        ),
         state=_ci_context_overrides.get("state"),
     )
 
@@ -308,6 +313,7 @@ def _mock_send_followup_records(input: SendFollowupToSandboxInput) -> None:
 def _mock_create_resume_snapshot(input: CreateResumeSnapshotInput) -> CreateResumeSnapshotOutput:
     global _snapshot_failures_remaining
     _snapshot_events.append(f"{input.reason}:{input.allow_pruning}")
+    _snapshot_ttl_days.append(input.ttl_days)
     if input.reason == "ci_follow_up" and _snapshot_failures_remaining > 0:
         _snapshot_failures_remaining -= 1
         return CreateResumeSnapshotOutput(external_id=None, error="snapshot failed", duration_ms=10)
@@ -444,8 +450,10 @@ class TestCIFollowUpLoop:
         global _snapshot_failures_remaining
         _ci_context_overrides["state"] = {"mode": "interactive"}
         _ci_context_overrides["use_modal_resume_snapshots"] = True
+        _ci_context_overrides["resume_snapshot_ttl_days"] = 7
         _pr_context_overrides["behavior"] = "unchanged"
         _snapshot_failures_remaining = 1
+        _snapshot_ttl_days.clear()
 
         async with await WorkflowEnvironment.start_time_skipping() as env:
             task_queue = f"test-{uuid.uuid4()}"
@@ -465,6 +473,7 @@ class TestCIFollowUpLoop:
         assert _snapshot_events[0:2] == ["ci_follow_up:False", "followup"]
         assert _snapshot_events.count("ci_follow_up:False") == 2
         assert _snapshot_events[-1] == "teardown:True"
+        assert set(_snapshot_ttl_days) == {7}
 
     @pytest.mark.timeout(60, func_only=True)
     async def test_refreshes_ci_snapshot_after_follow_up(self):

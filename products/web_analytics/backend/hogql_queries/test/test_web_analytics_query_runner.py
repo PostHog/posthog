@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Optional
 
 import time_machine
 from posthog.test.base import (
@@ -12,6 +12,8 @@ from posthog.test.base import (
     snapshot_clickhouse_queries,
 )
 from unittest import mock
+
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
@@ -44,6 +46,7 @@ from products.data_tools.backend.models.expression import DataWarehouseExpressio
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
+from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import session_restriction_pays
 from products.web_analytics.backend.hogql_queries.web_dimensional_read import WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import compute_shape_key
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
@@ -142,7 +145,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_path_breakdown_query",
+                "stats_table_no_join_simple_breakdown_query",
             ),
             (
                 "preaggregated_entry_bounce",
@@ -150,7 +153,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 True,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_entry_bounce_query",
+                "stats_table_entry_bounce_query",
             ),
             (
                 "preaggregated_generic",
@@ -158,7 +161,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_query",
+                "stats_table_channel_type_query",
             ),
         ]
     )
@@ -180,10 +183,19 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
         )
         runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
 
-        if modifiers and modifiers.useWebAnalyticsPreAggregatedTables:
-            self.team.web_analytics_pre_aggregated_tables_version = "v2"
-
         self.assertEqual(runner.clickhouse_query_type(), expected_query_type)
+
+    def test_team_with_legacy_pre_aggregated_setting_is_not_served_from_legacy_tables(self) -> None:
+        self.team.modifiers = {"useWebAnalyticsPreAggregatedTables": True}
+        self.team.save()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"),
+            properties=[],
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+        )
+        runner = WebStatsTableQueryRunner(team=self.team, query=query)
+
+        self.assertEqual(runner.clickhouse_query_type(), "stats_table_channel_type_query")
 
     def test_bypass_run_does_not_share_cache_or_single_flight_with_user_run(self) -> None:
         query = WebOverviewQuery(dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"), properties=[])
@@ -458,6 +470,8 @@ class TestFlagCallConversionGoalOnFlagEvaluationsOnly(ClickhouseTestMixin, APIBa
             conversion_goal = CustomEventConversionGoal(customEventName="$feature_flag_called")
         date_range = DateRange(date_from="-7d")
 
+        # The fast database counts the flag_evaluations row, so the runner never falls back to the full build.
+        create_for = self.enterContext(mock.patch.object(Database, "create_for", wraps=Database.create_for))
         if kind in ("overview", "overview_joined"):
             # A session filter keeps the overview off the split conversion-goal path.
             properties = (
@@ -486,6 +500,8 @@ class TestFlagCallConversionGoalOnFlagEvaluationsOnly(ClickhouseTestMixin, APIBa
             total = row[stats.columns.index("context.columns.total_conversions")]
             unique = row[stats.columns.index("context.columns.unique_conversions")]
             assert (total[0], unique[0]) == (1, 1)
+
+        create_for.assert_not_called()
 
 
 class TestWebAnalyticsQueryExecutedEvent(ClickhouseTestMixin, APIBaseTest):
@@ -542,3 +558,24 @@ class TestWebAnalyticsQueryExecutedEvent(ClickhouseTestMixin, APIBaseTest):
         history = shape_read_hours(team_id=self.team.pk, now=datetime.now(UTC))
         assert response is not None
         assert (compute_shape_key(query, self.team.timezone, []) in history) is recorded
+
+
+class TestSessionRestrictionPays(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("sessions_mostly_without_web_events", 5_000_000, 77_000_000, False, True),
+            ("selective_filter", 100_000, 4_000_000, False, True),
+            ("events_match_most_sessions", 1_000_000, 1_600_000, False, False),
+            ("too_few_sessions_to_save_work", 50_000, 1_500_000, False, False),
+            ("id_set_too_large_to_ship", 12_000_000, 100_000_000, False, False),
+            ("fresh_count_just_under_the_cap", 9_900_000, 100_000_000, False, True),
+            ("cached_count_just_under_the_cap", 9_900_000, 100_000_000, True, False),
+            ("cached_count_well_under_the_cap", 5_000_000, 77_000_000, True, True),
+            ("empty_range", 0, 0, False, False),
+            ("failed_count", None, 10_000_000, False, False),
+        ]
+    )
+    def test_decision(
+        self, _name: str, matching: Optional[int], in_range: Optional[int], cached: bool, expected: bool
+    ) -> None:
+        assert session_restriction_pays(matching, in_range, cached=cached) is expected

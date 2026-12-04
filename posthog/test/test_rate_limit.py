@@ -50,12 +50,6 @@ from products.feature_flags.backend.api.feature_flag import (
     RemoteConfigProjectSecretApiKeyTeamThrottle,
     RemoteConfigThrottle,
 )
-from products.messaging.backend.presentation.views.message_templates import (
-    TransactionalEmailBurstThrottle,
-    TransactionalEmailSustainedThrottle,
-    TransactionalEmailTeamBurstThrottle,
-    TransactionalEmailTeamSustainedThrottle,
-)
 
 
 class TestUserAPI(APIBaseTest):
@@ -1075,6 +1069,16 @@ class TestProjectSecretApiKeyTeamRateThrottle(SimpleTestCase):
         self.assertIn("psak-team:7", _PSAKTeamThrottleForTest().get_cache_key(self._psak_request(team_id=7), Mock()))
 
 
+class _PrimaryPSAKThrottleForTest(_PSAKThrottleForTest):
+    scope = "test_psak_primary"
+    reads_history_from_primary = True
+
+
+class _PrimaryPSAKTeamThrottleForTest(_PSAKTeamThrottleForTest):
+    scope = "test_psak_team_primary"
+    reads_history_from_primary = True
+
+
 _SendThrottle = rate_limit.PersonalOrProjectSecretApiKeyRateThrottle | rate_limit.ProjectSecretApiKeyTeamRateThrottle
 
 
@@ -1190,10 +1194,8 @@ class TestReserveUnits(BaseTest):
 
     @parameterized.expand(
         [
-            ("burst", TransactionalEmailBurstThrottle, False, "60"),
-            ("sustained", TransactionalEmailSustainedThrottle, False, "60"),
-            ("team_burst", TransactionalEmailTeamBurstThrottle, False, "60"),
-            ("team_sustained", TransactionalEmailTeamSustainedThrottle, False, "60"),
+            ("per_key_reading_the_primary", _PrimaryPSAKThrottleForTest, False, "60"),
+            ("per_team_reading_the_primary", _PrimaryPSAKTeamThrottleForTest, False, "60"),
             ("a_throttle_that_reads_the_replica", _PSAKThrottleForTest, True, None),
         ]
     )
@@ -1326,6 +1328,20 @@ class TestWidgetTeamPollWriteThrottleSplit(SimpleTestCase):
             self.assertTrue(poll.allow_request(request, view))
             self.assertFalse(poll.allow_request(request, view))
         self.assertTrue(rate_limit.WidgetTeamWriteThrottle().allow_request(request, view))
+
+    def test_upload_bucket_of_an_address_is_separate_for_each_widget_token(self) -> None:
+        def upload(token: str) -> Mock:
+            return Mock(
+                headers={"X-Conversations-Token": token},
+                META={"REMOTE_ADDR": "203.0.113.5"},
+                path="/api/conversations/v1/widget/attachments",
+            )
+
+        view = Mock()
+        with patch.object(rate_limit.WidgetUploadIPThrottle, "rate", "1/minute"):
+            self.assertTrue(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-a"), view))
+            self.assertFalse(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-a"), view))
+            self.assertTrue(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-b"), view))
 
     @parameterized.expand(
         [

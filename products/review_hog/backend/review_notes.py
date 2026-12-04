@@ -37,14 +37,3 @@ def last_review_notice(comment_commands_on: bool) -> str:
         "New pushes to this pull request won't start an automatic review. "
         f"{_review_trigger(comment_commands_on)} to review new changes."
     )
-
-
-def first_review_note(review_link: str, deep_command: bool) -> str:
-    """The note the first review on a pull request ends with: where to see the review, and how to ask for Deep."""
-    note = f"See this review and its findings in [PostHog Review]({review_link})."
-    if deep_command:
-        note = (
-            f"{note} Comment `@posthog review --deep` for a Deep review. "
-            "A Deep review takes longer and looks deeper than a Standard review."
-        )
-    return note

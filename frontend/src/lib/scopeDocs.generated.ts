@@ -210,8 +210,7 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
     customer_analytics: {
         name: 'Customer analytics',
         plural: 'customer analytics',
-        description:
-            'Customer analytics feature requests, product areas, account tracking rules, and Slack announcements.',
+        description: 'Customer analytics account tracking rules and Slack announcements.',
         group: 'Customers & support',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
@@ -416,6 +415,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/feature-flags',
     },
+    feature_request: {
+        name: 'Feature request',
+        plural: 'feature requests',
+        description: 'Customer analytics feature requests, their evidence and linked accounts, and product areas.',
+        group: 'Customers & support',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
+    },
     field_note: {
         name: 'Field note',
         plural: 'field notes',
@@ -605,6 +612,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/mcp-analytics',
     },
+    messaging: {
+        name: 'Transactional messages',
+        plural: 'transactional messages',
+        description: 'Sending push notifications and reading their status with a project secret key.',
+        group: 'Messaging',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/workflows/push-notifications',
+    },
     metrics: {
         name: 'Metrics',
         plural: 'metrics',
@@ -681,13 +696,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         description: 'Turning on products such as Session replay, Error tracking, and Conversations for a project.',
         group: 'Setup & data management',
         actions: ['write'],
-    },
-    product_tour: {
-        name: 'Product tour',
-        plural: 'product tours',
-        description: 'Product tours, including their steps, targeting, drafts, and publishing.',
-        group: 'Feature flags, experiments & surveys',
-        actions: ['read', 'write'],
     },
     project: {
         name: 'Project',
@@ -921,6 +929,13 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Data warehouse & pipelines',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/libraries/zapier',
+    },
+    wizard_run: {
+        name: 'Wizard run',
+        plural: 'Wizard runs',
+        description: 'Local and cloud runs of the setup agent in this project.',
+        group: 'Setup & data management',
+        actions: ['read'],
     },
     workload_trust_policy: {
         name: 'Workload trust policy',

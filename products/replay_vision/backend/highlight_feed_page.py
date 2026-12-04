@@ -13,6 +13,14 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts
+from products.replay_vision.backend.highlight_rank import (
+    ISSUE_CATEGORIES,
+    feed_window,
+    rank_highlight_feed_by_embedding,
+    select_embedding_filler,
+    select_embedding_picks,
+    views_by,
+)
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ReplayObservation,
@@ -26,14 +34,6 @@ from products.replay_vision.backend.scanner_access import (
     scanners_for_reading_observations,
 )
 from products.replay_vision.backend.search import parse_date_bound
-from products.replay_vision.backend.watch_rank import (
-    ISSUE_CATEGORIES,
-    feed_window,
-    rank_highlight_feed_by_embedding,
-    select_embedding_filler,
-    select_embedding_picks,
-    views_by,
-)
 
 # The `date_from` values the feed stores builds for, by window in days.
 HIGHLIGHT_FEED_PRESETS = {"-24h": 1, "-1d": 1, "-7d": 7, "-30d": 30, "-90d": 90}
@@ -159,7 +159,7 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         dismissed_ids,
     )
     # Picks in one feed group collapse into one card, so the floor counts groups.
-    pick_roots = {row["watch_group_root"] for row in candidate_rows}
+    pick_roots = {row["highlight_group_root"] for row in candidate_rows}
     if len(pick_roots) < HIGHLIGHT_FEED_MIN_ITEMS:
         walkable = ReplayObservation.objects.filter(
             team_id=query.team_id,

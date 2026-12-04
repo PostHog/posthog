@@ -1,3 +1,4 @@
+import json
 import uuid
 import contextlib
 
@@ -6,6 +7,7 @@ from posthog.test.base import BaseTest
 from unittest import mock
 
 from django.db import OperationalError
+from django.test import override_settings
 
 from parameterized import parameterized
 
@@ -23,6 +25,7 @@ from products.warehouse_sources.backend.models.external_data_source import Exter
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.metadata import sql_schema_metadata
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import CustomSource
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities import sync_new_schemas as module
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.sync_new_schemas import (
     SyncNewSchemasActivityInputs,
@@ -166,6 +169,27 @@ def test_get_schemas_error_handling(error_msg, non_retryable, retryable, expecte
             _run_activity(source_mock)
 
 
+@override_settings(CLOUD_DEPLOYMENT="US")
+def test_custom_source_refused_domain_skips_discovery() -> None:
+    manifest = {
+        "client": {"base_url": "https://api.example.com"},
+        "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
+    }
+    objects = _patch_db("Custom")
+
+    with (
+        mock.patch.object(module, "close_old_connections"),
+        mock.patch.object(module.ExternalDataSource, "objects", objects),
+        mock.patch.object(module.SourceInputsStore, "load", return_value={"manifest_json": json.dumps(manifest)}),
+        mock.patch.object(module.SourceRegistry, "get_source", return_value=CustomSource()),
+        mock.patch("posthog.security.oob_domains.oob_domains", return_value=frozenset({"example.com"})),
+        mock.patch.object(module, "sync_old_schemas_with_new_schemas") as sync_schemas,
+    ):
+        sync_new_schemas_activity(SyncNewSchemasActivityInputs(source_id="src", team_id=1))
+
+    sync_schemas.assert_not_called()
+
+
 def test_retryable_error_is_reraised_for_temporal_retry():
     # A retryable source error (a transient connect blip) must fail the activity as NonReportableError,
     # not complete it. NonReportableError keeps the workflow's Temporal retry (the activity interceptor
@@ -185,8 +209,8 @@ def test_retryable_error_is_reraised_for_temporal_retry():
     "error_msg",
     [
         "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
-        "(Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 429 Too Many Requests')))",
-        "Could not connect to ClickHouse at https://example.invalid:8443: ('Cannot connect to proxy.', TimeoutError('timed out'))",
+        "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 429 Too Many Requests')))",
+        "Could not connect to ClickHouse at https://example.invalid:8443: ('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
     ],
     ids=["tunnel_429", "proxy_connect_timeout"],
 )
@@ -206,7 +230,7 @@ def test_transient_egress_proxy_error_is_reraised_without_source_opt_in(error_ms
 def test_proxy_auth_failure_is_still_reported():
     error_msg = (
         "Could not connect to ClickHouse at https://example.invalid:8443: "
-        "('Cannot connect to proxy.', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))"
+        "('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))"
     )
     source_mock = mock.MagicMock()
     source_mock.parse_config.return_value = {}

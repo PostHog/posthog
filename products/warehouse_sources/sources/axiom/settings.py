@@ -22,7 +22,17 @@ ENDPOINTS: dict[str, Endpoint] = {
     },
     "users": {"path": "users", "paginator": "single_page"},
     "groups": {"path": "rbac/groups", "paginator": "single_page"},
+    "labels": {"path": "labels", "paginator": "single_page"},
+    "roles": {"path": "rbac/roles", "paginator": "single_page"},
+    "views": {"path": "views", "paginator": "single_page"},
 }
+# Views have no id; the name identifies a view.
+ENDPOINT_PRIMARY_KEYS: dict[str, list[str]] = {"views": ["name"]}
+
+DATASET_FIELDS = "dataset_fields"
+DATASET_FIELDS_PRIMARY_KEYS = ["datasetId", "name"]
+# The fields endpoint rejects metrics datasets with a 400.
+METRICS_DATASET_KIND = "otel:metrics:v1"
 
 MONITOR_HISTORY = "monitor_history"
 # The history API returns one identical row per notifier and email recipient, so the key adds the

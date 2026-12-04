@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
 from django.db.models import QuerySet
 
 import posthoganalytics
@@ -49,6 +48,7 @@ from ..logic.sentry_migration import (
 from ..logic.team_purge import delete_stack_frames_and_symbol_sets_for_team as _delete_frames_and_symbol_sets
 from ..models import (
     ErrorTrackingIssue,
+    ErrorTrackingSettings,
     override_error_tracking_issue_fingerprint as override_error_tracking_issue_fingerprint,
     resolve_fingerprints_for_issues,
     sync_issues_to_clickhouse as sync_issues_to_clickhouse,
@@ -142,14 +142,24 @@ def _to_issue_preview(issue) -> contracts.ErrorTrackingIssuePreview:
     )
 
 
+def _to_issue_release(release) -> contracts.ErrorTrackingIssueRelease:
+    return contracts.ErrorTrackingIssueRelease(
+        id=release.id, version=release.version, project=release.project, created_at=release.created_at
+    )
+
+
 def _to_issue(
     issue,
     integrations: dict[int, IntegrationRecord] | None = None,
     tags: list[contracts.ErrorTrackingIssueTag] | None = None,
+    releases: dict[UUID, Any] | None = None,
 ) -> contracts.ErrorTrackingIssue:
     references = list(issue.external_issues.all())
     if integrations is None:
         integrations = external_references.get_reference_integrations(issue.team_id, references) if references else {}
+    if releases is None:
+        releases = logic.get_releases_by_id(issue.team_id, [issue.latest_release_id] if issue.latest_release_id else [])
+    latest_release = releases.get(issue.latest_release_id) if issue.latest_release_id else None
     return contracts.ErrorTrackingIssue(
         id=issue.id,
         status=issue.status,
@@ -165,6 +175,9 @@ def _to_issue(
         ],
         cohort=_to_issue_cohort(issue),
         tags=tags,
+        resolved_at=issue.resolved_at if issue.status == ErrorTrackingIssue.Status.RESOLVED else None,
+        resolved_until=issue.resolved_until if issue.status == ErrorTrackingIssue.Status.RESOLVED else None,
+        latest_release=_to_issue_release(latest_release) if latest_release else None,
     )
 
 
@@ -262,7 +275,11 @@ def list_issues_detailed(team_id: int, *, page: PageRequest) -> Page[contracts.E
     issues_page = select_page(logic.get_issue_detail_queryset(team_id).order_by("-id"), page)
     references = [reference for issue in issues_page.results for reference in issue.external_issues.all()]
     integrations = external_references.get_reference_integrations(team_id, references) if references else {}
-    return issues_page.map(lambda issue: _to_issue(issue, integrations))
+    releases = logic.get_releases_by_id(
+        team_id,
+        (issue.latest_release_id for issue in issues_page.results if issue.latest_release_id is not None),
+    )
+    return issues_page.map(lambda issue: _to_issue(issue, integrations, releases=releases))
 
 
 def issue_exists(team_id: int) -> bool:
@@ -292,7 +309,7 @@ def resolve_fingerprints(team_id: int, issue_ids: list[str]) -> list[str]:
     return resolve_fingerprints_for_issues(team_id=team_id, issue_ids=issue_ids)
 
 
-def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
+def _to_settings(settings: ErrorTrackingSettings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
     return contracts.ErrorTrackingSettings(
         adaptive_ingestion_enabled=settings.adaptive_ingestion_enabled,
         project_rate_limit_value=settings.project_rate_limit_value,
@@ -301,6 +318,7 @@ def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSe
         per_issue_rate_limit_bucket_size_minutes=settings.per_issue_rate_limit_bucket_size_minutes,
         ai_issue_summaries_enabled=settings.ai_issue_summaries_enabled,
         ingestion_enabled=ingestion_enabled,
+        auto_resolve_after_days=settings.auto_resolve_after_days,
     )
 
 
@@ -324,12 +342,12 @@ def available_ai_features(team_id: int) -> list[contracts.ErrorTrackingAIFeature
     ]
 
 
+def auto_resolve_available(team_id: int) -> bool:
+    return team_flags.team_flag_enabled(team_flags.AUTO_RESOLVE_FLAG, team_id)
+
+
 def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> contracts.ErrorTrackingSettings:
-    ingestion_enabled = fields.get("ingestion_enabled")
-    with transaction.atomic():
-        if isinstance(ingestion_enabled, bool):
-            logic.set_exception_ingestion_enabled(team_id, ingestion_enabled)
-        settings = logic.update_settings(team_id=team_id, fields=fields)
+    settings = logic.update_settings(team_id=team_id, fields=fields)
     return _to_settings(settings, logic.is_exception_ingestion_enabled(team_id))
 
 
@@ -427,8 +445,15 @@ def batch_get_stack_frames(
     return [_to_stack_frame(frame) for frame in logic.batch_get_stack_frames(team_id, raw_ids, symbol_set)]
 
 
-def list_releases(team_id: int, *, page: PageRequest) -> Page[contracts.ErrorTrackingRelease]:
-    return select_page(logic.list_releases(team_id), page).map(_to_release)
+def list_releases(
+    team_id: int, *, page: PageRequest, project: str | None = None, version: str | None = None
+) -> Page[contracts.ErrorTrackingRelease]:
+    releases = logic.list_releases(team_id)
+    if project is not None:
+        releases = releases.filter(project=project)
+    if version is not None:
+        releases = releases.filter(version=version)
+    return select_page(releases, page).map(_to_release)
 
 
 def list_releases_created_between(
