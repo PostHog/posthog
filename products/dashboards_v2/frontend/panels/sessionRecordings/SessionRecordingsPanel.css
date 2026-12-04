@@ -1,0 +1,212 @@
+.SessionRecordings {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.SessionRecordings__row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+    width: 100%;
+    padding: 0.375rem 0.5rem;
+    font-size: 11px;
+    line-height: 1rem;
+    text-align: left;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-sm, 0.25rem);
+}
+
+.SessionRecordings__row:hover:not(:disabled),
+.SessionRecordings__row:focus-visible {
+    background: var(--color-bg-fill-highlight-100, var(--accent));
+}
+
+.SessionRecordings__row:disabled {
+    cursor: default;
+}
+
+.SessionRecordings__icons {
+    display: grid;
+    flex: none;
+    grid-template-rows: repeat(2, 1fr);
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.125rem;
+    width: 3.15rem;
+    height: 3.15rem;
+    padding: 0.125rem;
+    overflow: hidden;
+    background: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 0.25rem);
+}
+
+.SessionRecordings__icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.875rem;
+    line-height: 1;
+    background: var(--card);
+    border-radius: 0.125rem;
+}
+
+.SessionRecordings__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.SessionRecordings__title {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
+}
+
+.SessionRecordings__person {
+    flex: 1 1 0%;
+    overflow: hidden;
+    font-size: 0.75rem;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.SessionRecordings__live {
+    display: inline-flex;
+    color: var(--color-accent, var(--primary));
+    animation: SessionRecordings__pulse 1s ease-out infinite;
+}
+
+@keyframes SessionRecordings__pulse {
+    50% {
+        opacity: 0.4;
+    }
+}
+
+.SessionRecordings__stats {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    height: 1rem;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.SessionRecordings__metric {
+    flex: none;
+    margin-left: auto;
+    font-weight: 600;
+}
+
+.SessionRecordings__url {
+    overflow: hidden;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.SessionRecordings__row--skeleton {
+    cursor: default;
+}
+
+.SessionRecordings__skeletonIcon {
+    border-radius: 0.125rem;
+}
+
+.SessionRecordings__skeletonLine {
+    height: 0.75rem;
+    margin: 0.125rem 0;
+}
+
+.SessionRecordings__skeletonLine--url {
+    width: 80%;
+}
+
+.SessionRecordings__skeletonStat {
+    flex: none;
+    width: 1.75rem;
+    height: 0.625rem;
+}
+
+.SessionRecordings__skeletonStat--wide {
+    width: 4.5rem;
+}
+
+.SessionRecordings__sample {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.SessionRecordings__sampleBadge {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    cursor: help;
+}
+
+.SessionRecordings__faded {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+
+    /* Clears the badge, which would otherwise cover a row's error count. */
+    padding-top: 1.75rem;
+    pointer-events: none;
+    opacity: 0.5;
+}
+
+.SessionRecordings__sampleTooltip {
+    max-width: 18rem;
+}
+
+.SessionRecordings__frame {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+    transition: opacity 150ms;
+}
+
+.SessionRecordings__frame--refreshing {
+    opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .SessionRecordings__frame {
+        transition: none;
+    }
+
+    .SessionRecordings__live {
+        animation: none;
+    }
+}
+
+.SessionRecordings__hoggie {
+    width: 5rem;
+    height: 5rem;
+}
+
+.SessionRecordings__panel {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+}

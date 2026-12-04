@@ -1,6 +1,6 @@
 import './PanelView.css'
 
-import { type ComponentType, Suspense, memo, useContext, useLayoutEffect } from 'react'
+import { type ComponentType, type ReactNode, Suspense, memo, useContext, useLayoutEffect } from 'react'
 
 import { IconLineGraph, IconPuzzle, IconWarning, IconWrench } from '@posthog/icons'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle, IconStack, IconStackItem, Skeleton } from '@posthog/quill'
@@ -69,15 +69,19 @@ export function PanelMessage({
     problem,
     title,
     description,
+    illustration,
 }: {
     problem?: PanelProblem
     title: string
     description?: string
+    /** Replaces the problem's built-in illustration, such as a product's own hedgehog. */
+    illustration?: ReactNode
 }): JSX.Element {
+    const shown = illustration ?? (problem && ILLUSTRATIONS[problem])
     return (
         <Empty className="PanelMessage">
             <EmptyHeader>
-                {problem && <div className="PanelMessage__illustration">{ILLUSTRATIONS[problem]}</div>}
+                {shown && <div className="PanelMessage__illustration">{shown}</div>}
                 <EmptyTitle className="PanelMessage__title">{title}</EmptyTitle>
                 {description && (
                     <EmptyDescription className="PanelMessage__description" title={description}>
