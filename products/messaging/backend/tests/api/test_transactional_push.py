@@ -213,11 +213,16 @@ class TestTransactionalPushTemplates(APIBaseTest):
         )
         client = self._pak_client(scopes)
 
+        unknown = client.post(f"{self.templates_url}{uuid4()}/make_transactional/", {}, format="json")
+
         for template, converts in ((self._template(), converts_push), (email, converts_email)):
             response = client.post(f"{self.templates_url}{template.id}/make_transactional/", {}, format="json")
 
-            expected = status.HTTP_200_OK if converts else status.HTTP_403_FORBIDDEN
-            assert response.status_code == expected, (template.type, response.json())
+            if converts:
+                assert response.status_code == status.HTTP_200_OK, (template.type, response.json())
+            else:
+                # A key that can't convert this type can't tell the template from a missing one.
+                assert (response.status_code, response.json()) == (unknown.status_code, unknown.json()), template.type
             template.refresh_from_db()
             assert (template.transactional_hog_flow_id is not None) is converts
 
@@ -229,7 +234,7 @@ class TestTransactionalPushTemplates(APIBaseTest):
             f"{self.templates_url}{template.id}/make_transactional/", {}, format="json"
         )
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
         template.refresh_from_db()
         assert str(template.transactional_hog_flow_id) == linked
 
@@ -247,9 +252,9 @@ class TestTransactionalPushTemplates(APIBaseTest):
                 "email",
                 False,
                 "dangerously_get_required_scopes",
-                status.HTTP_403_FORBIDDEN,
+                status.HTTP_404_NOT_FOUND,
             ),
-            ("deleted_push_restored", "push", True, "dangerously_get_required_scopes", status.HTTP_403_FORBIDDEN),
+            ("deleted_push_restored", "push", True, "dangerously_get_required_scopes", status.HTTP_404_NOT_FOUND),
         ]
     )
     def test_a_template_that_changes_after_a_scope_check_is_not_made_sendable(
@@ -371,10 +376,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
                 f"{self.templates_url}{self._template().id}/make_transactional/", {}, format="json"
             )
 
-        # A trust policy can't grant `hog_flow:write`, so no policy link would help.
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
-        assert "extra" not in response.json(), response.json()
-        assert "hog_flow:write" in response.json()["detail"], response.json()
+        # Answered like a missing template, so the token can't learn that this ID is a push template.
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
 
     def test_a_transactional_template_cannot_change_between_email_and_push(self, _flag):
         template = self._template()
