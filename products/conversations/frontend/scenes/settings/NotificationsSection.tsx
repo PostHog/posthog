@@ -5,6 +5,7 @@ import { LemonButton, LemonCard, LemonDivider, Link } from '@posthog/lemon-ui'
 
 import { MemberSelectMultiple } from 'lib/components/MemberSelectMultiple'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
@@ -12,17 +13,19 @@ import { SceneSection } from '~/layout/scenes/components/SceneSection'
 import { QuillNotificationsSection } from '../../components/QuillNotificationsSection/QuillNotificationsSection'
 import { BrowserNotificationsSection } from './BrowserNotificationsSection'
 import { supportSettingsLogic } from './supportSettingsLogic'
-import { SUPPORT_WORKFLOW_TEMPLATE_GROUPS } from './supportWorkflowTemplates'
+import { visibleSupportWorkflowTemplateGroups } from './supportWorkflowTemplates'
 
 export function NotificationsSection(): JSX.Element {
     const { setNotificationRecipients } = useActions(supportSettingsLogic)
     const { notificationRecipients } = useValues(supportSettingsLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const workflowTemplateGroups = visibleSupportWorkflowTemplateGroups(featureFlags)
 
     if (todayRailNav) {
         return (
             <QuillNotificationsSection
-                workflowTemplateGroups={SUPPORT_WORKFLOW_TEMPLATE_GROUPS}
+                workflowTemplateGroups={workflowTemplateGroups}
                 notificationRecipients={notificationRecipients}
                 onNotificationRecipientsChange={setNotificationRecipients}
             />
@@ -67,7 +70,7 @@ export function NotificationsSection(): JSX.Element {
                 }
             >
                 <div className="@container flex flex-col gap-6 max-w-[800px]">
-                    {SUPPORT_WORKFLOW_TEMPLATE_GROUPS.map((group) => (
+                    {workflowTemplateGroups.map((group) => (
                         <section key={group.title} className="flex flex-col gap-2">
                             <h4 className="font-semibold mb-0">{group.title}</h4>
                             <div className="grid grid-cols-1 @xl:grid-cols-2 gap-3">
