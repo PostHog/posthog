@@ -52,8 +52,8 @@ def make_repo(root: Path, core_imports: bool) -> str:
 def graph_answer(head: str, isolated: set[str], overrides: dict | None = None) -> dict:
     groups = {
         unit: {
-            "claimed": f"products/{unit}/backend/facade" if unit in isolated else None,
-            "passes": True,
+            "claimed": None,
+            "passes": unit in isolated,
             "closure": [],
         }
         for unit in ("alpha", "beta", "gamma")

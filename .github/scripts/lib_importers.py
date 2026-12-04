@@ -109,9 +109,7 @@ class ImportGraph:
             if not isinstance(entry, dict):
                 raise GraphProblem(f"group {group} is not an object")
             claimed = entry.get("claimed")
-            if claimed is None:
-                continue
-            if not isinstance(claimed, str):
+            if claimed is not None and not isinstance(claimed, str):
                 raise GraphProblem(f"group {group} claimed is not a path or null")
             passes = entry.get("passes")
             if not isinstance(passes, bool):
