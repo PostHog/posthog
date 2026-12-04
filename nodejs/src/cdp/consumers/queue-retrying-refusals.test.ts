@@ -26,11 +26,15 @@ describe('queueRetryingRefusals', () => {
         }
     }
 
-    const queueWith = (clock: ReturnType<typeof fakeClock>, recoversAt: number) =>
+    const queueWith = (clock: ReturnType<typeof fakeClock>, recoversAt: number, stored: CyclotronJobInvocation[]) =>
         queueRetryingRefusals(runs, {
-            queue: () => {
+            queue: (chunk) => {
                 clock.attemptsAt.push(clock.now())
-                return clock.now() < recoversAt ? Promise.reject(refusal()) : Promise.resolve()
+                if (clock.now() < recoversAt) {
+                    return Promise.reject(refusal())
+                }
+                stored.push(...chunk)
+                return Promise.resolve()
             },
             chunkSize: 100,
             parallel: false,
@@ -62,12 +66,14 @@ describe('queueRetryingRefusals', () => {
         },
     ])('$name', async ({ stallMs, recoversAt, failed }) => {
         const clock = fakeClock(stallMs)
+        const stored: CyclotronJobInvocation[] = []
 
-        const failure = await queueWith(clock, recoversAt)
+        const failure = await queueWith(clock, recoversAt, stored)
 
         expect(failure).toEqual(
             failed ? { error: expect.objectContaining({ code: QUEUE_FULL }), mayBeQueued: [] } : null
         )
+        expect(stored).toEqual(failed ? [] : runs)
         expect(Math.max(...clock.attemptsAt)).toBeLessThan(BUDGET_MS)
     })
 })
