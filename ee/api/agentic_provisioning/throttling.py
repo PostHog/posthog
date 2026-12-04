@@ -44,6 +44,7 @@ from ee.api.agentic_provisioning.constants import (
     CLIENT_REGISTRATION_RATE_LIMIT_MAX,
     CLIENT_REGISTRATION_RATE_LIMIT_PREFIX,
     CLIENT_REGISTRATION_RATE_LIMIT_WINDOW_SECONDS,
+    REGION_PROXY_OUTAGE_RATE_LIMIT,
     REGION_PROXY_RATE_LIMIT,
 )
 
@@ -101,6 +102,7 @@ class RegionProxyThrottle(IPThrottle):
 
     scope = "agentic_provisioning_region_proxy"
     rate = REGION_PROXY_RATE_LIMIT
+    outage_rate = REGION_PROXY_OUTAGE_RATE_LIMIT
     error_message: ClassVar[str] = "Too many cross-region requests. Try again later."
     counts_per_address = True
 
@@ -123,6 +125,7 @@ class RegionProxyThrottle(IPThrottle):
             logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
             self.cache = process_forwarding_budget()
             self.counts_per_address = False
+            self.num_requests, self.duration = self.parse_rate(self.outage_rate)
             return self.allow_request(cast(Request, request), cast(APIView, None))
 
 

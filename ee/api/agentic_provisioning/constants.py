@@ -54,6 +54,9 @@ CLIENT_REGISTRATION_IP_RATE_LIMIT_MAX = 120
 # partner traffic reaches, so it leaves room for bulk provisioning while still bounding
 # how many workers one caller can tie up.
 REGION_PROXY_RATE_LIMIT = "300/minute"
+# Forwarding cap while Redis is down. Every process keeps its own count for all callers, so the total is this
+# times the number of web processes, and it sits well below the per-IP ceiling to keep that total bounded.
+REGION_PROXY_OUTAGE_RATE_LIMIT = "30/minute"
 
 # Matches the state parameter allowed by the auth endpoint's RFC 7636 spec.
 SAFE_STATE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,256}$")

@@ -328,7 +328,8 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
         process_forwarding_budget().clear()
 
     @override_settings(CLOUD_DEPLOYMENT="US")
-    @patch.object(RegionProxyThrottle, "rate", "1/minute")
+    @patch.object(RegionProxyThrottle, "rate", "2/minute")
+    @patch.object(RegionProxyThrottle, "outage_rate", "1/minute")
     @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
     def test_redis_outage_still_forwards_codes_under_the_cap(self, mock_proxy):
         mock_proxy.return_value = JsonResponse({"access_token": "pha_from_the_other_region"})
