@@ -676,8 +676,8 @@ def plan_flow_utm_update(
     return email_utm_defaults.plan_flow_update(actions, draft, defaults, enable_where_off)
 
 
-def messaging_failure_notices_enabled(team: Team) -> bool:
-    return messaging_failure_notices.notices_enabled(team)
+def messaging_failure_notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
+    return messaging_failure_notices.notices_enabled(team, only_evaluate_locally=only_evaluate_locally)
 
 
 def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:

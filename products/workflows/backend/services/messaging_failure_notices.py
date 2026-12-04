@@ -79,7 +79,7 @@ def _shorten(name: str) -> str:
     return name if len(name) <= _NAME_LIMIT else f"{name[: _NAME_LIMIT - 1]}…"
 
 
-def notices_enabled(team: Team) -> bool:
+def notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
     organization_id = str(team.organization_id)
     return bool(
         posthoganalytics.feature_enabled(
@@ -90,6 +90,7 @@ def notices_enabled(team: Team) -> bool:
                 "organization": {"id": organization_id},
                 "project": {"id": team.id, "uuid": str(team.uuid)},
             },
+            only_evaluate_locally=only_evaluate_locally,
             send_feature_flag_events=False,
         )
     )
