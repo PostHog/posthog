@@ -29,6 +29,7 @@ At the pinned `gh-actions-lock` version (`v0.4.0`), regenerating a workflow rewr
 The tool keys the lock entry by that branch name and records the exact commit, and `--verify` passes.
 When the runner accepts the pin, it uses the recorded commit, and a push to that branch does not change the lock entry.
 Once that branch has a later commit, change the workflow's reference back to the recorded 40-character commit, regenerate and verify the workflow, read the workflow's `uses:` lines, and drop the `nosemgrep` annotation only from a reference the tool left as a commit.
+The regeneration adds an entry keyed by the commit and keeps the branch-named entry: remove that entry from the workflow's list and from `dependencies` when no workflow references it, then verify again.
 
 Review the generated diff:
 
