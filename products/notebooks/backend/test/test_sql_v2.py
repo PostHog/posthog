@@ -90,6 +90,7 @@ from products.notebooks.backend.temporal.sql_v2 import (
     dispatch_sql_v2_run_activity,
     mark_sql_v2_run_failed_activity,
 )
+from products.tasks.backend.facade.sandbox import SandboxStatus
 
 
 def _set_tracing_access(test: APIBaseTest, access_level: str) -> None:
@@ -3827,6 +3828,22 @@ class TestKernelIntrospection(APIBaseTest):
                 mock_post.call_args.kwargs["headers"]["X-Command-Token"],
             )
         )
+
+    @parameterized.expand([("readable", "viewer", 1), ("denied", "none", 0)])
+    @patch("products.notebooks.backend.presentation.views.notebook.get_kernel_runtime")
+    def test_kernel_status_lists_frames_only_to_readers_of_the_kernel_data(
+        self, _name, access_level, expected_frames, mock_runtime
+    ):
+        sandbox_class = mock_runtime.return_value.service._get_sandbox_class.return_value
+        sandbox_class.get_by_id.return_value.get_status.return_value = SandboxStatus.RUNNING
+        _set_tracing_access(self, access_level)
+        runtime = self._create_runtime()
+        runtime.read_scopes = ["tracing"]
+        runtime.frames = [{"name": "spans", "kind": "dataframe", "columns": [], "row_count": 3}]
+        runtime.save(update_fields=["read_scopes", "frames"])
+        response = self.client.get(f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/kernel/status/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["frames"]), expected_frames)
 
     @parameterized.expand([("route_missing", 404), ("kernel_error", 500)])
     @patch("products.notebooks.backend.sql_v2.requests.post")

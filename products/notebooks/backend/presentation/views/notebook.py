@@ -2000,7 +2000,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             # that line already; this keeps the endpoint's existing surface ungated.
             "frames": (
                 (runtime.frames or [])
-                if runtime and status == KernelRuntime.Status.RUNNING and self._has_query_access()
+                if runtime
+                and status == KernelRuntime.Status.RUNNING
+                and self._has_query_access()
+                and read_scopes_readable(kernel_read_scopes(self.team_id, runtime.id), self.team, user, request)
                 else []
             ),
             "cpu_cores": cpu_cores,
