@@ -386,6 +386,25 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
             ),
             (
+                "star_over_function_columns_that_share_a_name",
+                "SELECT * FROM (SELECT "
+                "toString((SELECT countIf(properties.email LIKE '%example.com') FROM (SELECT properties FROM events))), "
+                "toString((SELECT countIf(properties.email LIKE 'example.com') FROM (SELECT properties FROM events))))",
+            ),
+            (
+                "star_over_a_function_column_inside_a_scalar_with_expression",
+                "WITH q AS (SELECT uniq(properties.email) FROM (SELECT properties FROM events)), "
+                "abs((SELECT * FROM q)) AS n SELECT n",
+            ),
+            (
+                "scalar_subquery_twins_beside_a_function_column_read_by_name",
+                "WITH e AS (SELECT properties FROM events), "
+                "named AS (SELECT * FROM (SELECT lower(properties.email) FROM e)) "
+                "SELECT tupleElement(v, 'n', 0) FROM ("
+                "SELECT (SELECT uniq(properties.email), 1 AS n FROM e) AS v UNION ALL "
+                "SELECT (SELECT uniq(properties.email), 1 AS n FROM (SELECT properties FROM events)) AS v)",
+            ),
+            (
                 "star_over_an_unnamed_function_column_of_a_union",
                 "SELECT * FROM (SELECT lower(properties.email) FROM (SELECT properties FROM events) UNION ALL "
                 "SELECT upper(properties.utm_source) FROM (SELECT properties FROM events)) ORDER BY 1",

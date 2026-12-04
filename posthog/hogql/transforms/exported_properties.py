@@ -22,12 +22,13 @@ then NULL.
 
 A blob stays a blob when any reader reads it whole (`SELECT properties`, `JSONHas(properties, k)`, a DISTINCT, GROUP BY
 or ORDER BY on the column, a bare alias reference), when the resolution pass declines a key a native reader asks for,
-when a key read sits inside an unaliased function column that an enclosing query reads by name, or when any column that
-carries the same value cannot be narrowed: the columns a blob passes through and the branches of a UNION ALL form one
-group, decided together. The decision runs on the reads `ProjectionPushdownOptimizer` collected,
-after it pruned.
+or when any column that carries the same value cannot be narrowed: the columns a blob passes through and the branches
+of a UNION ALL form one group, decided together. No blob of a query is narrowed when that would change the text of an
+unaliased function column that a field reads by name (`_renames_a_function_column`). The decision runs on the reads
+`ProjectionPushdownOptimizer` collected, after it pruned.
 """
 
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from posthog.hogql import ast
@@ -100,36 +101,48 @@ def _unwrap_aliases(expr: ast.Expr) -> ast.Expr:
     return expr
 
 
-class _FunctionColumnContents(TraversingVisitor):
-    """Collects the key reads and selects that sit inside the given function columns"""
+class _FunctionColumnReads(TraversingVisitor):
+    """Walks a query for the subquery column names its fields read, and for the key reads and selects inside each
+    unaliased function column of a select."""
 
-    def __init__(self, function_columns: set[int], rewritable: set[int]) -> None:
+    def __init__(self, optimizer: "ProjectionPushdownOptimizer", rewritable: set[int]) -> None:
         super().__init__()
-        self.function_columns = function_columns
+        self.optimizer = optimizer
         self.rewritable = rewritable
-        self.found: set[int] = set()
-        self._depth = 0
+        self.names_read: dict[int, set[str]] = defaultdict(set)
+        self.inside: dict[int, set[int]] = {}
+        self._open: list[set[int]] = []
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
-        self._collect(node)
+        self._hold(node)
+        for column in node.select:
+            if isinstance(column, ast.Call):
+                self.inside[id(column)] = set()
         super().visit_select_query(node)
 
     def visit_call(self, node: ast.Call) -> None:
-        if id(node) not in self.function_columns:
+        inside = self.inside.get(id(node))
+        if inside is None:
             super().visit_call(node)
             return
-        self._depth += 1
+        self._open.append(inside)
         super().visit_call(node)
-        self._depth -= 1
+        self._open.pop()
 
     def visit_field(self, node: ast.Field) -> None:
         # The default walk of every field's type is skipped: a type holds no select column, and the walk is slow on
         # a large query.
-        self._collect(node)
+        self._hold(node)
+        field_type = node.type.field_type if isinstance(node.type, ast.PropertyType) else node.type
+        if isinstance(field_type, ast.FieldType | ast.ExpressionFieldType):
+            subquery = self.optimizer.child_for(field_type.table_type)
+            if subquery is not None:
+                self.names_read[id(subquery)].add(field_type.name)
 
-    def _collect(self, node: ast.AST) -> None:
-        if self._depth and id(node) in self.rewritable:
-            self.found.add(id(node))
+    def _hold(self, node: ast.AST) -> None:
+        if id(node) in self.rewritable:
+            for inside in self._open:
+                inside.add(id(node))
 
 
 class _ExportedPropertiesNarrower:
@@ -139,66 +152,68 @@ class _ExportedPropertiesNarrower:
         self.root = root
         self._registered = {id(node) for node in optimizer.subquery_map.values()}
         self._exprs_by_name: dict[int, dict[str, ast.Expr]] = {}
-        self._in_function_columns_read_by_name: set[int] | None = None
 
     def run(self) -> None:
-        for group in self._column_groups():
+        groups = self._column_groups()
+        if groups and self._renames_a_function_column(groups):
+            return
+        for group in groups:
             if not all(self._allows_map(node, name) for node, name in group):
-                continue
-            if any(self._renames_a_function_column(node, name) for node, name in group):
                 continue
             for node, name in group:
                 self._rewrite_reads(node, name)
                 if isinstance(node, ast.SelectQuery) and self._events_source(node, name) is not None:
                     self._rewrite_export(node, name)
 
-    def _renames_a_function_column(self, node: "SubqueryNode", name: str) -> bool:
-        """Whether narrowing this member changes the text of an unaliased function column that an enclosing query reads
-        by name.
+    def _renames_a_function_column(self, groups: list[list[tuple["SubqueryNode", str]]]) -> bool:
+        """Whether narrowing would change the text of an unaliased function column that a field reads by name.
 
-        The resolver names an unaliased function column after its HogQL text, and an enclosing query refers to the
-        column by that name. The ClickHouse printer derives the name again from the column's text when it prints. A key
-        read re-pointed inside the column, or an export narrowed inside it, changes that text, so the enclosing query
-        would ask for a name the select no longer exports. An alias added here cannot keep the name, because passes
-        that run later change the text of other reads in the column, and the name the printer ends up with is not
-        known yet."""
-        if self._in_function_columns_read_by_name is None:
-            function_columns = self._function_columns_read_by_name()
-            self._in_function_columns_read_by_name = set()
-            if function_columns:
-                read_sites = {site for reads in self.optimizer.reads.values() for site in reads.sites}
-                contents = _FunctionColumnContents(
-                    function_columns, read_sites | self._registered | set(self.optimizer.union_of)
-                )
-                contents.visit(self.root)
-                self._in_function_columns_read_by_name = contents.found
-        reads = self.optimizer.reads.get((id(node), name))
-        if reads is not None and not self._in_function_columns_read_by_name.isdisjoint(reads.sites):
-            return True
-        return (
-            isinstance(node, ast.SelectQuery)
-            and id(node) in self._in_function_columns_read_by_name
-            and self._events_source(node, name) is not None
-        )
+        The resolver names an unaliased function column after its HogQL text, and a field of an enclosing query refers
+        to the column by that name. The ClickHouse printer derives the name again from the column's text when it
+        prints. A key read re-pointed inside the column, or an export narrowed inside it, changes that text, so the
+        field would ask for a name the select no longer exports. An alias added here cannot keep the name, because
+        passes that run later change the text of other reads in the column, and the name the printer ends up with is
+        not known yet.
 
-    def _function_columns_read_by_name(self) -> set[int]:
-        """The unaliased function columns that a field of an enclosing query reads by the name the resolver gave them.
-        A function column nobody reads by name can change its text: a DISTINCT, a row count or a scalar subquery uses
-        its value, and a later branch of a set query is matched by position."""
-        function_columns: set[int] = set()
+        The answer covers the whole query, and `run` then narrows nothing. Narrowing the other groups would leave a
+        narrowed subquery beside a copy of it that kept the blob, and ClickHouse names the unaliased columns of the two
+        differently."""
+        protected = self._inside_function_columns_read_by_name()
+        if not protected:
+            return False
+        for group in groups:
+            if not all(self._allows_map(node, name) for node, name in group):
+                continue
+            for node, name in group:
+                reads = self.optimizer.reads.get((id(node), name))
+                if reads is not None and not protected.isdisjoint(reads.sites):
+                    return True
+                if (
+                    isinstance(node, ast.SelectQuery)
+                    and id(node) in protected
+                    and self._events_source(node, name) is not None
+                ):
+                    return True
+        return False
+
+    def _inside_function_columns_read_by_name(self) -> set[int]:
+        """The key reads and selects inside the unaliased function columns of each select that has a function column a
+        field reads by name. The select's other function columns count as well: two function columns can share a
+        generated name, and the resolver and the printer then disagree on which of them the name refers to."""
+        read_sites = {site for reads in self.optimizer.reads.values() for site in reads.sites}
+        walk = _FunctionColumnReads(self.optimizer, read_sites | self._registered | set(self.optimizer.union_of))
+        walk.visit(self.root)
+        inside: set[int] = set()
         for subquery in self.optimizer.subquery_map.values():
-            names = self.optimizer.demands.get(id(subquery))
             # A set query takes its column names from its first branch
             select = subquery
             while isinstance(select, ast.SelectSetQuery):
                 select = select.initial_select_query
-            if not names or select.type is None:
-                continue
-            read_types = {id(select.type.columns[name]) for name in names if name in select.type.columns}
-            function_columns.update(
-                id(column) for column in select.select if isinstance(column, ast.Call) and id(column.type) in read_types
-            )
-        return function_columns
+            columns = select.type.columns if select.type is not None else {}
+            if any(isinstance(columns.get(name), ast.CallType) for name in walk.names_read.get(id(subquery), ())):
+                for column in select.select:
+                    inside |= walk.inside.get(id(column), set())
+        return inside
 
     def _column_groups(self) -> list[list[tuple["SubqueryNode", str]]]:
         """The columns that carry one value between them, so one decision covers them all: a column and the child
