@@ -5,8 +5,8 @@ from django.test import TestCase, override_settings
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
+from products.session_replay.backend.facade.contracts import RecordingApiConfigurationError, RecordingDeletedError
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
 from products.session_replay.backend.session_recording_v2_service import (
     FIVE_SECONDS,
     RecordingBlock,

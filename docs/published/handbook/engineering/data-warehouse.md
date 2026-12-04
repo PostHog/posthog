@@ -10,6 +10,11 @@ Projects with a connected warehouse source or warehouse table use ordinary empty
 
 Onboarding only checks warehouse setup for non-demo projects without events. Source detection returns an existence flag without serializing schemas, and table detection omits columns. Navigation refreshes an empty result so returning after source creation opens the Sources list.
 
+Self-managed table URLs must not contain user information or ambiguous host syntax.
+Supply storage credentials in the separate credential fields.
+URL validation and ClickHouse query construction enforce this rule, including for stored URLs.
+Encoded characters in object paths remain supported.
+
 ## Warehouse CDP producer
 
 Each team is limited to `ROWS_PER_SECOND` (2,000 rows per second) in `cdp_producer_rate.py`.
