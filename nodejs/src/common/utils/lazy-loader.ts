@@ -146,6 +146,11 @@ type CacheEntry<T> = {
     backgroundRefreshAfter?: number
     /** Set by markForRefresh: the value changed at its source, so a lookup never gets it after a failed reload. */
     invalidated?: boolean
+    /**
+     * One refresh age past the first deadline. A failed reload serves the value only until then, so a
+     * missed invalidation cannot keep a value alive through a whole outage.
+     */
+    staleUntil: number
 }
 
 export class LazyLoader<T> {
@@ -254,7 +259,8 @@ export class LazyLoader<T> {
             if (this.cache[key] === undefined) {
                 this.cacheSize++
             }
-            this.cache[key] = { value, lastUsed: now, cacheUntil, backgroundRefreshAfter }
+            const staleUntil = cacheUntil + this.refreshAgeMs
+            this.cache[key] = { value, lastUsed: now, cacheUntil, backgroundRefreshAfter, staleUntil }
         }
         this.evictLRU()
         this.updateCacheSizeMetric()
@@ -361,7 +367,7 @@ export class LazyLoader<T> {
     }
 
     private isServable(entry: CacheEntry<T>, now: number): boolean {
-        return !entry.invalidated && (this.expiryOf(entry) ?? Infinity) > now
+        return !entry.invalidated && now < entry.staleUntil && (this.expiryOf(entry) ?? Infinity) > now
     }
 
     private async reloadOrServeCached(
@@ -411,8 +417,14 @@ export class LazyLoader<T> {
                 continue
             }
             const expiry = this.expiryOf(entry) ?? Infinity
+            // Cache hits skip the hung check, so the deadline must not outlast the point where the
+            // pending reload counts as hung.
+            const hungAt = (this.pendingSince[key] ?? Infinity) + this.refreshAgeMs
             entry.backgroundRefreshAfter = now + Math.min(STALE_RETRY_MS, this.refreshAgeMs)
-            entry.cacheUntil = Math.max(entry.cacheUntil, Math.min(now + this.refreshAgeMs, expiry))
+            entry.cacheUntil = Math.max(
+                entry.cacheUntil,
+                Math.min(now + this.refreshAgeMs, expiry, entry.staleUntil, hungAt)
+            )
         }
     }
 

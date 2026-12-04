@@ -26,5 +26,6 @@ export async function settleAll<T>(promises: Promise<T>[]): Promise<T[]> {
  * hold the batch and retry it while the dependency recovers.
  */
 export function failureToThrow(failures: unknown[]): unknown {
-    return failures.find((failure) => !isDependencyError(failure)) ?? failures[0]
+    const bug = failures.findIndex((failure) => !isDependencyError(failure))
+    return failures[bug === -1 ? 0 : bug]
 }

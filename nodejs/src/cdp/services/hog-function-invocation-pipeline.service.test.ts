@@ -210,20 +210,23 @@ describe('HogFunctionInvocationPipeline', () => {
         expect(recorded).toEqual([failure])
     })
 
-    it('rejects with a bug rather than with a dependency error that settles later', async () => {
+    it.each([
+        { label: 'an error', bug: new Error('builder walked off a cliff') },
+        { label: 'no reason', bug: undefined },
+    ])('rejects with a bug that carries $label rather than with a dependency error', async ({ bug }) => {
         jest.mocked(buildHogFunctionInvocations)
             .mockImplementationOnce(async () => {
                 await new Promise((resolve) => setImmediate(resolve))
                 throw new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
             })
-            .mockRejectedValueOnce(new Error('builder walked off a cliff'))
+            .mockImplementationOnce(() => Promise.reject(bug))
 
         await expect(
             pipeline.buildInvocations([makeGlobals(), makeGlobals()], {
                 hogTypes: ['destination'],
                 filterFn: () => true,
             })
-        ).rejects.toThrow('builder walked off a cliff')
+        ).rejects.toBe(bug)
     })
 
     it('drops invocations in disabled watcher state', async () => {

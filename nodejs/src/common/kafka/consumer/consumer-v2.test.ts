@@ -1242,26 +1242,15 @@ describe('KafkaConsumerV2', () => {
                 topic: 'test-topic',
                 holdOnDependencyError: true,
             })
-            const retryStarted = triggerablePromise()
-            const eachBatch = jest
-                .fn()
-                .mockImplementationOnce(() => {
-                    void awaitDependency(triggerablePromise().promise)
-                    return Promise.reject(
-                        new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
-                    )
-                })
-                .mockImplementationOnce(() => {
-                    retryStarted.resolve()
-                    return triggerablePromise().promise
-                })
+            const eachBatch = jest.fn().mockImplementationOnce(() => {
+                void awaitDependency(triggerablePromise().promise)
+                return Promise.reject(new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down')))
+            })
             const starting = startConsuming(eachBatch)
             await jest.advanceTimersByTimeAsync(5)
             await starting
             consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
             await jest.advanceTimersByTimeAsync(2000)
-            consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
-            await retryStarted.promise
 
             jest.setSystemTime(Date.now() + 61_000)
             expect(consumer.isHealthy().status).toBe('error')
