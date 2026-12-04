@@ -854,6 +854,7 @@ describe('Cyclotron V2', () => {
                 },
                 { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
                 { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
+                { name: 'an unknown statement outcome', error: () => answeredByPostgres('40003'), definite: false },
                 {
                     name: 'a protocol violation from a pooler',
                     error: () => answeredByPostgres('08P01'),

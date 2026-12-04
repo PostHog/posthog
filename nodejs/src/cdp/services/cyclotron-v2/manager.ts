@@ -286,6 +286,7 @@ export const QUEUE_FULL = 'CYCLOTRON_QUEUE_FULL'
 const CONNECT_REFUSED = 'ECONNREFUSED'
 const SERVER_STARTING_UP = '57P03'
 const ROWS_ALREADY_EXIST = '23505'
+const COMPLETION_UNKNOWN = '40003'
 const SQLSTATE = /^[0-9A-Z]{5}$/
 const CONNECTION_EXCEPTION = /^08/
 
@@ -311,7 +312,8 @@ export const isDefiniteRefusal = (error: unknown): boolean => {
         error.severity === 'ERROR' &&
         SQLSTATE.test(code) &&
         !CONNECTION_EXCEPTION.test(code) &&
-        code !== ROWS_ALREADY_EXIST
+        code !== ROWS_ALREADY_EXIST &&
+        code !== COMPLETION_UNKNOWN
     )
 }
 
