@@ -149891,6 +149891,36 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsAiHandoffCountsRetrieveParams = {
+    /**
+     * Filter by assignee. Accepts a single value or a comma-separated list (matches any, max 100 entries). Each entry is `unassigned` (no assignee), `me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, e.g. `assignee=unassigned,user:123`.
+     */
+    assignee?: string;
+    /**
+     * Filter by the channel the ticket originated from.
+     */
+    channel_source?: ConversationsTicketsAiHandoffCountsRetrieveChannelSource;
+    /**
+     * Filter by priority. Accepts a single value or a comma-separated list (e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`.
+     */
+    priority?: string;
+    /**
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly; otherwise matches against the customer's name or email, the email subject, or message content (case-insensitive, partial match).
+     */
+    search?: string;
+    };
+
+    export type ConversationsTicketsAiHandoffCountsRetrieveChannelSource = typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource[keyof typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource];
+
+
+    export const ConversationsTicketsAiHandoffCountsRetrieveChannelSource = {
+      Email: 'email',
+      Github: 'github',
+      Slack: 'slack',
+      Teams: 'teams',
+      Widget: 'widget',
+    } as const;
+
     export type ConversationsTicketsTagsListParams = {
     /**
      * Number of results to return per page.

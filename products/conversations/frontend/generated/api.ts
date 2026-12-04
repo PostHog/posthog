@@ -23,6 +23,7 @@ import type {
     ConfigIdApi,
     ConversationsEmailStatusRetrieveParams,
     ConversationsMacrosListParams,
+    ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsAttachmentsCreateBody,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
@@ -929,24 +930,45 @@ export const conversationsTicketsReplyCreate = async (
     })
 }
 
-export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
+export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
 }
 
 /**
  * Count the tickets the AI agent has handed to a teammate, by what each one needs.
  *
- * Counts only tickets the caller can see. Returns zeros when support is turned off.
+ * Counts only tickets the caller can see. The filter params narrow every count, so the
+ * counts match a list request that passes the same params. Returns zeros when support is
+ * turned off.
  * @summary Count AI handoffs
  */
 export const conversationsTicketsAiHandoffCountsRetrieve = async (
     projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams,
     options?: RequestInit
 ): Promise<TicketAiHandoffCountsResponseApi> => {
-    return apiMutator<TicketAiHandoffCountsResponseApi>(getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId), {
-        ...options,
-        method: 'GET',
-    })
+    return apiMutator<TicketAiHandoffCountsResponseApi>(
+        getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getConversationsTicketsBulkUpdateStatusCreateUrl = (projectId: string) => {
