@@ -2331,7 +2331,6 @@ export namespace Schemas {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -2460,7 +2459,6 @@ export namespace Schemas {
       Person: 'person',
       Plugin: 'plugin',
       ProductEnablement: 'product_enablement',
-      ProductTour: 'product_tour',
       Project: 'project',
       PropertyDefinition: 'property_definition',
       Query: 'query',
@@ -2589,7 +2587,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -2841,7 +2838,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -3265,7 +3261,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -24695,20 +24690,7 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
-    }
-
-    export interface BoardSummary {
+    export interface BoardListItem {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24751,6 +24733,26 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
+      /**
+         * When the requesting user last opened the board, or null if never.
+         * @nullable
+         */
+      readonly last_viewed_at: string | null;
+    }
+
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
     }
 
     /**
@@ -36136,6 +36138,26 @@ export namespace Schemas {
       AiGenerated: 'ai_generated',
     } as const;
 
+    /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type CreationContextEnum = typeof CreationContextEnum[keyof typeof CreationContextEnum];
+
+
+    export const CreationContextEnum = {
+      FeatureFlags: 'feature_flags',
+      Experiments: 'experiments',
+      Surveys: 'surveys',
+      EarlyAccessFeatures: 'early_access_features',
+      WebExperiments: 'web_experiments',
+      ProductTours: 'product_tours',
+    } as const;
+
     export interface Credential {
       readonly id: string;
       readonly created_by: UserBasic;
@@ -43915,11 +43937,6 @@ export namespace Schemas {
          * @nullable
          */
       estimated_monthly_observations: number | null;
-    }
-
-    export interface DraftStatusResponse {
-      updated_at: string;
-      has_draft: boolean;
     }
 
     /**
@@ -58645,26 +58662,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type FeatureFlagCreationContextEnum = typeof FeatureFlagCreationContextEnum[keyof typeof FeatureFlagCreationContextEnum];
-
-
-    export const FeatureFlagCreationContextEnum = {
-      FeatureFlags: 'feature_flags',
-      Experiments: 'experiments',
-      Surveys: 'surveys',
-      EarlyAccessFeatures: 'early_access_features',
-      WebExperiments: 'web_experiments',
-      ProductTours: 'product_tours',
-    } as const;
-
-    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58714,7 +58711,7 @@ export namespace Schemas {
        * * `early_access_features` - early_access_features
        * * `web_experiments` - web_experiments
        * * `product_tours` - product_tours */
-      creation_context?: FeatureFlagCreationContextEnum;
+      creation_context?: CreationContextEnum;
       /** @nullable */
       is_remote_configuration?: boolean | null;
       /** @nullable */
@@ -64178,6 +64175,8 @@ export namespace Schemas {
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
       current_action_id?: string;
+      /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
+      message_template_id?: string;
       /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
       use_draft?: boolean;
     }
@@ -79281,7 +79280,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -85672,13 +85670,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardSummaryList {
+    export interface PaginatedBoardListItemList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardSummary[];
+      results: BoardListItem[];
     }
 
     export interface PaginatedBoardVersionList {
@@ -87453,52 +87451,6 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ProductBriefList[];
-    }
-
-    /**
-     * Return the targeting flag filters, excluding the base exclusion properties.
-     * @nullable
-     */
-    export type ProductTourTargetingFlagFilters = { [key: string]: unknown } | null;
-
-    /**
-     * Read-only serializer for ProductTour.
-     */
-    export interface ProductTour {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /**
-         * Return the targeting flag filters, excluding the base exclusion properties.
-         * @nullable
-         */
-      readonly targeting_flag_filters: ProductTourTargetingFlagFilters;
-      content?: unknown;
-      readonly draft_content: unknown;
-      readonly has_draft: boolean;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
-      readonly search_match_type: SearchMatchTypeEnum | null;
-    }
-
-    export interface PaginatedProductTourList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: ProductTour[];
     }
 
     /**
@@ -101532,48 +101484,6 @@ export namespace Schemas {
       seen?: boolean;
     }
 
-    /**
-     * * `app` - app
-     * * `toolbar` - toolbar
-     */
-    export type ProductTourSerializerCreateUpdateOnlyCreationContextEnum = typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum[keyof typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum];
-
-
-    export const ProductTourSerializerCreateUpdateOnlyCreationContextEnum = {
-      App: 'app',
-      Toolbar: 'toolbar',
-    } as const;
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface PatchedProductTourSerializerCreateUpdateOnly {
-      readonly id?: string;
-      /** @maxLength 400 */
-      name?: string;
-      description?: string;
-      readonly internal_targeting_flag?: MinimalFeatureFlag;
-      readonly linked_flag?: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at?: string;
-      readonly created_by?: UserBasic;
-      readonly updated_at?: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
-    }
-
     export type PatchedProjectBackwardCompatGroupTypesItem = { [key: string]: unknown };
 
     export type PatchedProjectBackwardCompatDefaultModifiers = { [key: string]: unknown };
@@ -108871,36 +108781,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly ends_at: string | null;
-    }
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface ProductTourSerializerCreateUpdateOnly {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export interface ProductboardFeedbackSignalExtra {
@@ -137818,6 +137698,13 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
+      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+      discover?: boolean;
+      /**
+         * Relative path on this site to return to after linking. Only used with `discover`.
+         * @maxLength 2048
+         */
+      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
@@ -159372,21 +159259,6 @@ export namespace Schemas {
      * Maximum number of hash groups to return (1–200).
      */
     limit?: number;
-    };
-
-    export type ProductToursListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    /**
-     * Match against product tour `name` and `description`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`.
-     */
-    search?: string;
     };
 
     export type ProjectSecretApiKeysListParams = {

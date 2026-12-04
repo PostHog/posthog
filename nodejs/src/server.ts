@@ -50,6 +50,7 @@ import { CyclotronV2JanitorService, CyclotronV2Manager, CyclotronV2Worker } from
 import { HogFlowScheduleService } from './cdp/services/hogflow-schedule/hogflow-schedule.service'
 import { HOGFLOW_BATCH_RESOLVE_QUEUE } from './cdp/services/hogflows/batch-resolver.types'
 import { HogFlowBatchPersonQueryService } from './cdp/services/hogflows/hogflow-batch-person-query.service'
+import { assertTransactionalApiConfig } from './cdp/services/hogflows/transactional-api-config'
 import { CyclotronJobQueueKafka } from './cdp/services/job-queue/job-queue-kafka'
 import { CyclotronJobQueuePostgresV2 } from './cdp/services/job-queue/job-queue-postgres-v2'
 import {
@@ -110,6 +111,10 @@ export class PluginServer implements NodeServer {
 
         const capabilities = getPluginServerCapabilities(this.config)
 
+        if (capabilities.cdpApiTransactional) {
+            assertTransactionalApiConfig(this.config)
+        }
+
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
             capabilities.cdpDataWarehouseEvents ||
@@ -120,6 +125,7 @@ export class PluginServer implements NodeServer {
             capabilities.cdpPersonUpdates ||
             capabilities.cdpLegacyOnEvent ||
             capabilities.cdpApi ||
+            capabilities.cdpApiTransactional ||
             capabilities.cdpCyclotronWorker ||
             capabilities.cdpCyclotronWorkerHogFlow ||
             capabilities.cdpCyclotronWorkerEmail ||
@@ -289,6 +295,37 @@ export class PluginServer implements NodeServer {
                     },
                     { hogQueue: kafkaQueue, hogflowQueue: postgresV2Queue },
                     batchResolverProducer
+                )
+                this.lifecycle.expressApp.use('/', api.router())
+                await api.start()
+                return api.service
+            })
+        }
+
+        if (capabilities.cdpApiTransactional) {
+            serviceLoaders.push(async () => {
+                const transactionalQueue = new CyclotronJobQueuePostgresV2(
+                    this.config.CONSUMER_BATCH_SIZE,
+                    this.config,
+                    {
+                        poolName: 'transactional_writer',
+                        maxConnections: this.config.CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS,
+                        idleTimeoutMs: this.config.CYCLOTRON_NODE_IDLE_TIMEOUT_MS,
+                        statementTimeoutMs: this.config.CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS,
+                        connectionTimeoutMs: this.config.CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS,
+                    }
+                )
+                const api = new CdpApi(
+                    this.config,
+                    {
+                        ...cdpDeps!,
+                        emailValidationValkey: createSesRateLimiterValkeyPool(this.config, 'email-mx-validation', {
+                            optional: true,
+                        }),
+                    },
+                    { hogQueue: kafkaQueue, hogflowQueue: transactionalQueue },
+                    null,
+                    { mode: 'transactional', isStopping: () => this.lifecycle.stopping }
                 )
                 this.lifecycle.expressApp.use('/', api.router())
                 await api.start()
