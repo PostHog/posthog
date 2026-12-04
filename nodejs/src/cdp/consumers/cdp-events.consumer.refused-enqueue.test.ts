@@ -496,18 +496,23 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
     )
 
     it.each([
-        { name: 'not below CONSUMER_REBALANCE_TIMEOUT_MS', budgetMs: 10_000, limit: 'CONSUMER_REBALANCE_TIMEOUT_MS' },
         {
-            name: 'not below CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
-            budgetMs: 10_000,
+            name: 'over half of CONSUMER_REBALANCE_TIMEOUT_MS',
+            budgetMs: 10_001,
+            limit: 'CONSUMER_REBALANCE_TIMEOUT_MS',
+        },
+        {
+            name: 'over half of CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
+            budgetMs: 10_001,
             limit: 'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
         },
         { name: 'too short for a retry', budgetMs: 200, limit: undefined },
+        { name: 'below zero', budgetMs: -1, limit: undefined },
     ])('refuses to start with a retry budget $name', ({ budgetMs, limit }) => {
         const limits = {
             CONSUMER_REBALANCE_TIMEOUT_MS: 60_000,
             CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 60_000,
-            ...(limit ? { [limit]: budgetMs } : {}),
+            ...(limit ? { [limit]: 20_000 } : {}),
         }
         expect(
             () =>

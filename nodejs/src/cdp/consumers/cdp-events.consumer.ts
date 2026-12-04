@@ -240,7 +240,7 @@ export class CdpEventsConsumer<
 
     private assertEnqueueRetryBudgetFits(): void {
         const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
-        if (budgetMs <= 0) {
+        if (budgetMs === 0) {
             return
         }
         if (budgetMs < MIN_RETRY_BUDGET_MS) {
@@ -253,9 +253,9 @@ export class CdpEventsConsumer<
             CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
         }
         for (const [name, limitMs] of Object.entries(limits)) {
-            if (budgetMs >= limitMs) {
+            if (budgetMs > limitMs / 2) {
                 throw new Error(
-                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be below ${name} (${limitMs}): a retry past it can outlive a rebalance or time out the batch`
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be at most half of ${name} (${limitMs}): the last attempt and the claim release must finish before a rebalance or the batch timeout`
                 )
             }
         }

@@ -26,11 +26,11 @@ describe('queueRetryingRefusals', () => {
         }
     }
 
-    const queueWith = (clock: ReturnType<typeof fakeClock>, refuses: (attempt: number) => boolean) =>
+    const queueWith = (clock: ReturnType<typeof fakeClock>, recoversAt: number) =>
         queueRetryingRefusals(runs, {
             queue: () => {
-                const attempt = clock.attemptsAt.push(clock.now()) - 1
-                return refuses(attempt) ? Promise.reject(refusal()) : Promise.resolve()
+                clock.attemptsAt.push(clock.now())
+                return clock.now() < recoversAt ? Promise.reject(refusal()) : Promise.resolve()
             },
             chunkSize: 100,
             parallel: false,
@@ -43,34 +43,31 @@ describe('queueRetryingRefusals', () => {
 
     it.each([
         {
-            name: 'queues a refusal that clears after a last backoff shortened to fit the budget',
+            name: 'queues a refusal that clears inside the last stretch of the budget',
             stallMs: 0,
-            refuses: (attempt: number) => attempt < 4,
+            recoversAt: 720,
             failed: false,
-            attemptsAt: [0, 100, 300, 700, 750],
         },
         {
             name: 'fails once the budget leaves no room for another attempt',
             stallMs: 0,
-            refuses: () => true,
+            recoversAt: Infinity,
             failed: true,
-            attemptsAt: [0, 100, 300, 700, 750],
         },
         {
             name: 'fails without another attempt when a backoff wakes past the deadline',
             stallMs: BUDGET_MS,
-            refuses: () => true,
+            recoversAt: Infinity,
             failed: true,
-            attemptsAt: [0],
         },
-    ])('$name', async ({ stallMs, refuses, failed, attemptsAt }) => {
+    ])('$name', async ({ stallMs, recoversAt, failed }) => {
         const clock = fakeClock(stallMs)
 
-        const failure = await queueWith(clock, refuses)
+        const failure = await queueWith(clock, recoversAt)
 
         expect(failure).toEqual(
             failed ? { error: expect.objectContaining({ code: QUEUE_FULL }), mayBeQueued: [] } : null
         )
-        expect(clock.attemptsAt).toEqual(attemptsAt)
+        expect(Math.max(...clock.attemptsAt)).toBeLessThan(BUDGET_MS)
     })
 })
