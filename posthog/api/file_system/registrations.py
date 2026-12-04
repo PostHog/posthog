@@ -148,7 +148,9 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
     # Deferred: session_recording_playlist_api pulls session_recording_api -> the session_summary
     # temporal workflow (-> google-genai). This module is imported from AppConfig.ready(), so a
     # module-level import would drag all of that onto every process's startup path.
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
+    from products.session_replay.backend.api.session_recording_playlist_api import (
+        log_playlist_activity,  # noqa: PLC0415
+    )
 
     organization = context.organization
     if not organization:
@@ -185,7 +187,9 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
 
 
 def _playlist_post_delete(context: DeletionContext, playlist: Any) -> None:
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
+    from products.session_replay.backend.api.session_recording_playlist_api import (
+        log_playlist_activity,  # noqa: PLC0415
+    )
 
     organization = context.organization
     if not organization:
@@ -392,7 +396,7 @@ def register_core_file_system_types() -> None:
 
     register_file_system_type(
         "session_recording_playlist",
-        "posthog",
+        "replay",
         "SessionRecordingPlaylist",
         lookup_field="short_id",
         undo_message="Send PATCH /api/projects/@current/session_recordings/playlists/{id} with deleted=false.",
