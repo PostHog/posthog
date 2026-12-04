@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
+from django.test import override_settings
 
 import httpx
 from openai import OpenAI
@@ -28,6 +29,9 @@ _FRESH_KEY = f"{gateway_models._CACHE_KEY_PREFIX}:{_PRODUCT}"
 _LAST_GOOD_KEY = f"{gateway_models._LAST_GOOD_CACHE_KEY_PREFIX}:{_PRODUCT}"
 _REFRESH_CLAIM_KEY = f"{gateway_models._REFRESH_CLAIM_KEY_PREFIX}:{_PRODUCT}"
 
+_GATEWAY_URL: Final = "https://gateway.test/v1"
+_GATEWAY_KEY: Final = "phs_test"
+
 _BARE_ROW: dict[str, Any] = {"id": "gpt-6.2-sol", "canonical": "openai/gpt-6.2-sol", "owned_by": "openai"}
 
 
@@ -44,6 +48,12 @@ def _empty_cache() -> Iterator[None]:
     cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY, _REFRESH_CLAIM_KEY])
     yield
     cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY, _REFRESH_CLAIM_KEY])
+
+
+@pytest.fixture(autouse=True)
+def _gateway_credentials() -> Iterator[None]:
+    with override_settings(AI_GATEWAY_URL=_GATEWAY_URL, AI_GATEWAY_API_KEY=_GATEWAY_KEY):
+        yield
 
 
 @pytest.mark.parametrize(
@@ -204,6 +214,33 @@ def test_counts_a_fetch_under_its_outcome(gateway: dict[str, Any], outcome: str)
         list_gateway_models(_PRODUCT)
 
     assert _fetches_counted(outcome) == before + 1
+
+
+@pytest.mark.parametrize(
+    "url,api_key,fetched_before",
+    [
+        pytest.param("", "", False, id="no_url_and_no_key"),
+        pytest.param(_GATEWAY_URL, "", False, id="a_url_without_a_key"),
+        pytest.param("", _GATEWAY_KEY, False, id="a_key_without_a_url"),
+        pytest.param("", "", True, id="no_url_and_no_key_after_a_listing"),
+    ],
+)
+def test_a_pod_without_gateway_credentials_leaves_the_fetch_to_one_with_them(
+    url: str, api_key: str, fetched_before: bool
+) -> None:
+    last: tuple[GatewayModel, ...] = ()
+    if fetched_before:
+        with patch(_BUILD_CLIENT, return_value=_client([_BARE_ROW])):
+            last = list_gateway_models(_PRODUCT)
+        cache.delete(_FRESH_KEY)
+    failed_before = _fetches_counted("failed")
+
+    with override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY=api_key):
+        assert list_gateway_models(_PRODUCT) == last
+
+    assert _fetches_counted("failed") == failed_before
+    with patch(_BUILD_CLIENT, return_value=_client([{**_BARE_ROW, "id": "fetched-with-credentials"}])):
+        assert [model.id for model in list_gateway_models(_PRODUCT)] == ["fetched-with-credentials"]
 
 
 @pytest.mark.parametrize(

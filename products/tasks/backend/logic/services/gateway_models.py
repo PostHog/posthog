@@ -135,6 +135,12 @@ def _fetch(product: Product) -> tuple[GatewayModel, ...]:
     return tuple(_gateway_model(row) for row in page.data if getattr(row, "allowed", None) is not False)
 
 
+def _can_fetch() -> bool:
+    from posthog.llm.gateway_client import openai_gateway_configured  # noqa: PLC0415
+
+    return openai_gateway_configured()
+
+
 def _claims_refresh(product: Product) -> bool:
     try:
         return cache.add(f"{_REFRESH_CLAIM_KEY_PREFIX}:{product}", True, timeout=_REFRESH_CLAIM_SECONDS)
@@ -149,6 +155,8 @@ def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
         return cached
 
     last_good = _last_good(product)
+    if not _can_fetch():
+        return last_good
     if last_good and not _claims_refresh(product):
         return last_good
 
