@@ -87,16 +87,16 @@ evidence_named = [
 name = "policy and evidence producers"
 why = "a change to the policy, the planner, Hoglint or a producer must not be judged by what it computes"
 paths = [
-  "postmono.toml", "tools/postmono/**", "hoglint.toml", "tools/hoglint/**", "pyproject.toml", "uv.lock",
+  "postmono.toml", "hoglint.toml", "tools/hoglint/**", "pyproject.toml", "uv.lock",
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js", ".github/scripts/hoglint_run.py",
   ".github/scripts/backend-full-run-state.js", ".github/scripts/lib-importers.js", ".github/scripts/postmono_links.py",
   ".github/scripts/schema_usage_scan.py",
 ]
 # No code in these trees reads Markdown, and the backend filter in .depot/workflows/ci-backend.yml starts no tests
-# for it. Hoglint's owners provider reads PostMono's owners file, but only to name the owners of a finding, and the
-# backend filter starts no job for tools/postmono/**. An owners file under tools/hoglint/ stays in the rule, because
-# turbo-discover.js runs everything for any file there (watchedPolicyChanges).
-excludes = ["**/*.md", "**/*.mdx", "tools/postmono/owners.yaml"]
+# for it. The planner is PostHog/postmono, so it changes here only through its pin in pyproject.toml and uv.lock. An
+# owners file under tools/hoglint/ stays in the rule, because turbo-discover.js runs everything for any file there
+# (watchedPolicyChanges).
+excludes = ["**/*.md", "**/*.mdx"]
 stages = ["ready", "recovery", "queue", "unnarrowed"]
 expect = ["every_unit", "suite_full"]
 

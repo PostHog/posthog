@@ -25,8 +25,8 @@ The tool fails when no case loads or `--only` selects none.
 Stale evidence here means a file in another format version, or one stamped with another revision. An unstamped file
 that describes another revision cannot be told apart from current evidence by the planner.
 
-    uv run --no-project tools/postmono-replay/faults.py --config postmono.toml --cases tools/postmono-replay/cases \
-        --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
+    uv run --locked --only-group postmono python tools/postmono-replay/faults.py --config postmono.toml \
+        --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 
 It reads cases and snapshots the way replay.py does.
 """
@@ -380,7 +380,7 @@ def main() -> None:
         help="a directory of case JSON files, searched recursively; repeat it to add the corpus folders",
     )
     parser.add_argument("--only", help="run only cases whose id contains this text")
-    parser.add_argument("--candidate", nargs="+", help="the planner command (default: tools/postmono/run.py)")
+    parser.add_argument("--candidate", nargs="+", help="the planner command (default: the installed postmono package)")
     args = parser.parse_args()
     cases = load_cases(args.cases)
     cases = [case for case in cases if not args.only or args.only in case.id]

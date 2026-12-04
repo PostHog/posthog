@@ -1,4 +1,5 @@
-# PostMono's policy for PostHog's backend tests. tools/postmono/README.md documents the format.
+# PostMono's policy for PostHog's backend tests. https://github.com/PostHog/postmono/blob/main/REFERENCE.md documents
+# the format.
 # Paths mirror the `backend` and `legacy` filters in .depot/workflows/ci-backend.yml and .github/scripts/turbo-discover.js.
 # Stage rows defer kinds to later stages. `postmono check` validates this file.
 
@@ -26,7 +27,7 @@ paths = [
   ".github/clickhouse-versions.json",
   "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
   "bin/wait-for-docker", "bin/ci-wait-for-docker",
-  "postmono.toml", "tools/postmono/**",
+  "postmono.toml",
   # The evidence producers. A change to one runs everything through [run_all].
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
   ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
@@ -128,7 +129,8 @@ paths = [
 # Over-run: a [run_all] file runs Django in full, where turbo-discover.js often runs only the selector's subset.
 # Narrowing it needs its own decision.
 paths = [
-  "postmono.toml", "tools/postmono/**", "uv.lock", "pyproject.toml",
+  # The planner is PostHog/postmono, pinned in pyproject.toml and uv.lock, so a pin bump runs everything too.
+  "postmono.toml", "uv.lock", "pyproject.toml",
   # Hoglint's policy and engine: the graph evidence would judge the change that made it.
   "hoglint.toml", "tools/hoglint/**",
   # Loose files under products/ belong to no unit and load for all of them.

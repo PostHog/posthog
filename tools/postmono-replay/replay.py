@@ -20,7 +20,7 @@ written from the design, not from the old planner, so agreement between the two 
 floor violation fails the case, whether or not the run had an old answer to compare.
 
 The candidate writes no plan on purpose only by exiting 2 with no plan file, the `EXIT_NO_PLAN` contract of
-tools/postmono/postmono/cli.py. Any other nonzero exit, a traceback, or an exit 0 without a readable plan fails the
+postmono.cli in PostHog/postmono. Any other nonzero exit, a traceback, or an exit 0 without a readable plan fails the
 run. A run with no plan fails too, because CI has no full fallback yet. With `--fallback`, which waits for the switch
 PR to wire `scheduler --full`, the replay instead plans the fallback's set (every unit less operator skips, every
 variant of the floor's suites in full) for that run. A fallback run is compared and checked against the floor, but it
@@ -43,7 +43,7 @@ outside this repo, under postmono/oracle/ and postmono/recorded/ ($CORPUS below)
 (snapshots.py) is read from the `snapshots/` folder beside its --cases folder, or from this tool's snapshots/ when
 there is none there. The full gate:
 
-    uv run --no-project tools/postmono-replay/replay.py --config postmono.toml \
+    uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
         --cases tools/postmono-replay/cases \
         --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 """
@@ -64,14 +64,15 @@ from floor import SafetyFloor
 from snapshots import CaseGraph, GraphSnapshots
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CANDIDATE = [sys.executable, str(REPO_ROOT / "tools" / "postmono" / "run.py")]
+# The postmono package installed in this interpreter, from the pin in the root pyproject.toml.
+DEFAULT_CANDIDATE = [sys.executable, "-m", "postmono"]
 TIERS = ("original", "rebuilt", "generated", "simulated")
 # Recorded CI runs and turbo-discover.js answers for generated diffs: without both, the gate has nothing to stand on.
 GATE_TIERS = ("original", "generated")
 # How an item that stands for a whole unit or variant is labelled. Items mark it with file=None, so a planned file
 # named "*" stays one file.
 WHOLE_LABEL = "*"
-# tools/postmono/postmono/cli.py writes no plan and exits with this code when it refuses its inputs.
+# postmono.cli (PostHog/postmono) writes no plan and exits with this code when it refuses its inputs.
 EXIT_NO_PLAN = 2
 TRACEBACK = "Traceback (most recent call last)"
 # The subdirectories of a materialized case.
@@ -480,7 +481,7 @@ def main() -> None:
         help="a directory of case JSON files, searched recursively; repeat it to add the corpus folders",
     )
     parser.add_argument("--out", type=Path, help="write the full report as JSON")
-    parser.add_argument("--candidate", nargs="+", help="the planner command (default: tools/postmono/run.py)")
+    parser.add_argument("--candidate", nargs="+", help="the planner command (default: the installed postmono package)")
     parser.add_argument(
         "--fallback",
         action="store_true",

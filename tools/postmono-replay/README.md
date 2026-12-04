@@ -1,6 +1,6 @@
 # postmono-replay
 
-The replay gate checks that [PostMono](../postmono/README.md) never runs fewer backend tests than it should.
+The replay gate checks that [PostMono](https://github.com/PostHog/postmono#readme) never runs fewer backend tests than it should.
 It decides whether PostMono may take over from the old planner, and it checks every later change to PostMono's planner or policy.
 The gate plans many real and generated changes and compares each plan with two references:
 
@@ -76,20 +76,23 @@ The `--help` of `replay.py`, `faults.py`, `simulate.py`, `record.py` and `snapsh
 
 ## Running it
 
+Every command runs from the repo root, in the root project's environment with only the `postmono` or `postmono-test` group.
+That installs the planner from the pin in the root `pyproject.toml`, so the gate replays the same PostMono that CI runs.
+
 The hand-written cases replay in the tests, against the repo's own `postmono.toml`:
 
 ```sh
-cd tools/postmono-replay && uv run --group test pytest
+uv run --locked --only-group postmono-test python -m pytest tools/postmono-replay
 ```
 
-The full gate needs a checkout of the private replay corpus at `$CORPUS`. From the repo root:
+The full gate needs a checkout of the private replay corpus at `$CORPUS`:
 
 ```sh
-uv run --no-project tools/postmono-replay/replay.py --config postmono.toml \
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
     --cases tools/postmono-replay/cases \
     --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
-uv run --no-project tools/postmono-replay/faults.py --config postmono.toml --cases tools/postmono-replay/cases \
-    --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
+uv run --locked --only-group postmono python tools/postmono-replay/faults.py --config postmono.toml \
+    --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 ```
 
 `replay.py` with only `--cases tools/postmono-replay/cases` prints the same report for the hand-written cases, then `FAILED: no original or generated case`, because the gate needs both tiers.
@@ -98,10 +101,10 @@ The report has one summary line per tier, then one line per run with missing, ac
 The simulation needs `node_modules` (for turbo, js-yaml and picomatch) and uv, and each shard needs its own scratch worktree of about 1.5 GB, so run it on a machine with cores to spare. `simulate.py --help` has the sharded command for a full run.
 
 ```sh
-uv run --no-project tools/postmono-replay/simulate.py targeted --workdir ~/.cache/postmono-sim --sample 20 \
-    --failures $CORPUS/postmono/oracle
-uv run --no-project tools/postmono-replay/simulate.py mixed --workdir ~/.cache/postmono-sim --seed 1 --budget 200 \
-    --failures $CORPUS/postmono/oracle
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted \
+    --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \
+    --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 ```
 
 `simulate.py`, `oracle.py` and `record.py` run code from the revision they build cases from, as you.
@@ -109,6 +112,18 @@ So they build cases only from a reviewed base: a commit on the first-parent line
 For any other revision, read its diff against master first, then pass `--trust-revision` with its full SHA.
 
 ## Changing PostMono or this gate
+
+The planner's code lives in [PostHog/postmono](https://github.com/PostHog/postmono), and this repo pins one commit of it in the root `pyproject.toml`.
+A change to the planner is a pull request there. It runs this gate from a posthog checkout against the unreleased planner, and states the numbers in that pull request:
+
+```sh
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
+    --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded \
+    --candidate env -u UV_PROJECT_ENVIRONMENT uv run --project <postmono checkout> postmono
+```
+
+Unset `UV_PROJECT_ENVIRONMENT` as shown: under flox it points at the shared venv of this checkout, and a `uv run --project` into another project would rewrite that venv.
+The pull request here that bumps the pin links the planner pull requests it takes in.
 
 These rules hold for every change to the planner, the policy or the gate:
 

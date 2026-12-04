@@ -42,10 +42,10 @@ on that line, so read its diff against master and pass --trust-revision with its
 
 Run it with the repo's dependencies installed (node_modules for turbo, js-yaml and picomatch) and uv on PATH:
 
-    uv run --no-project tools/postmono-replay/simulate.py targeted --workdir ~/.cache/postmono-sim --sample 20 \
-        --failures $CORPUS/postmono/oracle
-    uv run --no-project tools/postmono-replay/simulate.py mixed --workdir ~/.cache/postmono-sim --seed 1 --budget 200 \
-        --failures $CORPUS/postmono/oracle
+    uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted \
+        --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
+    uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \
+        --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 
 Shards (`--shard k/n`) need a --workdir each, since each holds its own scratch worktree (about 1.5 GB). The full
 gate run, on a machine with cores to spare such as a devbox, from the repo root:
@@ -53,8 +53,8 @@ gate run, on a machine with cores to spare such as a devbox, from the repo root:
     mkdir -p ~/.cache/postmono-sim
     for k in $(seq 0 15); do
       w=~/.cache/postmono-sim/$k
-      uv run --no-project tools/postmono-replay/simulate.py mixed --seed 1 --budget 10000 --shard $k/16 \\
-        --workdir $w --report $w.jsonl --failures $CORPUS/postmono/oracle > $w.out 2>&1 &
+      uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \\
+        --seed 1 --budget 10000 --shard $k/16 --workdir $w --report $w.jsonl --failures $CORPUS/postmono/oracle > $w.out 2>&1 &
     done; wait
 
 The targeted set runs the same way with `targeted` and no --seed or --budget.
@@ -426,7 +426,7 @@ class FileStrata:
         ("core_python", ["posthog/**/*.py", "ee/**/*.py", "common/**/*.py"]),
         ("schema", ["frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py"]),
         ("dependency", ["pyproject.toml", "uv.lock", "requirements*.txt", "package.json", "pnpm-lock.yaml"]),
-        ("policy", ["postmono.toml", "hoglint.toml", "tools/hoglint/**", "tools/postmono/**", ".test_quarantine.json"]),
+        ("policy", ["postmono.toml", "hoglint.toml", "tools/hoglint/**", ".test_quarantine.json"]),
         (
             "producer",
             [

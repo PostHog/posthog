@@ -66,10 +66,10 @@ def floor_violations(
             "policy and evidence producers (postmono.toml): unit signals does not run",
         ),
         (
-            ["M\ttools/postmono/postmono/planner.py"],
+            ["M\tuv.lock"],
             {"ready": plan({"surveys": {"verdict": "run"}, "django": FULL_DJANGO})},
             {},
-            "policy and evidence producers (tools/postmono/postmono/planner.py): unit signals does not run",
+            "policy and evidence producers (uv.lock): unit signals does not run",
         ),
         (
             ["M\t.github/scripts/postmono_links.py"],
@@ -239,7 +239,7 @@ def floor_violations(
         "full-plan-defers",
         "deferral-lands-nowhere",
         "policy-change-runs-a-subset",
-        "planner-change-runs-a-subset",
+        "planner-pin-bump-runs-a-subset",
         "links-reader-change-runs-a-subset",
         "schema-scanner-change-runs-a-subset",
         "runtime-template-runs-an-empty-subset",
@@ -349,7 +349,6 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
             },
             {},
         ),
-        (["M\ttools/postmono/owners.yaml"], RUNS_NOTHING_UNTIL_MASTER, {}),
         (
             ["M\tproducts/data_warehouse/backend/models/test/test_table.py"],
             {
@@ -374,7 +373,6 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
         "vendor-deletion-beside-a-hogli-command-that-starts-no-backend-job",
         "vendor-deletion-beside-hogli-markdown",
         "vendor-test-helper-deletion-beside-an-admitted-file-runs-its-owner",
-        "postmono-owners-file-no-producer-reads",
         "test-inside-a-models-package-runs-its-owner",
     ],
 )

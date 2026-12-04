@@ -12,6 +12,7 @@ The replay gate for PostMono.
 
 ## Rules for a change here, or to PostMono
 
+PostMono's code lives in [PostHog/postmono](https://github.com/PostHog/postmono), and a change there runs this gate too.
 Every point in [Changing PostMono or this gate](README.md#changing-postmono-or-this-gate) holds:
 
 - A change that can move a plan runs the full gate, and its pull request states the summary numbers per tier. A change to how evidence or facts are read also runs `faults.py`.
@@ -24,4 +25,4 @@ Pass `--trust-revision` only for a revision whose diff against master you read (
 
 ## Tests
 
-`cd tools/postmono-replay && uv run --group test pytest`
+From the repo root: `uv run --locked --only-group postmono-test python -m pytest tools/postmono-replay`
