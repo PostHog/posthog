@@ -48,7 +48,8 @@ jobs:
 
     shims-selftest:
         name: Verify dev sandbox shims routing
-        # Pure string-logic test — no sandbox-exec needed, so it runs on Linux.
+        # Pure string-logic test — no sandbox-exec needed, so it runs on Linux. The
+        # wrapper's Linux passthrough is checked here too, since macOS never takes it.
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions:
@@ -58,8 +59,12 @@ jobs:
             - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
+                      /bin/dev-sandbox
+                      /bin/dev-sandbox-selftest
                       /bin/dev-sandbox-shims
                       /bin/dev-sandbox-shims-selftest
                   sparse-checkout-cone-mode: false
             - name: Run dev sandbox shims self-test
               run: bin/dev-sandbox-shims-selftest
+            - name: Run dev sandbox passthrough self-test
+              run: bin/dev-sandbox-selftest

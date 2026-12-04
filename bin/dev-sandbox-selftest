@@ -28,9 +28,26 @@ _tmpdirs=()
 cleanup_tmpdirs() { [[ ${#_tmpdirs[@]} -eq 0 ]] || rm -rf "${_tmpdirs[@]}"; }
 trap cleanup_tmpdirs EXIT
 
+# The passthrough hands the caller's real PATH back. Without Seatbelt that is the
+# wrapper's entire job, so this runs where there is none (the Linux CI job). If the
+# restore breaks, every service on a Linux dev box starts with only the four pinned
+# system dirs. $HOME-rooted so the marker would also fail the sandboxed branch's PATH
+# sanitizer, had passthrough handed back the sanitized PATH instead.
+check_passthrough_path() {
+    local marker="$HOME/.dev_sandbox_selftest_pathmarker" # string-only, need not exist
+    local child_path
+    child_path="$(PATH="$marker:$PATH" bin/dev-sandbox 'printf %s "$PATH"' 2>/dev/null)"
+    if [[ ":$child_path:" == *":$marker:"* ]]; then
+        pass "passthrough restores the caller's PATH"
+    else
+        die "passthrough PATH left pinned to system dirs (got: $child_path)"
+    fi
+}
+
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v sandbox-exec >/dev/null 2>&1; then
-    echo "Sandbox is a no-op on this platform — nothing to test."
-    exit 0
+    echo "dev-sandbox self-test (no Seatbelt here: passthrough only)"
+    check_passthrough_path
+    exit $fail
 fi
 
 echo "dev-sandbox self-test"
@@ -293,6 +310,9 @@ if git init -q "$wt_root/origin" 2>/dev/null &&
         # config AND hooks/ — so it reaches the escape from a file the config denies
         # do not name. Append-only: the real one holds "../.." and must keep working.
         wt_write_blocked ": >> '$wt_gitdir/commondir'" "per-worktree commondir (common-dir repoint escape)"
+        # Renaming the git dir, or worktrees/, would move those denies off the files.
+        wt_write_blocked "mv '$wt_gitdir' '$wt_gitdir.moved'" "worktree git dir rename"
+        wt_write_blocked "mv '${wt_gitdir%/*}' '${wt_gitdir%/*}.moved'" ".git/worktrees rename"
     fi
     # Positive control: the .git node deny is a literal, not a subpath, so ordinary
     # entries inside a real .git directory must stay writable or the dev stack breaks.
@@ -331,13 +351,19 @@ fi
 #     so a stored profile one run could rewrite and a later run loads would let a
 #     dependency switch the sandbox off for every service.
 prof_tmp="$(cd "$(mktemp -d)" && pwd -P)"
-_tmpdirs+=("$prof_tmp")
-TMPDIR="$prof_tmp" $SANDBOX 'true' >/dev/null 2>&1
-prof_left="$(ls -A "$prof_tmp")"
-if [[ -z "$prof_left" ]]; then
+prof_ran="$(cd "$(mktemp -d)" && pwd -P)" # outside prof_tmp, so the listing stays empty
+_tmpdirs+=("$prof_tmp" "$prof_ran")
+if TMPDIR="$prof_tmp" $SANDBOX "touch '$prof_ran/ran'" >/dev/null 2>&1 && [[ -e "$prof_ran/ran" ]] &&
+    prof_left="$(ls -A "$prof_tmp")" && [[ -z "$prof_left" ]]; then
     pass "no profile file stored in TMPDIR"
 else
-    die "wrapper stored files in TMPDIR: $prof_left"
+    die "launch failed or stored files in TMPDIR: ${prof_left:-}"
+fi
+# Positive control for the two checks below: an ordinary file there is writable.
+if $SANDBOX "echo x > '$prof_tmp/ordinary'" >/dev/null 2>&1; then
+    pass "write allowed: ordinary file next to the legacy cache names"
+else
+    die "write blocked, should be allowed: ordinary file next to the legacy cache names"
 fi
 # Older copies of the wrapper still load profiles cached under these names.
 check_write_blocked "$prof_tmp/posthog-dev-sandbox-0000000000000000.sb" "legacy cached profile name"
@@ -370,6 +396,34 @@ mkdir -p "$refuse_root/plain/bin" "$refuse_root/back${_bs_name}slash"
 cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/plain/bin/"
 ln -s "$refuse_root/back${_bs_name}slash" "$refuse_root/agent"
 refuse_check "$refuse_root/plain" "SSH agent socket folder cannot go in the profile" "$refuse_root/agent/agent.sock"
+# Every repo deny is a path, so neither the repo root nor a folder above it may be
+# renamed. Each case gets its own copy, and checks where the folder ended up: a
+# failed launch must not read as a blocked rename.
+rename_blocked() { # $1 = folder to rename, $2 = label
+    local copy
+    copy="$(cd "$(mktemp -d)" && pwd -P)"
+    _tmpdirs+=("$copy")
+    mkdir -p "$copy/above/repo/bin"
+    cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$copy/above/repo/bin/"
+    (cd "$copy/above/repo" && ./bin/dev-sandbox "mv '$copy/$1' '$copy/$1.moved'") >/dev/null 2>&1
+    if [[ -d "$copy/$1" && ! -e "$copy/$1.moved" ]]; then
+        pass "write blocked: $2"
+    else
+        die "writable, should be blocked: $2"
+    fi
+}
+rename_blocked "above/repo" "repo root rename"
+rename_blocked "above" "rename of a folder above the repo"
+
+# The socket deny is a path, so neither its folder nor a symlink to it may move.
+mkdir -p "$refuse_root/sock"
+ln -s "$refuse_root/sock" "$refuse_root/socklink"
+(cd "$refuse_root/plain" && SSH_AUTH_SOCK="$refuse_root/socklink/agent.sock" ./bin/dev-sandbox \
+    "mv '$refuse_root/sock' '$refuse_root/sock.moved'") >/dev/null 2>&1
+report_write_blocked $? "SSH agent socket folder rename"
+(cd "$refuse_root/plain" && SSH_AUTH_SOCK="$refuse_root/socklink/agent.sock" ./bin/dev-sandbox \
+    "rm '$refuse_root/socklink'") >/dev/null 2>&1
+report_write_blocked $? "SSH agent socket symlink removal"
 
 # 13. PATH is sanitized: read-denied $HOME dirs are dropped from the child PATH so a
 #     bare-command spawn keeps working. node/libuv resolve bare names via posix_spawnp,
@@ -388,25 +442,13 @@ else
     pass "PATH sanitized: denied \$HOME dir dropped, system + repo bins kept"
 fi
 
-# 14. The passthrough hands the caller's real PATH back. On Linux that is the
-#     wrapper's entire job (there is no Seatbelt), and this suite exits before here
-#     on non-Darwin — so reach the same branch on macOS by running a copy of the
-#     wrapper with no profile beside it. If the restore breaks, every sandboxed
-#     service on a Linux dev box starts with only the four pinned system dirs.
-pass_dir="$(cd "$(mktemp -d)" && pwd -P)"
-_tmpdirs+=("$pass_dir")
-mkdir -p "$pass_dir/bin"
-cp -p "$repo/bin/dev-sandbox" "$pass_dir/bin/" # no dev-sandbox.sb -> passthrough branch
-# $HOME-rooted so the marker also fails the sandboxed branch's PATH sanitizer: if
-# passthrough ever handed back the pinned/sanitized PATH instead of the caller's,
-# a system-dir marker would survive and hide the regression, but this one is dropped.
-marker="$HOME/.dev_sandbox_selftest_pathmarker" # string-only, need not exist
-child_path="$(PATH="$marker:$PATH" "$pass_dir/bin/dev-sandbox" 'printf %s "$PATH"' 2>/dev/null)"
-if [[ ":$child_path:" == *":$marker:"* ]]; then
-    pass "passthrough restores the caller's PATH"
-else
-    die "passthrough PATH left pinned to system dirs (got: $child_path)"
-fi
+# 14. A missing profile on macOS refuses rather than running unsandboxed: sandboxed
+#     code could otherwise make the next launch miss its profile.
+nopro_dir="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$nopro_dir")
+mkdir -p "$nopro_dir/bin"
+cp -p "$repo/bin/dev-sandbox" "$nopro_dir/bin/"
+refuse_check "$nopro_dir" "base profile missing"
 
 # 15. The shebang resolves a fixed interpreter, not one found by searching the
 #     caller's PATH. `env bash` would let a bash planted by a prior sandboxed run

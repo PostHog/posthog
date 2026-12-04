@@ -16,8 +16,8 @@
 # contents (~/.ssh, ~/.aws, ...) stay denied.
 #
 # Failure policy:
-#   - non-macOS / sandbox-exec missing / profile missing -> passthrough
-#   - the profile cannot be built or sandbox-exec cannot start it -> refuse to run,
+#   - non-macOS / sandbox-exec missing -> passthrough
+#   - the profile is missing, cannot be built, or sandbox-exec cannot start it -> refuse to run,
 #     and say how to opt out. Sandboxed code can cause both (for example by renaming
 #     a folder above the repo), so running without the sandbox would let it opt out.
 #     (a working sandbox that merely *denies* a path is left to surface normally)
@@ -47,9 +47,10 @@ refuse() { # $1 = reason
     exit 1
 }
 
-if [[ "$(uname -s)" != "Darwin" ]] || [[ ! -x /usr/bin/sandbox-exec ]] || [[ ! -f "$base_profile" ]]; then
+if [[ "$(uname -s)" != "Darwin" ]] || [[ ! -x /usr/bin/sandbox-exec ]]; then
     run_unsandboxed
 fi
+[[ -f "$base_profile" ]] || refuse "its profile $base_profile is missing"
 
 # When run from a git worktree, the main repo's .git lives outside $project; allow
 # reads there too so git-aware tooling keeps working. Defaults to $project.
@@ -112,6 +113,9 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
         refuse "cannot deny writes to $_raw/config (path unresolvable or unrenderable)"
     fi
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
+    # A worktree's git dir sits at .git/worktrees/<name>, which the profile's .git
+    # deny does not cover: renaming it, or worktrees/, would move these denies off.
+    [[ "$_gd" == */.git/worktrees/* ]] && gitcfg_wdeny+=("$_gd" "${_gd%/*}")
 done
 
 # One SBPL rule over N path literals. A rule with no filters matches EVERYTHING —
@@ -142,8 +146,20 @@ render_profile() {
         done
     done
     ancestors+=("$HOME")
+    # Every path-based deny under the repo assumes the repo stays where it is. Renaming
+    # it, or any folder above it, moves those files out from under their denies, so
+    # the folders themselves are write-denied (entries inside them stay writable).
+    # The same goes for the folders holding symlinked git config targets.
+    local -a fixed_dirs=("${ancestors[@]}" "$project" "$mainrepo")
+    for r in ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+        p="${r%/*}"
+        while [[ "$p" != "/" && -n "$p" ]]; do
+            fixed_dirs+=("$p")
+            p="${p%/*}"
+        done
+    done
     # A profile missing any of these rules would grant less or deny less than intended.
-    for _a in "${ancestors[@]}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+    for _a in "${fixed_dirs[@]}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
         if unrenderable_path "$_a"; then
             echo "dev sandbox: path is unrenderable: $_a" >&2
             return 1
@@ -151,6 +167,7 @@ render_profile() {
     done
     cat "$base_profile" || return 1
     emit_rule 'allow file-read*' "${ancestors[@]}"
+    emit_rule 'deny file-write*' "${fixed_dirs[@]}"
     # Physical targets of symlinked git configs (resolved above): readable like
     # the configs themselves, write-denied for the same hooksPath escape reason.
     emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
@@ -161,17 +178,22 @@ render_profile() {
     # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
     # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
     # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
-    # The resolved dir can sit behind a symlink sandboxed code can rewrite, so it
-    # gets the same check as every other path.
+    # The deny is a literal path, so renaming the socket's folder (launchd's sits in
+    # /tmp) or repointing a symlink to it would move the socket out from under it:
+    # write-deny both.
     if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
         sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
         sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
         sock="${sock:-$SSH_AUTH_SOCK}"
-        if unrenderable_path "$sock"; then
-            echo "dev sandbox: SSH agent socket path is unrenderable: $sock" >&2
-            return 1
-        fi
+        local -a sock_nodes=("$sock" "${sock%/*}" "${SSH_AUTH_SOCK%/*}")
+        for _a in "${sock_nodes[@]}"; do
+            if unrenderable_path "$_a"; then
+                echo "dev sandbox: SSH agent socket path is unrenderable: $_a" >&2
+                return 1
+            fi
+        done
         printf '(deny network-outbound (literal "%s"))\n' "$sock"
+        emit_rule 'deny file-write*' "${sock_nodes[@]:1}"
     fi
 }
 
