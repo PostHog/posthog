@@ -115,13 +115,14 @@ function clearOAuthStateCookie(token: string): void {
 }
 
 // `authorize` puts the start time (Unix seconds, server clock) in the state, so a mismatch can say
-// how long the user spent at the provider. Flows started before that shipped carry none.
+// how long the user spent at the provider. It mixes the server and browser clocks and the state is
+// unsigned, so it is only a hint.
 function oauthFlowElapsedSeconds(startedAt: unknown): number | undefined {
-    const started = Number(startedAt)
-    if (!startedAt || !Number.isFinite(started)) {
+    if (typeof startedAt !== 'string' || !/^\d{1,12}$/.test(startedAt)) {
         return undefined
     }
-    return Math.round(Date.now() / 1000 - started)
+    const elapsed = Math.round(Date.now() / 1000 - Number(startedAt))
+    return elapsed >= 0 ? elapsed : undefined
 }
 
 function hasOtherOAuthStateCookies(): boolean {

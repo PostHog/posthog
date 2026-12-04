@@ -188,13 +188,21 @@ class TestOauthIntegrationModel(BaseTest):
             )
             assert params["code_challenge"] == expected_challenge
 
-    def test_pkce_verifier_outlives_a_slow_provider_sign_in(self):
+    @parameterized.expand(
+        [
+            ("a slow sign-in just inside the window", timedelta(minutes=29, seconds=59), True),
+            ("a sign-in past the window", timedelta(minutes=30, seconds=1), False),
+        ]
+    )
+    def test_pkce_verifier_lives_as_long_as_the_state_cookie(
+        self, _name: str, time_at_provider: timedelta, verifier_kept: bool
+    ):
         # The callback exchanges the code only after the user finishes at the provider, often 5 to 16
         # minutes later. A verifier gone by then fails the connect even with a valid state cookie.
         with self.settings(**self.mock_settings), time_machine.travel(datetime.now(UTC), tick=False) as traveller:
             OauthIntegration.authorize_url("salesforce", token="slow_state_token", next="/projects/test")
-            traveller.shift(timedelta(minutes=16))
-            assert cache.get("oauth_pkce_verifier/slow_state_token")
+            traveller.shift(time_at_provider)
+            assert bool(cache.get("oauth_pkce_verifier/slow_state_token")) is verifier_kept
 
     def test_authorize_url_without_pkce_has_no_challenge(self):
         with self.settings(**self.mock_settings):
@@ -213,12 +221,13 @@ class TestOauthIntegrationModel(BaseTest):
             assert "crm.objects.leads.read" in params["optional_scope"].split(" ")
             assert "crm.objects.leads.read" not in params["scope"].split(" ")
 
+    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_with_additional_authorize_params(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("google-ads", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent+select_account"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token%26started_at%3D1796299200&access_type=offline&prompt=consent+select_account"
             )
 
     def test_linear_authorize_url_forces_the_approval_screen(self):
@@ -230,12 +239,13 @@ class TestOauthIntegrationModel(BaseTest):
             assert params["prompt"] == "consent"
             assert params["actor"] == "application"
 
+    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_google_calendar(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("google-calendar", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-calendar-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-calendar%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-calendar-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-calendar%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token%26started_at%3D1796299200&access_type=offline&prompt=consent"
             )
 
     @patch("posthog.models.integration.oauth.requests.post")

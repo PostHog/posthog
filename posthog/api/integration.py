@@ -75,6 +75,7 @@ from posthog.api.integration_push_tokens import (
     push_channel_app_id,
 )
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.api.oauth_state_cookie import set_oauth_state_cookie
 from posthog.api.pagination import PageLinksSerializer, offset_page_links
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
@@ -110,7 +111,6 @@ from posthog.models.integration import (
     ANTHROPIC_WORKSPACE_LABEL_MAX_LENGTH,
     ERROR_TOKEN_REFRESH_FAILED,
     GITHUB_REPOSITORY_REFRESH_COOLDOWN_SECONDS,
-    OAUTH_STATE_MAX_AGE_SECONDS,
     POSTHOG_CONNECT_ALLOWED_REGIONS,
     POSTHOG_CONNECT_DEFAULT_SCOPES,
     POSTHOG_CONNECT_GRANTABLE_SCOPES,
@@ -311,15 +311,6 @@ def _verify_stripe_install_signature(state: str, user_id: str, account_id: str, 
         return True
     except stripe.SignatureVerificationError:
         return False
-
-
-# pinned: cookie name prefix — integrationsLogic.ts builds the same name to verify the callback.
-OAUTH_STATE_COOKIE_PREFIX = "ph_oauth_state_"
-OAUTH_STATE_COOKIE_KEY_LENGTH = 16
-
-
-def oauth_state_cookie_name(token: str) -> str:
-    return f"{OAUTH_STATE_COOKIE_PREFIX}{token[:OAUTH_STATE_COOKIE_KEY_LENGTH]}"
 
 
 # Keep in sync with INTEGRATION_TOKEN_REFRESH_FAILED_ERROR_CODE in frontend/src/lib/api-error.ts, which
@@ -2109,11 +2100,7 @@ class IntegrationViewSet(
                     team=self.team,
                 )
                 response = redirect(auth_url)
-                # One cookie per flow, so a second connect started before the first one returns (another
-                # tab, a double click) does not overwrite the first flow's token. The callback in
-                # integrationsLogic.ts reads the cookie whose name ends with the same token prefix.
-                # nosemgrep: python.django.security.audit.secure-cookies.django-secure-set-cookie (OAuth state, short-lived, needed for cross-site redirect)
-                response.set_cookie(oauth_state_cookie_name(token), token, max_age=OAUTH_STATE_MAX_AGE_SECONDS)
+                set_oauth_state_cookie(request, response, token)
 
                 return response
             except NotImplementedError:

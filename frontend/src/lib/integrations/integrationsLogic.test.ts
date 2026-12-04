@@ -519,6 +519,9 @@ describe('integrationsLogic', () => {
             ['a flow started 16 minutes ago', '&started_at=1796299200', 960],
             ['a state without a start time', '', undefined],
             ['a start time that is not a number', '&started_at=soon', undefined],
+            ['a blank start time', '&started_at=%20', undefined],
+            ['a negative start time', '&started_at=-60', undefined],
+            ['a start time after the callback', '&started_at=1796300400', undefined],
         ])('reports the elapsed time for %s', async (_name, startedAtParam, expectedElapsedSeconds) => {
             jest.spyOn(Date, 'now').mockReturnValue((1796299200 + 960) * 1000)
             document.cookie = 'ph_oauth_state=a-different-token'

@@ -63,6 +63,7 @@ from posthog.api.email_verification import (
     email_verification_code_verifier,
     is_email_verification_disabled,
 )
+from posthog.api.oauth_state_cookie import delete_oauth_state_cookies
 from posthog.auth import ACCOUNT_BLOCKED_DETAIL
 from posthog.caching.login_device_cache import check_and_cache_login_device
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES, POSTHOG_INTERNAL_EMAIL_SUFFIX
@@ -190,7 +191,13 @@ _LOGOUT_REASONS = frozenset({SECURITY_REFUSAL_CODE})
 
 
 @require_http_methods(["POST"])
-def logout(request):
+def logout(request: HttpRequest) -> HttpResponse:
+    response = _logout(request)
+    delete_oauth_state_cookies(request, response)
+    return response
+
+
+def _logout(request: HttpRequest) -> HttpResponse:
     clear_two_factor_session_flags(request)
 
     request.session.pop("reauth", None)
