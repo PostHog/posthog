@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from PIL import Image
+from structlog.testing import capture_logs
 
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.comment import Comment
@@ -3727,6 +3728,18 @@ class TestEmailSendTestView(BaseTest):
         args, kwargs = mock_send_mime.call_args
         assert args[0] == "example.com"
         assert kwargs["recipients"] == [self.user.email]
+
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    @patch("products.conversations.backend.api.email_settings.send_mime")
+    def test_success_log_does_not_carry_the_address(self, mock_send_mime: MagicMock):
+        mock_send_mime.return_value = "<mg-id@example.com>"
+
+        with capture_logs() as logs:
+            self.client.post("/api/conversations/v1/email/send-test", self._post(), content_type="application/json")
+
+        entry = next(log for log in logs if log["event"] == "email_test_sent")
+        assert entry["user_id"] == self.user.id
+        assert self.user.email not in str(entry)
 
     @parameterized.expand(
         [

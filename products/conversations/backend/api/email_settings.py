@@ -984,7 +984,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             logger.exception("email_send_test_failed", team_id=team.id, config_id=config.id)
             return Response({"error": "Failed to send test email"}, status=502)
 
-        logger.info("email_test_sent", team_id=team.id, to=user.email, config_id=config.id, user_id=user.id)
+        logger.info("email_test_sent", team_id=team.id, config_id=config.id, user_id=user.id)
 
         return Response({"ok": True, "sent_to": user.email})
 
