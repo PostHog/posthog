@@ -22,8 +22,6 @@ class EmailTemplateDesignOperation(models.TextChoices):
     UPDATE_PAGE = "update_page", "update_page"
 
 
-DESIGN_OPERATION_TYPES = list(EmailTemplateDesignOperation.values)
-
 # Per-op required fields, validated in DesignOperationSerializer.validate so a malformed op is rejected
 # before any are applied (the whole batch is atomic).
 _DESIGN_OPERATION_REQUIRED_FIELDS: dict[str, list[str]] = {
@@ -46,7 +44,7 @@ _DESIGN_OPERATION_REQUIRED_FIELDS: dict[str, list[str]] = {
 
 class DesignOperationSerializer(serializers.Serializer):
     op = serializers.ChoiceField(
-        choices=DESIGN_OPERATION_TYPES,
+        choices=EmailTemplateDesignOperation.choices,
         help_text=(
             "Design edit. For an email whose design has an emailDocument (the email editor's document), use the "
             "document operations, which address a node by path, its child indexes from the document root, so [0] "
