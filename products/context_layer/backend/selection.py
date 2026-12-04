@@ -6,6 +6,7 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import asdict, replace
+from functools import partial
 from threading import BoundedSemaphore
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from urllib.parse import quote
@@ -110,8 +111,10 @@ _REQUEST_CAPACITY = BoundedSemaphore(_MAX_REQUESTS)
 # Busy processes skip optional context rather than accumulate unbounded work.
 _SOURCE_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="context-source")
 _SOURCE_CAPACITY = BoundedSemaphore(_MAX_REQUESTS * len(SOURCES))
-# _REQUEST_CAPACITY bounds the selections in flight, and each sends a few catalog requests, so this pool never queues.
-_SKILL_WORKERS = ThreadPoolExecutor(max_workers=_MAX_REQUESTS * 4, thread_name_prefix="context-posthog-skill")
+_MAX_SKILL_TASKS = _MAX_REQUESTS * 8
+_SKILL_WORKERS = ThreadPoolExecutor(max_workers=_MAX_SKILL_TASKS, thread_name_prefix="context-posthog-skill")
+# A selection reserves a worker for each of its catalog tasks or skips the source, so the pool never queues.
+_SKILL_CAPACITY = BoundedSemaphore(_MAX_SKILL_TASKS)
 
 
 @frozen
@@ -579,15 +582,31 @@ class ContextSelector:
         skills = self.posthog_skills
         if not skills:
             return None
+        batches = [
+            skills[start : start + GATEWAY_MAX_QUESTIONS] for start in range(0, len(skills), GATEWAY_MAX_QUESTIONS)
+        ]
+        needed = len(batches) + 1
+        reserved = 0
+        while reserved < needed and _SKILL_CAPACITY.acquire(blocking=False):
+            reserved += 1
+        if reserved < needed:
+            for _ in range(reserved):
+                _SKILL_CAPACITY.release()
+            self.source_errors["posthog_skill"] = "CapacityError"
+            return None
+
+        def submit[T](task: Callable[[], T]) -> Future[T]:
+            future = _SKILL_WORKERS.submit(task)
+            future.add_done_callback(lambda _: _SKILL_CAPACITY.release())
+            return future
+
         groups = {"organization": str(self.run.team.organization_id), "project": str(self.run.team.uuid)}
+        distinct_id = str(self.actor.distinct_id)
         return PendingSkills(
             started=time.monotonic(),
             # The flag service is asked while the catalog is ranked, so a slow answer costs the selection no time.
-            served=_SKILL_WORKERS.submit(served_posthog_skill_names, skills, str(self.actor.distinct_id), groups),
-            ranked=[
-                _SKILL_WORKERS.submit(self.rank_posthog_skills, skills[start : start + GATEWAY_MAX_QUESTIONS], deadline)
-                for start in range(0, len(skills), GATEWAY_MAX_QUESTIONS)
-            ],
+            served=submit(lambda: served_posthog_skill_names(skills, distinct_id, groups)),
+            ranked=[submit(partial(self.rank_posthog_skills, batch, deadline)) for batch in batches],
         )
 
     def finish_posthog_skills(self, pending: PendingSkills | None, deadline: float) -> list[tuple[Candidate, float]]:

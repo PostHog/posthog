@@ -38,7 +38,8 @@ def posthog_skills() -> tuple[PostHogSkill, ...]:
             name=name,
             description=" ".join(str(header.get("description", "")).split()),
             body=text[match.end() :],
-            feature_flag=metadata.get("feature_flag") or None,
+            # Any value is a flag key, as it is for `learn`, so a malformed one serves the skill to nobody.
+            feature_flag=None if metadata.get("feature_flag") is None else str(metadata["feature_flag"]),
             consumers=tuple(c.strip() for c in str(metadata.get("consumers", "")).split(",") if c.strip()),
         )
     return tuple(skills[name] for name in sorted(skills))

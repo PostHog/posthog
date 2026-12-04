@@ -566,10 +566,20 @@ class TestSelection(SimpleTestCase):
         if outcome != "empty":
             self.assertEqual(self.client_factory.call_args.kwargs["properties"]["selection_step"], "rerank")
 
-    @parameterized.expand([("flag_off", False, False), ("flag_on", True, False), ("one_request_fails", True, True)])
+    @parameterized.expand(
+        [
+            ("flag_off", False, None),
+            ("flag_on", True, None),
+            ("one_request_fails", True, "TimeoutError"),
+            ("workers_busy", True, "CapacityError"),
+        ]
+    )
     def test_posthog_skills_are_ranked_whole_behind_their_own_flag(
-        self, _name: str, enabled: bool, fails: bool
+        self, _name: str, enabled: bool, error: str | None
     ) -> None:
+        fails = error is not None
+        # The catalog below needs three workers: two ranking requests and the flag check.
+        capacity = BoundedSemaphore(2 if error == "CapacityError" else 3)
         self.skills_flag.return_value = enabled
         catalog = (
             *(
@@ -585,7 +595,7 @@ class TestSelection(SimpleTestCase):
             step = self.client_factory.call_args.kwargs["properties"]["selection_step"]
             steps.append(step)
             titles = {key: state["candidates"][key]["title"] for key in questions if key != "useful"}
-            if fails and "how-to-39" in titles.values():
+            if error == "TimeoutError" and "how-to-39" in titles.values():
                 raise httpx.ReadTimeout("slow")
             self.states.append(state)
             wanted = ("how-to-07", "activation-guide", "not-served", "slack-only")
@@ -605,8 +615,11 @@ class TestSelection(SimpleTestCase):
             patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
             patch("products.context_layer.backend.selection.is_privacy_mode_enabled", return_value=True),
             patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture,
+            patch("products.context_layer.backend.selection._SKILL_CAPACITY", capacity),
         ):
             result = self.selector.prepare(time.monotonic() + 60)
+        if error == "CapacityError":
+            self.assertTrue(all(capacity.acquire(blocking=False) for _ in range(2)))
         properties = capture.call_args.kwargs["properties"]
         ranked = [
             c for state in self.states for c in state.get("candidates", {}).values() if c["kind"] == "posthog_skill"
@@ -616,7 +629,7 @@ class TestSelection(SimpleTestCase):
         self.assertNotIn("BODY-07", result.context)
         self.assertNotIn("not-served", result.context)
         self.assertEqual(properties["posthog_skill_count"], 41 if enabled else 0)
-        self.assertEqual(properties["source_errors"].get("posthog_skill"), "TimeoutError" if fails else None)
+        self.assertEqual(properties["source_errors"].get("posthog_skill"), error)
         self.assertEqual(
             [c.get("ref") for c in properties["candidates"] if c["kind"] == "posthog_skill"],
             [None] if enabled and not fails else [],
@@ -659,6 +672,7 @@ class TestSelection(SimpleTestCase):
             headers = {
                 "served": "audience: customer",
                 "flagged": "audience: customer\n  feature_flag: some-flag",
+                "bad-flag": "audience: customer\n  feature_flag: false",
                 "one-consumer": "audience: customer\n  consumers: slack, posthog_ai",
                 "internal": "audience: internal",
             }
@@ -674,9 +688,14 @@ class TestSelection(SimpleTestCase):
                 catalog = posthog_skills()
         self.assertEqual(
             [(skill.name, skill.feature_flag, skill.consumers) for skill in catalog],
-            [("flagged", "some-flag", ()), ("one-consumer", None, ("slack", "posthog_ai")), ("served", None, ())],
+            [
+                ("bad-flag", "False", ()),
+                ("flagged", "some-flag", ()),
+                ("one-consumer", None, ("slack", "posthog_ai")),
+                ("served", None, ()),
+            ],
         )
-        self.assertEqual((catalog[2].description, catalog[2].body.strip()), ("Does things", "# Body"))
+        self.assertEqual((catalog[3].description, catalog[3].body.strip()), ("Does things", "# Body"))
 
     def test_render_enforces_budget_deduplication_and_untrusted_delimiters(self) -> None:
         record = Candidate(
