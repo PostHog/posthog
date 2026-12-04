@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.core.mail import EmailMultiAlternatives
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import posthoganalytics
@@ -190,3 +192,35 @@ class TestMessagingFailureDigest(BaseTest):
         [body] = self.emails_to_admin()
         assert "Workflow 'Nurture' is failing" in body
         assert "Welcome" not in body
+
+    def test_names_shaped_like_links_are_not_linked_in_the_email(self) -> None:
+        self.team.name = "shop.test"
+        self.team.save()
+        self.report("Promo from https://evil.test/win")
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        visible = re.sub(r"<[^>]+>", " ", body)
+        assert "evil.test" not in visible
+        assert "shop.test" not in visible
+        assert "evil.\u200btest" in visible
+        assert "In project shop.\u200btest" in visible
+        [subject] = [message.subject for message in mail.outbox if "Promo" in message.subject]
+        assert "evil.test" not in subject
+
+    def test_sending_costs_the_same_however_many_workflows_failed(self) -> None:
+        def send_a_day_with(failures: int, day: int) -> int:
+            for number in range(failures):
+                self.report(f"Flow {number}")
+            self.clock.move_to(f"2026-12-{day:02d}T15:07:00Z")
+            with CaptureQueriesContext(connection) as queries:
+                send_due_digests(timezone.now())
+            return len(queries)
+
+        send_a_day_with(1, day=3)
+        one = send_a_day_with(1, day=4)
+
+        assert send_a_day_with(3, day=5) == one
+        assert len(self.emails_to_admin()) == 3

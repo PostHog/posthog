@@ -318,11 +318,15 @@ class TestUserAPI(APIBaseTest):
 
     @parameterized.expand([("flag_on", True), ("flag_off", False)])
     def test_users_me_includes_active_realtime_notification_types(self, _name: str, failure_notices: bool) -> None:
+        def evaluate(key: str, *args, only_evaluate_locally: bool = False, **kwargs) -> bool:
+            if key != "messaging-failure-notices":
+                return False
+            if not only_evaluate_locally:
+                raise AssertionError("@me must not wait on a remote flag request")
+            return failure_notices
+
         self.client.force_login(self.user)
-        with patch(
-            "posthoganalytics.feature_enabled",
-            side_effect=lambda key, *args, **kwargs: key == "messaging-failure-notices" and failure_notices,
-        ):
+        with patch("posthoganalytics.feature_enabled", side_effect=evaluate):
             response = self.client.get("/api/users/@me/")
         assert response.status_code == 200
         types = response.json()["active_realtime_notification_types"]

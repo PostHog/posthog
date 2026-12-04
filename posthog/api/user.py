@@ -665,7 +665,9 @@ class UserSerializer(serializers.ModelSerializer):
     def get_active_realtime_notification_types(self, instance: User) -> list[str]:
         types = [t.value for t in NotificationType]
         # Hidden until the flag is on, so no settings write carries the type to a pod that would reject it.
-        if instance.team is None or not workflows_api.messaging_failure_notices_enabled(instance.team):
+        if instance.team is None or not workflows_api.messaging_failure_notices_enabled(
+            instance.team, only_evaluate_locally=True
+        ):
             types.remove(NotificationType.MESSAGING_WORKFLOW_FAILING.value)
         return types
 
