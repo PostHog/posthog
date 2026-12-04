@@ -42,8 +42,8 @@ from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
-from posthog.hogql.printer.column_names import generated_column_name
 from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
+from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
     key_read_overlaps_restriction,
@@ -1520,7 +1520,7 @@ class ClickHousePrinter(BasePrinter):
             column_alias = (
                 None
                 if dropped_hidden_alias or printed_alias is not None
-                else generated_column_name(column, self.context, "clickhouse")
+                else HogQLPrinter(context=self.context).generated_column_name(column)
             )
             if column_alias is not None:
                 # ClickHouse rejects duplicate aliases for different expressions in the

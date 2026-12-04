@@ -483,6 +483,14 @@ def _cte_property_alias_source(
     return source
 
 
+def _first_subquery_column(name: str, select_query_type: ast.SelectQueryType) -> ast.Type:
+    for column in select_query_type.columns.values():
+        return column
+    raise QueryError(
+        f"Can't read the type of column {name} because its subquery's column has no name. Add an alias to that column."
+    )
+
+
 def _recursively_resolve_column(
     name: str,
     column: ast.Type,
@@ -535,13 +543,7 @@ def _recursively_resolve_column(
     elif isinstance(column, ast.ConstantType):
         fields[name] = _constant_type_to_database_field(name, column)
     elif isinstance(column, ast.SelectQueryType):
-        first_col = next(iter(column.columns.values()), None)
-        if first_col is None:
-            raise QueryError(
-                f"Can't read the type of column {name} because its subquery's column has no name. "
-                "Add an alias to that column."
-            )
-        return _recursively_resolve_column(name, first_col, fields, context)
+        return _recursively_resolve_column(name, _first_subquery_column(name, column), fields, context)
     else:
         raise QueryError(f"{column.__class__.__name__} is not supported in CTETableType")
 

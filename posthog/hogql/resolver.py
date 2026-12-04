@@ -1205,11 +1205,13 @@ class Resolver(CloningVisitor):
             elif isinstance(new_expr, ast.Alias):
                 alias = new_expr.alias
             else:
-                from posthog.hogql.printer.column_names import (  # noqa: PLC0415 -- breaks printer/resolver import cycle
-                    generated_column_name,
+                from posthog.hogql.printer import HogQLPrinter  # noqa: PLC0415 -- breaks printer/resolver import cycle
+                from posthog.hogql.printer.trino_hogql import (  # noqa: PLC0415 -- breaks printer/resolver import cycle
+                    TrinoHogQLPrinter,
                 )
 
-                alias = generated_column_name(new_expr, self.context, self.dialect)
+                printer_class = TrinoHogQLPrinter if self.dialect == "trino" else HogQLPrinter
+                alias = printer_class(context=self.context).generated_column_name(new_expr)
 
             if alias:
                 # Make a reference of the first visible or last hidden expr for each unique alias name.
