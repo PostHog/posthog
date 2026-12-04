@@ -70,7 +70,7 @@ export class CdpEventsConsumer<
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
     // A failed batch exits the consumer, and the replay queues its runs again, so no batch may retry after one fails.
-    private aBatchFailed = false
+    private readonly retryFence = new AbortController()
 
     constructor(
         config: TConfig,
@@ -174,6 +174,12 @@ export class CdpEventsConsumer<
         // here (synchronously) so the monitoring flush in the background task below picks them up.
         await this.trackPushNotificationOpens(invocationGlobals)
 
+        const queueHogFlows = this.failsTheBatch(
+            instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
+                this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
+            )
+        )
+
         return {
             // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask: Promise.all([
@@ -182,25 +188,28 @@ export class CdpEventsConsumer<
                         this.hogQueue.queueInvocations(hogInvocations)
                     )
                 ),
-                this.failsTheBatch(
-                    instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
-                        this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
-                    )
-                ),
+                queueHogFlows,
                 this.flushMonitoring(),
                 this.failsTheBatch(
                     instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
                         this.invocationResultsService.invocationResultsRowsService.flush()
                     )
                 ),
-            ]),
+            ]).catch(async (error: unknown) => {
+                if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0) {
+                    // Kafka can hand the partition to another consumer once this rejects, so the masking claims of
+                    // refused runs must be released first, or the replay there masks them.
+                    await queueHogFlows.catch(() => {})
+                }
+                throw error
+            }),
             invocations: [...hogInvocations, ...hogflowInvocations],
         }
     }
 
     private failsTheBatch<T>(task: Promise<T>): Promise<T> {
         return task.catch((error: unknown) => {
-            this.aBatchFailed = true
+            this.retryFence.abort(error)
             throw error
         })
     }
@@ -218,17 +227,15 @@ export class CdpEventsConsumer<
             chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs,
-            stopped: () => this.aBatchFailed || this.kafkaConsumer.hasFailed(),
-            onFailure: () => {
-                this.aBatchFailed = true
-            },
+            fence: this.retryFence.signal,
+            stopped: () => this.kafkaConsumer.hasFailed(),
+            onFailure: (error) => this.retryFence.abort(error),
         })
         if (!failure) {
             return
         }
         // The replay builds these runs again. A claim left on a run that was never queued would mask it there.
-        const neverQueued = new Set(failure.neverQueued)
-        await releaseMaskingClaims(invocations.filter((invocation) => !neverQueued.has(invocation)))
+        await releaseMaskingClaims(failure.mayBeQueued)
         throw failure.error
     }
 
@@ -432,14 +439,19 @@ export class CdpEventsConsumer<
             })
 
             return await instrumentFn('cdpConsumer.handleEachBatch', async () => {
-                const invocationGlobals = await this._parseKafkaBatch(messages)
-                // Awaited, not backgrounded: the offsets for these messages are stored once this
-                // handler resolves, so a record has to exist by then or the event is gone.
-                const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
-                    this.deadLetterService.produceForBatch(messages)
-                )
+                try {
+                    const invocationGlobals = await this._parseKafkaBatch(messages)
+                    // Awaited, not backgrounded: the offsets for these messages are stored once this
+                    // handler resolves, so a record has to exist by then or the event is gone.
+                    const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
+                        this.deadLetterService.produceForBatch(messages)
+                    )
 
-                return { backgroundTask }
+                    return { backgroundTask }
+                } catch (error) {
+                    this.retryFence.abort(error)
+                    throw error
+                }
             })
         })
     }

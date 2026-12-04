@@ -27,7 +27,7 @@ const CYCLOTRON_TABLES = ['cyclotron_jobs', 'cyclotron_email_team_seq', 'convers
 const UNDEFINED_TABLE = '42P01'
 const LOST_REPLY = { message: 'Connection terminated unexpectedly' }
 const LONG_BUDGET_MS = 5_000
-const SHORT_BUDGET_MS = 300
+const SHORT_BUDGET_MS = 1_000
 
 type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number }
 
@@ -125,6 +125,27 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
 
     const kafkaConsumerOf = (consumer: CdpEventsConsumer): jest.Mocked<KafkaConsumerInterface> =>
         consumer['kafkaConsumer'] as jest.Mocked<KafkaConsumerInterface>
+
+    const batchHandlerOf = (consumer: CdpEventsConsumer): Parameters<KafkaConsumerInterface['connect']>[0] =>
+        kafkaConsumerOf(consumer).connect.mock.calls[0][0]
+
+    const hogQueueFailingOnceOpened = () => {
+        let open = (): void => {}
+        const opened = new Promise<void>((resolve) => {
+            open = resolve
+        })
+        const hogQueue = createMockJobQueue()
+        let failed = false
+        hogQueue.queueInvocations.mockImplementation(async (invocations) => {
+            if (invocations.length === 0 || failed) {
+                return
+            }
+            await opened
+            failed = true
+            throw new Error('destination queue down')
+        })
+        return { hogQueue, open }
+    }
 
     const insertEventFlow = (masking?: HogFlow['trigger_masking']) =>
         insertHogFlow(
@@ -226,38 +247,58 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id).sort())
     })
 
-    it('stops retrying once the Kafka consumer has failed', async () => {
+    it.each([
+        {
+            name: 'the Kafka consumer has failed',
+            retryBudgetMs: LONG_BUDGET_MS,
+            atRefusal: 2,
+            failure: { code: UNDEFINED_TABLE },
+            stop: (consumer: CdpEventsConsumer) => kafkaConsumerOf(consumer).hasFailed.mockReturnValue(true),
+        },
+        {
+            name: 'a later batch failed before it queued anything',
+            retryBudgetMs: LONG_BUDGET_MS,
+            atRefusal: 2,
+            failure: { message: 'unreadable batch' },
+            stop: (consumer: CdpEventsConsumer) => {
+                jest.spyOn(consumer, '_parseKafkaBatch').mockRejectedValueOnce(new Error('unreadable batch'))
+                void Promise.resolve(batchHandlerOf(consumer)([])).catch(() => {})
+            },
+        },
+        {
+            name: 'the event loop stalled past the budget during a backoff',
+            retryBudgetMs: SHORT_BUDGET_MS,
+            atRefusal: 1,
+            failure: { code: UNDEFINED_TABLE },
+            stop: () =>
+                setTimeout(() => {
+                    const until = performance.now() + SHORT_BUDGET_MS
+                    while (performance.now() < until) {
+                        // Holds the event loop, as a long GC pause would.
+                    }
+                }, 20),
+        },
+    ])('stops retrying once $name', async ({ retryBudgetMs, atRefusal, failure, stop }) => {
         await insertEventFlow()
-        const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS })
+        const consumer = await startConsumer({ retryBudgetMs })
         plan = { refuses: () => true, lostCommitReplies: 0 }
         onRefusalAnswered = (refusals) => {
-            if (refusals === 2) {
-                kafkaConsumerOf(consumer).hasFailed.mockReturnValue(true)
+            if (refusals === atRefusal) {
+                stop(consumer)
             }
         }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
-        expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
-        expect(enqueuesSeen).toBe(2)
+        expect(batch.failure).toMatchObject(failure)
+        expect(enqueuesSeen).toBe(atRefusal)
     })
 
     it('stops retrying once another batch of the consumer has failed', async () => {
         await insertEventFlow()
         const otherTeam = await createTeamWithPipelines()
         await insertDestination(otherTeam.id)
-        let failOtherBatch = (): void => {}
-        const otherBatchFails = new Promise<void>((resolve) => {
-            failOtherBatch = resolve
-        })
-        const hogQueue = createMockJobQueue()
-        hogQueue.queueInvocations.mockImplementation(async (invocations) => {
-            if (invocations.length === 0) {
-                return
-            }
-            await otherBatchFails
-            throw new Error('destination queue down')
-        })
+        const { hogQueue, open: failOtherBatch } = hogQueueFailingOnceOpened()
         const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS, hogQueue })
         plan = { refuses: () => true, lostCommitReplies: 0 }
         onRefusalAnswered = (refusals) => {
@@ -270,7 +311,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
         expect(await otherBatch.failure).toMatchObject({ message: 'destination queue down' })
-        expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
+        expect(batch.failure).toMatchObject({ message: 'destination queue down' })
         expect(enqueuesSeen).toBe(2)
     })
 
@@ -286,8 +327,9 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         {
             name: 'one chunk was refused and its sibling committed but lost its reply',
             chunkSize: 1,
-            refuses: (enqueue: number) => enqueue === 0,
+            refuses: (enqueue: number) => enqueue !== 1,
             lostCommitReplies: 1,
+            commitWaitsForRefusal: true,
             failure: LOST_REPLY,
             committed: 1,
         },
@@ -301,11 +343,21 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         },
     ])(
         'lets a replay run the masked runs that were never queued, and only those, after $name',
-        async ({ chunkSize, refuses, lostCommitReplies, failure, committed }) => {
+        async ({ chunkSize, refuses, lostCommitReplies, commitWaitsForRefusal, failure, committed }) => {
             await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
             const consumer = await startConsumer({ chunkSize, retryBudgetMs: SHORT_BUDGET_MS })
             plan = { refuses, lostCommitReplies }
             const events = eventsOfDistinctPeople(2)
+            if (commitWaitsForRefusal) {
+                // The lost reply must reach the consumer after the refusal, or the refused chunk is still mid-insert.
+                const lock = await admin.connect()
+                await lock.query(`BEGIN; LOCK TABLE ${schema}.cyclotron_jobs IN SHARE MODE`)
+                onRefusalAnswered = (refusals) => {
+                    if (refusals === 1) {
+                        void lock.query('COMMIT').finally(() => lock.release())
+                    }
+                }
+            }
 
             const batch = await queueBatch(consumer, events)
             expect(batch.failure).toMatchObject(failure)
@@ -324,34 +376,94 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         }
     )
 
-    it('fails the batch without waiting for a stalled chunk, and keeps that chunk masked on the replay', async () => {
+    it('releases a refused workflow run before the batch fails for its destination queue', async () => {
         await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
-        const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: SHORT_BUDGET_MS })
-        const events = eventsOfDistinctPeople(2)
-        plan = { refuses: (enqueue: number) => enqueue > 0, lostCommitReplies: 0 }
-        const lock = await admin.connect()
-        let batch: Awaited<ReturnType<typeof queueBatch>>
-        try {
-            await lock.query(`BEGIN; LOCK TABLE ${schema}.cyclotron_jobs IN SHARE MODE`)
+        await insertDestination(team.id)
+        const { hogQueue, open: failDestinationQueue } = hogQueueFailingOnceOpened()
+        const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS, hogQueue })
+        plan = { refuses: () => true, lostCommitReplies: 0 }
+        const hogflowQueue = consumer['hogflowQueue']
+        const enqueue = hogflowQueue.queueInvocations.bind(hogflowQueue)
+        jest.spyOn(hogflowQueue, 'queueInvocations').mockImplementation(async (...args) => {
+            try {
+                return await enqueue(...args)
+            } catch (error) {
+                // Fails the destination queue once the consumer holds the refusal, while the chunk backs off.
+                setImmediate(failDestinationQueue)
+                throw error
+            }
+        })
+        const events = eventsOfDistinctPeople(1)
 
-            batch = await queueBatch(consumer, events)
-
-            expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
-        } finally {
-            await lock.query('COMMIT')
-            lock.release()
-        }
-        await waitForExpect(async () => expect(await queuedJobIds()).toHaveLength(1))
-        const stalledChunk = await queuedJobIds()
+        const batch = await queueBatch(consumer, events)
+        expect(batch.failure).toMatchObject({ message: 'destination queue down' })
         plan = { refuses: () => false, lostCommitReplies: 0 }
+        await queueBatch(consumer, events)
 
-        const replay = await queueBatch(consumer, events)
-
-        const neverQueued = batch.invocations.filter((invocation) => !stalledChunk.includes(invocation.id))
-        expect(replay.invocations.map((invocation) => invocation.state?.event.uuid)).toEqual(
-            neverQueued.map((invocation) => invocation.state?.event.uuid)
-        )
+        expect(await queuedJobIds()).toHaveLength(1)
     })
+
+    it.each([
+        {
+            name: 'its sibling was refused past the budget',
+            events: 2,
+            withDestination: false,
+            refuses: (enqueue: number) => enqueue > 0,
+            failure: { code: UNDEFINED_TABLE },
+        },
+        {
+            name: 'the destination queue failed',
+            events: 1,
+            withDestination: true,
+            refuses: () => false,
+            failure: { message: 'destination queue down' },
+        },
+    ])(
+        'fails the batch without waiting for a stalled chunk once $name, and keeps that chunk masked on the replay',
+        async ({ events: eventCount, withDestination, refuses, failure }) => {
+            await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
+            const { hogQueue, open: failDestinationQueue } = hogQueueFailingOnceOpened()
+            if (withDestination) {
+                await insertDestination(team.id)
+            }
+            const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: SHORT_BUDGET_MS, hogQueue })
+            const events = eventsOfDistinctPeople(eventCount)
+            plan = {
+                refuses: (enqueue) => {
+                    // The first insert reaches the edge and then waits on the lock.
+                    setImmediate(failDestinationQueue)
+                    return refuses(enqueue)
+                },
+                lostCommitReplies: 0,
+            }
+            const lock = await admin.connect()
+            let batch: Awaited<ReturnType<typeof queueBatch>>
+            try {
+                await lock.query(`BEGIN; LOCK TABLE ${schema}.cyclotron_jobs IN SHARE MODE`)
+
+                batch = await queueBatch(consumer, events)
+
+                expect(batch.failure).toMatchObject(failure)
+            } finally {
+                await lock.query('COMMIT')
+                lock.release()
+            }
+            await waitForExpect(async () => expect(await queuedJobIds()).toHaveLength(1))
+            const stalledChunk = await queuedJobIds()
+            plan = { refuses: () => false, lostCommitReplies: 0 }
+
+            const replay = await queueBatch(consumer, events)
+
+            const workflowRunsOf = (invocations: typeof batch.invocations) =>
+                invocations
+                    .filter((invocation) => invocation.queue === 'hogflow')
+                    .map((invocation) => invocation.state?.event.uuid)
+            expect(replay.failure).toBeNull()
+            expect(workflowRunsOf(replay.invocations)).toEqual(
+                workflowRunsOf(batch.invocations.filter((invocation) => !stalledChunk.includes(invocation.id)))
+            )
+        }
+    )
 
     it.each(['CONSUMER_REBALANCE_TIMEOUT_MS', 'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS'])(
         'refuses to start with a retry budget that is not below %s',
