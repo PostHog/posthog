@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 
 from posthog.hogql import ast
 from posthog.hogql.batch import BatchQueryResult
@@ -152,8 +153,8 @@ def _has_only_plain_clauses(node: ast.SelectQuery) -> bool:
     )
 
 
-def _has_bounded_result(node: ast.SelectQuery) -> bool:
-    """The whole result travels in one array, so the query must bound its own row count."""
+def _has_bounded_result(node: ast.SelectQuery, default_limit: int | None = None) -> bool:
+    """The whole result travels in one array, so the row count must be bounded by a LIMIT or by the query's shape."""
     if not _has_only_plain_clauses(node):
         return False
     if node.offset is not None and not (isinstance(node.offset, ast.Constant) and node.offset.value == 0):
@@ -161,7 +162,7 @@ def _has_bounded_result(node: ast.SelectQuery) -> bool:
     if node.limit is not None:
         return isinstance(node.limit, ast.Constant) and type(node.limit.value) is int and node.limit.value >= 1
     # An aggregate without GROUP BY returns exactly one row.
-    return not node.group_by and any(_shape(expr).aggregates for expr in node.select)
+    return default_limit is not None or (not node.group_by and any(_shape(expr).aggregates for expr in node.select))
 
 
 def _tuple_element_types(packed_type: str) -> tuple[str, ...]:
@@ -281,6 +282,7 @@ class _Candidate:
     query: ast.SelectQuery
     depth: int
     columns: tuple[str, ...]
+    default_limit: int | None
     base_columns: tuple[str, ...]
     aggregate_position: int
     aggregate: ast.Expr
@@ -293,6 +295,14 @@ class _Candidate:
         levels = _levels(self.query)
         assert levels is not None
         return levels[self.depth]
+
+
+@frozen
+class _BaseColumns:
+    names: tuple[str, ...]
+    keys: tuple[tuple[str, str], ...]
+    aggregate_position: int
+    aggregate: ast.Expr
 
 
 @frozen
@@ -318,6 +328,56 @@ class FusedScanRouter:
         return output
 
 
+@frozen
+class FusedMember:
+    query_id: str
+    columns: tuple[str, ...]
+    # Reads the shared CTE by name wherever the original query read the shared part.
+    query: ast.SelectQuery
+    # The page size the executor gives a query that has no LIMIT of its own.
+    default_limit: int | None = None
+
+
+def fused_group(rule: str, cte_name: str, shared: ast.SelectQuery, members: Sequence[FusedMember]) -> ExecutionGroup:
+    """One statement that computes `shared` once as a materialized CTE and returns every member's rows.
+
+    ClickHouse computes a materialized CTE once only where every reference sits in one SELECT, so the members
+    are cross joined. Each member packs its rows into one array of tuples first, so that it adds exactly one row
+    to the join and its column types and row order survive.
+    """
+    outputs: list[ast.Expr] = []
+    source: ast.JoinExpr | None = None
+    for index, member in reversed(list(enumerate(members))):
+        alias = f"__sharing_query_{index}"
+        packed = ast.Call(
+            name="groupArray",
+            args=[ast.Call(name="tuple", args=[ast.Field(chain=[name]) for name in member.columns])],
+        )
+        query = member.query
+        if query.limit is None and member.default_limit is not None:
+            query = replace(query, limit=ast.Constant(value=member.default_limit))
+        source = ast.JoinExpr(
+            table=ast.SelectQuery(select=[ast.Alias(alias="rows", expr=packed)], select_from=ast.JoinExpr(table=query)),
+            alias=alias,
+            join_type="CROSS JOIN" if index else None,
+            next_join=source,
+        )
+        outputs.insert(0, ast.Alias(alias=f"__sharing_rows_{index}", expr=ast.Field(chain=[alias, "rows"])))
+    return ExecutionGroup(
+        query_ids=tuple(member.query_id for member in members),
+        query=ast.SelectQuery(
+            ctes={cte_name: ast.CTE(name=cte_name, expr=shared, cte_type="subquery", materialized=True)},
+            select=outputs,
+            select_from=source,
+        ),
+        rule=rule,
+        router=FusedScanRouter(
+            query_ids=tuple(member.query_id for member in members),
+            columns=tuple(member.columns for member in members),
+        ),
+    )
+
+
 class BaseScanFusionRule:
     """Scan events once for queries whose innermost SELECT reads the same rows with different filters or aggregates.
 
@@ -329,31 +389,17 @@ class BaseScanFusionRule:
 
     name = "base_scan_fusion"
 
-    @classmethod
-    def _candidate(cls, query: SharingQuery) -> _Candidate | str:
-        node = query.query
-        if not isinstance(node, ast.SelectQuery) or query.output_columns is None:
-            return "only a single SELECT with known output columns can share a base scan"
-        if not _has_bounded_result(node):
-            return "only a query with its own LIMIT, or a single aggregate row, can share a base scan"
-        if len(node.select) != len(query.output_columns) or not all(
-            (isinstance(expr, ast.Alias) and expr.alias == column)
-            or (isinstance(expr, ast.Field) and expr.chain[-1] == column)
-            for expr, column in zip(node.select, query.output_columns)
-        ):
-            return "every output column needs a name to share a base scan"
-        levels = _levels(node)
-        if levels is None:
-            return "only SELECTs over one unsampled events source, without joins, can share a base scan"
+    @staticmethod
+    def _levels_refusal(levels: Sequence[ast.SelectQuery]) -> str | None:
+        node, base = levels[0], levels[-1]
         shape = _shape(node)
-        base_filter = _shape(levels[-1].where) if levels[-1].where is not None else _Shape()
+        base_filter = _shape(base.where) if base.where is not None else _Shape()
         # HogQL has no correlated subqueries, so the set on the right of IN does not depend on the scanned row.
         # It can move into the shared scan with the rest of the filter it belongs to.
         if shape.unsupported or base_filter.selects_outside_sets or shape.selects != len(levels) + base_filter.selects:
             return "subqueries other than an IN set in the innermost filter, set queries and random functions run separately"
         if not all(_has_only_plain_clauses(level) for level in levels):
             return "CTEs, settings and other SELECT clauses run separately"
-        base = levels[-1]
         # Materializing the base prevents outer predicates from being pushed into its scan. A null check on a
         # column that is never null removes no row, so nothing is lost when it stays outside.
         if not all(
@@ -369,13 +415,32 @@ class BaseScanFusionRule:
                 return "a query that groups events directly is left to count fusion"
         elif base.order_by or base.limit is not None or base.offset is not None:
             return "the innermost SELECT cannot order or limit its rows"
+        return None
+
+    @staticmethod
+    def _grouping_refusal(base: ast.SelectQuery, keys: dict[str, str]) -> str | None:
+        grouped: set[str] = set()
+        for expr in base.group_by or []:
+            if isinstance(expr, ast.Field) and len(expr.chain) == 1 and expr.chain[0] in keys:
+                grouped.add(str(expr.chain[0]))
+                continue
+            matches = [alias for alias, key in keys.items() if key == repr(expr)]
+            if not matches:
+                return "the innermost SELECT must select every expression it groups by"
+            grouped.update(matches)
+        if grouped != keys.keys():
+            return "the innermost SELECT must group by every column that is not an aggregate"
+        return None
+
+    @classmethod
+    def _base_columns(cls, base: ast.SelectQuery) -> _BaseColumns | str:
         aggregates: dict[int, ast.Expr] = {}
-        base_columns: list[str] = []
+        names: list[str] = []
         keys: dict[str, str] = {}
         for position, expr in enumerate(base.select):
             if not isinstance(expr, ast.Alias):
                 return "the innermost SELECT needs an alias on every column"
-            base_columns.append(expr.alias)
+            names.append(expr.alias)
             column_shape = _shape(expr.expr)
             # A window over the grouped rows would also see the groups that only the other queries keep.
             if column_shape.windows:
@@ -388,17 +453,40 @@ class BaseScanFusionRule:
                 aggregates[position] = expr.expr
         if len(aggregates) != 1:
             return "the innermost SELECT must compute exactly one aggregate column"
-        grouped: set[str] = set()
-        for expr in base.group_by or []:
-            if isinstance(expr, ast.Field) and len(expr.chain) == 1 and expr.chain[0] in keys:
-                grouped.add(str(expr.chain[0]))
-                continue
-            matches = [alias for alias, key in keys.items() if key == repr(expr)]
-            if not matches:
-                return "the innermost SELECT must select every expression it groups by"
-            grouped.update(matches)
-        if grouped != keys.keys():
-            return "the innermost SELECT must group by every column that is not an aggregate"
+        refusal = cls._grouping_refusal(base, keys)
+        if refusal is not None:
+            return refusal
+        [(aggregate_position, aggregate)] = aggregates.items()
+        return _BaseColumns(
+            names=tuple(names),
+            keys=tuple(sorted(keys.items())),
+            aggregate_position=aggregate_position,
+            aggregate=aggregate,
+        )
+
+    @classmethod
+    def _candidate(cls, query: SharingQuery) -> _Candidate | str:
+        node = query.query
+        if not isinstance(node, ast.SelectQuery) or query.output_columns is None:
+            return "only a single SELECT with known output columns can share a base scan"
+        if not _has_bounded_result(node, query.default_limit):
+            return "only a query with a LIMIT, or a single aggregate row, can share a base scan"
+        if len(node.select) != len(query.output_columns) or not all(
+            (isinstance(expr, ast.Alias) and expr.alias == column)
+            or (isinstance(expr, ast.Field) and expr.chain[-1] == column)
+            for expr, column in zip(node.select, query.output_columns)
+        ):
+            return "every output column needs a name to share a base scan"
+        levels = _levels(node)
+        if levels is None:
+            return "only SELECTs over one unsampled events source, without joins, can share a base scan"
+        refusal = cls._levels_refusal(levels)
+        if refusal is not None:
+            return refusal
+        base = levels[-1]
+        columns = cls._base_columns(base)
+        if isinstance(columns, str):
+            return columns
         signature = read_signature(node)
         if signature is None:
             return "the rows this query reads could not be identified"
@@ -407,12 +495,13 @@ class BaseScanFusionRule:
             query=node,
             depth=len(levels) - 1,
             columns=query.output_columns,
-            base_columns=tuple(base_columns),
-            aggregate_position=next(iter(aggregates)),
-            aggregate=next(iter(aggregates.values())),
+            default_limit=query.default_limit,
+            base_columns=columns.names,
+            aggregate_position=columns.aggregate_position,
+            aggregate=columns.aggregate,
             grouped=bool(base.group_by),
             conjuncts=tuple(_conjuncts(base.where)),
-            key=repr((signature, base.select_from, sorted(keys.items()), base.group_by)),
+            key=repr((signature, base.select_from, list(columns.keys), base.group_by)),
         )
 
     @staticmethod
@@ -487,35 +576,19 @@ class BaseScanFusionRule:
             group_by=[clone_expr(expr) for expr in first.group_by] if first.group_by else None,
         )
 
-        outputs: list[ast.Expr] = []
-        source: ast.JoinExpr | None = None
-        for index, (candidate, branch) in reversed(list(enumerate(zip(candidates, branches)))):
-            alias = f"__sharing_query_{index}"
-            packed = ast.Call(
-                name="groupArray",
-                args=[ast.Call(name="tuple", args=[ast.Field(chain=[name]) for name in candidate.columns])],
-            )
-            source = ast.JoinExpr(
-                table=ast.SelectQuery(
-                    select=[ast.Alias(alias="rows", expr=packed)], select_from=ast.JoinExpr(table=branch)
-                ),
-                alias=alias,
-                join_type="CROSS JOIN" if index else None,
-                next_join=source,
-            )
-            outputs.insert(0, ast.Alias(alias=f"__sharing_rows_{index}", expr=ast.Field(chain=[alias, "rows"])))
-        return ExecutionGroup(
-            query_ids=tuple(candidate.query_id for candidate in candidates),
-            query=ast.SelectQuery(
-                ctes={BASE_CTE: ast.CTE(name=BASE_CTE, expr=fused, cte_type="subquery", materialized=True)},
-                select=outputs,
-                select_from=source,
-            ),
-            rule=cls.name,
-            router=FusedScanRouter(
-                query_ids=tuple(candidate.query_id for candidate in candidates),
-                columns=tuple(candidate.columns for candidate in candidates),
-            ),
+        return fused_group(
+            cls.name,
+            BASE_CTE,
+            fused,
+            [
+                FusedMember(
+                    query_id=candidate.query_id,
+                    columns=candidate.columns,
+                    query=branch,
+                    default_limit=candidate.default_limit,
+                )
+                for candidate, branch in zip(candidates, branches)
+            ],
         )
 
     def propose(self, queries: Sequence[SharingQuery]) -> RuleProposals:

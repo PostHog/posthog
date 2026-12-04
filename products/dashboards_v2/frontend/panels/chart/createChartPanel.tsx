@@ -24,6 +24,8 @@ import { BarLoading } from './viz/bar/BarLoading'
 import { barSpec } from './viz/bar/barSpec'
 import { BarListLoading } from './viz/barList/BarListLoading'
 import { barListSpec } from './viz/barList/barListSpec'
+import { BigNumberLoading } from './viz/bigNumber/BigNumberLoading'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { BoxPlotLoading } from './viz/boxPlot/BoxPlotLoading'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
@@ -55,6 +57,9 @@ import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
 const MetricViz = lazyWithRetry(() =>
     import('./viz/metric/MetricViz').then((module) => ({ default: module.MetricViz }))
+)
+const BigNumberViz = lazyWithRetry(() =>
+    import('./viz/bigNumber/BigNumberViz').then((module) => ({ default: module.BigNumberViz }))
 )
 const LineViz = lazyWithRetry(() => import('./viz/line/LineViz').then((module) => ({ default: module.LineViz })))
 const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => ({ default: module.BarViz })))
@@ -92,6 +97,7 @@ const FlameGraphViz = lazyWithRetry(() =>
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
+    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
     defineViz({
         ...barSpec,
@@ -148,23 +154,9 @@ function withCsv(action: MenuAction, panel: ContentPanel<ChartConfig>): MenuActi
         const download = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-download-csv' }
         return { ...action, submenu: [...action.submenu, { ...download, onSelect: () => downloadCsv(panel) }] }
     }
-    if (action.key === 'copy' && action.onSelect) {
-        const { onSelect, ...copy } = action
-        return {
-            ...copy,
-            label: 'Copy as',
-            submenu: [
-                {
-                    key: 'png',
-                    label: '.png',
-                    section: 'Image',
-                    dataAttr: `${action.dataAttr}-png`,
-                    disabledReason: action.disabledReason,
-                    onSelect,
-                },
-                { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv', onSelect: () => copyCsv(panel) },
-            ],
-        }
+    if (action.key === 'copy' && action.submenu) {
+        const copy = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv' }
+        return { ...action, submenu: [...action.submenu, { ...copy, onSelect: () => copyCsv(panel) }] }
     }
     return action
 }

@@ -359,6 +359,11 @@ class SnowflakeSource(SQLSource[SnowflakeSourceConfig], ResumableSource[Snowflak
             # Snowflake error 250001 (08001): the user's password has expired. Snowflake requires it
             # to be changed via the web console before any login can succeed, so retrying never works.
             "Specified password has expired": "Your Snowflake password has expired. Please change it in the Snowflake web console (or switch to key-pair authentication), then resync.",
+            # Snowflake error 394401 (08001): the credential in the password field is a Programmatic
+            # Access Token, which Snowflake issues with a fixed expiration date. Once it passes, every
+            # connection attempt is rejected the same way until the customer issues a new one, so
+            # retrying can never succeed.
+            "Programmatic access token is expired": "Your Snowflake programmatic access token has expired. Please generate a new one in the Snowflake web console (or switch to key-pair authentication), then resync.",
             "MFA authentication is required": _MFA_ENFORCED_MESSAGE.format(action="resync."),
             # The account enforces Duo Security multi-factor auth for this user, so the
             # connector's login is rejected (250001 / 08001). An unattended sync can't answer a
@@ -445,6 +450,18 @@ class SnowflakeSource(SQLSource[SnowflakeSourceConfig], ResumableSource[Snowflak
             # against a condition that only the customer can fix. The errno prefix and host are
             # volatile, so we match the stable status text.
             "HTTP 403: Forbidden": "Snowflake refused a request with an HTTP 403 (forbidden). If the sync ran for several hours before failing, the temporary link Snowflake gave us to download the query results expired. Resync to get a fresh one. If it failed soon after starting, check your Snowflake role grants and network access rules, then resync.",
+            # Snowflake connector error 250003: the connector's own HTTP layer already classifies an
+            # SSLError as non-retryable before raising (it retries ECONNRESET and unexpected-EOF
+            # itself; see `get_retryable_errors`'s absence of this phrase), so every occurrence here
+            # is a TLS failure the connector itself decided a fresh attempt can't fix. The one we've
+            # seen in practice is a certificate hostname mismatch: the configured account identifier
+            # isn't a real Snowflake account (for example an IP address or a full hostname pasted into
+            # the "Account id" field), so the connector builds a "<account_id>.snowflakecomputing.com"
+            # host the certificate doesn't cover. A proxy or firewall that intercepts TLS produces the
+            # same symptom. Retrying sends the identical request and fails identically either way. The
+            # host, port, and request id in the message are volatile, so we match the connector's own
+            # stable phrase.
+            "Hit non-retryable SSL error": "Snowflake's connection failed with a non-retryable SSL/TLS error. This is usually caused by an invalid account identifier (for example an IP address, URL, or hostname pasted into the Account id field instead of the account identifier), or by a network proxy or firewall intercepting the connection. Check your Account id and network configuration, then resync.",
         }
 
     def get_retryable_errors(self) -> set[str]:

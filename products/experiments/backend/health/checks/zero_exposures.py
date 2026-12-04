@@ -120,7 +120,7 @@ def zero_exposures(ctx: HealthContext) -> CheckOutcome:
             title=title,
             detail=detail,
             evidence=evidence,
-            actions=(),
+            actions=() if ctx.has_ended else (ExperimentHealthFindingActionKind.SHOW_SETUP_CODE,),
         )
     if ctx.flag_called_during_run is True:
         exposed_without_filter = exposures.exposed_without_test_account_filter
@@ -304,9 +304,11 @@ def _test_accounts_filtered_out(
             "development, or the release conditions may include only your team. Otherwise change the project's test "
             f"account filters so that they don't match your {unit}s, or turn off {turn_off}."
         )
+        # The exposure criteria come first: the filter is the cause, and the flag matters only when its release
+        # conditions include just the team's own users.
         actions = (
-            ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,
             ExperimentHealthFindingActionKind.EDIT_EXPOSURE_CRITERIA,
+            ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,
         )
     return _finding(
         subcode=CALLS_NOT_COUNTED,
