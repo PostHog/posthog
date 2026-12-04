@@ -25,7 +25,7 @@ class SuggestedQuestionsQueryRunner(QueryRunner):
     query: SuggestedQuestionsQuery
     cached_response: CachedSuggestedQuestionsQueryResponse
 
-    def _calculate(self):
+    def _calculate(self) -> SuggestedQuestionsQueryResponse:
         team = self.team
         assert team.project is not None
 

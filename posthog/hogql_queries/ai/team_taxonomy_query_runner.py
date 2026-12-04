@@ -54,7 +54,7 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
             offset=self.query.offset or 0,
         )
 
-    def _calculate(self):
+    def _calculate(self) -> TeamTaxonomyQueryResponse:
         query = self.to_query()
         hogql = self.response_hogql(query)
 
@@ -74,10 +74,8 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
             TeamTaxonomyItem(event=event, count=count) for event, count in self.paginator.results
         ]
 
-        # The counts only see the lookback window, so an event the project defined but did not send in
-        # that window has no row at all, and a caller reads it as an event that does not exist. Append
-        # those definitions to the last page at count 0, so the caller can tell "not sent recently"
-        # apart from "never defined".
+        # A defined event with no data in the lookback window has no counted row, so list it at count 0
+        # rather than let the caller read it as an event that does not exist.
         if not self.paginator.has_more():
             listed_events = {item.event for item in results}
             results.extend(
@@ -113,9 +111,8 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
         }
 
     def _event_names_not_seen_recently(self, listed_events: set[str]) -> list[str]:
-        # Select by last seen time instead of by the counted names: on a later page, `listed_events`
-        # holds that page alone, so an event that an earlier page counted is not in it. The limit keeps
-        # a project with many dormant definitions from turning the last page into an unbounded one.
+        # Select by last seen time because on a later page `listed_events` holds that page alone, so it
+        # cannot exclude an event that an earlier page counted.
         return event_definitions_api.get_event_names_not_seen_since(
             team_id=self.team.pk,
             cutoff=timezone.now() - timedelta(days=LOOKBACK_DAYS),
