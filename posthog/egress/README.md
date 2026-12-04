@@ -8,13 +8,14 @@ A vendor uses a domain only through an SDK re-export, such as `slack_request`, w
 The `/routing-outbound-api-calls` agent skill holds the full routing table.
 Three lanes, one per subpackage:
 
-- **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic.
+- **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic. The budgets run on the `posthog/rate_budgets/` engine; `limiter/` adds the lanes and the decision metric.
 - **`observability/`**: the metrics analog, with request volume plus the API's own rate-limit headers, on one Prometheus metric set.
 - **`transport/`**: the HTTP client that composes the other two. Each request is gated _and_ recorded by construction, so no caller can bypass either.
 
 This is _outbound_ egress: what PostHog sends.
 It is unrelated to `posthog.rate_limit`, which throttles _inbound_ DRF requests from clients.
-The egress limiter is for calls to third-party APIs; internal throttling, such as Kafka produce rates or sends to internal services like capture, uses `posthog/token_bucket.py` or the `limits` library directly.
+The egress limiter is for calls to third-party APIs.
+A budget PostHog's own pipeline shares across pods, such as a Kafka produce rate or sends to capture, uses `posthog/rate_budgets/`, and its README has the table for choosing between the limiters.
 
 All three lanes are domain-free.
 Each third-party API is a domain under its own subpackage, and that subpackage's `README.md` holds the facts about the API: its identity, budget, lanes and callers, rate-limit headers, and auth.
@@ -119,10 +120,12 @@ A caller that needs `CRITICAL` passes it explicitly. `test/test_domains.py` fail
 
 ### Backend
 
-A sliding-window counter over Redis holds the shared budget across worker processes: O(1) memory per key, self-expiring, no background grooming.
-When Redis is unavailable it degrades to a per-process in-memory counter, shrunk by `in_memory_divider` so N processes don't together allow N× the shared limit.
+The `posthog/rate_budgets/` engine holds the budget: a sliding-window counter over Redis, shared across worker processes, O(1) memory per key, self-expiring, no background grooming.
+`RatePolicy` extends the engine's `BudgetPolicy` with the reserve map and `scope_in_metrics`, and egress policies live in the engine's registry.
+`OutboundRateLimiter` turns the call's priority into the engine's `hold_back` through the reserve map, calls the engine, and records the decision.
+When Redis is unavailable the engine degrades to a per-process in-memory counter, shrunk by `in_memory_divider` so N processes don't together allow N× the shared limit.
 That fallback is best-effort: **the consumer's reactive backoff (e.g. honoring a 429) is the real backstop**, and the limiter is a proactive smoother on top.
-All library and Redis specifics live in the backend module, so the facade and consumers stay backend-agnostic and the algorithm stays swappable.
+All library and Redis specifics live in `posthog/rate_budgets/backends.py`, so the facade and consumers stay backend-agnostic and the algorithm stays swappable.
 
 ## Egress observability
 
