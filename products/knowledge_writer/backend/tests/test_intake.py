@@ -2957,9 +2957,8 @@ def test_a_docs_feedback_request_never_joins_a_writer_pull_request_opened_for_an
 
     assert outcome.task_id is not None
     assert tasks_facade.read_task_state_entry(outcome.task_id, team.id, JOINED_PULL_REQUEST_STATE_KEY) is None
-    assert tasks_facade.read_task_state_entry(outcome.task_id, team.id, HEAD_BRANCH_STATE_KEY).startswith(
-        "knowledge-writer/docs-feedback-"
-    )
+    head_branch = tasks_facade.read_task_state_entry(outcome.task_id, team.id, HEAD_BRANCH_STATE_KEY)
+    assert isinstance(head_branch, str) and head_branch.startswith("knowledge-writer/docs-feedback-")
 
 
 @pytest.mark.django_db
