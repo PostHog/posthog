@@ -9,6 +9,7 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    AICreditBalanceResponseApi,
     AICreditCardResponseApi,
     AICreditCheckoutApi,
     AICreditCheckoutRequestApi,
@@ -191,6 +192,20 @@ export const billingActivateAuthorizeStatusCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(billingAuthorizationStatusRequestApi),
+    })
+}
+
+export const getBillingAiCreditsBalanceRetrieveUrl = () => {
+    return `/api/billing/ai_credits/balance/`
+}
+
+/**
+ * Read the organization's AI credit balance. Any member of the organization can read it.
+ */
+export const billingAiCreditsBalanceRetrieve = async (options?: RequestInit): Promise<AICreditBalanceResponseApi> => {
+    return apiMutator<AICreditBalanceResponseApi>(getBillingAiCreditsBalanceRetrieveUrl(), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -792,6 +807,23 @@ export const billingOrganizationActivateAuthorizeStatusCreate = async (
             body: JSON.stringify(billingAuthorizationStatusRequestApi),
         }
     )
+}
+
+export const getBillingOrganizationAiCreditsBalanceRetrieveUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/billing/ai_credits/balance/`
+}
+
+/**
+ * Read the organization's AI credit balance. Any member of the organization can read it.
+ */
+export const billingOrganizationAiCreditsBalanceRetrieve = async (
+    organizationId: string,
+    options?: RequestInit
+): Promise<AICreditBalanceResponseApi> => {
+    return apiMutator<AICreditBalanceResponseApi>(getBillingOrganizationAiCreditsBalanceRetrieveUrl(organizationId), {
+        ...options,
+        method: 'GET',
+    })
 }
 
 export const getBillingOrganizationAiCreditsCardRetrieveUrl = (organizationId: string) => {

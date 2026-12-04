@@ -982,6 +982,13 @@ class AICreditCardResponseSerializer(serializers.Serializer):
     card = AICreditCardSerializer(allow_null=True, help_text="The card that pays for AI credits. Null when none.")
 
 
+class AICreditBalanceResponseSerializer(serializers.Serializer):
+    balance_micros = serializers.IntegerField(
+        help_text="The organization's AI credit balance in micro-dollars, such as 45000000 for $45. Recent AI spend "
+        "arrives with a delay, so the organization can have less to spend than this."
+    )
+
+
 class AICreditCheckoutRequestSerializer(BillingPaymentOrganizationSerializer):
     amount_usd = _usd_field(
         f'The AI credit to buy, in USD, such as "50.00". '
@@ -1967,6 +1974,15 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def ai_credit_card(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         answer = self._ai_credits(lambda manager, organization: manager.ai_credit_card(organization))
         return Response(AICreditCardResponseSerializer(answer).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=AICreditBalanceResponseSerializer)},
+        description="Read the organization's AI credit balance. Any member of the organization can read it.",
+    )
+    @action(methods=["GET"], detail=False, url_path="ai_credits/balance")
+    def ai_credit_balance(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        answer = self._ai_credits(lambda manager, organization: manager.ai_credit_balance(organization))
+        return Response(AICreditBalanceResponseSerializer(answer).data)
 
     @validated_request(
         request_serializer=AICreditCheckoutRequestSerializer,

@@ -1334,6 +1334,9 @@ class BillingManager:
     def ai_credit_card(self, organization: Organization) -> dict[str, Any]:
         return self._ai_credits_request(organization, "GET", "card")
 
+    def ai_credit_balance(self, organization: Organization) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "GET", "balance")
+
     def open_ai_credit_checkout(self, organization: Organization, amount_usd: str) -> dict[str, Any]:
         return self._ai_credits_request(
             organization,

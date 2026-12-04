@@ -136,6 +136,11 @@ export interface BillingAuthorizationStatusResponseApi {
     success?: boolean
 }
 
+export interface AICreditBalanceResponseApi {
+    /** The organization's AI credit balance in micro-dollars, such as 45000000 for $45. Recent AI spend arrives with a delay, so the organization can have less to spend than this. */
+    balance_micros: number
+}
+
 export interface AICreditCardApi {
     /** The card brand, such as "visa". */
     brand: string
