@@ -1067,6 +1067,18 @@ mod test {
             tx.commit().await.unwrap();
             updated
         }
+        sqlx::query("UPDATE posthog_errortrackingissue SET last_received_at = now() - interval '11 hours' WHERE id = $1")
+            .bind(issue.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!record(&pool, &mut first).await);
+
+        sqlx::query("UPDATE posthog_errortrackingissue SET last_received_at = now() - interval '13 hours' WHERE id = $1")
+            .bind(issue.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let (first_updated, second_updated) =
             tokio::join!(record(&pool, &mut first), record(&pool, &mut second));
         assert_ne!(first_updated, second_updated);

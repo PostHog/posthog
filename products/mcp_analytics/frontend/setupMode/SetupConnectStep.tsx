@@ -29,7 +29,7 @@ const COPY = {
             restart: { title: 'Restart your server', detail: 'Redeploy it if it runs remotely.' },
             connect: {
                 title: 'Connect your agent and call a tool',
-                detail: 'Claude, Cursor, or any other MCP client works. Ask it for anything that uses one of your tools. This page moves on by itself.',
+                detail: 'Claude, Grok Build, or any other MCP client works. Ask it for anything that uses one of your tools. This page moves on by itself.',
             },
         },
         cue: 'Waiting for a connection or a tool call',

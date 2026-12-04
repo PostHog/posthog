@@ -16,6 +16,8 @@ import {
 } from '@posthog/quill'
 
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
+import type { FilterSpec } from '../filters/filterSpec'
+import type { PanelTypeSpec } from '../panels/core/panelSpec'
 import { type ImportReport, tileCounts } from './core/importReport'
 import { ImportReportSummary } from './ImportReportSummary'
 import { importDashboard } from './service/importDashboard'
@@ -38,8 +40,14 @@ export function ImportDashboardDialog({
     open,
     onClose,
     onOpenBoard,
+    filterKinds,
+    panels,
 }: {
     open: boolean
+    /** The filter kinds the host's boards can hold, so an exported board using them opens. */
+    filterKinds?: FilterSpec[]
+    /** The panel types the host's boards can hold, so an exported board using them opens. */
+    panels?: PanelTypeSpec[]
     onClose: () => void
     onOpenBoard: (dashboard: Dashboard) => void
 }): JSX.Element {
@@ -75,7 +83,10 @@ export function ImportDashboardDialog({
             }
         )
     }
-    const result = useMemo(() => (text.trim() ? importDashboard(text) : null), [text])
+    const result = useMemo(
+        () => (text.trim() ? importDashboard(text, filterKinds, panels) : null),
+        [text, filterKinds, panels]
+    )
     // The report updates on every keystroke, so each outcome is sent once per time the dialog opens.
     const captured = useRef(new Set<string>())
     useEffect(() => {
@@ -105,8 +116,8 @@ export function ImportDashboardDialog({
                 <DialogHeader>
                     <DialogTitle>Import a dashboard</DialogTitle>
                     <DialogDescription>
-                        Paste or upload a Grafana or New Relic dashboard's JSON. Queries are converted to run on
-                        PostHog, and anything that can't be is kept as a note on its tile.
+                        Paste or upload a PostHog, Grafana or New Relic dashboard's JSON. Queries are converted to run
+                        on PostHog, and anything that can't be is kept as a note on its tile.
                     </DialogDescription>
                 </DialogHeader>
                 <DialogBody>
@@ -178,7 +189,7 @@ export function ImportDashboardDialog({
                         }}
                         data-attr="dashboard-v2-import-open"
                     >
-                        Open board
+                        Import
                     </Button>
                 </DialogFooter>
             </DialogContent>

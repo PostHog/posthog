@@ -2,11 +2,13 @@ import json
 import types
 import typing
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import Field, asdict, dataclass, field, fields
 from typing import Literal
 from uuid import UUID
 
 from django.conf import settings
+from django.db.models import QuerySet
 
 import structlog
 import temporalio
@@ -38,7 +40,7 @@ from posthog.temporal.common.schedule import (
     update_schedule,
 )
 
-from products.batch_exports.backend.facade.enums import IncrementalMode
+from products.batch_exports.backend.facade.enums import BatchExportBackfillStatus, BatchExportRunStatus, IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
     BatchExportBackfill,
@@ -946,7 +948,7 @@ def unpause_batch_export(
     backfill_export(temporal, batch_export_id, batch_export.team_id, start_at, end_at)
 
 
-def delete_batch_export(instance: BatchExport):
+def delete_batch_export(instance: BatchExport) -> None:
     """Delete a batch export.
 
     This process involves:
@@ -970,7 +972,7 @@ def delete_batch_export(instance: BatchExport):
             batch_export_id=instance.id,
         )
 
-    for backfill in running_backfills_for_batch_export(instance.id):
+    for backfill in get_backfills_for_batch_export(instance.id):
         try:
             async_to_sync(cancel_running_batch_export_backfill)(temporal, backfill)
         except Exception:
@@ -980,7 +982,7 @@ def delete_batch_export(instance: BatchExport):
                 batch_export_id=instance.id,
             )
 
-    for run in running_runs_for_batch_export(instance.id):
+    for run in get_runs_for_batch_export(instance.id):
         try:
             cancel_running_batch_export_run(temporal, run)
         except Exception:
@@ -1012,18 +1014,20 @@ def batch_export_delete_schedule(temporal: Client, schedule_id: str) -> None:
             raise BatchExportServiceRPCError() from e
 
 
-def running_backfills_for_batch_export(batch_export_id: UUID):
-    """Return an iterator over running batch export backfills."""
-    return BatchExportBackfill.objects.filter(
-        batch_export_id=batch_export_id, status=BatchExportBackfill.Status.RUNNING
-    ).select_related("batch_export")
+def get_backfills_for_batch_export(
+    batch_export_id: UUID, *, statuses: Sequence[BatchExportBackfillStatus] = (BatchExportBackfillStatus.RUNNING,)
+) -> QuerySet[BatchExportBackfill]:
+    return BatchExportBackfill.objects.filter(batch_export_id=batch_export_id, status__in=statuses).select_related(
+        "batch_export"
+    )
 
 
-def running_runs_for_batch_export(batch_export_id: UUID):
-    """Return an iterator over running batch export runs."""
-    return BatchExportRun.objects.filter(
-        batch_export_id=batch_export_id, status=BatchExportRun.Status.RUNNING
-    ).select_related("batch_export")
+def get_runs_for_batch_export(
+    batch_export_id: UUID, *, statuses: Sequence[BatchExportRunStatus] = (BatchExportRunStatus.RUNNING,)
+) -> QuerySet[BatchExportRun]:
+    return BatchExportRun.objects.filter(batch_export_id=batch_export_id, status__in=statuses).select_related(
+        "batch_export"
+    )
 
 
 async def cancel_running_batch_export_backfill(temporal: Client, batch_export_backfill: BatchExportBackfill) -> None:

@@ -1924,6 +1924,10 @@ export type TrendsFilter = {
     legendPosition?: 'top' | 'bottom' | 'left' | 'right'
     /** @default false */
     showAlertThresholdLines?: boolean
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot,
+     * or a line only for the badge being hovered.
+     * @default markers */
+    annotationsStyle?: 'markers' | 'lines' | 'hover'
     breakdown_histogram_bin_count?: number // TODO: fully move into BreakdownFilter
     // The aggregation-axis description below is duplicated, intentionally and divergently, on
     // `AssistantTrendsFilter` in schema-assistant-queries.ts. The assistant copy is deliberately
@@ -9349,6 +9353,8 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
+    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    adGroupTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9394,6 +9400,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'spend_without_conversions'
     | 'striking_distance'
     | 'keyword_tracking'
+    | 'conversion_mismatch'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
 

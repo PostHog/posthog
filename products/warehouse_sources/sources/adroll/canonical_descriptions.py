@@ -144,6 +144,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "eid": "Unique encoded identifier (EID) for the contextual category, as used in adgroup targeting.",
         },
     },
+    "dynamic_templates": {
+        "description": "A dynamic creative template that an advertisable can use for its dynamic web ads. One row per template and advertisable.",
+        "docs_url": "https://apidocs.nextroll.com/guides/create-web-ads.html",
+        "columns": {
+            "eid": "Unique encoded identifier (EID) for the template.",
+            "_advertisable_eid": "EID of the advertisable the template is available to (added during sync).",
+            "id": "Numeric identifier of the template, used as `dynamic_template_id` when creating templated web ads.",
+            "name": "Display name of the template.",
+            "category": "Category of the template.",
+            "in_testing": "Whether the template is in testing.",
+            "is_private": "Whether the template is private to specific advertisables.",
+            "is_published": "Whether the template is published.",
+            "is_visible": "Whether the template is visible.",
+            "capabilities": "Optional inputs the template supports, such as sale price or promo text.",
+            "allowed_advertisables": "Advertisables a private template is limited to.",
+        },
+    },
     "pixels": {
         "description": "The active AdRoll tracking pixel of an advertisable, which collects site visits and conversions.",
         "docs_url": _DOCS_URL,

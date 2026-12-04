@@ -13,12 +13,13 @@ from django.db.models import Q
 
 from posthog.paging import Page, PageRequest
 
+from products.board_specs.backend.facade.api import folder_of, prepare, tags_of, title_of, upgrade
+from products.board_specs.backend.facade.contracts import BoardSpecInvalid
 from products.dashboards.backend.facade.contracts import (
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
     BoardReadOnly,
-    BoardSpecInvalid,
     BoardSummary,
     BoardUidTaken,
     BoardVersionConflict,
@@ -27,14 +28,6 @@ from products.dashboards.backend.facade.contracts import (
 )
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
-from products.dashboards.backend.v2.board_schema import (
-    check_size,
-    check_storable,
-    folder_of,
-    tags_of,
-    title_of,
-    upgrade,
-)
 
 # Each version holds a whole document of up to `MAX_BOARD_SPEC_BYTES`, so history is capped per board to keep its
 # storage bounded however often the board is saved or restored.
@@ -74,14 +67,6 @@ def _detail(board: DashboardV2Board) -> BoardDetail:
     return BoardDetail(**_summary_fields(board), spec=spec)
 
 
-def _prepare(spec: dict[str, Any]) -> dict[str, Any]:
-    # Before anything serializes the document, which recurses once per level of nesting.
-    check_storable(spec)
-    spec = upgrade(spec)
-    check_size(spec)
-    return spec
-
-
 def _row_ids(ids: frozenset[str]) -> list[UUID]:
     # Rules under the `dashboard` resource also name classic dashboards by integer id. Those are not boards.
     row_ids = []
@@ -93,17 +78,29 @@ def _row_ids(ids: frozenset[str]) -> list[UUID]:
     return row_ids
 
 
+def _visible(rows, access: BoardListAccess | None):
+    if access is None:
+        return rows
+    own = Q(created_by_id=access.viewer_id)
+    if access.only_allowed:
+        return rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
+    if access.blocked_ids:
+        return rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    return rows
+
+
 def list_boards(team_id: int, page: PageRequest, access: BoardListAccess | None) -> Page[BoardSummary]:
-    rows = _live(team_id).defer("spec").order_by("-last_modified_at")
-    if access is not None:
-        own = Q(created_by_id=access.viewer_id)
-        if access.only_allowed:
-            rows = rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
-        elif access.blocked_ids:
-            rows = rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    rows = _visible(_live(team_id).defer("spec").order_by("-last_modified_at"), access)
     count = rows.count()
     results = [BoardSummary(**_summary_fields(row)) for row in rows[page.offset : page.offset + page.limit]]
     return Page(results=results, count=count)
+
+
+def hidden_board_ids(team_id: int, access: BoardListAccess) -> list[str]:
+    # Deleted boards count too, so their earlier activity stays hidden after a delete.
+    boards = DashboardV2Board.objects.for_team(team_id)
+    visible = _visible(boards, access).values_list("id", flat=True)
+    return [str(board_id) for board_id in boards.exclude(id__in=visible).values_list("id", flat=True)]
 
 
 def get_board(team_id: int, uid: str) -> BoardDetail:
@@ -128,7 +125,7 @@ def _record_version(board: DashboardV2Board, user_id: int | None, message: str) 
 
 
 def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetail:
-    spec = _prepare(spec)
+    spec = prepare(spec)
     with transaction.atomic():
         board = DashboardV2Board.objects.for_team(team_id).create(
             team_id=team_id,
@@ -146,7 +143,7 @@ def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetai
 def update_board(
     team_id: int, uid: str, user_id: int, spec: dict[str, Any], base_version: int | None, message: str = ""
 ) -> BoardDetail:
-    spec = _prepare(spec)
+    spec = prepare(spec)
     with transaction.atomic():
         board = _locked_native(team_id, uid)
         _save(board, user_id, spec, base_version, message)
@@ -159,7 +156,7 @@ def restore_board(team_id: int, uid: str, user_id: int, version: int, base_versi
         old = DashboardV2BoardVersion.objects.for_team(team_id).filter(board=board, version=version).first()
         if old is None:
             raise BoardVersionNotFound(version)
-        _save(board, user_id, _prepare(old.spec), base_version, f"Restored version {version}")
+        _save(board, user_id, prepare(old.spec), base_version, f"Restored version {version}")
     return _detail(board)
 
 

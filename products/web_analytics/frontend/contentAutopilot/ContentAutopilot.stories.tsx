@@ -212,6 +212,11 @@ OverviewTabFiltered.parameters = {
 export const RankingsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
 RankingsTab.decorators = [workspaceHandlers()]
 
+// A link that narrows to branded prompts names that segment on the filter, since it lifts visibility close to 100%.
+export const RankingsTabBrandedOnly: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
+RankingsTabBrandedOnly.decorators = RankingsTab.decorators
+RankingsTabBrandedOnly.parameters = { pageUrl: '/web/ai-visibility?branded=branded' }
+
 const TopicBrandStory = (): JSX.Element => {
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
     const { openTopicBrand } = useActions(contentAutopilotTopicBrandModalLogic)

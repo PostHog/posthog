@@ -1,5 +1,6 @@
 import type { ReservedRegion } from 'react-native-reserved-regions'
 import { type DisplayRect, displayPanes } from './displayRegions'
+import type { SceneSize } from './sceneDimensions'
 export const NAV_RAIL_WIDTH = 80
 export const INBOX_PANE_WIDTH = 300
 export const REPORT_MIN_WIDTH = 440
@@ -11,7 +12,8 @@ export function adaptiveLayout(
     left: number,
     right: number,
     regions: readonly ReservedRegion[] = [],
-    nativeRail = false
+    nativeRail = false,
+    viewport: SceneSize | null = null
 ): {
     rail: boolean
     railSide: 'left' | 'right'
@@ -23,17 +25,18 @@ export function adaptiveLayout(
     paneAxis: 'row' | 'column'
     reportPane: DisplayRect | null
 } {
-    const safeWidth = Math.max(0, width - left - right)
-    const enoughHeight = height >= 480
+    const safeWidth = viewport?.width ?? Math.max(0, width - left - right)
+    const availableHeight = viewport?.height ?? height
+    const enoughHeight = availableHeight >= 480
     const rail =
         !nativeRail &&
         enoughHeight &&
         safeWidth >= 600 &&
-        (Math.max(left, right) >= 44 || (safeWidth >= 840 && safeWidth > height))
+        (Math.max(left, right) >= 44 || (safeWidth >= 840 && safeWidth > availableHeight))
     const contentWidth = Math.max(0, safeWidth - (rail ? NAV_RAIL_WIDTH : 0))
     const railSide = left > right ? 'left' : 'right'
     const panes = displayPanes(
-        { x: 0, y: 0, width: contentWidth, height },
+        { x: 0, y: 0, width: contentWidth, height: availableHeight },
         regions
             .filter((region) => region.kind === 'division')
             .map((region) => ({

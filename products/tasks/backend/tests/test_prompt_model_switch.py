@@ -20,6 +20,7 @@ CATALOGUE = (
     ModelChoice(runtime_adapter="claude", model="claude-sonnet-4-6", label="Claude Sonnet 4.6", supported_efforts=()),
     # Served to PostHog Code, but outside the posthog_ai pin a PostHog AI run mints its token under.
     ModelChoice(runtime_adapter="codex", model="zai-org/glm-5.3", label="GLM 5.3", supported_efforts=()),
+    ModelChoice(runtime_adapter="claude", model="claude-haiku-4-5", label="Claude Haiku 4.5", supported_efforts=()),
 )
 CODEX_SELECTION = RunModelSelection(runtime_adapter="codex", model="gpt-5.5", initial_permission_mode="full-access")
 
@@ -53,16 +54,20 @@ class TestWithPromptModelSwitch(SimpleTestCase):
             switched = with_prompt_model_switch(message, selection, team=self.team, user=self.user)
         return switched, build
 
-    def test_a_new_run_moves_to_a_model_on_another_harness(self) -> None:
-        switched, _build = self._apply(
-            "use opus for this", reply={"model": "claude-opus-4-8", "reasoning_effort": "high"}
-        )
+    @parameterized.expand(
+        [
+            ("with_an_effort", "use opus for this", "claude-opus-4-8", "high"),
+            ("placed_only_by_its_catalogue_row", "use haiku for this", "claude-haiku-4-5", None),
+        ]
+    )
+    def test_a_new_run_moves_to_a_model_on_another_harness(self, _name, message, model, effort) -> None:
+        switched, _build = self._apply(message, reply={"model": model, "reasoning_effort": effort})
 
         # Claude has no "full-access" mode, and a mode the harness lacks fails the run when it starts.
         assert switched == RunModelSelection(
             runtime_adapter="claude",
-            model="claude-opus-4-8",
-            reasoning_effort="high",
+            model=model,
+            reasoning_effort=effort,
             initial_permission_mode="default",
         )
 
