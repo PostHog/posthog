@@ -14,7 +14,7 @@ from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import json_document_sql, json_value_sql
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.clickhouse.events_json import DISTRIBUTED_EVENTS_JSON_TABLE
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.event.new_events_schema import use_new_events_schema
@@ -921,3 +921,17 @@ def get_person_emails_for_session_ids(
             else:
                 email_mapping[session_id] = None
     return email_mapping
+
+
+def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_threshold: int) -> dict[int, int]:
+    rows = sync_execute(
+        SessionReplayEvents.count_soon_to_expire_sessions_by_team_query(),
+        {
+            "team_id_start": team_id_start,
+            "team_id_end": team_id_end,
+            "python_now": datetime.now(pytz.UTC),
+            "ttl_threshold": ttl_threshold,
+        },
+        workload=Workload.OFFLINE,
+    )
+    return {team_id: int(count) for team_id, count in rows}
