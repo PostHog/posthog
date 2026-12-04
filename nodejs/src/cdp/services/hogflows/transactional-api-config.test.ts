@@ -51,6 +51,19 @@ describe('assertTransactionalApiConfig', () => {
         ).not.toThrow()
     })
 
+    it('treats CLOUD_DEPLOYMENT=E2E as non-hosted so local E2E dev defaults pass startup validation', () => {
+        expect(() =>
+            assertTransactionalApiConfig({
+                ...validProductionConfig(),
+                CLOUD_DEPLOYMENT: 'E2E',
+                WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: 'local-dev-workflows-transactional-email-jwt',
+                ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00',
+                CDP_SEALED_STATE_KEYS: '00feed0000feed0000feed0000feed00',
+                CDP_EMAIL_TRACKING_URL: 'http://localhost:8010',
+            })
+        ).not.toThrow()
+    })
+
     it.each<[string, Partial<TransactionalApiParityConfig>, string]>([
         [
             'missing CYCLOTRON_NODE_DATABASE_URL',

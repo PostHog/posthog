@@ -5880,6 +5880,9 @@ describe('Cyclotron V2', () => {
                 await queue.queueInvocations([transactionalInvocation(lockedId)])
 
                 await locker.query('BEGIN')
+                const {
+                    rows: [{ pid: lockerPid }],
+                } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
                 await locker.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [lockedId])
                 await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [lockedId])
 
@@ -5891,7 +5894,8 @@ describe('Cyclotron V2', () => {
                 let blockedInPostgres = false
                 while (Date.now() < deadline) {
                     const { rows } = await assertPool.query(
-                        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() LIMIT 1`
+                        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND array_position(pg_blocking_pids(pid), $1) IS NOT NULL LIMIT 1`,
+                        [lockerPid]
                     )
                     if (rows.length > 0) {
                         blockedInPostgres = true

@@ -613,7 +613,7 @@ export class CdpApi {
         this.draining = true
         if (!this.drainPromise) {
             const timeoutMs = Math.max(1, this.config.CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS)
-            this.drainDeadlineMs = Date.now() + timeoutMs
+            this.drainDeadlineMs = performance.now() + timeoutMs
             this.drainPromise = this.drainInFlightWork(timeoutMs)
         }
         return this.drainPromise
@@ -683,7 +683,7 @@ export class CdpApi {
 
         const statusStopBudgetMs =
             this.mode === 'transactional' && this.drainDeadlineMs !== null
-                ? Math.min(EMAIL_STATUS_STOP_MAX_WAIT_MS, Math.max(0, this.drainDeadlineMs - Date.now()))
+                ? Math.min(EMAIL_STATUS_STOP_MAX_WAIT_MS, Math.max(0, this.drainDeadlineMs - performance.now()))
                 : undefined
 
         await settleAllThenThrowFirst([

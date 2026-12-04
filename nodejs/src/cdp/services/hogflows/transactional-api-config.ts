@@ -1,4 +1,5 @@
 import { DEV_DEFAULT_ENCRYPTION_SALT_KEY } from '~/common/config'
+import { isHostedCloudDeployment } from '~/common/utils/env-utils'
 import { PluginsServerConfig } from '~/types'
 
 import { DEV_DEFAULT_SEALED_STATE_KEY, DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET } from '../../config'
@@ -126,10 +127,12 @@ export function transactionalApiConfigErrors(
         }
     }
 
+    const hostedCloud = isHostedCloudDeployment(config.CLOUD_DEPLOYMENT)
+
     if (!hasJwtKeys(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET)) {
         errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must contain at least one key')
     } else if (
-        config.CLOUD_DEPLOYMENT &&
+        hostedCloud &&
         keyRing(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET).includes(DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET)
     ) {
         errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must not contain the dev default key in hosted cloud')
@@ -137,19 +140,13 @@ export function transactionalApiConfigErrors(
 
     if (!hasValidFernetKeyRing(config.ENCRYPTION_SALT_KEYS)) {
         errors.push('ENCRYPTION_SALT_KEYS must contain valid 32-byte keys')
-    } else if (
-        config.CLOUD_DEPLOYMENT &&
-        keyRing(config.ENCRYPTION_SALT_KEYS).includes(DEV_DEFAULT_ENCRYPTION_SALT_KEY)
-    ) {
+    } else if (hostedCloud && keyRing(config.ENCRYPTION_SALT_KEYS).includes(DEV_DEFAULT_ENCRYPTION_SALT_KEY)) {
         errors.push('ENCRYPTION_SALT_KEYS must not contain the dev default key in hosted cloud')
     }
 
     if (!hasValidFernetKeyRing(config.CDP_SEALED_STATE_KEYS)) {
         errors.push('CDP_SEALED_STATE_KEYS must contain at least one valid 32-byte key')
-    } else if (
-        config.CLOUD_DEPLOYMENT &&
-        keyRing(config.CDP_SEALED_STATE_KEYS).includes(DEV_DEFAULT_SEALED_STATE_KEY)
-    ) {
+    } else if (hostedCloud && keyRing(config.CDP_SEALED_STATE_KEYS).includes(DEV_DEFAULT_SEALED_STATE_KEY)) {
         errors.push('CDP_SEALED_STATE_KEYS must not contain the dev default key in hosted cloud')
     }
 
@@ -160,7 +157,7 @@ export function transactionalApiConfigErrors(
     const trackingUrl = parseHttpUrl(config.CDP_EMAIL_TRACKING_URL.trim())
     if (!trackingUrl) {
         errors.push('CDP_EMAIL_TRACKING_URL must be a valid http(s) URL')
-    } else if (config.CLOUD_DEPLOYMENT && LOOPBACK_HOSTS.has(trackingUrl.hostname.toLowerCase())) {
+    } else if (hostedCloud && LOOPBACK_HOSTS.has(trackingUrl.hostname.toLowerCase())) {
         errors.push('CDP_EMAIL_TRACKING_URL must not point to localhost in hosted cloud')
     }
 

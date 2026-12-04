@@ -421,13 +421,13 @@ export class EmailStatusService {
 
     async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
         const budgetMs = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : this.maxStopWaitMs
-        const deadline = Date.now() + budgetMs
+        const deadline = performance.now() + budgetMs
         while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
             void this.dispatchQueuedMessages()
             if (this.pendingProduces.promises.size === 0) {
                 break
             }
-            const remainingMs = deadline - Date.now()
+            const remainingMs = deadline - performance.now()
             const settled = await waitWithinBudget(this.pendingProduces.waitForAllSettled(), remainingMs)
             if (!settled && this.pendingProduces.promises.size > 0) {
                 logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {

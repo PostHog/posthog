@@ -2,6 +2,7 @@ import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockProducer } from '~/tests/helpers/mocks/producer.mock'
 
 import { randomUUID } from 'node:crypto'
+import http from 'node:http'
 import supertest from 'supertest'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
@@ -450,70 +451,108 @@ describe('CdpApi', () => {
                 await statusProduceStarted.promise
 
                 const activeToken = transactionalToken(team.id, activeFlowId)
-                const inFlightResponsePromise = supertest(baseUrl)
-                    .post(`/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`)
-                    .set('Authorization', `Bearer ${activeToken}`)
-                    .send({
+                const keepAliveAgent = new http.Agent({ keepAlive: true })
+                const inFlightSocketClosed = Promise.withResolvers<void>()
+                const inFlightResponsePromise = new Promise<{
+                    status: number
+                    headers: http.IncomingHttpHeaders
+                    body: { status?: string }
+                }>((resolve, reject) => {
+                    const payload = JSON.stringify({
                         to: 'recipient@example.com',
                         distinct_id: 'user-1',
                         variables: {},
                     })
-                    .then((res) => res)
+                    const req = http.request(
+                        {
+                            hostname: '127.0.0.1',
+                            port,
+                            path: `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`,
+                            method: 'POST',
+                            agent: keepAliveAgent,
+                            headers: {
+                                Authorization: `Bearer ${activeToken}`,
+                                'Content-Type': 'application/json',
+                                'Content-Length': Buffer.byteLength(payload),
+                                Connection: 'keep-alive',
+                            },
+                        },
+                        (res) => {
+                            const chunks: Buffer[] = []
+                            res.socket.once('close', () => inFlightSocketClosed.resolve())
+                            res.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+                            res.on('end', () => {
+                                resolve({
+                                    status: res.statusCode ?? 0,
+                                    headers: res.headers,
+                                    body: parseJSON(Buffer.concat(chunks).toString('utf8')) as { status?: string },
+                                })
+                            })
+                        }
+                    )
+                    req.on('error', reject)
+                    req.end(payload)
+                })
 
-                await intakeProduceStarted.promise
+                try {
+                    await intakeProduceStarted.promise
 
-                let stopResolved = false
-                stopPromise = lifecycle
-                    .stop(() => ({
-                        kafkaProducers: [],
-                        redisPools: [],
-                    }))
-                    .then(() => {
-                        stopResolved = true
-                    })
+                    let stopResolved = false
+                    stopPromise = lifecycle
+                        .stop(() => ({
+                            kafkaProducers: [],
+                            redisPools: [],
+                        }))
+                        .then(() => {
+                            stopResolved = true
+                        })
 
-                expect((await supertest(baseUrl).get('/_ready')).status).toBe(503)
-                expect((await supertest(baseUrl).get('/_health')).status).toBe(200)
-                for (const path of [
-                    `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`,
-                    `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email/send`,
-                ]) {
-                    const rejectedDuringDrain = await supertest(baseUrl)
-                        .post(path)
-                        .set('Authorization', `Bearer ${activeToken}`)
-                        .send({ to: 'second@example.com', distinct_id: 'user-2', variables: {} })
-                    expect(rejectedDuringDrain.status).toBe(503)
-                    expect(rejectedDuringDrain.headers['retry-after']).toBe('1')
-                    expect(rejectedDuringDrain.headers['connection']).toBe('close')
-                    expect(rejectedDuringDrain.body).toEqual({ error: 'delivery_unavailable' })
+                    expect((await supertest(baseUrl).get('/_ready')).status).toBe(503)
+                    expect((await supertest(baseUrl).get('/_health')).status).toBe(200)
+                    for (const path of [
+                        `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`,
+                        `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email/send`,
+                    ]) {
+                        const rejectedDuringDrain = await supertest(baseUrl)
+                            .post(path)
+                            .set('Authorization', `Bearer ${activeToken}`)
+                            .send({ to: 'second@example.com', distinct_id: 'user-2', variables: {} })
+                        expect(rejectedDuringDrain.status).toBe(503)
+                        expect(rejectedDuringDrain.headers['retry-after']).toBe('1')
+                        expect(rejectedDuringDrain.headers['connection']).toBe('close')
+                        expect(rejectedDuringDrain.body).toEqual({ error: 'delivery_unavailable' })
+                    }
+
+                    expect(stopResolved).toBe(false)
+
+                    releaseIntakeProduce.resolve()
+                    const inFlightResponse = await inFlightResponsePromise
+                    expect(inFlightResponse.status).toBe(202)
+                    expect(inFlightResponse.headers['connection']).toBe('close')
+                    expect(inFlightResponse.body.status).toBe('queued')
+                    await inFlightSocketClosed.promise
+                    expect(ackedIntakeTopics).toEqual([hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC])
+
+                    await Promise.resolve()
+                    await Promise.resolve()
+                    expect(stopResolved).toBe(false)
+
+                    releaseStatusProduce.resolve()
+                    await stopPromise
+                    expect(stopResolved).toBe(true)
+                    expect(ackedStatusRows).toEqual(
+                        expect.arrayContaining([
+                            expect.objectContaining({
+                                team_id: team.id,
+                                status: 'failed',
+                                reason: 'transactional_email_paused',
+                                recipient: 'paused@example.com',
+                            }),
+                        ])
+                    )
+                } finally {
+                    keepAliveAgent.destroy()
                 }
-
-                expect(stopResolved).toBe(false)
-
-                releaseIntakeProduce.resolve()
-                const inFlightResponse = await inFlightResponsePromise
-                expect(inFlightResponse.status).toBe(202)
-                expect(inFlightResponse.headers['connection']).toBe('close')
-                expect(inFlightResponse.body.status).toBe('queued')
-                expect(ackedIntakeTopics).toEqual([hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC])
-
-                await Promise.resolve()
-                await Promise.resolve()
-                expect(stopResolved).toBe(false)
-
-                releaseStatusProduce.resolve()
-                await stopPromise
-                expect(stopResolved).toBe(true)
-                expect(ackedStatusRows).toEqual(
-                    expect.arrayContaining([
-                        expect.objectContaining({
-                            team_id: team.id,
-                            status: 'failed',
-                            reason: 'transactional_email_paused',
-                            recipient: 'paused@example.com',
-                        }),
-                    ])
-                )
             } finally {
                 releaseIntakeProduce.resolve()
                 releaseStatusProduce.resolve()
@@ -571,13 +610,18 @@ describe('CdpApi', () => {
                 expect(draftRes.status).toBe(400)
                 await statusProduceStarted.promise
 
+                let stalledOutcome: 'response' | 'error' | null = null
                 inFlightRequest = supertest(baseUrl)
                     .post(`/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`)
                     .set('Authorization', `Bearer ${transactionalToken(team.id, activeFlowId)}`)
                     .send({ to: 'stalled@example.com', distinct_id: 'user-1', variables: {} })
                     .then(
-                        () => undefined,
-                        () => undefined
+                        () => {
+                            stalledOutcome = 'response'
+                        },
+                        () => {
+                            stalledOutcome = 'error'
+                        }
                     )
 
                 await intakeProduceStarted.promise
@@ -607,6 +651,8 @@ describe('CdpApi', () => {
                 ])
                 expect(outcome).toBe('stopped')
                 expect(stopResolved).toBe(true)
+                await inFlightRequest
+                expect(stalledOutcome).toBe('error')
             } finally {
                 releaseIntakeProduce.resolve()
                 releaseStatusProduce.resolve()
