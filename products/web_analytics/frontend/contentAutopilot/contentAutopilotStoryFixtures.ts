@@ -67,16 +67,6 @@ const EXAMPLE_PROMPT: AEOPromptApi = {
             search_queries: [],
             checked_at: '2026-09-29T09:00:00Z',
         },
-        {
-            engine: 'openai-no-search',
-            mode: 'no_search',
-            cited: false,
-            mentioned: true,
-            check_failed: false,
-            target_best_position: null,
-            search_queries: [],
-            checked_at: '2026-09-29T09:00:00Z',
-        },
     ],
 }
 
@@ -1081,9 +1071,6 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
     { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
     { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.
