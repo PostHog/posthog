@@ -134,7 +134,7 @@ describe('ColumnSelectionPicker', () => {
     )
 
     test('locks Revenue analytics protected columns from deselection, masking, and sensitivity suggestions', () => {
-        const onChange = jest.fn()
+        let latestSelected: string[] | null = null
         render(
             <ColumnSelectionPicker
                 hideActions
@@ -149,7 +149,9 @@ describe('ColumnSelectionPicker', () => {
                     ],
                     revenue_analytics_protected_columns: ['id', 'amount_captured'],
                 }}
-                onChange={onChange}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
             />
         )
 
@@ -159,6 +161,6 @@ describe('ColumnSelectionPicker', () => {
         expect(within(protectedRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
 
         fireEvent.click(within(rowFor('receipt_email')).getByRole('checkbox'))
-        expect(onChange).toHaveBeenLastCalledWith(['id', 'amount_captured'])
+        expect(latestSelected).toEqual(['id', 'amount_captured'])
     })
 })
