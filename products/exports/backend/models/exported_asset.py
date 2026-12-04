@@ -152,7 +152,7 @@ class ExportedAsset(models.Model):
             ),
         ]
 
-    def save(self, *args, **kwargs):
+    def save(self, *args, **kwargs) -> None:
         if self._state.adding:
             # Deferred: the hogql database module is heavy for a model module.
             from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
