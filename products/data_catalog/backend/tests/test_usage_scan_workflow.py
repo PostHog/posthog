@@ -1,11 +1,18 @@
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from unittest.mock import patch
+from posthog.test.base import BaseTest
+from unittest.mock import AsyncMock, patch
+
+from django.test import override_settings
 
 import pytest_asyncio
+from asgiref.sync import async_to_sync, sync_to_async
+from parameterized import parameterized
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
@@ -20,7 +27,7 @@ from products.data_catalog.backend.temporal.effectiveness.types import (
     TeamMeasured,
 )
 from products.data_catalog.backend.temporal.effectiveness.workflows import DataCatalogEffectivenessWorkflow
-from products.data_catalog.backend.temporal.usage_scan.activities import create_snapshot
+from products.data_catalog.backend.temporal.usage_scan.activities import create_snapshot, find_uncovered
 from products.data_catalog.backend.temporal.usage_scan.types import (
     CreateSnapshotInput,
     FinalizeSnapshotInput,
@@ -180,3 +187,43 @@ async def test_a_failed_team_does_not_stop_the_effectiveness_run(environment: Wo
         )
 
     assert result == {"teams": 3, "measured": 1, "skipped": 1, "failed": 1}
+
+
+def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
+    # The test's transaction is visible only on the test thread's database connection.
+    return sync_to_async(function, thread_sensitive=True)
+
+
+class TestUncoveredStepLeavesServedProjects(BaseTest):
+    @parameterized.expand(
+        [
+            ("served_by_proposed_metrics", True, True, 0),
+            ("not_on_the_compute_list", True, False, 7),
+            ("no_ai_consent", False, True, 7),
+            ("unreadable_compute_list", True, None, 7),
+        ]
+    )
+    # Only cloud defines the compute flag, so the list is empty anywhere else.
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
+    def test_the_uncovered_step_runs_only_for_projects_that_proposed_metrics_leave_out(
+        self, _name: str, approved: bool, listed: bool | None, rows: int
+    ) -> None:
+        self.organization.is_ai_data_processing_approved = approved
+        self.organization.save()
+        payload = None if listed is None else {"organization_ids": [str(self.organization.id)] if listed else []}
+        step_input = ScanStepInput(team_id=self.team.id, snapshot_id=uuid.uuid4())
+
+        async def run() -> SectionWritten:
+            return await ActivityEnvironment().run(find_uncovered, step_input)
+
+        with (
+            patch(
+                "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.evaluate_flags",
+                return_value=SimpleNamespace(get_flag_payload=lambda _key: payload),
+            ),
+            patch(f"{_ACTIVITIES}.database_sync_to_async", _on_test_thread),
+            patch(f"{_ACTIVITIES}.find_uncovered_into_snapshot", AsyncMock(return_value=7)),
+        ):
+            written = async_to_sync(run)()
+
+        assert written == SectionWritten(rows=rows)

@@ -1,3 +1,5 @@
+import { identifierToHuman } from 'lib/utils/strings'
+
 import type { SuggestedMetricApi } from './generated/api.schemas'
 
 const COMPLEXITY_LABELS: Record<number, string> = { 0: 'Unknown', 1: 'Low', 2: 'Medium', 3: 'High' }
@@ -9,10 +11,11 @@ export interface NewMetricPrefill {
     sql: string
 }
 
-export function suggestedMetricPrefill(row: SuggestedMetricApi): NewMetricPrefill {
-    const words = (row.name ?? '').replace(/_+/g, ' ').trim()
+export function suggestedMetricPrefill(
+    row: Pick<SuggestedMetricApi, 'name' | 'description' | 'sql'>
+): NewMetricPrefill {
     return {
-        display_name: words ? words[0].toUpperCase() + words.slice(1) : '',
+        display_name: identifierToHuman(row.name ?? ''),
         name: row.name ?? '',
         description: row.description,
         sql: row.sql,
