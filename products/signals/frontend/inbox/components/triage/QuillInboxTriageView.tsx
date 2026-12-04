@@ -139,7 +139,6 @@ export function QuillInboxTriageView(): JSX.Element {
                             {(ownerKind === 'me' || ownerKind === 'my-agent') && (
                                 <Hint keys={[COMMAND_KEY, 'U']} label="unclaim" />
                             )}
-                            <Hint keys={['X']} label="remove me as reviewer" />
                         </Text>
                     </>
                 )}

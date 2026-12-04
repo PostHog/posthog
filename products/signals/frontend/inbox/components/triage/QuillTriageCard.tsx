@@ -15,6 +15,7 @@ import { captureInboxReportAction } from '../../inboxAnalytics'
 import { inboxTriageLogic } from '../../logics/inboxTriageLogic'
 import { reportGithubAccessLogic } from '../../logics/reportGithubAccessLogic'
 import { SignalReport } from '../../types'
+import { canUnassignMe } from '../../utils/reportActions'
 import { isReportClaimable } from '../../utils/reportClaim'
 import { deriveHeadline } from '../../utils/reportPresentation'
 import { hasActiveReportPullRequest } from '../../utils/reportPullRequests'
@@ -158,8 +159,9 @@ function ReportLoadFailed({ report, expanded }: { report: SignalReport; expanded
 /** The triage card: the top of the report page, a count line, and the first evidence. It has no primary button. */
 export function QuillTriageCard({ report, expanded }: { report: SignalReport; expanded: boolean }): JSX.Element {
     const { user } = useValues(userLogic)
-    const { canCreatePr, claimSavingReportIds } = useValues(inboxTriageLogic)
-    const { claimCurrent, resolveCurrent, dismissCurrent, toggleExpanded, openCurrent } = useActions(inboxTriageLogic)
+    const { canCreatePr, claimSavingReportIds, isScopedToMe, unassignDisabledReason } = useValues(inboxTriageLogic)
+    const { claimCurrent, resolveCurrent, dismissCurrent, unassignCurrent, toggleExpanded, openCurrent } =
+        useActions(inboxTriageLogic)
     const { page, reportFailed, shownEvidence, evidenceCount } = useValues(todayReportLogic({ reportId: report.id }))
     const myUuid = user?.uuid ?? null
     const reviewers = report.suggested_reviewer_count ?? 0
@@ -217,6 +219,15 @@ export function QuillTriageCard({ report, expanded }: { report: SignalReport; ex
                 )}
                 <KeyButton label="Resolve" shortcut="R" onClick={resolveCurrent} dataAttr="inbox-triage-resolve" />
                 <KeyButton label="Dismiss" shortcut="A" onClick={dismissCurrent} dataAttr="inbox-triage-dismiss" />
+                {canUnassignMe(report, isScopedToMe) && (
+                    <KeyButton
+                        label="Unassign me"
+                        shortcut="X"
+                        onClick={unassignCurrent}
+                        disabledReason={unassignDisabledReason}
+                        dataAttr="inbox-triage-unassign-me"
+                    />
+                )}
                 {canCreatePr && <CreatePrKeyButton report={report} />}
                 <span className="flex-1" />
                 <KeyButton

@@ -3,7 +3,7 @@ import { useMemo } from 'react'
 
 import { Card, CardContent, Dot, Text } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
+import { TZLabel } from 'lib/components/TZLabel'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { ReportMetricApi } from 'products/signals/frontend/generated/api.schemas'
@@ -65,9 +65,15 @@ export function ReportOutcomeCard({
     const goal = formatReportMetricParts(metric, metric.goal_value)
     const observed = chart.observed
     const observedValue = observed ? formatMonitoringOutcome(metric, observed) : null
-    const observedFrom = observed
-        ? dayjs(observed.from).format(SUB_DAY_INTERVALS.has(interval) ? 'MMM D, HH:mm' : 'MMM D')
-        : null
+    // In the project timezone, so the date names the same bucket the chart starts from.
+    const observedFrom = observed ? (
+        <TZLabel
+            time={observed.from}
+            displayTimezone={timezone}
+            formatDate="MMM D"
+            formatTime={SUB_DAY_INTERVALS.has(interval) ? 'HH:mm' : ''}
+        />
+    ) : null
 
     return (
         <Card size="sm" data-attr="inbox-report-outcome-card">
@@ -100,9 +106,13 @@ export function ReportOutcomeCard({
                         <Text size="xs" variant="muted" render={<p className="m-0" />} className="flex gap-1.5">
                             <Dot aria-hidden className="mt-1 self-start" />
                             <span>
-                                {observed.aggregation === 'total'
-                                    ? `${observedValue} since ${observedFrom}, the first full ${interval} after the fix merged`
-                                    : `${observedValue} per ${interval} on average since ${observedFrom}, the first full ${interval} after the fix merged`}
+                                <span>
+                                    {observed.aggregation === 'total'
+                                        ? `${observedValue} since `
+                                        : `${observedValue} per ${interval} on average since `}
+                                </span>
+                                {observedFrom}
+                                <span>{`, the first full ${interval} after the fix merged`}</span>
                             </span>
                         </Text>
                     )}
