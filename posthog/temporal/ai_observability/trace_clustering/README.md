@@ -32,7 +32,7 @@ posthog/temporal/ai_observability/trace_clustering/
 
 ### Daily cluster trends pilot
 
-The `llma-cluster-trend-pilot` schedule runs at 07:00 UTC. The `ai-observability-cluster-trends` flag for the `cluster-trend-scheduler` identity selects the deployment, team and job IDs, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Trace and generation jobs both require clustering and AI processing consent. Local development uses the `DEV` key.
+The `llma-cluster-trend-pilot` schedule starts the dedicated `llma-cluster-trends` workflow at 07:00 UTC. The `ai-observability-cluster-trends` flag for the `cluster-trend-scheduler` identity selects the deployment, team and job IDs, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Trace and generation jobs both require clustering and AI processing consent. Local development uses the `DEV` key.
 
 The clustering config exposes `trends_enabled` to enrolled projects. Their clusters view reads `GET /api/projects/{project_id}/ai_observability/cluster_trends/` for daily group shares, changes and history. A snapshot's run ID includes the algorithm version and job scope so a backfill can produce a new comparison without replacing an existing link.
 

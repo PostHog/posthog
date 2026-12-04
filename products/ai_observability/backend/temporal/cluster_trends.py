@@ -11,13 +11,12 @@ from django.utils import timezone
 
 from temporalio.exceptions import ApplicationError
 
-from posthog.dataclasses import frozen
 from posthog.models.team import Team
 
 from ..logic.clustering.constants import MIN_CLUSTERING_ITEMS, ClusterTrendLevel
 from ..logic.clustering.eligibility_queries import eligible_clustering_team_ids
 from ..logic.clustering.scope import scope_key
-from ..logic.clustering.trend_config import enabled_jobs, history_scope, snapshot_run_id
+from ..logic.clustering.trend_config import TrendTarget, enabled_jobs, history_scope, snapshot_run_id
 from ..logic.clustering.trend_write_queries import (
     AWAITING_SAMPLE,
     AnchorRegistry,
@@ -38,25 +37,6 @@ if TYPE_CHECKING:
 
 GRACE = timedelta(hours=6)
 BACKFILL_DAYS = 14
-
-
-@frozen
-class TrendTarget:
-    team_id: int
-    job_id: str
-    day: date
-    event_filters: list[dict[str, Any]]
-    analysis_level: ClusterTrendLevel
-
-
-@frozen
-class TrendDayResult:
-    id: UUID
-    created_at: datetime
-    start: datetime
-    end: datetime
-    sampled: int
-    groups: int
 
 
 def plan_trend_days(as_of: str) -> list[TrendTarget]:
@@ -80,7 +60,7 @@ def plan_trend_days(as_of: str) -> list[TrendTarget]:
                     job_id=str(job.id),
                     event_filters=job.event_filters,
                     analysis_level=cast(ClusterTrendLevel, job.analysis_level),
-                    day=start + timedelta(days=offset),
+                    day=(start + timedelta(days=offset)).isoformat(),
                 )
             )
     return plan
@@ -168,10 +148,10 @@ def process_trend_day(
     prepare: Callable[[Team, str, datetime, datetime, datetime], tuple[list[TrendItem], list[DailyGroup]]],
     label: Callable[[Team, list[dict[str, Any]], dict[str, str], datetime, datetime, str], dict[int, dict[str, str]]],
     deliver: Callable[[Team, UUID, datetime, dict[str, Any]], None],
-) -> TrendDayResult:
+) -> None:
     if (target.team_id, UUID(target.job_id)) not in enabled_jobs():
         raise ApplicationError("Cluster trend pilot disabled", non_retryable=True)
-    day = target.day
+    day = date.fromisoformat(target.day)
     start = datetime.combine(day, time.min, tzinfo=UTC)
     end = start + timedelta(days=1)
     summary_cutoff = end + GRACE
@@ -225,11 +205,3 @@ def process_trend_day(
             },
         )
         mark_delivered(snapshot)
-    return TrendDayResult(
-        id=snapshot.pk,
-        created_at=snapshot.created_at,
-        start=start,
-        end=end,
-        sampled=snapshot.sampled,
-        groups=len(snapshot.groups),
-    )

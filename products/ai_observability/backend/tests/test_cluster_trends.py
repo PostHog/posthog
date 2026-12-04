@@ -67,10 +67,7 @@ class TestDailyTrendLabels(BaseTest):
         ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
         targets.return_value = {(self.team.id, job.id)}
         day = plan_trend_days("2026-01-15T07:00:00+00:00")[0]
-        items = [
-            TrendItem(id=str(i), trace_id=str(i), embedding=[1, i + 1], timestamp=day.day.isoformat())
-            for i in range(10)
-        ]
+        items = [TrendItem(id=str(i), trace_id=str(i), embedding=[1, i + 1], timestamp=day.day) for i in range(10)]
         group = DailyGroup(center=np.array([0.2, 0.8]), members=[item.id for item in items], examples=["1"])
         prepare = Mock(return_value=(items, [group]))
         label = Mock(return_value={0: {"title": "Delivery", "description": "Delivery questions"}})
@@ -79,8 +76,8 @@ class TestDailyTrendLabels(BaseTest):
             process_trend_day(day, prepare, label, deliver)
         process_trend_day(day, prepare, label, deliver)
         assert deliver.call_args_list[0] == deliver.call_args_list[1]
-        assert deliver.call_args.args[-1]["groups"][0]["first_seen"] == day.day.isoformat()
-        assert ClusterTrend.objects.for_team(self.team.id).get(job=job).first_seen == day.day
+        assert deliver.call_args.args[-1]["groups"][0]["first_seen"] == day.day
+        assert ClusterTrend.objects.for_team(self.team.id).get(job=job).first_seen.isoformat() == day.day
         prepare.assert_called_once()
         label.assert_called_once()
         store.assert_called_once()
@@ -96,9 +93,9 @@ class TestDailyTrendLabels(BaseTest):
         with self.assertRaisesRegex(RuntimeError, "sampling failed"):
             process_trend_day(first, Mock(side_effect=RuntimeError("sampling failed")), Mock(), Mock())
         retry = plan_trend_days("2026-01-16T07:00:00+00:00")[0]
-        self.assertEqual(retry.day, date(2026, 1, 1))
+        self.assertEqual(retry.day, "2026-01-01")
         process_trend_day(retry, Mock(return_value=([], [])), Mock(return_value={}), Mock())
-        self.assertEqual(plan_trend_days("2026-01-16T07:00:00+00:00")[0].day, date(2026, 1, 2))
+        self.assertEqual(plan_trend_days("2026-01-16T07:00:00+00:00")[0].day, "2026-01-02")
 
     def test_delivery_retry_preserves_the_same_cluster_label_in_history_and_the_run(self):
         job = ClusteringJob.objects.create(team=self.team, name="Bookings", analysis_level="trace")

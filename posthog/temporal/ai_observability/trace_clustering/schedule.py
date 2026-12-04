@@ -15,6 +15,7 @@ from temporalio.client import (
 )
 
 from posthog.temporal.ai_observability.trace_clustering.constants import (
+    CLUSTER_TREND_WORKFLOW_NAME,
     COORDINATOR_EXECUTION_TIMEOUT,
     COORDINATOR_SCHEDULE_ID,
     COORDINATOR_WORKFLOW_NAME,
@@ -124,8 +125,7 @@ async def create_cluster_trend_pilot_schedule(client: Client) -> None:
     schedule_id = "llma-cluster-trend-pilot"
     schedule = Schedule(
         action=ScheduleActionStartWorkflow(
-            COORDINATOR_WORKFLOW_NAME,
-            TraceClusteringCoordinatorInputs(cluster_trends=True),
+            CLUSTER_TREND_WORKFLOW_NAME,
             id=schedule_id,
             task_queue=settings.LLMA_TASK_QUEUE,
             execution_timeout=COORDINATOR_EXECUTION_TIMEOUT,

@@ -1,9 +1,24 @@
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 from django.conf import settings
 
 import posthoganalytics
+
+from posthog.dataclasses import frozen
+
+from .constants import ClusterTrendLevel
+
+
+@frozen
+class TrendTarget:
+    team_id: int
+    job_id: str
+    day: str
+    event_filters: list[dict[str, Any]]
+    analysis_level: ClusterTrendLevel
+
 
 PILOT_FLAG = "ai-observability-cluster-trends"
 

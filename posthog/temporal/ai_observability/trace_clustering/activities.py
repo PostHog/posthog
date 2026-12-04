@@ -8,7 +8,7 @@ This module contains the 3 activities that make up the clustering pipeline:
 
 import random
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
@@ -46,7 +46,6 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
     ClusteringComputeResult,
     ClusteringMetrics,
     ClusteringResult,
-    ClusteringWorkflowInputs,
     ClusterItem,
     EmitEventsActivityInputs,
     GenerateLabelsActivityInputs,
@@ -59,6 +58,7 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from products.ai_observability.backend.facade.clustering_runtime import (
     PLAN_CLUSTER_TRENDS,
     RUN_CLUSTER_TREND_DAY,
+    TrendTarget,
     require_current_job,
 )
 
@@ -69,20 +69,10 @@ if TYPE_CHECKING:
 
 
 @activity.defn(name=PLAN_CLUSTER_TRENDS)
-async def plan_cluster_trends_activity(as_of: str) -> list[ClusteringWorkflowInputs]:
+async def plan_cluster_trends_activity(as_of: str) -> list[TrendTarget]:
     from products.ai_observability.backend.facade.cluster_trends import plan_trend_days
 
-    targets = await asyncio.to_thread(plan_trend_days, as_of)
-    return [
-        ClusteringWorkflowInputs(
-            team_id=target.team_id,
-            job_id=target.job_id,
-            analysis_level=target.analysis_level,
-            trend_day=target.day.isoformat(),
-            event_filters=target.event_filters,
-        )
-        for target in targets
-    ]
+    return await asyncio.to_thread(plan_trend_days, as_of)
 
 
 def _prepare_daily_groups(sample: list["TrendItem"], dimensions: int) -> list["DailyGroup"]:
@@ -109,18 +99,8 @@ def _prepare_daily_groups(sample: list["TrendItem"], dimensions: int) -> list["D
     return describe_groups([item.id for item in sample], normalized, np.asarray(labels))
 
 
-def _process_cluster_trend_day(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
-    from products.ai_observability.backend.facade.cluster_trends import TrendDayConflict, TrendTarget, process_trend_day
-
-    if not inputs.trend_day or inputs.analysis_level not in ("trace", "generation") or not inputs.job_id:
-        raise ApplicationError("Cluster trends require a trace or generation job and a day", non_retryable=True)
-    target = TrendTarget(
-        team_id=inputs.team_id,
-        job_id=inputs.job_id,
-        day=date.fromisoformat(inputs.trend_day),
-        event_filters=inputs.event_filters,
-        analysis_level=inputs.analysis_level,
-    )
+def _process_cluster_trend_day(target: TrendTarget) -> None:
+    from products.ai_observability.backend.facade.cluster_trends import TrendDayConflict, process_trend_day
 
     def prepare(
         team: Team, scope: str, start: datetime, end: datetime, cutoff: datetime
@@ -128,7 +108,7 @@ def _process_cluster_trend_day(inputs: ClusteringWorkflowInputs) -> ClusteringRe
         sample = fetch_daily_trend_sample(
             team, target.job_id, scope, start, end, cutoff, constants.DEFAULT_MAX_SAMPLES, target.analysis_level
         )
-        return sample, _prepare_daily_groups(sample, inputs.dimensionality_reduction_ndims)
+        return sample, _prepare_daily_groups(sample, constants.DEFAULT_UMAP_N_COMPONENTS)
 
     def label(
         team: Team,
@@ -154,24 +134,44 @@ def _process_cluster_trend_day(inputs: ClusteringWorkflowInputs) -> ClusteringRe
         )
 
     try:
-        result = process_trend_day(target, prepare, label, deliver)
+        process_trend_day(target, prepare, label, deliver)
     except TrendDayConflict as error:
         raise ApplicationError(str(error), non_retryable=True) from error
-    return ClusteringResult(
-        clustering_run_id=str(result.id),
-        team_id=target.team_id,
-        timestamp=result.created_at.isoformat(),
-        window_start=result.start.isoformat(),
-        window_end=result.end.isoformat(),
-        clusters=[],
-        metrics=ClusteringMetrics(total_items_analyzed=result.sampled, num_clusters=result.groups),
-    )
 
 
 @activity.defn(name=RUN_CLUSTER_TREND_DAY)
-async def run_cluster_trend_day_activity(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
+async def run_cluster_trend_day_activity(target: TrendTarget) -> None:
     async with Heartbeater():
-        return await asyncio.to_thread(_process_cluster_trend_day, inputs)
+        try:
+            await asyncio.to_thread(_process_cluster_trend_day, target)
+        except (ClickHouseAtCapacity, ConcurrencyLimitExceeded) as error:
+            raise _query_capacity_retry(error, target.team_id, target.analysis_level) from error
+
+
+def _query_capacity_retry(error: Exception, team_id: int, level: str) -> ApplicationError:
+    # ClickHouse is saturated, or our own limiter holds no free slot for the query. Retrying
+    # immediately would only add load, so back off with jitter to give the pool room to recover.
+    backoff = random.uniform(
+        constants.QUERY_CAPACITY_BACKOFF_MIN.total_seconds(),
+        constants.QUERY_CAPACITY_BACKOFF_MAX.total_seconds(),
+    )
+    logger.warning(
+        "clustering_compute_query_capacity_exhausted",
+        team_id=team_id,
+        analysis_level=level,
+        error_type=type(error).__name__,
+        backoff_seconds=round(backoff, 1),
+    )
+    # The retry usually gets through, so only a saturation that outlasts every attempt reaches error tracking.
+    next_retry_delay = timedelta(seconds=backoff)
+    error_class = (
+        ApplicationError if is_last_attempt(next_retry_delay=next_retry_delay) else NonReportableApplicationError
+    )
+    return error_class(
+        "No ClickHouse query capacity while fetching embeddings for clustering",
+        type=type(error).__name__,
+        next_retry_delay=next_retry_delay,
+    )
 
 
 def _perform_clustering_compute(inputs: ClusteringActivityInputs) -> ClusteringComputeResult:
@@ -432,31 +432,7 @@ async def perform_clustering_compute_activity(inputs: ClusteringActivityInputs) 
         try:
             return await asyncio.to_thread(_perform_clustering_compute, inputs)
         except (ClickHouseAtCapacity, ConcurrencyLimitExceeded) as e:
-            # ClickHouse is saturated, or our own limiter holds no free slot for the query. Retrying
-            # immediately would only add load, so back off with jitter to give the pool room to recover.
-            backoff = random.uniform(
-                constants.QUERY_CAPACITY_BACKOFF_MIN.total_seconds(),
-                constants.QUERY_CAPACITY_BACKOFF_MAX.total_seconds(),
-            )
-            logger.warning(
-                "clustering_compute_query_capacity_exhausted",
-                team_id=inputs.team_id,
-                analysis_level=inputs.analysis_level,
-                error_type=type(e).__name__,
-                backoff_seconds=round(backoff, 1),
-            )
-            # The retry usually gets through, so only a saturation that outlasts every attempt reaches error tracking.
-            next_retry_delay = timedelta(seconds=backoff)
-            error_class = (
-                ApplicationError
-                if is_last_attempt(next_retry_delay=next_retry_delay)
-                else NonReportableApplicationError
-            )
-            raise error_class(
-                "No ClickHouse query capacity while fetching embeddings for clustering",
-                type=type(e).__name__,
-                next_retry_delay=next_retry_delay,
-            ) from e
+            raise _query_capacity_retry(e, inputs.team_id, inputs.analysis_level) from e
 
 
 def _generate_cluster_labels(inputs: GenerateLabelsActivityInputs) -> GenerateLabelsActivityOutputs:

@@ -247,6 +247,7 @@ class TestAIObservabilityModuleIntegrity:
             "BatchTraceSummarizationCoordinatorWorkflow",
             "DailyTraceClusteringWorkflow",
             "TraceClusteringCoordinatorWorkflow",
+            "ClusterTrendWorkflow",
             "ScheduleAllEvalReportsWorkflow",
             "CheckCountTriggeredReportsWorkflow",
             "GenerateAndDeliverEvalReportWorkflow",

@@ -52,11 +52,7 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
 )
 from posthog.temporal.common.base import PostHogWorkflow
 
-from products.ai_observability.backend.facade.clustering_runtime import (
-    NOISE_CLUSTER_ID,
-    RUN_CLUSTER_TREND_DAY,
-    scope_key,
-)
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID, scope_key
 
 logger = structlog.get_logger(__name__)
 
@@ -167,16 +163,6 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
         Returns:
             ClusteringResult with clustering metrics and cluster info
         """
-        if inputs.trend_day is not None:
-            return await workflow.execute_activity(
-                RUN_CLUSTER_TREND_DAY,
-                inputs,
-                result_type=ClusteringResult,
-                start_to_close_timeout=COMPUTE_ACTIVITY_TIMEOUT + LLM_ACTIVITY_TIMEOUT,
-                schedule_to_close_timeout=COMPUTE_SCHEDULE_TO_CLOSE_TIMEOUT + LLM_SCHEDULE_TO_CLOSE_TIMEOUT,
-                heartbeat_timeout=LLM_HEARTBEAT_TIMEOUT,
-                retry_policy=COMPUTE_ACTIVITY_RETRY_POLICY,
-            )
         analysis_level = inputs.analysis_level
 
         # Calculate window from workflow time (deterministic for replays)

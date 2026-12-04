@@ -5,16 +5,18 @@ from datetime import UTC, datetime
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from temporalio.exceptions import ChildWorkflowError
+from temporalio.exceptions import ActivityError
 
 from posthog.temporal.ai_observability.shared_activities import JobConfig, resolve_level_jobs_for_team
 from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.coordinator import (
+    ClusterTrendWorkflow,
     TraceClusteringCoordinatorInputs,
     TraceClusteringCoordinatorWorkflow,
     _empty_clustering_results,
 )
-from posthog.temporal.ai_observability.trace_clustering.models import ClusteringWorkflowInputs
+
+from products.ai_observability.backend.facade.clustering_runtime import TrendTarget
 
 
 class TestTraceClusteringCoordinatorWorkflow:
@@ -23,7 +25,7 @@ class TestTraceClusteringCoordinatorWorkflow:
     @pytest.mark.asyncio
     async def test_failed_day_skips_only_later_days_of_the_same_job(self) -> None:
         targets = [
-            ClusteringWorkflowInputs(team_id=team, job_id=job, trend_day=day)
+            TrendTarget(team_id=team, job_id=job, day=day, analysis_level="trace", event_filters=[])
             for team, job, day in [
                 (1, "a", "2026-02-01"),
                 (1, "a", "2026-02-02"),
@@ -31,25 +33,23 @@ class TestTraceClusteringCoordinatorWorkflow:
                 (2, "c", "2026-02-01"),
             ]
         ]
-        failure = ChildWorkflowError(
+        failure = ActivityError(
             "Job disabled",
-            namespace="test",
-            workflow_id="child",
-            run_id="run",
-            workflow_type="clustering",
-            initiated_event_id=1,
+            identity="worker",
+            activity_id="day",
+            activity_type="cluster_trend_day",
+            scheduled_event_id=1,
             started_event_id=2,
             retry_state=None,
         )
-        children = AsyncMock(side_effect=[failure, None, None])
+        activities = AsyncMock(side_effect=[targets, failure, None, None])
         with (
             patch("temporalio.workflow.now", return_value=datetime(2026, 2, 3, tzinfo=UTC)),
-            patch("temporalio.workflow.execute_activity", new=AsyncMock(return_value=targets)),
-            patch("temporalio.workflow.execute_child_workflow", new=children),
-            pytest.raises(ChildWorkflowError, match="Job disabled"),
+            patch("temporalio.workflow.execute_activity", new=activities),
+            pytest.raises(ActivityError, match="Job disabled"),
         ):
-            await TraceClusteringCoordinatorWorkflow().run(TraceClusteringCoordinatorInputs(cluster_trends=True))
-        assert [call.args[1] for call in children.await_args_list] == [targets[0], targets[2], targets[3]]
+            await ClusterTrendWorkflow().run()
+        assert [call.args[1] for call in activities.await_args_list[1:]] == [targets[0], targets[2], targets[3]]
 
     @pytest.mark.parametrize(
         "inputs,expected",
