@@ -32,8 +32,9 @@ RUNTIME_FILTERS = ("product_prompts_read_at_runtime", "product_skills_read_at_ru
 SCHEMA_FILTER = "schema"
 SCHEMA_EVIDENCE = "schema"
 DJANGO_SUITE = "django"
-# PostMono's own policy and code: a change to them never judges itself.
-SELF_PATHS = ("postmono.toml", "tools/postmono/**", "tools/postmono-posthog/**")
+# PostMono's own policy and adapter: a change to them never judges itself. The planner itself changes only through
+# its pin in pyproject.toml and uv.lock, which postmono.toml's [run_all] lists.
+SELF_PATHS = ("postmono.toml", "tools/postmono-posthog/**")
 # Tables the builder consumes and drops, so the core's unknown-key check never sees them.
 ADAPTER_TABLES = {"model": ("builder",), "producers": ("inputs",)}
 # Lists of path globs the builder places itself, adding any `!`, so the core sees them only after they moved.

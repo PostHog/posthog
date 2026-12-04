@@ -1,4 +1,5 @@
-# PostMono's policy for PostHog's backend tests: the decisions only. tools/postmono/README.md documents the format.
+# PostMono's policy for PostHog's backend tests: the decisions only. https://github.com/PostHog/postmono/blob/main/REFERENCE.md documents
+# the format.
 # tools/postmono-posthog builds the full model from this file and the repo (the backend paths filter, pytest.ini,
 # the Django matrix, the producers' marked steps, products/). Stage rows defer kinds to later stages.
 # The plan job in .depot/workflows/ci-backend.yml builds the model and runs `postmono pick`; repo-checks builds it

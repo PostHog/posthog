@@ -80,13 +80,15 @@ The `--help` of `replay.py`, `faults.py`, `simulate.py`, `record.py` and `snapsh
 
 ## Running it
 
+Every command runs from the repo root. The gate's scripts and tests run in the root project's environment with only the `postmono` or `postmono-test` group, which installs the planner from the pin in the root `pyproject.toml`, so the gate replays the same PostMono that CI runs.
+
 The hand-written cases replay in the tests, against the model built from the repo's own `postmono.toml`:
 
 ```sh
 uv run --locked --only-group postmono-test python -m pytest tools/postmono-replay
 ```
 
-In CI, the "PostMono tests" job in `.github/workflows/ci-scripts.yml` runs these tests, with the core's and the adapter's, on every pull request that touches PostMono, its policy, or a source the adapter reads.
+In CI, the "PostMono tests" job in `.github/workflows/ci-scripts.yml` runs these tests, with the adapter's, on every pull request that touches the adapter, the gate, the policy, the planner's pin, or a source the adapter reads. The planner's own tests run in PostHog/postmono.
 It needs no corpus, so it is not the full gate.
 
 `postmono.toml` holds PostHog's decisions only, so the full gate plans with the model built from it (`--model`). `--config` takes a full policy file instead, to compare against.
@@ -94,11 +96,11 @@ The full gate needs a checkout of the private replay corpus at `$CORPUS`. From t
 
 ```sh
 uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
-uv run --no-project tools/postmono-replay/replay.py --model model.json \
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --model model.json \
     --cases tools/postmono-replay/cases \
     --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
-uv run --no-project tools/postmono-replay/faults.py --model model.json --cases tools/postmono-replay/cases \
-    --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
+uv run --locked --only-group postmono python tools/postmono-replay/faults.py --model model.json \
+    --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 ```
 
 `replay.py` with only `--cases tools/postmono-replay/cases` prints the same report for the hand-written cases, then `FAILED: no original or generated case`, because the gate needs both tiers.
@@ -108,9 +110,9 @@ The simulation needs `node_modules` (for turbo, js-yaml and picomatch) and uv, a
 
 ```sh
 uv run --no-project tools/postmono-posthog/run.py model --root . --out ~/.cache/postmono-sim/model.json
-uv run --no-project tools/postmono-replay/simulate.py targeted --model ~/.cache/postmono-sim/model.json \
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted --model ~/.cache/postmono-sim/model.json \
     --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
-uv run --no-project tools/postmono-replay/simulate.py mixed --model ~/.cache/postmono-sim/model.json \
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed --model ~/.cache/postmono-sim/model.json \
     --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 ```
 
@@ -124,7 +126,8 @@ The planner's code lives in [PostHog/postmono](https://github.com/PostHog/postmo
 A change to the planner is a pull request there. It runs this gate from a posthog checkout against the unreleased planner, and states the numbers in that pull request:
 
 ```sh
-uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
+uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --model model.json \
     --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded \
     --candidate env -u UV_PROJECT_ENVIRONMENT uv run --project <postmono checkout> postmono
 ```

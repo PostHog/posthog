@@ -424,10 +424,10 @@ jobs:
                         # Transitional: branches that predate the move still carry the
                         # resolver at tools/owners.
                         - 'tools/owners/**'
-                        # PostMono itself: its policy, planner and adapter. A change to one runs every test,
-                        # so a broken policy never judges its own pull request.
+                        # PostMono itself: its policy and adapter. A change to one runs every test, so a
+                        # broken policy never judges its own pull request. The planner is PostHog/postmono,
+                        # pinned in pyproject.toml and uv.lock, which this filter starts for above.
                         - postmono.toml
-                        - 'tools/postmono/**'
                         - 'tools/postmono-posthog/**'
                         # The plan job's producers, the inputs they declare, and the scheduler. A change
                         # to one runs every test, since the evidence it writes would judge its own change.
@@ -1184,6 +1184,9 @@ jobs:
               run: uv run --no-project tools/postmono-posthog/run.py model --root . --out "$PM/model.json"
             # The DISABLE_BACKEND_TEST_SELECTION kill switch skips pick, so every PR runs the full
             # fallback while it is on: the incident lever for a bug in the plan itself.
+            # `--only-group postmono` installs the planner alone, at the commit pyproject.toml pins.
+            # --locked refuses a uv.lock that does not match that pin, and any uv failure leaves
+            # planned unset, so the full fallback runs.
             - name: Pick the backend tests
               id: pick
               if: steps.model.outcome == 'success' && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
@@ -1191,7 +1194,7 @@ jobs:
               timeout-minutes: 3
               run: |
                   set -euo pipefail
-                  uv run --no-project tools/postmono/run.py pick --model "$PM/model.json" \
+                  uv run --locked --only-group postmono postmono pick --model "$PM/model.json" \
                       --base "${DIFF_BASE:-HEAD}" --head HEAD --facts "$PM/facts.json" \
                       --evidence-dir "$PM/evidence" --require-stamps --out "$PM/plan.json" --explain
                   jq -e '.format == 1' "$PM/plan.json" > /dev/null
@@ -2318,7 +2321,7 @@ jobs:
                     run: |
                         model="$RUNNER_TEMP/postmono-model.json"
                         uv run --no-project tools/postmono-posthog/run.py model --root . --out "$model"
-                        uv run --no-project tools/postmono/run.py check --root . --model "$model"
+                        uv run --locked --only-group postmono postmono check --root . --model "$model"
                   - name: Check version specifiers
                     run: python .github/scripts/check-version-specifiers.py
                   - name: Check IDOR model coverage
@@ -5404,7 +5407,7 @@ jobs:
                       -f head_sha="$SHA" -f status=completed -f conclusion="$CONCLUSION" -f details_url="$DEPOT_JOB_URL" \
                       -f external_id="backend-matrix=$MATRIX_SCOPE" --silent
     # The runtime test map and the verdict below score a shadow selector and decide nothing. A selector that decides
-    # which backend tests run is PostMono's selector evidence (tools/postmono/REFERENCE.md), proven by its replay
+    # which backend tests run is PostMono's selector evidence (PostHog/postmono, REFERENCE.md), proven by its replay
     # gate, so this selector reaches CI only as a producer of that evidence.
     runtime-test-map:
         name: Merge runtime test map

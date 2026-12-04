@@ -15,7 +15,7 @@ A unit is `path::name`:
 Units that ran during collection or in session- and package-scoped fixtures are global,
 because one test pays for them and every other test depends on them.
 
-The map says which test files of a product ran a changed unit, which is the evidence PostMono (`tools/postmono`) needs
+The map says which test files of a product ran a changed unit, which is the evidence PostMono (PostHog/postmono) needs
 to run only those test files inside a selected product. Any such use goes through PostMono as evidence.
 """
 

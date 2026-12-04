@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Injects missing, malformed, incomplete and stale evidence and facts into replay cases.
 
 For each case the candidate first plans with the case's own evidence, for every stage and both full-pass values.
@@ -25,8 +21,8 @@ The tool fails when no case loads or `--only` selects none.
 Stale evidence here means a file in another format version, or one stamped with another revision. An unstamped file
 that describes another revision cannot be told apart from current evidence by the planner.
 
-    uv run --no-project tools/postmono-replay/faults.py --model model.json --cases tools/postmono-replay/cases \
-        --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
+    uv run --locked --only-group postmono python tools/postmono-replay/faults.py --model model.json \
+        --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 
 It reads cases and snapshots the way replay.py does.
 """

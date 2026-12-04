@@ -9,7 +9,7 @@ PostHog's adapter for PostMono.
 - How the plan job, the fallback and the kill switches work: [How it runs in CI](README.md#how-it-runs-in-ci).
 - What each reader fills from which source: [Readers](README.md#readers), and [Keys only the adapter reads](README.md#keys-only-the-adapter-reads) for the `postmono.toml` keys the core never sees.
 - An edit to `.depot/workflows/ci-backend.yml` near a `# postmono:` marker, a filter group or a Django argv array: [Editing the workflow safely](README.md#editing-the-workflow-safely).
-- A new or changed evidence producer: [Evidence envelope](README.md#evidence-envelope), and the core's evidence formats in its [reference](../postmono/REFERENCE.md#evidence).
+- A new or changed evidence producer: [Evidence envelope](README.md#evidence-envelope), and the core's evidence formats in its [reference](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#evidence).
 
 ## Rules for a change here, to `postmono.toml`, or to a source a reader parses
 
@@ -19,4 +19,4 @@ PostHog's adapter for PostMono.
 
 ## Tests
 
-`cd tools/postmono-posthog && uv run --group test pytest`
+From the repo root: `uv run --locked --only-group postmono-test python -m pytest tools/postmono-posthog`

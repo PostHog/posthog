@@ -1,9 +1,9 @@
 # postmono-posthog
 
-PostHog's adapter for [PostMono](../postmono/README.md), the planner that picks which backend tests a pull request runs.
-The core in `tools/postmono/` names no repo. Everything that reads PostHog's own files lives here:
+PostHog's adapter for [PostMono](https://github.com/PostHog/postmono#readme), the planner that picks which backend tests a pull request runs.
+The core, [PostHog/postmono](https://github.com/PostHog/postmono), names no repo and is pinned in the root `pyproject.toml`. Everything that reads PostHog's own files lives here:
 
-- **The model builder.** PostHog's `postmono.toml` holds only decisions, each with its reason. `model` reads it, fills every list that the repo already states (CI path filters, `pytest.ini`, the Django matrix, the evidence producers, `products/`), and writes the full policy as JSON. This is the `[model] builder` that the core's [Policies built from the repo](../postmono/REFERENCE.md#policies-built-from-the-repo) describes.
+- **The model builder.** PostHog's `postmono.toml` holds only decisions, each with its reason. `model` reads it, fills every list that the repo already states (CI path filters, `pytest.ini`, the Django matrix, the evidence producers, `products/`), and writes the full policy as JSON. This is the `[model] builder` that the core's [Policies built from the repo](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#policies-built-from-the-repo) describes.
 - **The evidence envelope.** `StampedEvidenceWriter` stamps and writes the evidence files of PostHog's Python producers.
 
 The adapter, the core and the [replay gate](../postmono-replay/README.md) are owned by `team-devex` (each directory's `owners.yaml`).
@@ -13,7 +13,7 @@ The plan job's id `turbo-discover` and the script name `turbo-discover.js` are h
 
 PostMono decides which **Product tests** jobs and which **Django tests** variants run in Backend CI on Depot, and whether Django runs in full or as a subset of selected test files.
 In PostMono's terms each product is a unit, and Django is a suite with the variants `core`, `temporal`, `poe` and `compat`.
-The core README's [Your tests ran differently than you expected](../postmono/README.md#your-tests-ran-differently-than-you-expected) explains the reasons the plan gives.
+The core README's [Your tests ran differently than you expected](https://github.com/PostHog/postmono#your-tests-ran-differently-than-you-expected) explains the reasons the plan gives.
 
 **Where the plan is.** Open the Backend CI on Depot run of your pull request and find the job **Plan backend tests**.
 
@@ -40,8 +40,8 @@ That run reads the label and then removes it, so later pushes select tests again
 ```sh
 git diff --name-status --no-renames origin/master...HEAD > /tmp/diff.txt
 uv run --no-project tools/postmono-posthog/run.py model --root . --out /tmp/model.json
-uv run --no-project tools/postmono/run.py pick --model /tmp/model.json --diff-file /tmp/diff.txt --stage ready \
-    --out /tmp/plan.json --explain
+uv run --locked --only-group postmono postmono pick --model /tmp/model.json --diff-file /tmp/diff.txt \
+    --stage ready --out /tmp/plan.json --explain
 ```
 
 Without `--evidence-dir`, every evidence source reads as missing, so this plan runs everything; it shows that the model builds and which rules a file meets.
@@ -70,7 +70,7 @@ A product or variant **deferred to `queue`** runs in the Trunk merge queue, befo
 
 ## Where the rules live, and how to change one
 
-- **Decisions** are in `postmono.toml` at the repo root, each with a comment that gives its reason. The core reference documents the [policy tables](../postmono/REFERENCE.md#the-policy-file), and [Keys only the adapter reads](#keys-only-the-adapter-reads) lists PostHog's own.
+- **Decisions** are in `postmono.toml` at the repo root, each with a comment that gives its reason. The core reference documents the [policy tables](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#the-policy-file), and [Keys only the adapter reads](#keys-only-the-adapter-reads) lists PostHog's own.
 - **Derived lists** come from the repo, as the [readers table](#readers) says. To change one, change its source, such as the `backend` paths filter in `.depot/workflows/ci-backend.yml` or `pytest.ini`.
 
 A change to either can move every plan. Build the model, run `postmono check`, and run the [replay gate](../postmono-replay/README.md#running-it); the pull request states its numbers.
@@ -167,7 +167,7 @@ When you edit `.depot/workflows/ci-backend.yml`:
 `StampedEvidenceWriter` (`evidence_file.py`) is how a Python producer writes its evidence file.
 It stamps `base` and `head` with full commit ids and writes through a temporary file, so a producer that fails leaves no file, which reads as missing.
 `.github/scripts/postmono-evidence.js` is the same envelope for producers written in JS.
-The core reference's [Stamps](../postmono/REFERENCE.md#stamps) section says how `pick` checks them.
+The core reference's [Stamps](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#stamps) section says how `pick` checks them.
 
 ## Reviewing a reader change
 
@@ -177,7 +177,7 @@ Then run the [replay gate](../postmono-replay/README.md#running-it) with the mod
 ## Tests
 
 ```sh
-cd tools/postmono-posthog && uv run --group test pytest
+uv run --locked --only-group postmono-test python -m pytest tools/postmono-posthog
 ```
 
-Standard library only, so the adapter runs before any environment sync.
+The adapter uses the standard library only, so it runs before any environment sync. Its tests import the planner, so they run in the root project's environment with the `postmono-test` group, at the pin CI uses.

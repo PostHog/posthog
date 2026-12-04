@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Generates diffs, runs PostMono and the old selector on each, and checks PostMono never runs less.
 
 `targeted` makes one single-file case per rule of postmono.toml (each include, exclusion, trigger and input row),
@@ -44,9 +40,11 @@ Run it with the repo's dependencies installed (node_modules for turbo, js-yaml a
 policy is the model built from postmono.toml, since the generator enumerates every derived glob:
 
     uv run --no-project tools/postmono-posthog/run.py model --root . --out ~/.cache/postmono-sim/model.json
-    uv run --no-project tools/postmono-replay/simulate.py targeted --model ~/.cache/postmono-sim/model.json \
+    uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted \
+        --model ~/.cache/postmono-sim/model.json \
         --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
-    uv run --no-project tools/postmono-replay/simulate.py mixed --model ~/.cache/postmono-sim/model.json \
+    uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \
+        --model ~/.cache/postmono-sim/model.json \
         --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 
 Shards (`--shard k/n`) need a --workdir each, since each holds its own scratch worktree (about 1.5 GB). The full
@@ -55,7 +53,8 @@ gate run, on a machine with cores to spare such as a devbox, from the repo root:
     mkdir -p ~/.cache/postmono-sim
     for k in $(seq 0 15); do
       w=~/.cache/postmono-sim/$k
-      uv run --no-project tools/postmono-replay/simulate.py mixed --model ~/.cache/postmono-sim/model.json \\
+      uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \\
+        --model ~/.cache/postmono-sim/model.json \\
         --seed 1 --budget 10000 --shard $k/16 --workdir $w --report $w.jsonl \\
         --failures $CORPUS/postmono/oracle > $w.out 2>&1 &
     done; wait

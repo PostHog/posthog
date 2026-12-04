@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Replays recorded backend CI cases through a candidate planner and checks it never runs less than the old planner.
 
 Each case holds a diff, the facts of the run, the evidence files, and what the old planner (turbo-discover.js)
@@ -44,7 +40,7 @@ outside this repo, under postmono/oracle/ and postmono/recorded/ ($CORPUS below)
 there is none there. The full gate:
 
     uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
-    uv run --no-project tools/postmono-replay/replay.py --model model.json \
+    uv run --locked --only-group postmono python tools/postmono-replay/replay.py --model model.json \
         --cases tools/postmono-replay/cases \
         --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 

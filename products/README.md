@@ -332,4 +332,4 @@ The old `backend:test` scripts are gone.
 To force a full run of every backend test, add the `run-ci-backend` label to the pull request.
 To see why CI ran or skipped your product's tests, read [My PR ran unexpected tests](../tools/postmono-posthog/README.md#my-pr-ran-unexpected-tests).
 
-See the [PostMono README](../tools/postmono/README.md) for how selective testing works, and [architecture.md](./architecture.md#9-contract-based-testing) for what lets a change skip other products' tests.
+See the [PostMono README](https://github.com/PostHog/postmono#readme) for how selective testing works, and [architecture.md](./architecture.md#9-contract-based-testing) for what lets a change skip other products' tests.

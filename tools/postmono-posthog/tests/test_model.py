@@ -1,11 +1,11 @@
 import os
-import sys
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from postmono.config import ConfigReader
 from postmono_posthog.cli import EXIT_NO_MODEL, Cli
 from postmono_posthog.django_argv import DjangoArgvReader, RunElsewhere, RunElsewhereCheck
 from postmono_posthog.django_matrix import DjangoMatrixCheck
@@ -19,9 +19,6 @@ from postmono_posthog.unit_tree import UnitTreeReader
 from postmono_posthog.workflow import DiscoveryError, WorkflowText
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "tools" / "postmono"))
-
-from postmono.config import ConfigReader  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -414,7 +411,11 @@ def test_model_refuses_a_malformed_producer_inputs_table(tmp_path: Path, inputs:
 
 @pytest.mark.parametrize(
     "files, globs",
-    [([".github/scripts/graph.py"], ()), (["posthog/api.py"], ("tools/postmono/**",)), (["posthog/README.md"], ())],
+    [
+        ([".github/scripts/graph.py"], ()),
+        (["posthog/api.py"], ("tools/postmono-posthog/**",)),
+        (["posthog/README.md"], ()),
+    ],
     ids=["producer-not-started", "self-path-not-listed", "excluded"],
 )
 def test_model_refuses_a_producer_the_backend_filter_never_starts(files: list[str], globs: tuple[str, ...]) -> None:

@@ -19,9 +19,9 @@ Print the selection in the shape `tools/test_selection_verdict.py` reads:
     uv run --no-project --with numpy python -m tools.runtime_test_selection --map map.json.gz \\
         --base-ref origin/master --snob-selection selection.json > runtime-selection.json
 
-This selection decides nothing in CI: only the verdict job reads it. PostMono (`tools/postmono`) decides which
+This selection decides nothing in CI: only the verdict job reads it. PostMono (PostHog/postmono) decides which
 backend tests run, and it takes the Django subset from a stamped selector evidence file
-(`tools/postmono/REFERENCE.md`, "Selector evidence"), which snob writes. For this selector to decide, it becomes a
+(https://github.com/PostHog/postmono/blob/main/REFERENCE.md#selector-evidence), which snob writes. For this selector to decide, it becomes a
 producer of that file in `tools/postmono-posthog`, the policy names it in `subset_from`, and the replay gate in
 `tools/postmono-replay` proves the change. It does not get its own path into the workflow.
 """

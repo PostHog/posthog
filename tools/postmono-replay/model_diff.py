@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Shows every file whose class differs between a hand-written policy and a model built by discovery.
 
 The proof that discovery ports a hand-written policy: both are read through the core's own ConfigReader, and every
@@ -10,7 +6,8 @@ shared, run_all, each [[inputs]] row, each evidence trigger, each suite's empty_
 tracked file plus every path a replay case's diff names, so deleted and historical files count too. Cases and their
 snapshots are read the way replay.py reads them, so the corpus checkout ($CORPUS) works as a --cases folder.
 
-    uv run --no-project tools/postmono-replay/model_diff.py --policy <b1 postmono.toml> --model model.json \
+    uv run --locked --only-group postmono python tools/postmono-replay/model_diff.py \
+        --policy <b1 postmono.toml> --model model.json \
         --cases tools/postmono-replay/cases \
         --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 
@@ -23,12 +20,11 @@ import argparse
 import subprocess
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "tools" / "postmono"))
+from postmono.config import Config, ConfigReader
+from replay import snapshots_beside
+from snapshots import CaseGraph
 
-from postmono.config import Config, ConfigReader  # noqa: E402
-from replay import snapshots_beside  # noqa: E402
-from snapshots import CaseGraph  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class FileClasses:
