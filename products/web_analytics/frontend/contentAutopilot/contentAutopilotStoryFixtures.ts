@@ -613,7 +613,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 1012,
         visibility: 0.41,
         previous_visibility: 0.371,
+        sentiment_scored: 804,
         positive_share: 0.82,
+        neutral_share: 0.15,
+        negative_share: 0.03,
     },
     {
         domain: 'rival.example.org',
@@ -623,7 +626,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 457,
         visibility: 0.185,
         previous_visibility: 0.158,
-        positive_share: null,
+        sentiment_scored: 212,
+        positive_share: 0.34,
+        neutral_share: 0.52,
+        negative_share: 0.14,
     },
     {
         domain: 'metrics.example.net',
@@ -633,7 +639,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 425,
         visibility: 0.172,
         previous_visibility: 0.154,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
     },
     {
         domain: 'flagship.example.io',
@@ -643,7 +652,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 306,
         visibility: 0.124,
         previous_visibility: 0.141,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
     },
 ]
 

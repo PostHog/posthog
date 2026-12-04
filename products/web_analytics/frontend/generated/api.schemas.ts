@@ -1455,11 +1455,23 @@ export interface AEORankedBrandApi {
      * @nullable
      */
     previous_visibility: number | null
+    /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+    sentiment_scored: number
     /**
-     * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
      * @nullable
      */
     positive_share: number | null
+    /**
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+     * @nullable
+     */
+    neutral_share: number | null
+    /**
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+     * @nullable
+     */
+    negative_share: number | null
 }
 
 export interface AEORankedBrandDayApi {

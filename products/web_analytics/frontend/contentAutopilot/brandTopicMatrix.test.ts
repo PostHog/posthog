@@ -19,7 +19,10 @@ const brand = (
     answers_mentioning: 0,
     visibility,
     previous_visibility: null,
+    sentiment_scored: 0,
     positive_share: null,
+    neutral_share: null,
+    negative_share: null,
 })
 
 const cell = (
