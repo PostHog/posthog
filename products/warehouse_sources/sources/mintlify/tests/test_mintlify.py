@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+import time_machine
 from unittest.mock import MagicMock, patch
 
 from products.warehouse_sources.sources.mintlify._config import MintlifySourceConfig
@@ -19,12 +20,13 @@ def config() -> MintlifySourceConfig:
 @pytest.mark.parametrize(
     ("incremental", "watermark", "expected"),
     [
-        (True, datetime(2026, 1, 1, tzinfo=UTC), "2026-01-01T00:00:00+00:00"),
-        (True, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        (True, datetime(2026, 1, 1, 0, 0, 0, 500055, tzinfo=UTC), "2026-01-01T00:00:00Z"),
+        (True, "2026-01-01T02:00:00.123+02:00", "2026-01-01T00:00:00Z"),
         (True, None, None),
         (False, "2026-01-01T00:00:00Z", None),
     ],
 )
+@time_machine.travel(datetime(2026, 1, 2, 3, 4, 5, 500055, tzinfo=UTC), tick=False)
 def test_incremental_date_filter(
     config: MintlifySourceConfig,
     incremental: bool,
@@ -44,16 +46,25 @@ def test_incremental_date_filter(
     assert result.rows == [{"id": "turn-1"}]
     assert result.params("cursor") == [None, "cursor-2"]
     assert result.params("dateFrom") == [expected, expected]
+    assert result.params("dateTo") == ["2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z"]
     if incremental:
         assert result.response is not None
         assert result.response.sort_mode == "desc"
 
 
 @pytest.mark.parametrize(
-    ("endpoint", "selector", "state", "parameter", "value"),
+    ("endpoint", "selector", "state", "parameter", "value", "date_from", "expected_from"),
     [
-        ("assistant_conversations", "conversations", {"cursor": "saved-cursor"}, "cursor", "saved-cursor"),
-        ("views", "views", {"offset": 750}, "offset", "750"),
+        (
+            "assistant_conversations",
+            "conversations",
+            {"cursor": "saved-cursor"},
+            "cursor",
+            "saved-cursor",
+            "2026-01-01T00:00:00.250000+00:00",
+            "2026-01-01T00:00:00Z",
+        ),
+        ("views", "views", {"offset": 750}, "offset", "750", None, None),
     ],
 )
 def test_resume_preserves_window(
@@ -63,16 +74,20 @@ def test_resume_preserves_window(
     state: dict[str, Any],
     parameter: str,
     value: str,
+    date_from: str | None,
+    expected_from: str | None,
 ) -> None:
     result = SourceDriver(MintlifySource(), config).run(
         endpoint,
         [ScriptedResponse(json={selector: [], "nextCursor": None, "hasMore": False})],
-        resume_state=MintlifyResumeConfig(paginator_state=state, date_to="2026-01-02T00:00:00Z", date_from=None),
+        resume_state=MintlifyResumeConfig(
+            paginator_state=state, date_to="2026-01-02T00:00:00.500055+00:00", date_from=date_from
+        ),
     )
     assert result.raised is None
     assert result.params(parameter) == [value]
     assert result.params("dateTo") == ["2026-01-02T00:00:00Z"]
-    assert result.params("dateFrom") == [None]
+    assert result.params("dateFrom") == [expected_from]
     assert result.saved_states == []
 
 
