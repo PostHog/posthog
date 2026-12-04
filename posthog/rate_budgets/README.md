@@ -35,6 +35,7 @@ if not get_rate_budget_limiter().consume_sync(f"my_pipeline:team:{team_id}", n=r
 - Register a provider (a callable that takes the key and returns a `BudgetPolicy`) instead of a policy when the budget comes from a live setting or varies per scope. It runs on every call.
 - `acquire` is the async variant of `consume_sync`. `pace_seconds` and `admission_interval_seconds` tell a caller that can wait how long to wait so it stays admitted. The egress README's [pacing section](../egress/README.md#pacing-for-callers-that-can-wait) describes both.
 - `hold_back` is the fraction of each window that must stay free for the call to be admitted, in `[0, 1)`. Calls with and without one share the same counter, and the call with a hold-back is denied first as the window fills. Egress priority lanes are built on it. Leave it at 0 for a budget with one kind of caller.
+  The hold-back is best-effort under concurrency: the check and the charge are separate Redis calls, so callers admitted at the same moment can dip into it.
 
 ## Backend
 

@@ -13,6 +13,7 @@ limiter library), which keeps the limiter backend swappable.
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import floor
+from typing import ClassVar
 
 # (count, period_seconds) is one rate constraint. A policy may carry several; they are all enforced
 # together, so you can cap the hour AND smooth per-minute bursts on the same key.
@@ -31,12 +32,20 @@ class BudgetPolicy:
 
     limits: tuple[RateLimit, ...]
     in_memory_divider: int = 1
+    # Set by a subclass that adds lanes or metrics on top, such as the egress RatePolicy. The
+    # engine's own admission then refuses its keys, so callers cannot skip that binding.
+    needs_binding: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         # A policy with no limits would let every call through, defeating the point. Reject it at
         # definition time rather than surfacing an opaque "min() arg is empty" deep in the facade.
         if not self.limits:
             raise ValueError("A rate budget policy must declare at least one (count, period_seconds) limit")
+        for _count, period_seconds in self.limits:
+            # The backend counts whole-second windows, so a fractional period would be enforced
+            # shorter than declared while the pacing helpers still used the declared one.
+            if period_seconds < 1 or period_seconds != int(period_seconds):
+                raise ValueError(f"period_seconds must be a whole number of seconds >= 1, got {period_seconds}")
 
 
 def held_back_units(hold_back: float, count: int) -> int:

@@ -70,6 +70,11 @@ RETRY_TOTAL = Counter("warehouse_person_property_retry_total", "person-property 
 THROTTLED_TOTAL = Counter(
     "warehouse_person_property_throttled_total", "person-property sends that had to wait on the rate limiter"
 )
+ADMISSION_ATTEMPTS_TOTAL = Counter(
+    "warehouse_person_property_admission_attempts_total",
+    "person-property rate budget checks, one per poll, by whether the budget admitted the send",
+    labelnames=["granted"],
+)
 
 # Fall back to the configured default (and never below this floor) when the live rate setting is
 # unreadable, so a fat-fingered constance value can't crash-loop every replica at once.
@@ -335,6 +340,7 @@ class PersonPropertyUpdateConsumer:
                 self._health_reporter()
                 self._sleep(_RETRY_BACKOFF_SECONDS)
                 continue
+            ADMISSION_ATTEMPTS_TOTAL.labels(granted=str(granted).lower()).inc()
             if granted:
                 return True
             if not throttled:

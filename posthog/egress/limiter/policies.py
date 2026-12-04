@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
+from typing import ClassVar
 
 from django.conf import settings
 
@@ -63,6 +64,7 @@ class RatePolicy(BudgetPolicy):
 
     reserve: Mapping[Priority, float] = DEFAULT_RESERVE
     scope_in_metrics: bool = False
+    needs_binding: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         super().__post_init__()

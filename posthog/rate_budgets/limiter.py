@@ -22,9 +22,15 @@ from posthog.rate_budgets.policies import BudgetPolicy, held_back_units, resolve
 
 
 def _resolved(key: str, policy: BudgetPolicy | None) -> BudgetPolicy:
-    if policy is None:
-        return resolve_policy(key)
-    return policy
+    if policy is not None:
+        return policy
+    resolved = resolve_policy(key)
+    if resolved.needs_binding:
+        # An egress key admitted here would skip its lanes and its decision metric.
+        raise ValueError(
+            f"Key '{key}' belongs to a budget with its own binding, such as an egress domain; admit it there"
+        )
+    return resolved
 
 
 def _validate_hold_back(hold_back: float) -> None:
