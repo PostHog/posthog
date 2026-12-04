@@ -66,16 +66,13 @@ Each case seeds the same invented reports from [`products/signals/evals/inbox_co
 Eval runs cannot publish, so the implementation case asks for the pull request's title and description in the answer.
 
 The inbox line in the MCP instructions is behind the `self-driving-mcp-instructions-nudge` flag.
-`EVAL_MCP_FLAG_OVERRIDES` sets MCP feature flags for one run, as a JSON object of flag key to `true`, `false` or a variant key, so the same suites can run with the line and without it.
-The MCP server in an eval run resolves every other flag to `false`, so also set the inbox tool flags the run should see, such as `inbox-reports-search`:
+Set it with [`EVAL_MCP_FLAG_OVERRIDES`](#comparing-mcp-feature-flags) to run the same suites with the line and without it.
+Also set the inbox tool flags the run should see, such as `inbox-reports-search`:
 
 ```bash
 EVAL_MCP_FLAG_OVERRIDES='{"inbox-reports-search": true}' hogli evals signals/eval_inbox_consumer
 EVAL_MCP_FLAG_OVERRIDES='{"inbox-reports-search": true, "self-driving-mcp-instructions-nudge": "test"}' hogli evals signals/eval_inbox_consumer
 ```
-
-Each case records the overrides in its metadata as `mcp_flag_overrides`.
-The harness's own overrides for skill delivery win over this variable.
 
 ## Running
 
@@ -245,6 +242,23 @@ hogli evals eval_skill_distribution --skill-delivery exec --agent-runtime claude
 
 Both runs use the same prompts and experiment name.
 The experiment metadata records `skill_delivery`; compare the shared `expected_skill_loaded` and `skill_loaded_before_tool` scores rather than the aggregate mean, because the exec arm also reports search and discovery diagnostics.
+
+### Comparing MCP feature flags
+
+MCP tools, tool variants and guidance rules can be behind PostHog feature flags.
+The MCP server in an eval run resolves every flag to `false`, apart from a few the harness turns on for its own suites.
+`EVAL_MCP_FLAG_OVERRIDES` sets MCP feature flags for one run, as a JSON object of flag key to `true`, `false` or a variant key.
+Run the same suite once per flag value to compare two tool layouts before a rollout:
+
+```bash
+EVAL_MCP_FLAG_OVERRIDES='{"my-mcp-flag": true}' hogli evals eval_typed_runner_misses --trials 3
+EVAL_MCP_FLAG_OVERRIDES='{"my-mcp-flag": false}' hogli evals eval_typed_runner_misses --trials 3
+```
+
+The harness passes the overrides to the MCP server it starts, through the server's development-only `FEATURE_FLAG_OVERRIDES` variable, so they apply to every suite in the run.
+To give suites different flag values, run them separately.
+The skill delivery flag always follows `--skill-delivery`, whatever this variable sets.
+The experiment metadata records the overrides as `mcp_flag_overrides`, so both runs can share one experiment name.
 
 ### PostHog AI surface
 
