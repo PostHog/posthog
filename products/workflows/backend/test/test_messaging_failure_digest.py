@@ -153,6 +153,23 @@ class TestMessagingFailureDigest(BaseTest):
         assert "Workflow 'Welcome' is failing" in body
         assert "Nurture" not in body
 
+    def test_an_environment_without_failures_cannot_hold_up_the_email(self) -> None:
+        quiet = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self.report("Welcome")
+        evaluate = posthoganalytics.feature_enabled
+
+        def flags(key: str, *args, **kwargs) -> bool | None:
+            if args and args[0] == str(quiet.uuid):
+                raise RuntimeError("flag lookup failed")
+            return evaluate(key, *args, **kwargs)
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        with patch("posthoganalytics.feature_enabled", side_effect=flags):
+            send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+
     def test_a_failure_in_a_child_environment_of_another_project_is_emailed(self) -> None:
         environment = Team.objects.create(organization=self.organization, parent_team=self.team)
         assert environment.project_id != self.team.project_id
