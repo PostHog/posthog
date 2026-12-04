@@ -4331,7 +4331,7 @@ Re-audited 2026-11-19 against <https://api.crossref.org/swagger-docs>: no new ga
 
 ## Crunchbase — gaps
 
-Today (14): `acquisitions`, `categories`, `category_groups`, `degrees`, `funding_rounds`, `funds`, `investments`, `ipos`, `jobs`, `locations`, `organizations`, `ownerships`, `people`, `press_references`
+Today (18): `acquisitions`, `addresses`, `categories`, `category_groups`, `degrees`, `event_appearances`, `events`, `funding_rounds`, `funds`, `investments`, `ipos`, `jobs`, `locations`, `organizations`, `ownerships`, `people`, `press_references`, `principals`
 
 Diffed against: <https://data.crunchbase.com/llms.txt>
 
@@ -4340,13 +4340,13 @@ Diffed against: <https://data.crunchbase.com/llms.txt>
 - [x] `locations` — lookup resolving the location UUIDs on organizations, people, and funding rounds (high)
 - [x] `ownerships` — parent/subsidiary relationships between organizations; needed to roll spend or funding up a corporate tree (medium)
 - [ ] `key_employee_changes` — executive-change event stream, a standard signal for sales and investment triggers (medium) Skipped: only in the Predictions & Insights and Insights Only packages, not the packages this source targets.
-- [ ] `layoffs` — layoff event stream with dates and headcount, a headline distress signal (medium) Skipped: only in the Predictions & Insights and Insights Only packages, not the packages this source targets.
+- [ ] `layoffs` — layoff event stream with dates and headcount, a headline distress signal (medium) Skipped: only in the Predictions & Insights and Insights Only packages, not the packages this source targets. Re-checked 2026-12-04: `POST /searches/layoffs` is still only in the Predictions & Insights package, and its fields have no headcount.
 - [x] `press_references` — news mentions per organization, commonly used for momentum scoring (medium)
 - [x] `degrees` — education records for the people we already sync; the counterpart to jobs (medium)
-- [ ] `addresses` — structured address rows referenced by organizations and events (medium)
-- [ ] `events and event_appearances` — conference participation per organization/person, a common enrichment dimension (low)
+- [x] `addresses` — structured address rows referenced by organizations and events (medium)
+- [x] `events and event_appearances` — conference participation per organization/person, a common enrichment dimension (low)
 - [ ] `products and product_launches` — product-level records and launch dates for organizations already synced (low)
-- [ ] `principals` — unified person/org principal entity that resolves investor references on funding rounds (low)
+- [x] `principals` — unified person/org principal entity that resolves investor references on funding rounds (low)
 
 Note: Verified from the v4 OpenAPI index in llms.txt (search endpoints per collection). Crunchbase also sells separate Insights and Predictions packages (growth_insights, funding/acquisition/ipo/layoff/closure predictions, investor_matches, org_similarities) that are entitlement-gated and were not scored as core gaps. Machine-readable spec is available at data.crunchbase.com/reference/getopenapispecjson.
 
