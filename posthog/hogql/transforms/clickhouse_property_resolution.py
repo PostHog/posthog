@@ -174,6 +174,15 @@ def resolve_materialized_property_source(
         raise QueryError(f"Can't resolve field {field_type.name} on table {table_name}")
     field_name = field.name
 
+    # flag_evaluations_json sorts by flag_key, which holds properties.$feature_flag. A filter on flag_key lets ClickHouse
+    # skip the rows of other flags.
+    if (
+        field_name == "properties"
+        and property_name == "$feature_flag"
+        and reads_flag_evaluations_json_table(table_type.table, context)
+    ):
+        return MaterializedPropertySource(kind="materialized_column", column="flag_key", is_nullable=False)
+
     if json_source := resolve_json_subcolumn_source(field_type, field_name, property_name, context):
         return json_source
 

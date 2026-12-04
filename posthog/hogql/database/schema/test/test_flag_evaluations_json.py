@@ -53,7 +53,7 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
         assert (JSON_TABLE_REF in sql) == expects_json_table
         assert ("FROM flag_evaluations WHERE" in sql) != expects_json_table
 
-    def test_switch_off_prints_the_same_sql_on_native_events_as_before_the_switch_existed(self):
+    def test_switch_off_on_native_events_keeps_the_legacy_session_and_property_reads(self):
         sql = self._print(FLAG_QUERY, native_events=True, reads_json=False)
 
         assert "flag_evaluations.session_id AS session_id" in sql
@@ -74,6 +74,7 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
         [
             ("temporary_property", "properties.$set", "flag_evaluations.temporary_properties.`$set`"),
             ("virtual_flag_key", "properties.`$feature/x`", "flag_evaluations.properties.`$feature_flags`"),
+            ("flag_key_sort_key", "properties.$feature_flag", "flag_evaluations.flag_key"),
             (
                 "json_has",
                 "JSONHas(properties, '$feature_flag_response')",
