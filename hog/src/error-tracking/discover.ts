@@ -14,6 +14,8 @@ const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
 // composed map is what PostHog symbolicates with.
 const HERMES_BUNDLE_EXTENSIONS = ['.bundle', '.jsbundle'] as const
 
+export const JVM_BUNDLE_EXTENSION = '.jvmbundle'
+
 export function isHermesBundlePath(path: string): boolean {
     return HERMES_BUNDLE_EXTENSIONS.some((extension) => path.endsWith(extension))
 }
@@ -89,6 +91,13 @@ const DETECTORS: readonly Detector[] = [
         extensions: null,
         matches: (path, answers) => answers.macho.has(path),
     },
+    {
+        // Only `hog error-tracking bundle` writes this extension, so the name is enough here. The
+        // upload reads each bundle and rejects one that isn't valid.
+        kind: 'jvm',
+        extensions: [JVM_BUNDLE_EXTENSION],
+        matches: (path) => path.endsWith(JVM_BUNDLE_EXTENSION),
+    },
 ]
 
 export const isDsymBundle = (path: string): boolean => path.endsWith('.dSYM')
@@ -119,11 +128,17 @@ function detect(
     return matched[0]
 }
 
+const skipsDependencies = (_parent: string, name: string): boolean => name === 'node_modules' || name === '.git'
+
 // Sorted, so runs on different machines visit files in the same order. Symlinks are skipped, as
 // in posthog-cli, so a link can't make hog rewrite files outside the folder. A dSYM bundle is one
 // artifact, so the walk doesn't look inside it. A folder that can't be read is skipped, as in
 // posthog-cli, which drops the walk errors.
-function walk(folder: string, out: { files: string[]; bundles: string[] }): void {
+export function walk(
+    folder: string,
+    out: { files: string[]; bundles: string[] },
+    skip: (parent: string, name: string) => boolean = skipsDependencies
+): void {
     let entries
     try {
         entries = readdirSync(folder, { withFileTypes: true })
@@ -131,7 +146,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
         return
     }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-        if (entry.name === 'node_modules' || entry.name === '.git') {
+        if (skip(folder, entry.name)) {
             continue
         }
         const path = join(folder, entry.name)
@@ -139,7 +154,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
             if (isDsymBundle(entry.name)) {
                 out.bundles.push(path)
             } else {
-                walk(path, out)
+                walk(path, out, skip)
             }
         } else if (entry.isFile()) {
             out.files.push(path)

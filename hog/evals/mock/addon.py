@@ -25,6 +25,7 @@ from mitmproxy import http
 LOG_DIR = Path(os.environ.get("MOCK_LOG_DIR", "/logs"))
 MANIFEST = Path(os.environ.get("MOCK_MANIFEST", "/mock/manifest.json"))
 CATALOG = Path(os.environ.get("MOCK_CATALOG", "/mock/catalog.json"))
+TOOL_CATALOG = Path(os.environ.get("MOCK_TOOL_CATALOG", "/mock/tool-catalog.json"))
 
 # Seconds after the login starts before the fake user acts on the approval page.
 APPROVE_AFTER_S = float(os.environ.get("MOCK_APPROVE_AFTER_S", "4"))
@@ -119,6 +120,7 @@ def new_project(public_id: int | None = None, api_token: str | None = None) -> i
         "is_demo": False,
         "completed_snippet_onboarding": False,
         "ingested_event": False,
+        "external_data_sources": [],
     }
     projects[key] = project
     return key
@@ -296,6 +298,33 @@ def api(flow, scenario):
             # as failed when the answer has no `current` list.
             note("api_generic", body=None)
             return respond(flow, 200, {"current": [], "suggestions": [], "auto_release": False})
+        if rest.startswith("external_data_sources"):
+            sources = project["external_data_sources"]
+            if flow.request.method == "POST" and rest == "external_data_sources/":
+                # Only the field names are logged, because the payload holds the source's credentials.
+                payload = body if isinstance(body, dict) else {}
+                source = {
+                    "id": f"0190a000-0000-7000-9000-{next(_ids):012d}",
+                    "source_type": payload.get("source_type"),
+                    "status": "Running",
+                    "prefix": payload.get("prefix"),
+                }
+                sources.append(source)
+                log(
+                    "warehouse_source_created",
+                    flow,
+                    scenario,
+                    project=pid,
+                    source_type=source["source_type"],
+                    fields=sorted(payload.keys()),
+                    payload_fields=sorted((payload.get("payload") or {}).keys())
+                    if isinstance(payload.get("payload"), dict)
+                    else None,
+                )
+                return respond(flow, 201, source)
+            if flow.request.method == "GET" and rest.split("?")[0] == "external_data_sources/":
+                log("api", flow, scenario, project=pid)
+                return respond(flow, 200, {"results": sources, "count": len(sources), "next": None, "previous": None})
         if rest.startswith("query"):
             query = ((body or {}).get("query") or {}).get("query", "")
             count = scenario["events"] if "count()" in query and "from events" in query else 0
@@ -351,6 +380,10 @@ class FakePostHog:
             return ingestion(flow, scenario)
         if host not in APP_HOSTS:
             return
+        if path == "/api/wizard/tool_catalog/":
+            # Public in PostHog, so `hog setup` fetches it without a token.
+            log("tool_catalog", flow, scenario)
+            return respond(flow, 200, TOOL_CATALOG.read_bytes())
         if path == "/api/cli/catalog.json":
             log("catalog", flow, scenario)
             return respond(flow, 200, CATALOG.read_bytes())

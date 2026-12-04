@@ -48,7 +48,6 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents, uuidv7_session_lower_bound
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.cohorts.backend.models.cohort import Cohort
@@ -71,6 +70,10 @@ from products.experiments.backend.metric_events import (
     scan_sessions_for_metric_events,
 )
 from products.experiments.backend.models.experiment import Experiment
+from products.session_replay.backend.queries.session_replay_events import (
+    SessionReplayEvents,
+    uuidv7_session_lower_bound,
+)
 
 logger = logging.getLogger(__name__)
 
