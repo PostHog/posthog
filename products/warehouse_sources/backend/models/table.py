@@ -1432,17 +1432,10 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         # Replace fields with any redefined fields if they exist
         table_name_without_prefix = self.table_name_without_prefix()
         if table_name_without_prefix in external_tables:
-            string_columns = {
-                column_name
-                for column_name in columns
-                if (ch_type := self.get_clickhouse_column_type(column_name)) is not None
-                and clean_type(ch_type) == "String"
-            }
             external_table_fields = resolve_external_table_fields(
                 table_name_without_prefix,
                 columns.keys(),
                 masked_columns=self._masked_column_names(),
-                string_columns=string_columns,
             )
         else:
             external_table_fields = None

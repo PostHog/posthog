@@ -1660,12 +1660,6 @@ _MOVED_COLUMN_FIELDS: dict[str, dict[str, ast.ExpressionField]] = {
 }
 
 
-_STRING_BACKED_FIELD_TYPES = (
-    StringDatabaseField,
-    StringJSONDatabaseField,
-    StringArrayDatabaseField,
-)
-
 STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     "charge": ("id", "created", "customer", "invoice", "currency", "amount_captured", "status"),
     "customer": ("id", "created"),
@@ -1687,18 +1681,6 @@ def revenue_analytics_required_columns(
     return STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS.get(schema_name.lower(), ())
 
 
-def curated_non_string_columns(table_name_without_prefix: str) -> frozenset[str]:
-    """Raw column names whose curated HogQL definition is not string-backed."""
-    fields = external_tables.get(table_name_without_prefix)
-    if not fields:
-        return frozenset()
-    return frozenset(
-        field.name
-        for field in fields.values()
-        if not isinstance(field, ast.ExpressionField) and not isinstance(field, _STRING_BACKED_FIELD_TYPES)
-    )
-
-
 def _referenced_keys(field: ast.ExpressionField) -> set[str]:
     collector = _SingleFieldChainCollector()
     collector.visit(field.expr)
@@ -1709,7 +1691,6 @@ def _classify_physical_fields(
     fields: dict[str, DatabaseField],
     available: set[str],
     masked_folded: set[str],
-    string_physical: set[str],
 ) -> tuple[set[str], dict[str, StringDatabaseField]]:
     dropped: set[str] = set()
     degraded: dict[str, StringDatabaseField] = {}
@@ -1719,9 +1700,7 @@ def _classify_physical_fields(
         if field.name not in available:
             dropped.add(key)
             continue
-        is_masked = bool(masked_folded) and fold_column_name(field.name) in masked_folded
-        is_string_mismatch = field.name in string_physical and not isinstance(field, _STRING_BACKED_FIELD_TYPES)
-        if is_masked or is_string_mismatch:
+        if masked_folded and fold_column_name(field.name) in masked_folded:
             degraded[key] = StringDatabaseField(name=field.name, nullable=field.nullable, hidden=field.hidden)
     return dropped, degraded
 
@@ -1731,7 +1710,6 @@ def resolve_external_table_fields(
     present_columns: Collection[str],
     *,
     masked_columns: Collection[str] = (),
-    string_columns: Collection[str] = (),
 ) -> dict[str, DatabaseField] | None:
     """Curated HogQL fields for a table, adapted to the columns it actually synced.
 
@@ -1739,10 +1717,9 @@ def resolve_external_table_fields(
     column is absent, because the generated s3() structure is built from the synced columns and a
     field pointing outside it fails the whole query rather than just that column.
 
-    A field whose raw column is masked (or stored physically as String while curated as a
-    non-String type) degrades to `StringDatabaseField`, and any `ExpressionField` that depends on
-    a missing or degraded field is omitted so ClickHouse does not evaluate typed/JSON functions
-    over a digest string.
+    A field whose raw column is masked degrades to `StringDatabaseField`, and any `ExpressionField`
+    that depends on a missing or masked field is omitted so ClickHouse does not evaluate typed/JSON
+    functions over a digest string.
     """
     fields = external_tables.get(table_name_without_prefix)
     if fields is None:
@@ -1752,7 +1729,6 @@ def resolve_external_table_fields(
         fields,
         set(present_columns),
         {fold_column_name(column) for column in masked_columns},
-        set(string_columns),
     )
     overrides = _MOVED_COLUMN_FIELDS.get(table_name_without_prefix, {})
 

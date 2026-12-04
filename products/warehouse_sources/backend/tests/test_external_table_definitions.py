@@ -155,12 +155,16 @@ class TestResolveExternalTableFields:
         assert type(subscription_masked["subscription_id"]) is StringDatabaseField
         assert subscription_masked["subscription_id"].name == "subscription"
 
-    def test_degrades_non_string_field_when_physical_column_is_string(self) -> None:
-        columns = _plain_columns("stripe_customer")
-        resolved = resolve_external_table_fields("stripe_customer", columns, string_columns=["balance", "created"])
+    def test_unmasked_timestamp_expression_survives_for_all_null_columns(self) -> None:
+        columns = _plain_columns("stripe_subscription")
+        resolved = resolve_external_table_fields("stripe_subscription", columns)
         assert resolved is not None
-        assert type(resolved["balance"]) is StringDatabaseField
-        assert "created_at" not in resolved
+        assert isinstance(resolved["ended_at"], ast.ExpressionField)
+
+        masked = resolve_external_table_fields("stripe_subscription", columns, masked_columns=["ended_at"])
+        assert masked is not None
+        assert "ended_at" not in masked
+        assert type(masked["__ended_at"]) is StringDatabaseField
 
 
 class TestRevenueAnalyticsRequiredColumns:

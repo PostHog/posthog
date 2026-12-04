@@ -319,9 +319,10 @@ def resolve_parent_table_ref(
             # Same eagerness for the filter: the reader rebuilds this, but a missing or
             # unfilterable column must surface while the API fallback is still possible.
             _row_filter_scan_and_predicate(delta_table, parent_name, row_filter)
-        if parent_schema.masked_columns:
+        masked_columns = getattr(parent_schema, "masked_columns", None)
+        if masked_columns:
             # A masked column holds a one-way digest instead of the upstream value fan-out needs.
-            masked_folded = {fold_column_name(col) for col in parent_schema.masked_columns if isinstance(col, str)}
+            masked_folded = {fold_column_name(col) for col in masked_columns if isinstance(col, str)}
             needed = [*(required_columns or ()), *([row_filter.field] if row_filter is not None else [])]
             masked_needed = [col for col in needed if fold_column_name(col) in masked_folded]
             if masked_needed:

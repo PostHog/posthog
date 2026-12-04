@@ -4462,6 +4462,7 @@ class TestExternalDataSource(APIBaseTest):
                     "row_filters": None,
                     "row_filter_columns": None,
                     "available_columns": [],
+                    "revenue_analytics_protected_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
                     "registered_history_table_name": None,
@@ -10630,8 +10631,8 @@ class TestExternalDataSource(APIBaseTest):
         assert "resync pending" in unsynced_body
 
         charge_table.columns = {
-            **charge_table.columns,
-            "amount_captured": {"clickhouse": "String"},
+            **(charge_table.columns or {}),
+            "amount_captured": {"clickhouse": "Int64"},
         }
         charge_table.save(update_fields=["columns"])
         charge.sync_type_config = {k: v for k, v in charge.sync_type_config.items() if k != "reset_pipeline"}
@@ -10644,15 +10645,18 @@ class TestExternalDataSource(APIBaseTest):
             data={"enabled": True},
         )
         assert still_rebuilding.status_code == 400
-        rebuilding_body = str(still_rebuilding.json())
-        assert "resync in progress" in rebuilding_body
-        assert "still masked in synced table: amount_captured" in rebuilding_body
+        assert "resync in progress" in str(still_rebuilding.json())
 
-        charge_table.columns = {
-            **charge_table.columns,
-            "amount_captured": {"clickhouse": "Int64"},
-        }
-        charge_table.save(update_fields=["columns"])
+        charge.status = ExternalDataSchema.Status.FAILED
+        charge.save(update_fields=["status"])
+
+        failed_rebuild = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert failed_rebuild.status_code == 400
+        assert "resync failed" in str(failed_rebuild.json())
+
         charge.status = ExternalDataSchema.Status.COMPLETED
         charge.initial_sync_complete = True
         charge.save(update_fields=["status", "initial_sync_complete"])

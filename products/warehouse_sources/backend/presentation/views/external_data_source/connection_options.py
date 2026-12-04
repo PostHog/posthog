@@ -29,7 +29,6 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
     ExternalDataSourceDestination,
-    curated_non_string_columns,
     revenue_analytics_required_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
@@ -48,17 +47,10 @@ from . import base, helpers
 tracer = trace.get_tracer(__name__)
 
 
-def _is_string_clickhouse_column(definition: object) -> bool:
-    ch_type = definition.get("clickhouse") if isinstance(definition, dict) else definition
-    return isinstance(ch_type, str) and ch_type in ("String", "Nullable(String)")
-
-
 def _table_revenue_analytics_conflicts(
-    source: ExternalDataSource,
     schema: ExternalDataSchema,
     applicable: list[str],
     excluded_set: set[str],
-    masked_set: set[str],
 ) -> list[str]:
     table = schema.table
     if table is None or table.deleted:
@@ -67,32 +59,22 @@ def _table_revenue_analytics_conflicts(
     parts: list[str] = []
     if schema.reset_pipeline:
         parts.append("resync pending")
-    elif schema.status == ExternalDataSchema.Status.RUNNING and not schema.initial_sync_complete:
-        parts.append("resync in progress")
+    elif not schema.initial_sync_complete and schema.status in (
+        ExternalDataSchema.Status.RUNNING,
+        ExternalDataSchema.Status.FAILED,
+    ):
+        parts.append("resync in progress" if schema.status == ExternalDataSchema.Status.RUNNING else "resync failed")
 
     table_columns = table.columns if isinstance(table.columns, dict) else None
     if not table_columns:
         return parts
 
-    synced_by_folded = {fold_column_name(col): definition for col, definition in table_columns.items()}
+    synced_folded = {fold_column_name(col) for col in table_columns}
     not_yet_synced = sorted(
-        col for col in applicable if col not in excluded_set and fold_column_name(col) not in synced_by_folded
+        col for col in applicable if col not in excluded_set and fold_column_name(col) not in synced_folded
     )
     if not_yet_synced:
         parts.append(f"not yet synced: {', '.join(not_yet_synced)}")
-
-    curated_table_name = f"{source.source_type.lower()}_{schema.name.lower()}"
-    non_string_curated = {fold_column_name(col) for col in curated_non_string_columns(curated_table_name)}
-    still_masked = sorted(
-        col
-        for col in applicable
-        if col not in masked_set
-        and fold_column_name(col) in non_string_curated
-        and fold_column_name(col) in synced_by_folded
-        and _is_string_clickhouse_column(synced_by_folded[fold_column_name(col)])
-    )
-    if still_masked:
-        parts.append(f"still masked in synced table: {', '.join(still_masked)}")
 
     return parts
 
@@ -131,15 +113,13 @@ def _schema_revenue_analytics_conflicts(source: ExternalDataSource, schema: Exte
             excluded_set = set(excluded)
             parts.append(f"excluded: {', '.join(excluded)}")
 
-    masked_set: set[str] = set()
     if schema.masked_columns:
         masked_folded = {fold_column_name(column) for column in schema.masked_columns if isinstance(column, str)}
         masked = sorted(col for col in required if fold_column_name(col) in masked_folded)
         if masked:
-            masked_set = set(masked)
             parts.append(f"masked: {', '.join(masked)}")
 
-    parts.extend(_table_revenue_analytics_conflicts(source, schema, applicable, excluded_set, masked_set))
+    parts.extend(_table_revenue_analytics_conflicts(schema, applicable, excluded_set))
     return parts
 
 
