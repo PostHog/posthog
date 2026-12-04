@@ -100,10 +100,6 @@ export const workspaceAliases: Alias[] = [
     ),
   },
   {
-    find: /^@posthog\/core\/(.+)$/,
-    replacement: path.resolve(__dirname, "../../packages/core/src/$1"),
-  },
-  {
     find: /^@posthog\/di\/(.+)$/,
     replacement: path.resolve(__dirname, "../../packages/di/src/$1"),
   },
