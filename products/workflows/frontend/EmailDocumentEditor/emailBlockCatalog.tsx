@@ -10,12 +10,14 @@ import {
     IconList,
     IconMinus,
     IconQuote,
+    IconShare,
     IconSquare,
 } from '@posthog/icons'
 
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
+import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 
 export interface EmailBlockOption {
     key: string
@@ -138,6 +140,14 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         icon: <IconQuote />,
         keywords: 'quote blockquote',
         content: { type: 'blockquote', content: [{ type: 'paragraph' }] },
+    },
+    {
+        key: 'social',
+        title: 'Social icons',
+        detail: 'Links to your social profiles',
+        icon: <IconShare />,
+        keywords: 'social icons facebook instagram linkedin x twitter youtube tiktok follow footer',
+        content: STARTER_SOCIAL_ICONS,
     },
     {
         key: 'html',

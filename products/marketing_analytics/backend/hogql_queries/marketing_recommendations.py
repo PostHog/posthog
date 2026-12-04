@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
@@ -130,8 +131,10 @@ ADS_ASSET_GROUPS_URL = "https://ads.google.com/aw/assetgroup"
 ADS_POLICY_ISSUES_URL = "https://ads.google.com/aw/policy/ads/issues"
 ADS_NEGATIVE_KEYWORDS_URL = "https://ads.google.com/aw/keywords/negative"
 ADS_SEARCH_TERMS_URL = "https://ads.google.com/aw/keywords/searchterms"
+ADS_CONVERSIONS_URL = "https://ads.google.com/aw/conversions"
 SEARCH_CONSOLE_PERFORMANCE_URL = "https://search.google.com/search-console/performance/search-analytics"
 SEARCH_CONSOLE_URL = "https://search.google.com/search-console"
+MARKETING_ANALYTICS_DOCS_URL = "https://posthog.com/docs/web-analytics/marketing-analytics"
 REVIEW_TERMS_SHOWN = 3
 # A non-brand campaign is up for review when its cost per conversion reaches this multiple of its CPA benchmark.
 # Without conversions, spend alone must reach that multiple: even one conversion would leave its CPA at or above it.
@@ -148,11 +151,20 @@ HIDDEN_SEARCH_SPEND_MIN_SHARE = 0.2
 HIDDEN_SEARCH_SPEND_CAMPAIGNS_SHOWN = 3
 # From this many non-brand conversions a campaign's own CPA is stable enough to judge its search terms by.
 MIN_CAMPAIGN_BENCHMARK_CONVERSIONS = 15
+MIN_SCALE_CONVERSIONS = 5
+MIN_SCALE_LOST_SHARE = 0.4
 # Below this many Google Ads sessions, a missing utm_term can be a few visits from links shared without it.
 MIN_KEYWORD_TRACKING_SESSIONS = 30
 # Performance Max and Display clicks have no keyword, so even a configured account leaves some sessions without it.
 MAX_KEYWORD_TRACKING_SHARE = 0.05
 KEYWORD_PARAMETER = "utm_term={keyword}"
+# A bid strategy that uses conversions learns from the Google Ads count, so a count this many times PostHog's means
+# it may optimize for actions other than the goals the project measures.
+CONVERSION_MISMATCH_MULTIPLE = 3
+MIN_CONVERSION_MISMATCH_GOOGLE_CONVERSIONS = 20
+MIN_CONVERSION_MISMATCH_SPEND_SHARE = 0.05
+CONVERSION_MISMATCH_CAMPAIGNS_SHOWN = 3
+GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -180,6 +192,8 @@ class CampaignStats:
     tracking_url_template: str | None = None
     # False when its zero conversions may only mean that PostHog could not tie its visits to it.
     conversions_measured: bool = True
+    # Set only when `conversions` counts PostHog goals, to compare with what Google Ads bids on.
+    google_conversions: float | None = None
 
 
 @frozen
@@ -236,7 +250,6 @@ class Keyword:
 
 @frozen
 class KeywordTracking:
-    account_name: str
     sessions: int
     sessions_with_keyword: int
     account_tracking_url_template: str | None = None
@@ -284,6 +297,7 @@ class RecommendationInputs:
     term_keywords: tuple[TermKeywordStats, ...] = ()
     ranking_pages: tuple[RankingPage, ...] = ()
     customer_id: str | None = None
+    account_name: str = GOOGLE_ADS_ACCOUNT_LABEL
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
@@ -293,6 +307,8 @@ class RecommendationInputs:
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
     # which cannot be compared with or subtracted from the campaign's.
     search_term_conversions: bool = True
+    # PostHog conversions from utm_campaign values that match no campaign belong to campaigns that show fewer.
+    posthog_conversions_unmatched: bool = False
 
 
 @frozen
@@ -416,6 +432,17 @@ def _word_stems(text: str) -> frozenset[str]:
     )
 
 
+def _close_variant_key(text: str) -> frozenset[str]:
+    # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
+    # ones are safe to drop depends on the language. Only the Latin accents are dropped. Other marks, such as kana
+    # voicing or Thai and Hindi vowel signs, tell words apart, so they stay inside the word.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not "\u0300" <= char <= "\u036f")
+    words = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " " for char in folded
+    ).split()
+    return frozenset(_singular(word) for word in words)
+
+
 def _is_keyword(status: str) -> bool:
     # Google reports ADDED_EXCLUDED for a search that is both a keyword and a negative.
     return "ADDED" in status
@@ -532,6 +559,76 @@ def _pool_account_agnostic_rules(
     return ordered
 
 
+def _google_counted(campaigns: list[CampaignStats]) -> str:
+    google = sum(campaign.google_conversions or 0 for campaign in campaigns)
+    shown = ", ".join(campaign.name for campaign in campaigns[:CONVERSION_MISMATCH_CAMPAIGNS_SHOWN])
+    rest = len(campaigns) - CONVERSION_MISMATCH_CAMPAIGNS_SHOWN
+    return f"Google Ads counts {google:,.0f} conversions in {shown}{f' and {rest} more' if rest > 0 else ''}"
+
+
+def _counted_in_posthog(campaigns: list[CampaignStats]) -> str:
+    posthog = sum(campaign.conversions for campaign in campaigns)
+    return f"{_google_counted(campaigns)}, where your PostHog goals count {posthog:,.0f}"
+
+
+def _counted_none_in_posthog(campaigns: list[CampaignStats]) -> str:
+    return (
+        f"{_google_counted(campaigns)}, and your PostHog goals count none from them. PostHog ties a conversion to a "
+        "campaign through the utm_source and utm_campaign of the visit, so these visits likely arrive without them"
+    )
+
+
+def _primary_action_steps() -> tuple[Step, ...]:
+    return (
+        Step(
+            text="In Google Ads, open Goals and select View all conversion actions.",
+            url=ADS_CONVERSIONS_URL,
+            linkText="Goals",
+        ),
+        Step(
+            text="Check which actions the Action optimization column marks as primary, including in "
+            "campaigns that use their own goals instead of the account defaults. Set steps that are not "
+            "outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and "
+            "imported offline conversions. Changing primary actions restarts bid learning.",
+        ),
+        Step(
+            text="For lead actions such as sign-ups, set Count to One, and check that no goal is counted "
+            "twice, for example by both the Google tag and an imported GA4 event.",
+        ),
+    )
+
+
+def _utm_check_steps(*, campaign_level: bool) -> tuple[Step, ...]:
+    settings = (
+        Step(
+            text="In Google Ads, open Campaigns. For each campaign that PostHog counts no conversions from, open its "
+            "settings and expand Campaign URL options. A campaign's Final URL suffix or tracking template replaces "
+            "the account's, so check that it sets utm_source and utm_campaign.",
+            url=ADS_CAMPAIGNS_URL,
+            linkText="Campaigns",
+        )
+        if campaign_level
+        else Step(
+            text="In Google Ads, open Account settings and expand Tracking. Check that the Final URL suffix "
+            "or the tracking template sets utm_source and utm_campaign.",
+            url=ADS_ACCOUNT_SETTINGS_URL,
+            linkText="Account settings",
+        )
+    )
+    return (
+        settings,
+        Step(
+            text="Open your site from a link with those parameters and check that the address still has "
+            "them after any redirect.",
+        ),
+        Step(
+            text="See which utm_source and utm_campaign values PostHog matches in the marketing analytics docs.",
+            url=MARKETING_ANALYTICS_DOCS_URL,
+            linkText="marketing analytics docs",
+        ),
+    )
+
+
 def recommend(inputs: RecommendationInputs) -> list[MarketingAnalyticsRecommendation]:
     return _Recommender(inputs).run()
 
@@ -634,6 +731,11 @@ class _Recommender:
         ]
         self.best_campaign_cpa = min(search_cpas, default=None)
         self.worst_campaign_cpa = max(search_cpas, default=None)
+        self.nonbrand_bar_setter_ids = {
+            campaign.id
+            for campaign in self.campaigns.values()
+            if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
+        }
         self.account_cpa = self._account_nonbrand_cpa()
         self.search_keywords = {
             keyword.text for keyword in inputs.keywords if _serves_search(keyword.channel_type, keyword.campaign_status)
@@ -646,8 +748,13 @@ class _Recommender:
     # Account rules
 
     def _account_rules(self) -> list[MarketingAnalyticsRecommendation]:
+        recommendations = []
         tracking = self.inputs.keyword_tracking
-        return [self._keyword_tracking(tracking)] if tracking and self._lacks_keyword_tracking(tracking) else []
+        if tracking and self._lacks_keyword_tracking(tracking):
+            recommendations.append(self._keyword_tracking(tracking))
+        if overcounted := self._overcounted_campaigns():
+            recommendations.append(self._conversion_mismatch(overcounted))
+        return recommendations
 
     def _lacks_keyword_tracking(self, tracking: KeywordTracking) -> bool:
         if (
@@ -676,7 +783,7 @@ class _Recommender:
         return self._recommendation(
             MarketingAnalyticsRecommendationRule.KEYWORD_TRACKING,
             "account",
-            tracking.account_name,
+            self.inputs.account_name,
             f"Add {KEYWORD_PARAMETER} to the account's Final URL suffix",
             f"{missing:.0%} of the project's {tracking.sessions:,} Google Ads sessions in the selected dates have no "
             "utm_term, so PostHog conversion goals cannot be tied to the keyword that brought each visitor.",
@@ -703,6 +810,57 @@ class _Recommender:
                     linkText="Campaigns",
                 ),
             ),
+        )
+
+    def _overcounted_campaigns(self) -> list[CampaignStats]:
+        if self.inputs.posthog_conversions_unmatched:
+            return []
+        overcounted = [
+            campaign
+            for campaign in self.campaigns.values()
+            # Other campaign types count conversions from ads that were only seen, which no visit carries to PostHog.
+            if campaign.channel_type == "SEARCH"
+            and campaign.google_conversions is not None
+            and campaign.google_conversions >= MIN_CONVERSION_MISMATCH_GOOGLE_CONVERSIONS
+            and campaign.google_conversions >= CONVERSION_MISMATCH_MULTIPLE * campaign.conversions
+        ]
+        account_cost = sum(campaign.cost for campaign in self.campaigns.values())
+        if sum(campaign.cost for campaign in overcounted) < MIN_CONVERSION_MISMATCH_SPEND_SHARE * account_cost:
+            return []
+        return sorted(overcounted, key=lambda campaign: -campaign.cost)
+
+    def _conversion_mismatch(self, overcounted: list[CampaignStats]) -> MarketingAnalyticsRecommendation:
+        untagged = [campaign for campaign in overcounted if not round(campaign.conversions)]
+        tagged = [campaign for campaign in overcounted if round(campaign.conversions)]
+        bids_on_google_count = (
+            "If these campaigns bid on conversions, smart bidding learns from the Google Ads count, so it can spend "
+            "on clicks that never reach your goals."
+        )
+        if not untagged:
+            action = "Check which conversion actions Google Ads bids on"
+            reason = f"{_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            steps = _primary_action_steps()
+        elif not tagged:
+            action = "Check that PostHog can tie visits to these campaigns"
+            reason = f"{_counted_none_in_posthog(untagged)}."
+            steps = _utm_check_steps(campaign_level=False)
+        else:
+            action = "Check the UTM parameters and conversion actions of these campaigns"
+            reason = f"{_counted_none_in_posthog(untagged)}. {_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            # Visits from the other campaigns reach PostHog with UTM parameters, so a campaign setting that
+            # replaces the account's is a more likely cause than the account settings.
+            steps = _utm_check_steps(campaign_level=True) + _primary_action_steps()
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.CONVERSION_MISMATCH,
+            "account",
+            self.inputs.account_name,
+            action,
+            reason,
+            None,
+            "gain",
+            "measured",
+            recommendation_identity(MarketingAnalyticsRecommendationRule.CONVERSION_MISMATCH, self.inputs.customer_id),
+            steps=steps,
         )
 
     # Campaign rules
@@ -735,8 +893,12 @@ class _Recommender:
             leak = self.leaks.get(campaign.id)
             if leak:
                 recommendations.append(self._brand_leak(campaign, leak, has_brand_campaign))
-            elif campaign.conversions > 0 and (campaign.lost_to_rank or 0) >= 0.4:
-                recommendations.append(self._performance_max_rank(campaign))
+            elif (
+                (campaign.lost_to_rank or 0) >= MIN_SCALE_LOST_SHARE
+                and (benchmark := self._performance_max_benchmark(campaign))
+                and (cpa := self._scalable_cpa(campaign, benchmark))
+            ):
+                recommendations.append(self._performance_max_rank(campaign, cpa, benchmark))
 
         search_leaks: list[tuple[CampaignStats, _BrandSpend]] = []
         for campaign in search_campaigns:
@@ -748,14 +910,20 @@ class _Recommender:
             benchmark = self._campaign_benchmark(campaign)
             if benchmark is None:
                 continue
-            compared = self._compared_spend(campaign, benchmark)
-            cpa = self._compared_cpa(campaign, benchmark)
             lost = (campaign.lost_to_budget or 0) + (campaign.lost_to_rank or 0)
-            if cpa and compared.conversions >= 5 and cpa <= benchmark.cpa and lost >= 0.4:
+            cpa = self._scalable_cpa(campaign, benchmark) if lost >= MIN_SCALE_LOST_SHARE else None
+            if cpa:
                 if not self._holds_spend_advice(campaign, leak):
                     recommendations.append(self._scale(campaign, cpa, benchmark, lost))
             elif self._needs_review(campaign, benchmark):
-                recommendations.append(self._review(campaign, cpa, compared.cost, benchmark))
+                recommendations.append(
+                    self._review(
+                        campaign,
+                        self._compared_cpa(campaign, benchmark),
+                        self._compared_spend(campaign, benchmark).cost,
+                        benchmark,
+                    )
+                )
         recommendations.extend(self._search_brand_leaks(search_leaks, has_brand_campaign))
         return recommendations
 
@@ -965,15 +1133,16 @@ class _Recommender:
             cpa=self._cpa(cpa, benchmark),
         )
 
-    def _performance_max_rank(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation:
-        cpa = campaign.cost / campaign.conversions
+    def _performance_max_rank(
+        self, campaign: CampaignStats, cpa: float, benchmark: _Benchmark
+    ) -> MarketingAnalyticsRecommendation:
         lost = (campaign.lost_to_budget or 0) + (campaign.lost_to_rank or 0)
         extra = campaign.cost * min(lost / max(campaign.impression_share or 0.1, 0.1), 1)
         return self._campaign_recommendation(
             MarketingAnalyticsRecommendationRule.SCALE_CAMPAIGN,
             campaign,
             "Raise the target CPA or improve its asset groups",
-            f"Converts at a CPA of {self._money(cpa)}. "
+            f"Its {benchmark.compared} is at or below {benchmark.label}. "
             f"It loses {campaign.lost_to_rank or 0:.0%} of eligible search impressions to ad rank "
             f"and {campaign.lost_to_budget or 0:.0%} to budget, so most missed searches go to better-ranked ads.",
             extra * self.per_month,
@@ -990,7 +1159,9 @@ class _Recommender:
                     url=ADS_ASSET_GROUPS_URL,
                     linkText="Asset groups",
                 ),
+                self._check_cpa_step(benchmark),
             ),
+            cpa=self._cpa(cpa, benchmark),
         )
 
     def _review(
@@ -1376,11 +1547,12 @@ class _Recommender:
         for search in converting:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
+        keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
         recommendations = []
         for query in self.organic.values():
             if (
                 query.query in self.terms
-                or query.query in self.keywords
+                or _close_variant_key(query.query) in keyword_variants
                 or query.position <= 10
                 or query.impressions < threshold
             ):
@@ -2013,16 +2185,19 @@ class _Recommender:
         spend = self._compared_spend(campaign, benchmark)
         return spend.cost / spend.conversions if spend.conversions else None
 
+    def _scalable_cpa(self, campaign: CampaignStats, benchmark: _Benchmark) -> float | None:
+        spend = self._compared_spend(campaign, benchmark)
+        if spend.conversions < MIN_SCALE_CONVERSIONS:
+            return None
+        cpa = spend.cost / spend.conversions
+        return cpa if 0 < cpa <= benchmark.cpa else None
+
     def _account_nonbrand_cpa(self) -> float | None:
         # An account without Search campaigns, such as one that only runs Performance Max, still needs a benchmark.
         campaigns = (
             self.benchmark_campaigns
             if self.search_campaigns
-            else [
-                campaign
-                for campaign in self.campaigns.values()
-                if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
-            ]
+            else [campaign for campaign in self.campaigns.values() if campaign.id in self.nonbrand_bar_setter_ids]
         )
         cost = sum(self.nonbrand[campaign.id].cost for campaign in campaigns)
         conversions = sum(self.nonbrand[campaign.id].conversions for campaign in campaigns)
@@ -2033,6 +2208,15 @@ class _Recommender:
         return campaign.conversions_measured and (
             self.inputs.search_term_conversions or not self._leak_to_fix(campaign, self.brand_spend)
         )
+
+    def _performance_max_benchmark(self, campaign: CampaignStats) -> _Benchmark | None:
+        benchmark = self._campaign_benchmark(campaign)
+        if benchmark is None or benchmark.source != BenchmarkSource.ACCOUNT or self.search_campaigns:
+            return benchmark
+        # Without Search campaigns the account CPA comes from every non-brand campaign, so a campaign alone in it
+        # would be compared with itself.
+        peers = len(self.nonbrand_bar_setter_ids) - (campaign.id in self.nonbrand_bar_setter_ids)
+        return benchmark if peers else None
 
     def _campaign_benchmark(self, campaign: CampaignStats | None) -> _Benchmark | None:
         if campaign is not None and not campaign.conversions_measured:

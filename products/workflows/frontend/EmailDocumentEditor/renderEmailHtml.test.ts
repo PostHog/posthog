@@ -97,6 +97,49 @@ describe('renderEmailHtml', () => {
         expect(renderEmailHtml(doc(spacer('red"><script>'), paragraph('x')))).not.toContain('<script>')
     })
 
+    it('links social icons we host, writes an email address as mailto, and drops a link or network it cannot trust', () => {
+        const social = (icons: Record<string, any>[]): JSONContent => ({
+            type: 'emailSocial',
+            // Below the field's minimum, as an old-editor email can be: it still sends at its saved size.
+            attrs: { icons, iconStyle: 'circle-white', iconSize: 15 },
+        })
+        const icons = social([
+            { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+            { network: 'email', url: 'hello@example.com' },
+            { network: 'email', url: '{{ person.properties.email }}' },
+            { network: 'x', url: 'javascript:alert(1)' },
+            { network: 'myspace', url: 'https://example.com/old' },
+            { network: 'youtube', url: '' },
+        ])
+        const html = renderEmailHtml(doc(icons))
+        const links = [...html.matchAll(/<a href="([^"]*)"[^>]*><img src="([^"]*)" alt="([^"]*)" width="(\d+)"/g)].map(
+            (match) => match.slice(1)
+        )
+
+        expect(links).toEqual([
+            [
+                'https://example.com/gh?a=1&amp;b=&quot;x&quot;',
+                'http://localhost/static/email/social/circle-white/github.png',
+                'GitHub',
+                '15',
+            ],
+            ['mailto:hello@example.com', 'http://localhost/static/email/social/circle-white/email.png', 'Email', '15'],
+            [
+                'mailto:{{ person.properties.email }}',
+                'http://localhost/static/email/social/circle-white/email.png',
+                'Email',
+                '15',
+            ],
+        ])
+        expect(html).toContain('<img src="http://localhost/static/email/social/circle-white/x.png" alt="X"')
+        expect(html).not.toContain('javascript:')
+        expect(html).not.toContain('myspace')
+        expect(renderEmailText(doc(icons))).toBe(
+            'GitHub (https://example.com/gh?a=1&b="x")\nEmail (mailto:hello@example.com)\nEmail (mailto:{{ person.properties.email }})'
+        )
+        expect(renderEmailHtml(doc(social([]), paragraph('x')))).not.toContain('inline-table')
+    })
+
     it('drops block style values the editor could not have written, in the email and on the canvas', () => {
         const forged = {
             color: 'red;position:fixed;inset:0',

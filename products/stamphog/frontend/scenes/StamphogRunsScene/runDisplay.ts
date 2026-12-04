@@ -36,6 +36,7 @@ const TRIGGER_LABEL: Record<ReviewTriggerEnumApi, string> = {
     [ReviewTriggerEnumApi.BotAdmission]: 'Bot author',
     [ReviewTriggerEnumApi.Manual]: 'Requested',
     [ReviewTriggerEnumApi.ReviewhogClean]: 'Clean PostHog Review',
+    [ReviewTriggerEnumApi.FollowUp]: 'After a push',
     [ReviewTriggerEnumApi.Label]: 'Label',
     [ReviewTriggerEnumApi.All]: 'Every PR',
 }

@@ -43,3 +43,16 @@ def consume_firecrawl_sync(n: int = 1, *, priority: Priority = Priority.NORMAL, 
     """Reserve ``n`` requests against the instance's Firecrawl budget. Returns False when the budget
     (or this ``priority``'s reserved floor) is exhausted, so degrade gracefully rather than calling out."""
     return get_outbound_rate_limiter().consume_sync(firecrawl_account_key(), n, priority=priority, source=source)
+
+
+def pace_seconds_firecrawl(priority: Priority = Priority.NORMAL) -> float:
+    """Seconds to wait before the next call, for a caller that can wait (a bulk run) so it spreads
+    its share of the budget instead of bursting into it and being shed. Advisory only: consume
+    remains the sole admission authority."""
+    return get_outbound_rate_limiter().pace_seconds(firecrawl_account_key(), priority=priority)
+
+
+def admission_interval_firecrawl(priority: Priority = Priority.NORMAL) -> float:
+    """Seconds between admissions that keep a steady caller inside this priority's share of the
+    budget, from the policy alone. See OutboundRateLimiter.admission_interval_seconds."""
+    return get_outbound_rate_limiter().admission_interval_seconds(firecrawl_account_key(), priority=priority)

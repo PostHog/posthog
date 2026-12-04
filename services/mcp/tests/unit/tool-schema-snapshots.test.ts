@@ -135,6 +135,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'discussions-slack-sync': true,
         'ui-customization': true,
         'platform-alerts-source-warehouse': true,
+        'platform-alerts-source-error-tracking': true,
         'logs-agent-tools': true,
         'signals-source-filters': true,
         'release-objects': true,
