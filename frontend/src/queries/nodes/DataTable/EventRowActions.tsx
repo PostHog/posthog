@@ -38,74 +38,105 @@ export type EventRowAction =
 /** The actions of an event row, in menu order. The Lemon and quill events tables both render this list. */
 export function useEventRowActions(event: EventType): EventRowAction[] {
     const { currentTeam } = useValues(teamLogic)
-    const insightUrl = insightUrlForEvent(event)
-    const actions: EventRowAction[] = []
+    return [
+        createActionAction(event, currentTeam?.flag_evaluations_mode),
+        archiveSurveyResponseAction(event),
+        copyLinkAction(event),
+        visitIssueAction(event),
+        llmTraceAction(event),
+        tryInInsightsAction(event),
+    ].filter((action): action is EventRowAction => action !== null)
+}
 
-    if (getCurrentTeamId()) {
-        actions.push({
-            type: 'button',
-            key: 'create-action',
-            label: 'Create action from event',
-            dataAttr: 'events-table-create-action',
-            onClick: () =>
-                saveActionFromEvent(event, teamLogic.findMounted()?.values.currentTeam?.data_attributes || []),
-            disabledReason: hiddenEventNames(currentTeam?.flag_evaluations_mode).includes(event.event)
-                ? 'PostHog still collects this event, but its data is moving, so a new action on it would stop working.'
-                : undefined,
-        })
+function createActionAction(
+    event: EventType,
+    flagEvaluationsMode: Parameters<typeof hiddenEventNames>[0]
+): EventRowAction | null {
+    if (!getCurrentTeamId()) {
+        return null
     }
-    if (isSurveyResponseEvent(event.event, event.properties) && event.uuid && event.properties.$survey_id) {
-        actions.push({
-            type: 'archive-survey-response',
-            key: 'archive-survey-response',
-            surveyId: event.properties.$survey_id,
-            responseUuid: event.uuid,
-        })
+    return {
+        type: 'button',
+        key: 'create-action',
+        label: 'Create action from event',
+        dataAttr: 'events-table-create-action',
+        onClick: () => saveActionFromEvent(event, teamLogic.findMounted()?.values.currentTeam?.data_attributes || []),
+        disabledReason: hiddenEventNames(flagEvaluationsMode).includes(event.event)
+            ? 'PostHog still collects this event, but its data is moving, so a new action on it would stop working.'
+            : undefined,
     }
-    if (event.uuid && event.timestamp) {
-        actions.push({
-            type: 'button',
-            key: 'copy-link',
-            label: 'Copy link to event',
-            dataAttr: 'events-table-event-link',
-            onClick: () => copyEventLink(event),
-        })
+}
+
+function archiveSurveyResponseAction(event: EventType): EventRowAction | null {
+    if (!isSurveyResponseEvent(event.event, event.properties) || !event.uuid || !event.properties.$survey_id) {
+        return null
     }
-    if (event.event === '$exception' && '$exception_issue_id' in event.properties) {
-        actions.push({
-            type: 'button',
-            key: 'visit-issue',
-            label: 'Visit issue',
-            dataAttr: 'events-table-issue-link',
-            to: urls.errorTrackingIssue(event.properties.$exception_issue_id, {
-                fingerprint: event.properties.$exception_fingerprint,
-                timestamp: event.timestamp,
-            }),
-        })
+    return {
+        type: 'archive-survey-response',
+        key: 'archive-survey-response',
+        surveyId: event.properties.$survey_id,
+        responseUuid: event.uuid,
     }
-    if ('$ai_trace_id' in event.properties) {
-        actions.push({
-            type: 'button',
-            key: 'view-llm-trace',
-            label: 'View LLM trace',
-            dataAttr: 'events-table-trace-link',
-            to: urls.aiObservabilityTrace(
-                event.properties.$ai_trace_id,
-                event.event === '$ai_trace' ? { event: event.id, exception_ts: event.timestamp } : { event: event.id }
-            ),
-        })
+}
+
+function copyLinkAction(event: EventType): EventRowAction | null {
+    if (!event.uuid || !event.timestamp) {
+        return null
     }
-    if (insightUrl) {
-        actions.push({
-            type: 'button',
-            key: 'try-in-insights',
-            label: 'Try out in Insights',
-            dataAttr: 'events-table-usage',
-            to: insightUrl,
-            targetBlank: true,
-        })
+    return {
+        type: 'button',
+        key: 'copy-link',
+        label: 'Copy link to event',
+        dataAttr: 'events-table-event-link',
+        onClick: () => copyEventLink(event),
     }
-    return actions
+}
+
+function visitIssueAction(event: EventType): EventRowAction | null {
+    if (event.event !== '$exception' || !('$exception_issue_id' in event.properties)) {
+        return null
+    }
+    return {
+        type: 'button',
+        key: 'visit-issue',
+        label: 'Visit issue',
+        dataAttr: 'events-table-issue-link',
+        to: urls.errorTrackingIssue(event.properties.$exception_issue_id, {
+            fingerprint: event.properties.$exception_fingerprint,
+            timestamp: event.timestamp,
+        }),
+    }
+}
+
+function llmTraceAction(event: EventType): EventRowAction | null {
+    if (!('$ai_trace_id' in event.properties)) {
+        return null
+    }
+    return {
+        type: 'button',
+        key: 'view-llm-trace',
+        label: 'View LLM trace',
+        dataAttr: 'events-table-trace-link',
+        to: urls.aiObservabilityTrace(
+            event.properties.$ai_trace_id,
+            event.event === '$ai_trace' ? { event: event.id, exception_ts: event.timestamp } : { event: event.id }
+        ),
+    }
+}
+
+function tryInInsightsAction(event: EventType): EventRowAction | null {
+    const insightUrl = insightUrlForEvent(event)
+    if (!insightUrl) {
+        return null
+    }
+    return {
+        type: 'button',
+        key: 'try-in-insights',
+        label: 'Try out in Insights',
+        dataAttr: 'events-table-usage',
+        to: insightUrl,
+        targetBlank: true,
+    }
 }
 
 function copyEventLink(event: Pick<EventType, 'uuid' | 'timestamp' | 'event'>): void {
