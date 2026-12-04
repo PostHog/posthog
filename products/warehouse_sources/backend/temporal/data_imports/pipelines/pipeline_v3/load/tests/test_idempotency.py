@@ -15,6 +15,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     IDENTITY_PROJECTION,
     SCD2_PROJECTION,
+    Projection,
 )
 
 _IDEMPOTENCY_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency"
@@ -72,7 +73,7 @@ class TestGetIdempotencyKey:
             ),
         ]
     )
-    def test_key_format(self, _name: str, destination_id: str | None, projection: str, expected: str):
+    def test_key_format(self, _name: str, destination_id: str | None, projection: Projection, expected: str):
         key = get_idempotency_key(
             team_id=1,
             schema_id="schema-abc",
