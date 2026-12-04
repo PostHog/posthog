@@ -52,7 +52,7 @@ jobs:
 
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 2
 
@@ -73,11 +73,11 @@ jobs:
                   push-to-ghcr: ${{ vars.PUBLIC_IMAGE_PUSH_PAUSED != 'true' }}
 
             - name: Set up Depot CLI
-              uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Build and push container image
               id: push
-              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
               with:
                   project: c1f2m5s6zd
                   file: ./services/mcp/Dockerfile
@@ -94,7 +94,7 @@ jobs:
 
     deploy:
         name: Trigger MCP deployment
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         # Sized past TIMEOUT_SECONDS of the Django wait below.
         timeout-minutes: 345
         needs: build
@@ -107,7 +107,7 @@ jobs:
 
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/scripts/deploy
                   sparse-checkout-cone-mode: false
@@ -134,7 +134,7 @@ jobs:
 
             - name: Get deployer token
               id: deployer
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
@@ -180,3 +180,58 @@ jobs:
                         "labels": ${{ steps.labels.outputs.result }},
                         "timestamp": "${{ github.event.head_commit.timestamp }}"
                       }
+
+    ordered_image_alias:
+        name: Publish ordered image alias
+        needs: build
+        if: >-
+            needs.build.result == 'success'
+            && github.repository_owner == 'PostHog'
+            && vars.CD_DEPLOY_ENABLED == 'true'
+            && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true'
+            && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            id-token: write
+            contents: read
+        env:
+            ECR_IMAGE: posthog-mcp
+
+        steps:
+            - name: Check out
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  ref: ${{ github.sha }}
+                  # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
+                  # No step reads working-tree files, so pair blob:none with a minimal sparse path.
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github/workflows/cd-mcp-image.yml
+                  sparse-checkout-cone-mode: false
+
+            - name: Configure AWS credentials
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+                  aws-region: us-east-1
+
+            - name: Login to Amazon ECR
+              id: aws-ecr
+              uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
+
+            - name: Generate ordered release tag
+              id: ordered-release
+              uses: PostHog/.github/.github/actions/container-image-metadata@335ee20a71b4d77bd927855a5e1bf39940bdab1d # PostHog/.github main, #90
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  generate-ordered-release-tag: 'true'
+
+            - name: Publish ordered release alias
+              uses: PostHog/.github/.github/actions/container-image-metadata@335ee20a71b4d77bd927855a5e1bf39940bdab1d # PostHog/.github main, #90
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  publish-ordered-release-tag: 'true'
+                  ordered-release-tag: ${{ steps.ordered-release.outputs.ordered-release-tag }}
+                  ordered-release-digest: ${{ needs.build.outputs.sha }}
+                  alert-slack-bot-token: ${{ secrets.SLACK_CLOUD_PLATFORM_BOT_TOKEN }}

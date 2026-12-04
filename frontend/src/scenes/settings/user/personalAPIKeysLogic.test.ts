@@ -15,7 +15,8 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { PersonalAPIKeyType } from '~/types'
 
-import { expiresAtForOption, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { expiresAtForOption } from '../shared/apiKeyExpiration'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 
 describe('personalAPIKeysLogic', () => {
     let logic: ReturnType<typeof personalAPIKeysLogic.build>

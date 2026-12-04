@@ -168,20 +168,20 @@ export const HogFunctionFiltersSourceEnumApi = {
     DataWarehouseView: 'data-warehouse-view',
 } as const
 
-export type HogFunctionFiltersApiActionsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiActionsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiEventsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiEventsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiDataWarehouseItem = { [key: string]: unknown }
+export type HogFlowFiltersApiDataWarehouseItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiPropertiesItem = { [key: string]: unknown }
+export type HogFlowFiltersApiPropertiesItem = { [key: string]: unknown }
 
-export interface HogFunctionFiltersApi {
+export interface HogFlowFiltersApi {
     source?: HogFunctionFiltersSourceEnumApi
-    actions?: HogFunctionFiltersApiActionsItem[]
-    events?: HogFunctionFiltersApiEventsItem[]
-    data_warehouse?: HogFunctionFiltersApiDataWarehouseItem[]
-    properties?: HogFunctionFiltersApiPropertiesItem[]
+    actions?: HogFlowFiltersApiActionsItem[]
+    events?: HogFlowFiltersApiEventsItem[]
+    data_warehouse?: HogFlowFiltersApiDataWarehouseItem[]
+    properties?: HogFlowFiltersApiPropertiesItem[]
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
@@ -236,7 +236,7 @@ export interface HogFlowTemplateActionApi {
     on_error?: OnErrorEnumApi | null
     created_at?: number
     updated_at?: number
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -456,6 +456,17 @@ export const MessageChannelEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -499,6 +510,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -615,7 +631,7 @@ export type HogFlowApiActionRedirects = { [key: string]: string } | null
 
 export interface HogFlowConversionEventApi {
     /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-    filters: HogFunctionFiltersApi
+    filters: HogFlowFiltersApi
 }
 
 export type HogFlowConversionApiFiltersItem = { [key: string]: unknown }
@@ -696,14 +712,14 @@ export type HogFlowActionApiConfig =
           /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
           condition?: {
               /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }
           /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
           events?: {
               /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }[]
@@ -734,7 +750,7 @@ export interface HogFlowActionApi {
     /** Updated at (epoch ms). Frontend-managed. */
     updated_at?: number
     /** Property filters gating this action. */
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -3230,7 +3246,7 @@ export interface CustomerioCampaignApi {
 
 export interface CustomerioSenderIdentityApi {
     /** The sender identity's id, which templates name in `from_identity_id`. */
-    id: string
+    id: string | number
     /** The address the sender sends from. */
     email: string
     /** The sender's display name. */
@@ -3238,16 +3254,13 @@ export interface CustomerioSenderIdentityApi {
 }
 
 export interface CustomerioSegmentApi {
-    /**
-     * The segment's id.
-     * @maxLength 200
-     */
-    id: string
+    /** The segment's id. */
+    id: string | number
     /** The segment's name. */
     name: string
     /** The segment's type: `dynamic`, or `static` for a hand-made list. */
     type: string
-    /** The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a realtime cohort when every rule has an exact cohort condition, and uses that cohort. */
+    /** The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a real-time cohort when every rule has an exact cohort condition, and uses that cohort. */
     conditions?: unknown
 }
 
@@ -3266,7 +3279,7 @@ export interface WorkflowImportRequestApi {
     layouts?: WorkflowImportRequestApiLayouts
     /** Customer.io sender identities, from `GET /v1/environments/{environment_id}/identities?type=email`. Each email gets the PostHog sender with the same address. */
     sender_identities?: CustomerioSenderIdentityApi[]
-    /** Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a realtime cohort. */
+    /** Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a real-time cohort. */
     segments?: CustomerioSegmentApi[]
     /** When true, translate and check the automations but save nothing, to preview the import. */
     dry_run?: boolean
@@ -3369,7 +3382,7 @@ export interface WorkflowImportSegmentCohortApi {
     segment_id: string
     /** The segment's name. */
     segment_name: string
-    /** `created`: the import made a realtime cohort from the segment's rules. `reused`: an earlier import made it. `would_create`: a real import makes one, in a preview. `not_converted`: no cohort is used, see `reason`.
+    /** `created`: the import made a real-time cohort from the segment's rules. `reused`: an earlier import made it. `would_create`: a real import makes one, in a preview. `not_converted`: no cohort is used, see `reason`.
      *
      * * `created` - Created
      * * `reused` - Reused

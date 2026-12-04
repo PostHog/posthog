@@ -62,6 +62,9 @@ from posthog.rate_limit import (
 )
 from posthog.token_bucket import BucketUnavailable, Budget, consume
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.presentation.hog_functions import build_html_wrap_design, html_wrap_design_needs_refresh
 from products.messaging.backend.facade.api import (
     UnlayerNotConfiguredError,
@@ -69,11 +72,6 @@ from products.messaging.backend.facade.api import (
     apply_design_operations,
     render_design_html,
     validate_design,
-)
-from products.messaging.backend.facade.categories import (
-    MARKETING_CATEGORY_TYPE,
-    MessageCategoryMissing,
-    get_category_by_key,
 )
 from products.messaging.backend.facade.templates import (
     MessageCategoryNotInTeam,
@@ -94,13 +92,10 @@ from products.messaging.backend.facade.templates import (
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
-    TRANSACTIONAL_EMAIL_API_FLAG,
     AttachmentNotUploaded,
-    AttachmentsRefused,
     CodeEmail,
     DeliveryUnavailable,
     EmailAttachment,
-    EmailCategory,
     EmailTracking,
     FieldNotAccepted,
     MessageTooLarge,
@@ -128,6 +123,7 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     AddressListField,
     AttachmentListField,
     CustomHeadersField,
+    EmailTagsField,
     EmailTrackingField,
     NullableOmittableBooleanField,
     attachment_size,
@@ -152,7 +148,6 @@ from products.workflows.backend.facade.api import (
     get_enforced_email_sending_daily_cap,
     max_email_sending_tier,
 )
-from products.workflows.backend.facade.transactional_emails import EMAIL_FROM_CODE_FLAG
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
 if TYPE_CHECKING:
@@ -466,7 +461,9 @@ class MessageTemplateSerializer(serializers.Serializer):
         required=False,
         help_text="For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent "
         "email's body or filled-in subject, turns click tracking off by default, and records only the site address "
-        "when click tracking is on. Can change at any time.",
+        "when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the "
+        "sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. "
+        "PostHog adds no run tag to a link with a query. Can change at any time.",
     )
     click_tracking_enabled = NullableOmittableBooleanField(
         required=False,
@@ -619,7 +616,7 @@ IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
     location=OpenApiParameter.HEADER,
     required=False,
     description="A unique key for this email, 1 to 255 visible ASCII characters. Retrying with the same key and "
-    "the same request within 24 hours sends nothing new and returns the first send's `message_id`. Reusing a key "
+    "the same request within 7 days sends nothing new and returns the first send's `message_id`. Reusing a key "
     "for a different request returns a 422.",
 )
 
@@ -629,7 +626,6 @@ EMAIL_SCHEDULED_SENDS_FLAG = "workflows-email-scheduled-sends"
 SCHEDULED_SEND_MAX_LEAD = timedelta(days=7)
 EMAIL_IMPACT_FLAG = "workflows-email-impact"
 EMAIL_BATCH_FLAG = "workflows-email-batch-sends"
-CODE_SEND_CATEGORIES_FLAG = "workflows-code-send-categories"
 FIRST_CODE_SEND_EVENT = "email first code send"
 INTEGRATION_MARKER = re.compile(r"([a-z0-9-]{1,40})/[0-9A-Za-z.+-]{1,40}", re.ASCII)
 USER_AGENT_PRODUCT = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:/|\s|\Z)", re.ASCII)
@@ -673,11 +669,7 @@ class SendTransactionalEmailSerializer(TransactionalEmailMessageSerializer):
             )
         if isinstance(data, Mapping) and data.get("scheduled_at") is not None:
             team = self.context.get("team")
-            if (
-                team is not None
-                and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG)
-                and _flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG)
-            ):
+            if team is not None and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG):
                 route = f"/api/projects/{team.id}/messaging/send/email/"
                 fix = f"To schedule it, send it with `template_id` on `{route}`, or leave out"
             else:
@@ -866,7 +858,9 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a "
         "non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass "
         "`tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or "
-        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with "
+        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking "
+        "on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its "
+        "links to the sender's domain without a query. A link with "
         "`data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open "
         "tracking. A project whose admin turned engagement capture off captures nothing, whatever the send "
         "says. The object form needs a JSON body.",
@@ -876,8 +870,16 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         allow_null=True,
         help_text="Extra headers for the email your code rendered, as an object of name and value: up to 8 of "
         "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
-        "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the "
-        "`List-Unsubscribe` of a marketing email, keeps PostHog's value.",
+        "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.",
+    )
+    tags = EmailTagsField(
+        required=False,
+        allow_null=True,
+        help_text="Tags for the email your code rendered, as an object of name and value, such as "
+        '`{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, '
+        "with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to "
+        "the email's sent, delivered, opened, clicked and bounced events. Break down by one with "
+        "`properties.$email_tags.plan`.",
     )
     scheduled_at = ScheduledAtField(
         required=False,
@@ -894,20 +896,12 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         help_text="Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails "
         "leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive "
         "template opted in or `tracking` enables clicks), record only the site address of a clicked link when click "
-        "tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct "
+        "tracking is on, and keep the content out of logs. With click tracking and the project's workflow link "
+        "tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks "
+        "can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep "
+        "links direct "
         "even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no "
         "template matches. It can't be false when the matched template is sensitive.",
-    )
-
-    category = serializers.CharField(
-        required=False,
-        max_length=64,
-        help_text="Key of one of the project's message categories, such as `newsletter`, for the email your code "
-        "rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills "
-        "`{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing "
-        "email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own "
-        "category. Categories on emails your code rendered are on only in some projects so far, and a project without "
-        "them refuses this field with a 400.",
     )
 
     def to_internal_value(self, data: Any) -> Any:
@@ -924,8 +918,6 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
     def get_fields(self) -> dict[str, serializers.Field]:
         fields = super().get_fields()
         fields["from"] = fields.pop("from_address")
-        if _is_template_send(getattr(self, "initial_data", None)):
-            fields.pop("category")
         return fields
 
     def validate_html(self, value: str) -> str:
@@ -973,19 +965,11 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
             raise serializers.ValidationError(
                 {"message_data": "A send with `template_key` carries content your code rendered, not `message_data`."}
             )
-        if "category" in sent and not data.get("category"):
-            raise serializers.ValidationError({"category": "`category` needs the key of a message category."})
         if not data.get("subject"):
             raise serializers.ValidationError({"subject": "A send with `template_key` needs a subject."})
         if not (data.get("html") or data.get("text")):
             raise serializers.ValidationError({"html": "A send with `template_key` needs `html`, `text` or both."})
         return data
-
-
-def _is_template_send(initial_data: Any) -> bool:
-    return isinstance(initial_data, Mapping) and (
-        "template_id" in initial_data or isinstance(initial_data.get("template"), Mapping)
-    )
 
 
 def _sent_fields(initial_data: Any) -> set[str]:
@@ -1108,6 +1092,20 @@ class TransactionalEmailRejected(exceptions.ValidationError):
         super().__init__(detail={error.attr: [str(error)]} if error.attr else str(error), code=error.code)
 
 
+def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.APIException:
+    if error.explanation is None:
+        return TransactionalEmailRejected(error)
+    return ExplainedRefusal(
+        str(error),
+        code=error.code,
+        attr=error.attr,
+        why=error.explanation.why,
+        fix=error.explanation.fix,
+        docs_url=error.explanation.docs_url,
+        status_code=TransactionalEmailRejected.STATUS_BY_CODE.get(error.code, status.HTTP_400_BAD_REQUEST),
+    )
+
+
 class TransactionalEmailUnavailable(exceptions.APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = "The email pipeline is unavailable. Try again shortly."
@@ -1117,12 +1115,12 @@ class TransactionalEmailUnavailable(exceptions.APIException):
 def unconfirmed_email_send() -> ExplainedRefusal:
     return ExplainedRefusal(
         "The email pipeline did not confirm the send, so the email may still go out. To retry, send it again "
-        "within 24 hours with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
+        "within 7 days with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
         "that time, may send it twice.",
         code="delivery_unavailable",
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         why="PostHog's email pipeline or its file storage didn't confirm that the email was queued.",
-        fix="Send it again within 24 hours with the same `Idempotency-Key`, so it goes out once.",
+        fix="Send it again within 7 days with the same `Idempotency-Key`, so it goes out once.",
     )
 
 
@@ -1205,10 +1203,6 @@ def transactional_email_authorized_by(request: Any, required_scope: str) -> str:
     return legacy_scope_object_used(request, required_scope) or "transactional_email"
 
 
-def require_transactional_email_api(team: Any) -> None:
-    _require_flag(team, TRANSACTIONAL_EMAIL_API_FLAG)
-
-
 def require_email_batch_sends(team: Any) -> None:
     _require_flag(team, EMAIL_BATCH_FLAG)
 
@@ -1219,15 +1213,6 @@ def require_transactional_push_api(team: Any) -> None:
 
 def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
-
-
-def require_email_from_code(team: Any) -> None:
-    _require_flag(team, EMAIL_FROM_CODE_FLAG)
-
-
-def require_email_status_read(team: Any) -> None:
-    if not (_flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG) or _flag_enabled(team, EMAIL_FROM_CODE_FLAG)):
-        raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:
@@ -1254,7 +1239,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         "verified, the recipient can't be used, the Idempotency-Key is invalid, the email is too large to send, or "
         "the project has reached its limit of template keys and the `template_key` is new. When a code send from a "
         "project with no verified sending domain would go out from the PostHog test sender, that sender refuses "
-        "`cc`, `bcc` and `attachments`"
+        "`cc`, `bcc` and `attachments`. For a paused email or a sender that isn't verified, the body also has "
+        "`why`, `fix` with the PostHog page that fixes it, and `docs_url`"
     ),
     403: OpenApiResponse(
         description="The project has no verified sending domain, and the PostHog test sender isn't available for its "
@@ -1266,7 +1252,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         description="The email can't go out: the recipient is suppressed or can't receive email, sending is "
         "suspended for the project or paused for this transactional email, or the Idempotency-Key was already "
         "used for a different request, or the email would go out from the PostHog test sender to someone outside the "
-        "organization"
+        "organization. For a suppressed or unreachable recipient, or one outside the organization, the body also has "
+        "`why`, `fix` and `docs_url`"
     ),
     429: OpenApiResponse(description="Rate limited, or the project is over its email quota"),
     503: OpenApiResponse(description="The email pipeline did not confirm the send"),
@@ -1411,9 +1398,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             observe_transactional_email_stage("validation", time.monotonic() - self._validation_started_at)
         self._validation_started_at = None
 
-    def _require_transactional_email_flag(self) -> None:
-        require_transactional_email_api(self.team)
-
     def _queue_transactional_email(self, request: Any, template: MessageTemplateRow) -> Response:
         with transactional_email_stage("workflow_access"):
             if template.transactional_hog_flow_id:
@@ -1465,9 +1449,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
                 outcome["attachment_bytes"] = e.attachment_bytes
             if isinstance(e, AttachmentNotUploaded | MessageTooLarge):
                 raise refused_attachment(e, attachments) from None
-            if isinstance(e, AttachmentsRefused):
-                raise ExplainedRefusal(str(e), code=e.code, attr=e.attr, why=e.why, fix=e.fix) from None
-            raise TransactionalEmailRejected(e)
+            raise transactional_email_rejected(e)
         except DeliveryUnavailable:
             outcome["outcome"] = "unavailable"
             raise unavailable() from None
@@ -1499,7 +1481,9 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         if is_authenticated_via_project_secret_api_key(self.request):
             return
         self._require_workflow_property_access()
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
+        ):
             raise exceptions.PermissionDenied("You need editor access to workflows to send under a new key.")
 
     def _report_first_code_send_after_commit(self, request: Any, addressed_by: str) -> None:
@@ -1507,9 +1491,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             return
         key = request.user.project_secret_api_key
         if key.created_by_id is None:
-            return
-        # A code send passed this flag before it went out, so only a send by template id checks it here.
-        if addressed_by != "template_key" and not _flag_enabled(self.team, EMAIL_FROM_CODE_FLAG):
             return
         transaction.on_commit(lambda: self._report_first_code_send(key, addressed_by))
 
@@ -1715,7 +1696,7 @@ class MessageTemplatesViewSet(
                 try:
                     check_transactional_update(template.id, self.team_id, fields)
                 except TransactionalEmailError as e:
-                    raise TransactionalEmailRejected(e) from None
+                    raise transactional_email_rejected(e) from None
             updated = update_template(self.team_id, template.id, fields)
             if hog_flow_id and not updated.deleted:
                 self._sync_transactional_workflow(template.id)
@@ -1729,7 +1710,7 @@ class MessageTemplatesViewSet(
         try:
             sync_transactional_workflow(self.team_id, template_id, user_id=self._actor_id())
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
 
     def _actor_id(self) -> int | None:
         return self.request.user.id if self.request.user.is_authenticated else None
@@ -1824,8 +1805,6 @@ class MessageTemplatesViewSet(
     @action(detail=True, methods=["POST"], pagination_class=None, required_scopes=[TRANSACTIONAL_EMAIL_SEND_SCOPE])
     def send(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         self._end_request_validation()
-        with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
         return self._queue_transactional_email(request, template)
@@ -1865,12 +1844,12 @@ class MessageTemplatesViewSet(
             )
         if template.type == "push":
             require_transactional_push_api(self.team)
-        else:
-            self._require_transactional_email_flag()
         was_transactional = template.transactional_hog_flow_id is not None
         # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
         # when the linked workflow was deleted.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
+        ):
             raise exceptions.PermissionDenied("You need editor access to workflows to make a template transactional.")
         try:
             make_transactional(
@@ -1880,7 +1859,7 @@ class MessageTemplatesViewSet(
                 from_integration_id=request.validated_data.get("from_integration_id"),
             )
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
         updated = self.get_object()
         if not was_transactional:
             self._emit_resource_edited(updated)
@@ -1952,7 +1931,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         if "template_key" in request.validated_data:
             return self._send_code_email(request)
         with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
@@ -1960,12 +1938,10 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def _send_code_email(self, request: Any) -> Response:
         with transactional_email_stage("feature_flag"):
-            require_email_from_code(self.team)
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
-            self._require_categories_flag(request.validated_data)
         data = request.validated_data
         self._require_code_email_access(data["template_key"])
-        email = code_email(data, self._send_category(data, request.headers.get("Idempotency-Key")))
+        email = code_email(data)
         return self._queue_send(
             request,
             lambda idempotency_key: send_code_email(
@@ -1980,42 +1956,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
             unavailable=unconfirmed_email_send,
         )
 
-    def _require_categories_flag(self, data: Mapping[str, Any]) -> None:
-        if "category" in data and not _flag_enabled(self.team, CODE_SEND_CATEGORIES_FLAG):
-            raise serializers.ValidationError(
-                {"category": "Categories are off for this project, so PostHog didn't send the email."}
-            )
-
-    def _send_category(self, data: Mapping[str, Any], idempotency_key: str | None) -> EmailCategory | None:
-        if "category" not in data:
-            return None
-        key = data["category"]
-        try:
-            try:
-                row = get_category_by_key(self.team_id, key)
-            except MessageCategoryMissing:
-                if not idempotency_key:
-                    raise
-                row = get_category_by_key(self.team_id, key, deleted=True)
-        except MessageCategoryMissing:
-            raise ExplainedRefusal(
-                f"This project has no message category with the key `{key}`, so PostHog didn't send the email.",
-                code="category_not_found",
-                attr="category",
-                why="A send names a category by the key it has in the project's message categories.",
-                fix="Send the key of a category that exists and isn't deleted.",
-            ) from None
-        copies = next((field for field in ("cc", "bcc") if data.get(field)), None)
-        if row.category_type == MARKETING_CATEGORY_TYPE and copies:
-            raise ExplainedRefusal(
-                f"A marketing email can't have `{copies}`, so PostHog didn't send it.",
-                code="marketing_copies_unsupported",
-                attr=copies,
-                why="PostHog checks opt-outs and builds the unsubscribe link for the `to` recipient only.",
-                fix="Send each copy as its own email, with its recipient in `to`.",
-            )
-        return EmailCategory(id=row.id, type=row.category_type, archived=row.deleted)
-
     def _require_code_email_access(self, key: str) -> None:
         with transactional_email_stage("workflow_access"):
             require_code_email_access(
@@ -2026,7 +1966,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
             )
 
 
-def code_email(data: Mapping[str, Any], category: EmailCategory | None = None) -> CodeEmail:
+def code_email(data: Mapping[str, Any]) -> CodeEmail:
     return CodeEmail(
         key=data["template_key"],
         subject=data["subject"],
@@ -2041,8 +1981,8 @@ def code_email(data: Mapping[str, Any], category: EmailCategory | None = None) -
         cc=tuple(data.get("cc") or ()),
         bcc=tuple(data.get("bcc") or ()),
         attachments=tuple(EmailAttachment(**attachment) for attachment in data.get("attachments") or ()),
-        category=category,
         headers=tuple((data.get("headers") or {}).items()),
+        tags=tuple((data.get("tags") or {}).items()),
     )
 
 

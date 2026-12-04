@@ -16,6 +16,8 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from posthog import rate_limit
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import ProjectSecretAPIKey
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
@@ -27,11 +29,7 @@ from posthog.token_bucket import Budget
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.presentation.views import message_templates
-from products.messaging.backend.presentation.views.message_templates import (
-    EMAIL_BATCH_FLAG,
-    EMAIL_FROM_CODE_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
-)
+from products.messaging.backend.presentation.views.message_templates import EMAIL_BATCH_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.transactional_email import (
     BATCH_SANDBOX_SENDER_WARNING,
@@ -39,7 +37,7 @@ from products.messaging.backend.services.transactional_email import (
     make_transactional,
 )
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
-from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, _response
+from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, FakeCdpApi, _response
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
@@ -194,6 +192,41 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     def _archive(self, hog_flow_id: Any) -> None:
         HogFlow.objects.filter(team=self.team, id=hog_flow_id).update(status="archived")
+
+    @parameterized.expand(
+        [
+            ("known_key", "password-reset", ["user0@example.com", "user1@example.com"], None),
+            ("known_key_whose_first_send_kafka_refuses", "password-reset", ["user1@example.com"], "user0@example.com"),
+            ("new_key", "welcome", [], None),
+        ]
+    )
+    def test_a_code_batch_from_an_unverified_domain_shows_in_the_log_only_under_a_workflow_that_exists(
+        self, mock_post, _flag, _capture, _name, key, logged_recipients, refused_by_kafka
+    ):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        rows: list[dict[str, Any]] = []
+        recipients = [*self._recipients(2), {"to": "{{person.email}}@example.com", "idempotency_key": "key-2"}]
+
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
+            if topic != KAFKA_EMAIL_STATUS:
+                return
+            message = [json.loads(row) for row in value.splitlines()]
+            if message[0]["recipient"] == refused_by_kafka:
+                raise BufferError("Local: Queue full")
+            rows.extend(message)
+
+        with patch.object(KafkaProducerForTests, "produce", take_rows):
+            response = self._batch("code", recipients, template_key=key, **{"from": "security@example.org"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "sender_not_verified"
+        mock_post.assert_not_called()
+        assert sorted((row["recipient"], row["status"], row["reason"], row["function_id"]) for row in rows) == [
+            (recipient, row_status, reason, str(self.hog_flow_id))
+            for recipient in logged_recipients
+            for row_status, reason in (("failed", "sender_not_verified"), ("queued", ""))
+        ]
+        assert len({row["message_id"] for row in rows}) == len(logged_recipients)
 
     @parameterized.expand([("template",), ("code",)])
     def test_each_recipient_is_forwarded_as_a_single_send_to_it_would_be(self, mock_post, _flag, capture, form):
@@ -374,11 +407,12 @@ class TestTransactionalEmailBatch(APIBaseTest):
         ]
     )
     def test_refuses_a_batch_it_cannot_send_as_a_whole(self, mock_post, _flag, _capture, _name, form, fields, attr):
-        response = self._batch(form, **fields)
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._batch(form, **fields)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
-        mock_post.assert_not_called()
+        assert cdp.received == []
 
     def test_refuses_a_body_over_5_mib_before_parsing_it(self, mock_post, _flag, capture):
         analytics = FakeAnalytics()
@@ -461,6 +495,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         response = self._batch(form, self._recipients(2))
 
         assert (response.status_code, response.json()["code"]) == (400, "transactional_email_paused")
+        assert f"/project/{self.team.id}/workflows/{hog_flow_id}/workflow" in response.json()["fix"]
         (forward,) = mock_post.call_args_list
         assert forward.args[0].endswith(f"/hog_flows/{hog_flow_id}{BATCH_WIRE[form][0]}")
 
@@ -480,6 +515,29 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
         assert single.json()["code"] == "template_not_transactional"
         assert (response.status_code, response.json()) == (single.status_code, single.json())
+        mock_post.assert_not_called()
+
+    @parameterized.expand(
+        [("no_verified_sender", {}, None), ("from_an_unverified_domain", {"from": "a@example.org"}, "from")]
+    )
+    def test_a_code_batch_its_sender_cannot_send_answers_as_a_single_send_does(
+        self, mock_post, flag, _capture, _name, sender, attr
+    ):
+        if not sender:
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            flag.side_effect = lambda key, *_args, **_kwargs: key != "workflows-sandbox-sender"
+        single = self._single("code", **sender)
+
+        response = self._batch("code", **sender)
+
+        assert (response.status_code, response.json()["code"], response.json()["attr"]) == (
+            400,
+            "sender_not_verified",
+            attr,
+        )
+        assert response.json() == single.json()
+        assert f"/project/{self.team.id}/workflows/channels/email/new" in response.json()["fix"]
         mock_post.assert_not_called()
 
     @parameterized.expand(WHOLE_CALL_REFUSALS)
@@ -502,33 +560,36 @@ class TestTransactionalEmailBatch(APIBaseTest):
             ("rejected", public_code)
         ]
 
-    def test_a_suppressed_or_unreachable_recipient_answers_what_a_single_send_to_it_answers(
-        self, mock_post, _flag, _capture
+    @parameterized.expand(
+        [
+            ("recipient_suppressed", "template"),
+            ("recipient_unreachable", "template"),
+            ("sandbox_recipient_not_member", "code_from_the_test_sender"),
+        ]
+    )
+    def test_a_refused_recipient_answers_what_a_single_send_to_it_answers(
+        self, mock_post, _flag, _capture, code, sent_as
     ):
-        single_answers = {}
-        for code in ("recipient_suppressed", "recipient_unreachable"):
-            mock_post.return_value = _response(422, {"error": code, "invocation_id": self._id("key-0")})
-            single = self._single()
-            single_answers[code] = {
-                "code": single.json()["code"],
-                "status": single.status_code,
-                "detail": single.json()["detail"],
-            }
+        form = "template"
+        if sent_as == "code_from_the_test_sender":
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            form = "code"
+        mock_post.return_value = _response(422, {"error": code})
+        single = self._single(form)
         mock_post.return_value = _batch_answer(
-            _accepted(self._id("key-0")),
-            {"status": 422, "body": {"error": "recipient_suppressed", "invocation_id": self._id("key-1")}},
-            {"status": 422, "body": {"error": "recipient_unreachable", "invocation_id": self._id("key-2")}},
+            {"status": 422, "body": {"invocation_id": self._id("key-0"), "error": code}}
         )
 
-        response = self._batch("template", self._recipients(3))
+        response = self._batch(form, self._recipients(1))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        queued, suppressed, unreachable = response.json()["results"]
-        assert queued == {"message_id": self._id("key-0"), "status": "queued", "replayed": False}
-        assert [suppressed["message_id"], unreachable["message_id"]] == [self._id("key-1"), self._id("key-2")]
-        for result, code in ((suppressed, "recipient_suppressed"), (unreachable, "recipient_unreachable")):
-            assert {name: result["error"][name] for name in ("code", "status", "detail")} == single_answers[code]
-            assert result["error"]["retryable"] is False
+        (refused,) = response.json()["results"]
+        assert refused["message_id"] == self._id("key-0")
+        assert {name: refused["error"][name] for name in ("code", "detail", "why", "fix", "docs_url")} == {
+            name: single.json()[name] for name in ("code", "detail", "why", "fix", "docs_url")
+        }
+        assert (refused["error"]["status"], refused["error"]["retryable"]) == (single.status_code, False)
 
     @parameterized.expand(RECIPIENT_REFUSALS)
     def test_each_recipient_refusal_maps_to_its_public_code_and_keeps_its_message_id(
@@ -552,7 +613,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         }
         if public_code == "delivery_unavailable":
             assert "same `idempotency_key`" in refused["error"]["detail"]
-            assert "24 hours" in refused["error"]["detail"]
+            assert "7 days" in refused["error"]["detail"]
 
     @parameterized.expand(
         [
@@ -686,22 +747,15 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("batch_flag_off", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("batch_flag_off_any_type", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "*/*"),
-            (
-                "batch_flag_off_any_application_type",
-                "template",
-                {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG},
-                "application/*",
-            ),
-            ("template_flag_off", "template", {EMAIL_BATCH_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("code_flag_off", "code", {EMAIL_BATCH_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}, "application/json"),
+            ("template", "application/json"),
+            ("template_any_type", "*/*"),
+            ("template_any_application_type", "application/*"),
+            ("code", "application/json"),
         ]
     )
-    def test_is_hidden_while_a_flag_it_needs_is_off(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, content_type
-    ):
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
+    def test_is_hidden_while_the_batch_flag_is_off(self, mock_post, flag, _capture, name, content_type):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_BATCH_FLAG
+        form = "code" if name == "code" else "template"
         body = json.dumps({**self._email(form), "recipients": self._recipients(2)})
 
         with self._enforce_rate_limits(), _send_floor(1):

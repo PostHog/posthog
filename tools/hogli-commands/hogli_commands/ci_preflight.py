@@ -429,6 +429,14 @@ DIFF_CHECKS: list[DiffCheck] = [
         takes_diff_scope=True,
     ),
     DiffCheck(
+        key="posthog-cli-frozen",
+        label="change under cli/ (posthog-cli is frozen; CI fails it without a label)",
+        triggers=["cli/*"],
+        verify=None,
+        advice="make the change in hog/ instead; a deprecation notice or a security fix needs Team Growth "
+        "to agree and the `posthog-cli-maintenance` label (see the developing-the-cli skill)",
+    ),
+    DiffCheck(
         key="cross-lane",
         label="Python or frontend changes mixed with Node or Rust changes (fails CI without a label)",
         triggers=["*"],
@@ -442,6 +450,13 @@ DIFF_CHECKS: list[DiffCheck] = [
         triggers=["*"],
         verify=None,
         run=check_merge_queue_lane,
+        soft=True,
+    ),
+    DiffCheck(
+        key="agent-instruction-paths",
+        label="agent instruction files naming paths that do not exist",
+        triggers=["*.md"],
+        verify=["python", "posthog/test/repo_invariants/agent_instruction_paths.py"],
         soft=True,
     ),
 ]

@@ -507,6 +507,7 @@ class PipelineV3(Generic[ResumableData]):
             "schema_id": str(self._schema.id),
             "source_id": str(self._schema.source_id),
             "resource_name": resource_name,
+            "source_type": self._source.source_type if self._source else None,
             "run_uuid": s3_batch_writer.get_run_uuid(),
             "logger": self._logger,
             "primary_keys": self._resource.primary_keys,

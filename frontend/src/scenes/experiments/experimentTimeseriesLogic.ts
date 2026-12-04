@@ -22,9 +22,9 @@ import type {
     ExperimentTimeseriesResultsApi,
     ExperimentResultConfigurationStatusEnumApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import { getExperimentVariants } from './utils'
 
 export interface ProcessedTimeseriesDataPoint {
     date: string

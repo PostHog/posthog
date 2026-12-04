@@ -2837,7 +2837,7 @@ export const getTasksModelsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. Each model is marked with whether the project's plan allows it.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const tasksModelsRetrieve = async (
@@ -3143,7 +3143,7 @@ export const getTasksSlackThreadContextRetrieveUrl = (
 }
 
 /**
- * PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, the task-processing and mention-dispatch Temporal workflow ids/URLs, and presigned log URLs.
+ * PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, the task-processing and mention-dispatch Temporal workflow ids/URLs, and run log API URLs.
  * @summary Resolve a Slack thread to its task, runs, and Temporal workflows
  */
 export const tasksSlackThreadContextRetrieve = async (

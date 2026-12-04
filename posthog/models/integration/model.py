@@ -227,6 +227,7 @@ class Integration(models.Model):
         LINKEDIN_ADS = "linkedin-ads"
         META_ADS = "meta-ads"
         MOTHERDUCK = "motherduck"
+        NOTION = "notion"
         PARDOT = "pardot"
         PINTEREST_ADS = "pinterest-ads"
         POSTGRESQL = "postgresql"

@@ -31,17 +31,23 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
-from products.replay_vision.backend.temporal.activities import (
+from products.replay_vision.backend.temporal.activities.backfill import reap_backfill_schedules_activity
+from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
     complete_observation_requests_activity,
+)
+from products.replay_vision.backend.temporal.activities.reap_childless_inline_scanners import (
+    reap_childless_inline_scanners_activity,
+)
+from products.replay_vision.backend.temporal.activities.reap_orphaned_observations import (
+    reap_orphaned_observations_activity,
+)
+from products.replay_vision.backend.temporal.activities.reconciler_activities import (
     delete_scanner_schedule_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
-    reap_backfill_schedules_activity,
-    reap_childless_inline_scanners_activity,
-    reap_orphaned_observations_activity,
-    start_launched_scanners_activity,
     upsert_scanner_schedule_activity,
 )
+from products.replay_vision.backend.temporal.activities.start_launched_scanners import start_launched_scanners_activity
 from products.replay_vision.backend.temporal.constants import (
     INLINE_SCANNER_REAP_GRACE,
     OBSERVATION_ORPHAN_CUTOFF,
@@ -102,8 +108,12 @@ def test_load_enabled_scanner_schedule_states_includes_only_scanners_that_should
     make_scanner(team, name="disabled", enabled=False)
     pause_over = make_scanner(team, name="pause-over")
     paused = make_scanner(team, name="paused")
-    ReplayScanner.objects.filter(pk=pause_over.pk).update(sweep_paused_until=now - dt.timedelta(minutes=1))
-    ReplayScanner.objects.filter(pk=paused.pk).update(sweep_paused_until=now + dt.timedelta(hours=1))
+    ReplayScannerSweepState.objects.unscoped().filter(pk=pause_over.pk).update(
+        sweep_paused_until=now - dt.timedelta(minutes=1)
+    )
+    ReplayScannerSweepState.objects.unscoped().filter(pk=paused.pk).update(
+        sweep_paused_until=now + dt.timedelta(hours=1)
+    )
 
     assert set(load_enabled_scanner_schedule_states().keys()) == {enabled.id, pause_over.id}
     assert load_enabled_scanner_schedule_states()[enabled.id].team_id == team.id
@@ -127,7 +137,9 @@ def test_load_enabled_scanner_schedule_states_fingerprint_changes_with_config_an
         scanner.scanner_config = {"prompt": "b"}
         scanner.save(update_fields=["scanner_config"])
     else:
-        ReplayScanner.objects.filter(pk=scanner.pk).update(last_found_candidates_at=dt.datetime.now(dt.UTC))
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            last_found_candidates_at=dt.datetime.now(dt.UTC)
+        )
     after = load_enabled_scanner_schedule_states()[scanner.id]
     assert before.fingerprint != after.fingerprint
     if change == "cadence":

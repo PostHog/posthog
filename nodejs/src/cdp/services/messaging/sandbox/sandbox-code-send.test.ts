@@ -79,7 +79,11 @@ const copyOf = (invocation: CyclotronJobInvocation): CyclotronJobInvocation => p
 const recordsAtKafka = <T = unknown>(topic: string): T[] =>
     mockKafkaClient.produce.mock.calls
         .filter(([produced]) => produced === topic)
-        .map(([, , value]) => parseJSON(String(value)) as T)
+        .flatMap(([, , value]) =>
+            String(value)
+                .split('\n')
+                .map((row) => parseJSON(row) as T)
+        )
 
 const dueAtOf = (invocation: CyclotronJobInvocation): number =>
     invocation.queueScheduledAt ? new Date(String(invocation.queueScheduledAt)).getTime() : 0
@@ -505,6 +509,15 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 },
             ])
             expect(intakeJobIds()).toEqual([res.body.results[1].body.invocation_id])
+            const rows = recordsAtKafka<{ message_id: string; recipient: string; status: string; reason: string }>(
+                KAFKA_EMAIL_STATUS
+            ).filter((row) => row.recipient === outsider)
+            expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
+                { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                { status: 'queued', reason: '' },
+            ])
+            expect(rows.map(({ message_id }) => message_id)).not.toContain(res.body.results[0].body.invocation_id)
+            expect(new Set(rows.map(({ message_id }) => message_id)).size).toEqual(1)
         })
 
         it('refuses the whole batch when the sandbox sender is paused', async () => {
@@ -808,6 +821,14 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         expect(res.status).toEqual(422)
         expect(res.body).toEqual({ error: 'sandbox_recipient_not_member' })
         expect(queued).toEqual([])
+        expect(
+            recordsAtKafka<{ recipient: string; status: string; reason: string }>(KAFKA_EMAIL_STATUS)
+                .filter((row) => row.recipient === recipient)
+                .map(({ status, reason }) => ({ status, reason }))
+        ).toEqual([
+            { status: 'failed', reason: 'sandbox_recipient_not_member' },
+            { status: 'queued', reason: '' },
+        ])
     })
 
     it.each<[string, (senderId: number) => Record<string, unknown>]>([
@@ -818,13 +839,13 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         ['a custom from name', (integrationId) => ({ from: { integrationId, name: 'Support' } })],
         ['a reply thread', () => ({ thread: { inReplyTo: '<parent@example.com>', references: [] } })],
         ['custom headers', () => ({ headers: { 'X-Entity-Ref-ID': 'order-1' } })],
+        ['tags', () => ({ tags: { plan: 'pro' } })],
         [
             'a file attachment',
             () => ({
                 attachments: [{ sha256: 'a'.repeat(64), filename: 'invoice.pdf', content_type: 'application/pdf' }],
             }),
         ],
-        ['a marketing category', () => ({ category: { id: 'newsletter', type: 'marketing' } })],
     ])('refuses a send with %s instead of dropping it', async (_desc, fields) => {
         const res = await sendFromCode(request(sandboxSend(fields(sandboxSenderId))))
 

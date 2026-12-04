@@ -25,13 +25,17 @@ from posthog.exceptions import (
     ClickHouseQueryTimeOut,
 )
 from posthog.models import Team, User
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import (
+    ReplayScannerSweepState,
+    update_sweep_state_if_scanners_match,
+)
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
 from products.replay_vision.backend.scope.load import scope_for
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 # The estimate always projects to a calendar month.
 ESTIMATE_WINDOW_DAYS = ESTIMATE_MONTH_DAYS
@@ -454,7 +458,7 @@ def refresh_scanner_estimate(
 ) -> None:
     """Recompute and persist the scanner's projected monthly volume. Raises on failure; callers decide severity."""
     # An attempt is the query starting, not how it ends: a worker killed mid-query must still back off.
-    ReplayScanner.objects.filter(pk=scanner.pk).update(estimate_attempted_at=timezone.now())
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(estimate_attempted_at=timezone.now())
     # Scoped, not tag_queries: a bare tag on the worker thread would leak onto later queries and
     # charge other scanners' reads to this one in the meter. Previews stay untagged (no scanner yet).
     with tags_context(scanner_id=str(scanner.pk)):
@@ -482,15 +486,17 @@ def refresh_scanner_estimate(
         # The experiment type keeps its scope in scanner_config, so a racing config edit must
         # invalidate the stamp the way an experiment_targeting edit does for the other types.
         guard_fields["scanner_config"] = scanner.scanner_config
-    updated = ReplayScanner.objects.filter(
-        pk=scanner.pk,
-        query=scanner.query,
-        sampling_rate=scanner.sampling_rate,
-        **guard_fields,
-    ).update(estimated_monthly_observations=projection, estimated_at=estimated_at)
+    updated = update_sweep_state_if_scanners_match(
+        ReplayScanner.objects.filter(
+            pk=scanner.pk,
+            query=scanner.query,
+            sampling_rate=scanner.sampling_rate,
+            **guard_fields,
+        ),
+        estimated_monthly_observations=projection,
+        estimated_at=estimated_at,
+    )
     if updated:
-        scanner.estimated_monthly_observations = projection
-        scanner.estimated_at = estimated_at
         scanner.sweep_state.estimated_monthly_observations = projection
         scanner.sweep_state.estimated_at = estimated_at
 

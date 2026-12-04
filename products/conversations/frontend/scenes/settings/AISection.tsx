@@ -80,7 +80,7 @@ export function AISection(): JSX.Element {
             <SceneSection
                 title="AI agent"
                 className="my-8"
-                description="When enabled, the AI agent automatically generates reply suggestions as private notes when new tickets arrive. Replies are grounded in your business knowledge sources."
+                description="When enabled, the AI agent drafts a reply when a new ticket arrives. Each draft is a private note for your team unless you set a channel to AI reply under Reply behavior. Replies are grounded in your business knowledge sources."
             >
                 <LemonCard hoverEffect={false} className="flex flex-col gap-y-3 max-w-[800px] px-4 py-3">
                     <div className="flex items-center gap-4 justify-between">
@@ -99,62 +99,6 @@ export function AISection(): JSX.Element {
                     </div>
                 </LemonCard>
             </SceneSection>
-
-            {aiSuggestionsEnabled && (
-                <SceneSection
-                    title="Investigate ticket data"
-                    titleSize="sm"
-                    className="my-8"
-                    description="When enabled, tickets that report something broken let the agent query your project's data — events, error tracking, session recordings, and logs — to investigate the issue instead of relying on documentation alone. The agent has read-only access scoped to your project."
-                >
-                    <LemonCard hoverEffect={false} className="flex flex-col gap-y-3 max-w-[800px] px-4 py-3">
-                        <div className="flex items-center gap-4 justify-between">
-                            <div>
-                                <label className="font-medium">Allow the agent to investigate ticket data</label>
-                                <p className="text-xs text-muted-alt mb-0">
-                                    Leave this off to keep the agent grounded only in documentation and your business
-                                    knowledge.
-                                </p>
-                            </div>
-                            <LemonSwitch
-                                checked={aiDiagnosticsEnabled}
-                                onChange={(checked) => setAiDiagnosticsEnabled(checked)}
-                                loading={aiDiagnosticsLoading}
-                            />
-                        </div>
-                    </LemonCard>
-                </SceneSection>
-            )}
-
-            {aiSuggestionsEnabled && (
-                <SceneSection
-                    title="Follow-up messages"
-                    titleSize="sm"
-                    className="my-8"
-                    description="By default the agent runs once per ticket, on the first customer message."
-                >
-                    <LemonCard hoverEffect={false} className="flex flex-col gap-y-3 max-w-[800px] px-4 py-3">
-                        <div className="flex items-center gap-4 justify-between">
-                            <div>
-                                <label className="font-medium">Run again when the customer adds a message</label>
-                                <p className="text-xs text-muted-alt mb-0">
-                                    The agent runs again on each new customer message until a teammate replies, up to 3
-                                    more runs per ticket.
-                                </p>
-                            </div>
-                            <LemonSwitch
-                                checked={aiRerunUntilTeamReply}
-                                onChange={(checked) => setAiRerunUntilTeamReply(checked)}
-                                loading={aiRerunModeLoading}
-                                data-attr="support-ai-rerun-until-team-reply"
-                            />
-                        </div>
-                    </LemonCard>
-                </SceneSection>
-            )}
-
-            {aiSuggestionsEnabled && <SupportPlaybookSection />}
-            {aiSuggestionsEnabled && <AIContextAccountPropertiesSection />}
 
             {aiSuggestionsEnabled && (
                 <SceneSection
@@ -259,6 +203,62 @@ export function AISection(): JSX.Element {
                     </LemonCard>
                 </SceneSection>
             )}
+
+            {aiSuggestionsEnabled && (
+                <SceneSection
+                    title="Investigate ticket data"
+                    titleSize="sm"
+                    className="my-8"
+                    description="When enabled, tickets that report something broken let the agent query your project's data — events, error tracking, session recordings, and logs — to investigate the issue instead of relying on documentation alone. The agent has read-only access scoped to your project."
+                >
+                    <LemonCard hoverEffect={false} className="flex flex-col gap-y-3 max-w-[800px] px-4 py-3">
+                        <div className="flex items-center gap-4 justify-between">
+                            <div>
+                                <label className="font-medium">Allow the agent to investigate ticket data</label>
+                                <p className="text-xs text-muted-alt mb-0">
+                                    Leave this off to keep the agent grounded only in documentation and your business
+                                    knowledge.
+                                </p>
+                            </div>
+                            <LemonSwitch
+                                checked={aiDiagnosticsEnabled}
+                                onChange={(checked) => setAiDiagnosticsEnabled(checked)}
+                                loading={aiDiagnosticsLoading}
+                            />
+                        </div>
+                    </LemonCard>
+                </SceneSection>
+            )}
+
+            {aiSuggestionsEnabled && (
+                <SceneSection
+                    title="Follow-up messages"
+                    titleSize="sm"
+                    className="my-8"
+                    description="By default the agent runs once per ticket, on the first customer message."
+                >
+                    <LemonCard hoverEffect={false} className="flex flex-col gap-y-3 max-w-[800px] px-4 py-3">
+                        <div className="flex items-center gap-4 justify-between">
+                            <div>
+                                <label className="font-medium">Run again when the customer adds a message</label>
+                                <p className="text-xs text-muted-alt mb-0">
+                                    The agent runs again on each new customer message until a teammate replies, up to 3
+                                    more runs per ticket.
+                                </p>
+                            </div>
+                            <LemonSwitch
+                                checked={aiRerunUntilTeamReply}
+                                onChange={(checked) => setAiRerunUntilTeamReply(checked)}
+                                loading={aiRerunModeLoading}
+                                data-attr="support-ai-rerun-until-team-reply"
+                            />
+                        </div>
+                    </LemonCard>
+                </SceneSection>
+            )}
+
+            {aiSuggestionsEnabled && <SupportPlaybookSection />}
+            {aiSuggestionsEnabled && <AIContextAccountPropertiesSection />}
         </>
     )
 }
