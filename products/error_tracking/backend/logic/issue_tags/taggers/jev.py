@@ -3,9 +3,11 @@ from collections.abc import Sequence
 import structlog
 
 from products.error_tracking.backend.logic.issue_summaries import is_ai_data_processing_approved
+from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer, TagContext
 from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
+from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssueTag
 from products.error_tracking.backend.temporal.lifecycle.rendering import render_stacktrace
 from products.ml_inference.backend.facade import api as ml_inference
@@ -21,7 +23,8 @@ class JevTagger:
     source = ErrorTrackingIssueTag.Source.JEV
 
     def applies(self, team_id: int) -> bool:
-        return is_ai_data_processing_approved(team_id)
+        # The flag check comes first, so a team with the flag off reads no approval from Postgres.
+        return team_flag_enabled(JEV_ISSUE_TAGS_FLAG, team_id) and is_ai_data_processing_approved(team_id)
 
     def answer(self, context: TagContext, definitions: Sequence[IssueTagDefinition]) -> dict[str, TagAnswer]:
         """Ask every tag question in one decision request. Raises the ml_inference gateway errors unchanged.

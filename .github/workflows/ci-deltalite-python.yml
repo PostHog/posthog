@@ -42,7 +42,7 @@ permissions:
 jobs:
     test:
         name: Build wheel and run parity suite
-        runs-on: depot-ubuntu-22.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
         timeout-minutes: 30
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

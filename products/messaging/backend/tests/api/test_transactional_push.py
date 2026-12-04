@@ -1,17 +1,20 @@
 import json
 import hashlib
+import threading
 from contextlib import ExitStack
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
+import requests
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -24,26 +27,38 @@ from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal, generate_random_token_secret
-from posthog.plugins.plugin_server_api import WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE
+from posthog.plugins.plugin_server_api import (
+    WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE,
+    TransactionalPushDeadlineExceeded,
+    send_transactional_push,
+)
+from posthog.redis import get_client
 from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_template import MessageTemplate
-from products.messaging.backend.presentation.views import message_templates
+from products.messaging.backend.presentation.views import message_templates, push_throttles
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_PUSH_API_FLAG,
     MessageTemplatesViewSet,
 )
-from products.messaging.backend.presentation.views.push_throttles import (
-    TransactionalPushBurstThrottle,
-    TransactionalPushTeamBurstThrottle,
-)
 from products.messaging.backend.services.push_digest import push_digest
 from products.messaging.backend.services.transactional_email import make_transactional
 from products.messaging.backend.services.transactional_email_status import keyed_run_id
-from products.messaging.backend.services.transactional_push import PUSH_REQUESTS_PER_PROCESS, _push_request
+from products.messaging.backend.services.transactional_push import (
+    PUSH_FAILURES_BEFORE_PAUSE,
+    PUSH_FAILURES_KEY,
+    PUSH_REQUESTS_PER_PROCESS,
+    _push_request,
+)
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.models import HogFlow
+
+
+def _reset_push_limits() -> None:
+    client = get_client()
+    keys = [*client.scan_iter("transactional_push_send:*"), PUSH_FAILURES_KEY]
+    client.delete(*keys)
 
 
 @patch(
@@ -436,6 +451,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
 class TestTransactionalPushSend(APIBaseTest):
     def setUp(self):
         super().setUp()
+        _reset_push_limits()
+        self.addCleanup(_reset_push_limits)
         firebase = Integration.objects.create(team=self.team, kind="firebase", integration_id="my-app")
         self.template = MessageTemplate.objects.create(
             team=self.team,
@@ -480,17 +497,18 @@ class TestTransactionalPushSend(APIBaseTest):
         assert mock_post.call_args.args[0] == (
             f"http://push-only/api/projects/{self.team.id}/hog_flows/{self.hog_flow_id}/transactional_push"
         )
-        assert mock_post.call_args.kwargs["json"] == {
+        assert json.loads(mock_post.call_args.kwargs["data"]) == {
             "distinct_id": "user-1",
             "variables": {"order": "42"},
             "idempotency_key": "order-42",
         }
         token = mock_post.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         claims = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.verify(token)
-        assert (claims["team_id"], claims["hog_flow_id"], claims["distinct_id_sha256"]) == (
+        assert (claims["team_id"], claims["hog_flow_id"], claims["distinct_id_sha256"], claims["body_sha256"]) == (
             self.team.id,
             str(self.hog_flow_id),
             hashlib.sha256(b"user-1").hexdigest(),
+            hashlib.sha256(mock_post.call_args.kwargs["data"]).hexdigest(),
         )
         properties = capture.call_args.kwargs["properties"]
         assert (properties["outcome"], properties["authorized_by"]) == ("queued", "messaging")
@@ -603,6 +621,53 @@ class TestTransactionalPushSend(APIBaseTest):
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.json()
         mock_post.assert_not_called()
 
+    @parameterized.expand([("timeout", requests.ConnectTimeout), ("connection", requests.ConnectionError)])
+    def test_stops_calling_a_cdp_service_that_keeps_failing(self, mock_post, _flag, _capture, _name, failure):
+        mock_post.side_effect = failure()
+
+        answers = [
+            self.client.post(self.url, self.body, format="json").status_code
+            for _ in range(PUSH_FAILURES_BEFORE_PAUSE + 2)
+        ]
+
+        assert set(answers) == {status.HTTP_503_SERVICE_UNAVAILABLE}
+        assert mock_post.call_count == PUSH_FAILURES_BEFORE_PAUSE
+
+
+class _DrippingCdpService(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = b'{"invocation_id": "invocation-1", "status": "queued", "replayed": false}'
+        self.send_response(202)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        # Each byte arrives well within a read timeout, so only a deadline on the whole answer stops the wait.
+        for byte in body:
+            if self.server.stop.wait(0.05):  # type: ignore[attr-defined]
+                return
+            self.wfile.write(bytes([byte]))
+            self.wfile.flush()
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+class TestTransactionalPushDeadline(SimpleTestCase):
+    def test_gives_up_on_an_answer_still_arriving_at_the_deadline(self) -> None:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _DrippingCdpService)
+        server.stop = threading.Event()  # type: ignore[attr-defined]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.stop.set)  # type: ignore[attr-defined]
+
+        with override_settings(CDP_TRANSACTIONAL_PUSH_API_URL=f"http://127.0.0.1:{server.server_port}"):
+            with self.assertRaises(TransactionalPushDeadlineExceeded):
+                send_transactional_push(
+                    1, str(uuid4()), {"distinct_id": "user-1", "variables": {}}, deadline=monotonic() + 0.5
+                )
+
 
 def _cdp_answer(cdp_status: int, body: dict[str, Any]) -> MagicMock:
     return MagicMock(status_code=cdp_status, json=lambda: body)
@@ -617,8 +682,8 @@ def _cdp_answer(cdp_status: int, body: dict[str, Any]) -> MagicMock:
 class TestTransactionalPushBatchSend(APIBaseTest):
     def setUp(self):
         super().setUp()
-        cache.clear()
-        self.addCleanup(cache.clear)
+        _reset_push_limits()
+        self.addCleanup(_reset_push_limits)
         firebase = Integration.objects.create(team=self.team, kind="firebase", integration_id="my-app")
         self.template = MessageTemplate.objects.create(
             team=self.team,
@@ -655,10 +720,9 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         return self.psak.post(self.url, body, format="json")
 
     def _answer_by_key(self, answers: dict[str, MagicMock]) -> Any:
-        def answer(url: str, json: dict[str, Any], **kwargs: Any) -> MagicMock:
-            return answers.get(json["idempotency_key"]) or _cdp_answer(
-                202, {"invocation_id": self._id(json["idempotency_key"])}
-            )
+        def answer(url: str, data: bytes, **kwargs: Any) -> MagicMock:
+            key = json.loads(data)["idempotency_key"]
+            return answers.get(key) or _cdp_answer(202, {"invocation_id": self._id(key)})
 
         return answer
 
@@ -705,7 +769,9 @@ class TestTransactionalPushBatchSend(APIBaseTest):
                 },
             ]
         }
-        payloads = sorted((call.kwargs["json"] for call in mock_post.call_args_list), key=lambda p: p["distinct_id"])
+        payloads = sorted(
+            (json.loads(call.kwargs["data"]) for call in mock_post.call_args_list), key=lambda p: p["distinct_id"]
+        )
         assert payloads[0] == {
             "distinct_id": "user-0",
             "variables": {"order": "own", "eta": "today"},
@@ -750,9 +816,9 @@ class TestTransactionalPushBatchSend(APIBaseTest):
     def test_a_batch_stops_sending_at_its_deadline(self, mock_post, _flag, _capture):
         clock = [0.0]
 
-        def stall(url: str, json: dict[str, Any], **kwargs: Any) -> MagicMock:
+        def stall(url: str, data: bytes, **kwargs: Any) -> MagicMock:
             clock[0] += 31
-            return _cdp_answer(202, {"invocation_id": self._id(json["idempotency_key"])})
+            return _cdp_answer(202, {"invocation_id": self._id(json.loads(data)["idempotency_key"])})
 
         mock_post.side_effect = stall
         module = "products.messaging.backend.services.transactional_push"
@@ -760,6 +826,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         with (
             patch(f"{module}.PUSH_BATCH_PARALLEL_REQUESTS", 1),
             patch(f"{module}.time.monotonic", side_effect=lambda: clock[0]),
+            patch("posthog.plugins.plugin_server_api.monotonic", side_effect=lambda: clock[0]),
         ):
             response = self._batch(self._recipients(3))
 
@@ -861,7 +928,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
 
         with (
             override_instance_config("RATE_LIMIT_ENABLED", True),
-            patch.object(TransactionalPushTeamBurstThrottle, "rate", "5/minute"),
+            patch.object(push_throttles, "TRANSACTIONAL_PUSH_SEND_BUDGET", Budget(burst=5, per_hour=5)),
         ):
             spent = self._batch(self._recipients(3))
             refused = self._batch(self._recipients(3))
@@ -890,7 +957,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
 
         with (
             override_instance_config("RATE_LIMIT_ENABLED", True),
-            patch.object(TransactionalPushBurstThrottle, "rate", "2/minute"),
+            patch.object(push_throttles, "TRANSACTIONAL_PUSH_SEND_BUDGET", Budget(burst=2, per_hour=2)),
             patch.object(message_templates, "TRANSACTIONAL_EMAIL_SEND_FLOOR", Budget(burst=2, per_hour=2)),
         ):
             pushes = [answer(route) for route in ("push_batch", "push", "push_batch")]
@@ -909,8 +976,6 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         mock_post.side_effect = self._answer_by_key({})
         rate_limit.is_rate_limit_enabled.cache_clear()
         self.addCleanup(rate_limit.is_rate_limit_enabled.cache_clear)
-        # The cases share one user, so each starts with an empty limit.
-        cache.clear()
         client = self.client
         if caller == "oauth":
             application = OAuthApplication.objects.create(
@@ -953,7 +1018,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
             client = APIClient()
         with (
             override_instance_config("RATE_LIMIT_ENABLED", True),
-            patch.object(TransactionalPushBurstThrottle, "rate", "3/minute"),
+            patch.object(push_throttles, "TRANSACTIONAL_PUSH_SEND_BUDGET", Budget(burst=3, per_hour=3)),
             patch.object(WorkloadAccessTokenAuthentication, "authenticate", authenticate_workload),
         ):
             answers = [send(number) for number in range(2)]

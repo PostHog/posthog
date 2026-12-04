@@ -62,7 +62,6 @@ from posthog.rate_limit import (
     RATE_LIMIT_EXCEEDED_COUNTER,
     get_route_from_path,
     is_rate_limit_enabled,
-    reserve_units,
     team_is_allowed_to_bypass_throttle,
 )
 from posthog.token_bucket import BucketUnavailable, Budget, consume
@@ -98,7 +97,6 @@ from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
     AttachmentNotUploaded,
-    AttachmentsRefused,
     BatchTooLarge,
     CodeEmail,
     DeliveryUnavailable,
@@ -155,7 +153,7 @@ from products.messaging.backend.presentation.views.push_batch import (
     push_batch_too_large,
     unconfirmed_push_batch,
 )
-from products.messaging.backend.presentation.views.push_throttles import transactional_push_throttles
+from products.messaging.backend.presentation.views.push_throttles import TransactionalPushSendThrottle
 from products.messaging.backend.presentation.views.refusals import (
     ExplainedRefusal,
     RequestBodyCapMixin,
@@ -1197,6 +1195,20 @@ class TransactionalEmailRejected(exceptions.ValidationError):
         super().__init__(detail={error.attr: [str(error)]} if error.attr else str(error), code=error.code)
 
 
+def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.APIException:
+    if error.explanation is None:
+        return TransactionalEmailRejected(error)
+    return ExplainedRefusal(
+        str(error),
+        code=error.code,
+        attr=error.attr,
+        why=error.explanation.why,
+        fix=error.explanation.fix,
+        docs_url=error.explanation.docs_url,
+        status_code=TransactionalEmailRejected.STATUS_BY_CODE.get(error.code, status.HTTP_400_BAD_REQUEST),
+    )
+
+
 class TransactionalEmailUnavailable(exceptions.APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = "The email pipeline is unavailable. Try again shortly."
@@ -1333,7 +1345,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         "verified, the recipient can't be used, the Idempotency-Key is invalid, the email is too large to send, or "
         "the project has reached its limit of template keys and the `template_key` is new. When a code send from a "
         "project with no verified sending domain would go out from the PostHog test sender, that sender refuses "
-        "`cc`, `bcc` and `attachments`"
+        "`cc`, `bcc` and `attachments`. For a paused email or a sender that isn't verified, the body also has "
+        "`why`, `fix` with the PostHog page that fixes it, and `docs_url`"
     ),
     403: OpenApiResponse(
         description="The project has no verified sending domain, and the PostHog test sender isn't available for its "
@@ -1345,7 +1358,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         description="The email can't go out: the recipient is suppressed or can't receive email, sending is "
         "suspended for the project or paused for this transactional email, or the Idempotency-Key was already "
         "used for a different request, or the email would go out from the PostHog test sender to someone outside the "
-        "organization"
+        "organization. For a suppressed or unreachable recipient, or one outside the organization, the body also has "
+        "`why`, `fix` and `docs_url`"
     ),
     429: OpenApiResponse(description="Rate limited, or the project is over its email quota"),
     503: OpenApiResponse(description="The email pipeline did not confirm the send"),
@@ -1541,9 +1555,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
                 outcome["attachment_bytes"] = e.attachment_bytes
             if isinstance(e, AttachmentNotUploaded | MessageTooLarge):
                 raise refused_attachment(e, attachments) from None
-            if isinstance(e, AttachmentsRefused):
-                raise ExplainedRefusal(str(e), code=e.code, attr=e.attr, why=e.why, fix=e.fix) from None
-            raise TransactionalEmailRejected(e)
+            raise transactional_email_rejected(e)
         except DeliveryUnavailable:
             outcome["outcome"] = "unavailable"
             raise unavailable() from None
@@ -1820,7 +1832,7 @@ class MessageTemplatesViewSet(
                 try:
                     check_transactional_update(template.id, self.team_id, fields)
                 except TransactionalEmailError as e:
-                    raise TransactionalEmailRejected(e) from None
+                    raise transactional_email_rejected(e) from None
             updated = update_template(self.team_id, template.id, fields)
             if hog_flow_id and not updated.deleted:
                 self._sync_transactional_workflow(template.id)
@@ -1834,7 +1846,7 @@ class MessageTemplatesViewSet(
         try:
             sync_transactional_workflow(self.team_id, template_id, user_id=self._actor_id())
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
 
     def _actor_id(self) -> int | None:
         return self.request.user.id if self.request.user.is_authenticated else None
@@ -1990,7 +2002,7 @@ class MessageTemplatesViewSet(
                 confirmed_digest=request.validated_data.get("confirmed_digest"),
             )
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
         updated = self.get_object()
         if not was_transactional:
             self._emit_resource_edited(updated)
@@ -2027,7 +2039,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def get_throttles(self):
         if self.action in ("push", "push_batch"):
-            return transactional_push_throttles()
+            return [TransactionalPushSendThrottle(self.team_id)]
         return [TransactionalEmailSendThrottle(self.team_id)]
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
@@ -2144,7 +2156,10 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         except BatchTooLarge:
             raise push_batch_too_large() from None
         recipients = push_batch_recipients(request.validated_data)
-        reserve_units(transactional_push_throttles(), request, self, len(recipients) - 1)
+        # The request already spent one send.
+        throttle = TransactionalPushSendThrottle(self.team_id)
+        if len(recipients) > 1 and not throttle.allow_units(request, len(recipients) - 1):
+            raise exceptions.Throttled(wait=throttle.wait())
         template = self.get_object()
         if template.transactional_hog_flow_id:
             self._require_workflow_editor(template.transactional_hog_flow_id)
