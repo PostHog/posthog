@@ -57,6 +57,21 @@ The separate `error-tracking-issue-change-log` flag no longer controls recording
 Target the alert flag by project group ID so local flag evaluation can enable recording.
 Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
+Error tracking settings includes an **Alerts** tab behind `platform-alerts-source-error-tracking`.
+It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
+New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
+The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
+The first version supports Slack, Microsoft Teams, Discord, and webhook destinations. Email and in-app destinations are not available in this settings editor.
+Error tracking owns its alert components and destination state. They use the generated platform API client and types, without importing platform frontend views or controllers.
+Destination listing and creation share keyed Error tracking logic, so navigation preserves pending destinations and partial-save retry state.
+Saving a new or existing alert retries pending destinations and keeps the editor open if any fail, including destination-only retries.
+The Alerts list shows the types of enabled destinations configured directly on each alert.
+An enabled alert that has been checked without matching changes shows **OK**, not **Not checked yet**. Check failures show **Errored** or **Broken**.
+New alerts are enabled by default. Enable or disable an alert from the list.
+The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
+**Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
+Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
+Issue description and fingerprint filters are unsupported and are not offered in the picker.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 

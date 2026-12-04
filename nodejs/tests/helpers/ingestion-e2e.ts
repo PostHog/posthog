@@ -12,9 +12,7 @@ import { GroupTypeManager } from '~/common/groups/group-type-manager'
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
 import { PostgresGroupRepository } from '~/common/groups/repositories/postgres-group-repository'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
-import { buildGroupRepository, buildPersonRepository, createPersonHogClient } from '~/common/personhog'
-import { PersonRepository } from '~/common/persons/repositories/person-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
+import { buildGroupRepository, createPersonHogClient } from '~/common/personhog'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
 import { parseRawClickHouseEvent } from '~/common/utils/event'
@@ -380,7 +378,6 @@ export interface IngestionTestInfra {
     redisPool: RedisPool
     teamManager: TeamManager
     groupRepository: GroupRepository
-    personRepository: PersonRepository
     cookielessManager: CookielessManager
     pubSub: PubSub
     geoipService: GeoIPService
@@ -422,9 +419,6 @@ export async function createIngestionTestInfra(
         ...getDefaultMetricsIngestionConsumerConfig(),
         ...getDefaultSessionRecordingConfig(),
         ...getDefaultSessionRecordingApiConfig(),
-        // The suites here assert the rolled-out behavior.
-        PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST: '*',
-        PERSON_MERGE_LOCKED_OUTCOME_TEAM_ALLOWLIST: '*',
         ...configOverrides,
     }
 
@@ -448,17 +442,6 @@ export async function createIngestionTestInfra(
     const clientLabel = serverConfig.PLUGIN_SERVER_MODE ?? 'unknown'
 
     const postgresGroupRepository = new PostgresGroupRepository(postgres)
-    const postgresPersonRepository = new PostgresPersonRepository(postgres, {
-        calculatePropertiesSize: serverConfig.PERSON_UPDATE_CALCULATE_PROPERTIES_SIZE,
-        personBatchWritePerKeyTeamAllowlist: serverConfig.PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST,
-    })
-    const personRepository = buildPersonRepository(
-        personhogClient,
-        postgresPersonRepository,
-        serverConfig.PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE,
-        serverConfig.PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS,
-        clientLabel
-    )
     const groupRepository = buildGroupRepository(
         personhogClient,
         postgresGroupRepository,
@@ -490,7 +473,6 @@ export async function createIngestionTestInfra(
         redisPool,
         teamManager,
         groupRepository,
-        personRepository,
         cookielessManager,
         pubSub,
         geoipService,

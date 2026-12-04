@@ -947,6 +947,21 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("ranks_on_a_page_no_ad_links_to", "funnel spy", None, "https://example.com/blog"),
             ("landing_page_query_without_a_converting_word", "crm spy", None, "https://example.com/replay"),
             ("already_a_keyword", "funnel analysis", None, None, "funnel analysis"),
+            ("plural_of_a_keyword", "funnel tracking tools", None, None, "funnel tracking tool"),
+            ("keyword_in_another_word_order", "tracking funnel", None, None, "funnel tracking"),
+            ("keyword_with_fewer_words", "funnel tracking tool", "Search", None, "funnel"),
+            ("keyword_with_another_generic_word", "funnel tracking tool", "Search", None, "funnel tracking software"),
+            ("keyword_without_a_short_word", "tracking for funnels", "Search", None, "funnel tracking"),
+            ("keyword_with_another_short_word", "tracking from funnels", "Search", None, "tracking to funnels"),
+            ("keyword_without_a_word_that_changes_intent", "how funnel tracking", "Search", None, "funnel tracking"),
+            (
+                "keyword_with_another_word_in_another_script",
+                "大阪 funnel tracking",
+                "Search",
+                None,
+                "東京 funnel tracking",
+            ),
+            ("keyword_with_an_accent", "tracking funnels", None, None, "fúnnel tracking"),
         ]
     )
     def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
@@ -1596,8 +1611,10 @@ class TestMarketingRecommendations(SimpleTestCase):
     def test_keyword_tracking_needs_search_ads_sessions_without_utm_term(
         self, _name: str, tracking: dict[str, object], campaign: dict[str, object], expected: bool
     ) -> None:
-        values: dict = {"account_name": "Acme Ads", "sessions": 400, "sessions_with_keyword": 4, **tracking}
-        inputs = replace(_inputs((_campaign(**campaign),)), keyword_tracking=KeywordTracking(**values))
+        values: dict = {"sessions": 400, "sessions_with_keyword": 4, **tracking}
+        inputs = replace(
+            _inputs((_campaign(**campaign),)), account_name="Acme Ads", keyword_tracking=KeywordTracking(**values)
+        )
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "keyword_tracking"]
 
@@ -1607,6 +1624,59 @@ class TestMarketingRecommendations(SimpleTestCase):
         if expected:
             assert [step.copyValue for step in rows[0].steps or [] if step.copyValue] == ["utm_term={keyword}"]
             assert [step.linkText for step in rows[0].steps or []] == ["Account settings", None, "Campaigns"]
+
+    @parameterized.expand(
+        [
+            (
+                "google_counts_six_times",
+                {"google_conversions": 60.0},
+                False,
+                ("60 conversions in Generic, where your PostHog goals count 10", "Goals"),
+            ),
+            (
+                "posthog_counts_none",
+                {"google_conversions": 30.0, "conversions": 0.0},
+                False,
+                ("30 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+            ),
+            ("under_three_times", {"google_conversions": 25.0}, False, None),
+            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, False, None),
+            ("google_count_unknown", {}, False, None),
+            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, False, None),
+            (
+                "fractional_posthog_count",
+                {"google_conversions": 60.0, "conversions": 0.4},
+                False,
+                ("60 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+            ),
+            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, False, None),
+            (
+                "posthog_conversions_unmatched",
+                {"google_conversions": 60.0},
+                True,
+                None,
+            ),
+        ]
+    )
+    def test_conversion_mismatch_needs_google_ads_to_count_far_more_than_posthog(
+        self, _name: str, campaign: dict[str, object], unmatched: bool, expected: tuple[str, str] | None
+    ) -> None:
+        campaigns = (
+            _campaign(id="c1", name="Generic", **campaign),
+            _campaign(id="c2", name="Docs", cost=960.0, google_conversions=10.0),
+        )
+
+        rows = [
+            rec
+            for rec in recommend(
+                replace(_inputs(campaigns), account_name="Acme Ads", posthog_conversions_unmatched=unmatched)
+            )
+            if rec.rule == "conversion_mismatch"
+        ]
+
+        assert [(rec.level, rec.subject, rec.reason.split(". ")[0], (rec.steps or [])[0].linkText) for rec in rows] == (
+            [("account", "Acme Ads", f"Google Ads counts {expected[0]}", expected[1])] if expected else []
+        )
 
 
 class TestHiddenSearchSpend(SimpleTestCase):
