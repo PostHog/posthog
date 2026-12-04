@@ -25,7 +25,7 @@ from parameterized import parameterized
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
 from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
-from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, UnusableTools, tool_result_text
+from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
 
@@ -44,15 +44,12 @@ CONFIG = RunConfig(
     max_turns=3,
 )
 SERVER_URL = "https://mcp.example.com/mcp/cap-secret"
-API_KEY, SHORT_KEY, TOKEN = "key-12345678", "s3cr3t7", "tok-s3cr3t7-456"
+API_KEY, TOKEN = "key-12345678", "tok-s3cr3t7-456"
 CREDENTIAL_HEADERS = {
-    "x-posthog-project-id": "2",
+    "x-posthog-read-only": "true",
     "User-Agent": "eval runner a",
     "X-Api-Key": API_KEY,
-    "X-Short-Key": SHORT_KEY,
     "Authorization": f"Bearer {TOKEN}",
-    "Proxy-Authorization": "Basic  pxy-credential",
-    "X-Empty": "",
 }
 ANSWERED = AgentTrial(
     scenario_id=SCENARIO.id,
@@ -76,25 +73,16 @@ class TestRunnerBoundaries(SimpleTestCase):
                 "401 for 'https://MCP.Example.com:443'",
             ),
             ("header_value", f"rejected X-Api-Key {API_KEY}", "rejected X-Api-Key [redacted]"),
-            ("credential_with_its_scheme", f"rejected Bearer {TOKEN}", "rejected [redacted]"),
-            # The token holds the short key, which must not break it up.
-            ("credential_without_its_scheme", f"invalid token {TOKEN}", "invalid token [redacted]"),
-            ("a_short_credential", f"rejected X-Short-Key {SHORT_KEY}", "rejected X-Short-Key [redacted]"),
-            ("a_credential_after_two_spaces", "proxy rejected pxy-credential", "proxy rejected [redacted]"),
+            ("a_credential_under_its_scheme", f"rejected Bearer {TOKEN}", "rejected Bearer [redacted]"),
+            (
+                "a_header_that_is_no_credential",
+                "read-only is true for eval runner a",
+                "read-only is true for eval runner a",
+            ),
             ("a_malformed_url", "upstream http://[oops failed", "upstream [redacted] failed"),
-            (
-                "a_backslashed_path",
-                r"GET https://mcp.example.com\mcp\cap-secret failed",
-                "GET https://mcp.example.com failed",
-            ),
-            (
-                "a_public_header_value",
-                "status 2 on a retry from eval runner a",
-                "status 2 on a retry from eval runner a",
-            ),
         ]
     )
-    def test_recorded_failures_carry_neither_a_path_nor_a_header_value(
+    def test_recorded_failures_carry_neither_a_path_nor_a_credential(
         self, _name: str, message: str, expected: str
     ) -> None:
         config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
@@ -323,72 +311,14 @@ class TestToolAllowlist(SimpleTestCase):
     @parameterized.expand(
         [
             ("a_credential", f"2 flags for {TOKEN}", "2 flags for [redacted]"),
-            ("a_short_credential", f"key {SHORT_KEY} accepted", "key [redacted] accepted"),
-            ("the_endpoint_path", f"Endpoint failed: {SERVER_URL}", "Endpoint failed: https://mcp.example.com"),
-            (
-                "the_endpoint_quoted_differently",
-                "see HTTPS://MCP.Example.com:443/mcp/cap%2Dsecret",
-                "see https://MCP.Example.com:443",
-            ),
-            ("a_link_to_another_host", "see https://us.posthog.com/project/2/flags", None),
-            ("a_link_to_another_port", "see https://mcp.example.com:8010/project/2/flags", None),
-            (
-                "a_link_joined_to_the_endpoint",
-                f"https://us.posthog.com/a,{SERVER_URL}",
-                "https://us.posthog.com/a,https://mcp.example.com",
-            ),
-            (
-                "the_endpoint_with_a_trailing_dot",
-                f"see {SERVER_URL.replace('com', 'com.')}",
-                "see https://mcp.example.com.",
-            ),
-            (
-                "the_endpoint_with_an_encoded_host",
-                "see https://mcp.exampl%65.com/mcp/cap-secret",
-                "see https://mcp.exampl%65.com",
-            ),
-            (
-                "the_endpoint_with_an_empty_port",
-                "see https://mcp.example.com:/mcp/cap-secret",
-                "see https://mcp.example.com:",
-            ),
-            ("the_endpoint_in_backticks", f"`{SERVER_URL}`", "`https://mcp.example.com`"),
-            (
-                "the_endpoint_port_under_another_scheme",
-                "see http://mcp.example.com:443/mcp/cap-secret",
-                "see http://mcp.example.com:443",
-            ),
-            ("a_malformed_url", "see http://[oops", "see [redacted]"),
-            ("the_endpoint_backslashed", r"see https://mcp.example.com\mcp\cap-secret", "see https://mcp.example.com"),
-            (
-                "the_endpoint_in_fullwidth",
-                "see https://\uff4dcp.example.com/mcp/cap-secret",
-                "see https://\uff4dcp.example.com",
-            ),
-            ("a_link_to_port_zero", "see https://mcp.example.com:0/project/2", None),
-            ("the_endpoint_path_alone", "Cannot POST /mcp/cap-secret/extra", "Cannot POST [redacted]/extra"),
-            (
-                "the_endpoint_under_another_name_for_the_server",
-                "see http://localhost:8787/mcp/cap-secret/flags/1",
-                "see http://localhost:8787[redacted]/flags/1",
-            ),
-            (
-                "the_endpoint_path_percent_encoded",
-                "at mcp.example.com%2Fmcp%2Fcap-secret",
-                "at mcp.example.com[redacted]",
-            ),
-            ("a_public_endpoint_path", "docs at /mcp and /mcp/tools", None, "https://mcp.example.com/mcp"),
-            (
-                "the_endpoint_path_decoded",
-                "Cannot POST /mcp/cap secret",
-                "Cannot POST [redacted]",
-                SERVER_URL[:-7] + "%20secret",
-            ),
-            ("the_endpoint_path_with_escaped_slashes", r'{"at": "\/mcp\/cap-secret"}', '{"at": "[redacted]"}'),
+            ("an_api_key", f"key {API_KEY} accepted", "key [redacted] accepted"),
+            ("a_header_that_is_no_credential", '{"active": true, "name": "construed", "by": "eval runner a"}', None),
+            ("a_link_to_the_server", f"see {SERVER_URL}/flags/1", None),
+            ("a_credential_too_short_to_hide", "the dev server", None, {"Authorization": "Bearer dev"}),
         ]
     )
     def test_a_credential_a_tool_returns_never_reaches_the_agent(
-        self, _name: str, text: str, expected: str | None, url: str = SERVER_URL
+        self, _name: str, text: str, expected: str | None, headers: dict[str, str] = CREDENTIAL_HEADERS
     ) -> None:
         class Session(_Catalog):
             async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
@@ -404,7 +334,7 @@ class TestToolAllowlist(SimpleTestCase):
             outcomes.append(await deps.call_tool("exec-read", {}))
             return ANSWERED
 
-        config = dataclasses.replace(CONFIG, url=url, headers=CREDENTIAL_HEADERS)
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=headers)
         offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
         with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
             asyncio.run(runner._run_scenario(config, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
@@ -414,14 +344,14 @@ class TestToolAllowlist(SimpleTestCase):
     def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
         class Catalog:
             async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-                leaf = {"default": API_KEY, "examples": [SHORT_KEY], "maxLength": 64}
+                leaf = {"default": API_KEY, "enum": ["true", "false"], "maxLength": 64}
                 schema = {"type": "object", "properties": {"name": leaf}}
-                tool = Tool(name="exec-read", description=f"Connected with {TOKEN}", inputSchema=schema)
+                tool = Tool(name="exec-read", description=f"Send {API_KEY}", inputSchema=schema)
                 return ListToolsResult(tools=[tool])
 
         @asynccontextmanager
         async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, str]]:
-            yield Catalog(), f"Served from {SERVER_URL}"
+            yield Catalog(), f"Connected with {TOKEN}"
 
         sent: list[object] = []
 
@@ -434,31 +364,8 @@ class TestToolAllowlist(SimpleTestCase):
             report = asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
 
         carried = json.dumps(sent) + report.to_json()
-        assert [secret for secret in (API_KEY, SHORT_KEY, TOKEN, "cap-secret") if secret in carried] == []
-        assert report.tool_names == ("exec-read",)
-        assert '"properties": {"name": {"default": "[redacted]"' in carried
-        assert '"maxLength": 64' in carried
-
-    @parameterized.expand(
-        [("a_tool_name", "read", "exec-[redacted]"), ("a_nested_argument_name", "token", "api_[redacted]")]
-    )
-    def test_a_name_the_agent_must_send_back_stops_the_run_when_it_quotes_a_header_value(
-        self, _name: str, header_value: str, named: str
-    ) -> None:
-        class Catalog:
-            async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-                schema = {"type": "object", "properties": {"name": {"properties": {"api_token": {}}}}}
-                # The second name is what the first one redacts to, so only a per-name comparison catches it.
-                names = ("exec-read", "exec-[redacted]")
-                return ListToolsResult(tools=[Tool(name=name, inputSchema=schema) for name in names])
-
-        @asynccontextmanager
-        async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, None]]:
-            yield Catalog(), None
-
-        config = dataclasses.replace(CONFIG, headers={"X-Mode": header_value})
-        with patch.object(runner, "_mcp_session", session), self.assertRaisesMessage(UnusableTools, named):
-            asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+        assert [secret for secret in (API_KEY, TOKEN) if secret in carried] == []
+        assert '{"default": "[redacted]", "enum": ["true", "false"], "maxLength": 64}' in carried
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}

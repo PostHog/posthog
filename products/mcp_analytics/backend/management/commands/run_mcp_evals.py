@@ -9,6 +9,9 @@ process list. An ``Authorization`` header passed with ``--header`` takes precede
 PostHog's own server, pin the project with ``--header 'x-posthog-project-id: <id>'``, because
 PostHog keeps the active project per token, so one trial's project switch moves the others.
 
+Only that credential and an ``X-Api-Key`` header are hidden from the agent when the server quotes
+them back. Any other header is sent as given, so it must not carry a secret.
+
 ``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
 ``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
 
@@ -37,7 +40,7 @@ from products.mcp_analytics.backend.agent_evals.model_client import (
 from products.mcp_analytics.backend.agent_evals.runner import (
     Effort,
     RunConfig,
-    UnusableTools,
+    UnknownTools,
     describe_failure,
     format_run_summary,
     quiet_transport_logs,
@@ -109,8 +112,8 @@ class Command(BaseCommand):
         try:
             with quiet_transport_logs():
                 report = asyncio.run(run_agent_evals(config, client))
-        except UnusableTools as unusable:
-            raise CommandError(str(unusable)) from None
+        except UnknownTools as unknown_tools:
+            raise CommandError(str(unknown_tools)) from None
         except Exception as unreachable:
             # Only the catalog session raises here; every trial failure stays inside its trial.
             raise CommandError(f"could not list the server's tools: {describe_failure(unreachable, config)}") from None

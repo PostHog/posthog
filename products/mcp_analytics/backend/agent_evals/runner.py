@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
-from urllib.parse import SplitResult, quote, unquote, urlsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import anthropic
@@ -38,11 +38,11 @@ SYSTEM_PROMPT = (
 )
 MAX_TOKENS = 16_000
 TOOL_CALL_TIMEOUT = timedelta(seconds=60)
-# Headers known to carry no credential. Hiding a project id or a flag everywhere it appears would
-# corrupt the tool results the agent reads, and every other header may carry one, however short.
-PUBLIC_HEADERS = frozenset({"user-agent", "x-posthog-project-id", "x-posthog-split-writes"})
-# Endpoint paths known to carry no capability. Any other path may be one.
-PUBLIC_PATHS = frozenset({"", "/mcp", "/sse"})
+# Only these headers' values are hidden from the agent. Hiding any other header's value wherever it
+# appears would rewrite the tool results an eval grades.
+CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key"})
+# A shorter value is no credential, and it would match ordinary words in a tool result.
+SHORTEST_CREDENTIAL = 8
 CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 
@@ -60,11 +60,7 @@ class RunConfig:
     tool_allowlist: tuple[str, ...] | None = None
 
 
-class UnusableTools(ValueError):
-    pass
-
-
-class UnknownTools(UnusableTools):
+class UnknownTools(ValueError):
     pass
 
 
@@ -99,12 +95,6 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         listed = await _list_all_tools(catalog)
     # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
     tools = _allowed_tools(listed, config.tool_allowlist)
-    # The agent has to send a tool's name and its argument names back as the server spelled them,
-    # so neither can be redacted.
-    spelled = {name for tool in tools for name in (tool.name, *_keys(tool.inputSchema))}
-    quoting = sorted(redacted for name in spelled if (redacted := _redact(name, config)) != name)
-    if quoting:
-        raise UnusableTools(f"tool or argument names quote a header value or the endpoint path: {', '.join(quoting)}")
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
     # A server can quote its client's credential anywhere in what it publishes, not only in a tool result.
     instructions = _redact(server_instructions or "", config)
@@ -137,7 +127,7 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         suite=config.suite,
         server_origin=server_origin(config.url),
         header_names=tuple(config.headers),
-        tool_names=tuple(tool["name"] for tool in tool_params),
+        tool_names=tuple(tool.name for tool in tools),
         scenarios=config.scenarios,
         model=config.model,
         effort=config.effort,
@@ -229,38 +219,24 @@ async def _run_scenario(
 def describe_failure(error: Exception, config: RunConfig) -> str:
     # HTTP errors quote the request URL in their own normalized form, and a rejected header's value,
     # so every URL is cut to its origin rather than matched against the configured one.
-    return _redact(_URL.sub(lambda match: _cut_to_origin(match.group(0)), _describe(error)), config)
+    return _redact(_URL.sub(_cut_to_origin, _describe(error)), config)
+
+
+def _cut_to_origin(url: re.Match[str]) -> str:
+    try:
+        return server_origin(url.group(0))
+    # Free text can hold a URL the parser rejects.
+    except ValueError:
+        return "[redacted]"
 
 
 def _redact(text: str, config: RunConfig) -> str:
-    # A path on the server can carry a capability, in whatever form the server quotes it.
-    server = _authority(config.url)
-    text = _URL.sub(lambda match: _cut_to_origin(match.group(0), only_on=server), text)
-    # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
-    quoted = {
-        secret
-        for name, value in config.headers.items()
-        if name.lower() not in PUBLIC_HEADERS
-        for secret in (value, *value.split(maxsplit=1)[1:])
-    } | _beyond_origin(config.url)
-    spelled = {spelling for secret in quoted for spelling in _spellings(secret)} - {""}
-    # Longest first, so one value cannot break up a longer one that contains it.
-    for secret in sorted(spelled, key=len, reverse=True):
-        text = text.replace(secret, "[redacted]")
+    for name, value in config.headers.items():
+        # A server can quote a credential without its scheme, so "Bearer abc" hides "abc".
+        credential = (value.split(maxsplit=1) or [""])[-1]
+        if name.lower() in CREDENTIAL_HEADERS and len(credential) >= SHORTEST_CREDENTIAL:
+            text = text.replace(credential, "[redacted]")
     return text
-
-
-def _beyond_origin(url: str) -> set[str]:
-    # A server can quote its path with no host, or under another name for itself, where no URL match finds it.
-    parts = _split(url)
-    path = parts.path.rstrip("/")
-    return {parts.query} | (set() if path in PUBLIC_PATHS else {path})
-
-
-def _spellings(secret: str) -> set[str]:
-    # A server can echo a value decoded or percent-encoded, and JSON may escape its slashes.
-    forms = {secret, unquote(secret), quote(secret, safe="")}
-    return forms | {form.replace("/", "\\/") for form in forms}
 
 
 def _redact_values(value: object, config: RunConfig) -> object:
@@ -271,30 +247,6 @@ def _redact_values(value: object, config: RunConfig) -> object:
     if isinstance(value, dict):
         return {key: _redact_values(item, config) for key, item in value.items()}
     return value
-
-
-def _keys(value: object) -> Iterator[str]:
-    if isinstance(value, dict):
-        yield from value
-        value = list(value.values())
-    if isinstance(value, list):
-        for item in value:
-            yield from _keys(item)
-
-
-def _cut_to_origin(url: str, only_on: tuple[bytes, int | None] | None = None) -> str:
-    try:
-        return server_origin(url) if only_on in (None, _authority(url)) else url
-    # Free text can hold a URL the parser rejects, and its path may still be the server's.
-    except ValueError:
-        return "[redacted]"
-
-
-def _authority(url: str) -> tuple[bytes, int | None]:
-    parts = _split(url)
-    # HTTP clients quote a non-ASCII host in its punycode form.
-    host = unquote(parts.hostname or "").lower().rstrip(".").encode("idna")
-    return host, _DEFAULT_PORTS.get(parts.scheme.lower()) if parts.port is None else parts.port
 
 
 def _describe(error: Exception) -> str:
@@ -377,19 +329,12 @@ def quiet_transport_logs() -> Iterator[None]:
             logger.setLevel(level)
 
 
-# A URL ends where another begins, so a run of URLs joined by commas is cut one by one.
-_URL = re.compile(r"https?://(?:(?!https?://)[^\s'\"<>`])+", re.IGNORECASE)
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+_URL = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 
 
 def server_origin(url: str) -> str:
-    parts = _split(url)
+    parts = urlsplit(url)
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
-
-
-def _split(url: str) -> SplitResult:
-    # Browsers read a backslash after the host as a slash, so it must not hide a path in the host.
-    return urlsplit(url.replace("\\", "/"))
 
 
 def _now_ms() -> int:
