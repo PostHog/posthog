@@ -398,9 +398,11 @@ jobs:
             # file, or a stale merge relocating a module a worker still imports) blocks the deploy instead
             # of crash-looping in prod. Web alone isn't enough: temporal/celery import product code that
             # django.setup() skips, so a worker-only break still boots web-green. STATIC_COLLECTION=1 lets
-            # Django boot without live services or a real SECRET_KEY. Skipped on workflow_dispatch (break-glass).
+            # Django boot without live services or a real SECRET_KEY. Skipped on a break-glass workflow_dispatch;
+            # the paused-release fan-out passes expected-sha, and may release a head no push run checked.
             - name: Verify image boots (web + temporal + celery)
-              if: github.event_name == 'push'
+              id: verify-boot
+              if: github.event_name == 'push' || inputs.expected-sha != ''
               env:
                   IMAGE: ${{ steps.docker-meta.outputs.ecr-registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.image.outputs.digest }}
               run: |
@@ -1014,7 +1016,7 @@ jobs:
                   fi
 
                   comparison=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${head}?per_page=1" \
-                      --jq '[.status, ([.files[].filename | select(test(env.PATHS_THAT_SKIP_THE_IMAGE_BUILD) | not)] | length)] | @tsv')
+                      --jq '[.status, (if (.files | length) >= 300 then 300 else ([.files[].filename | select(test(env.PATHS_THAT_SKIP_THE_IMAGE_BUILD) | not)] | length) end)] | @tsv')
                   read -r status image_files <<< "$comparison"
                   if [ "$status" != "ahead" ]; then
                       echo "::notice::${REF} is at ${head}, which is ${status} of ${GITHUB_SHA}, so ${GITHUB_SHA} releases nothing."

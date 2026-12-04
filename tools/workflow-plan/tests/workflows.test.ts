@@ -1437,6 +1437,21 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             runs,
         }))
     ),
+    ...[
+        { name: 'master push', github: push(), runs: true },
+        { name: 'break-glass dispatch', github: dispatchExpecting(''), runs: false },
+        {
+            name: 'paused-release fan-out dispatch',
+            github: dispatchExpecting(String(workflowDispatch().sha)),
+            runs: true,
+        },
+    ].map(({ name, github, runs }) => ({
+        file: 'container-images-cd.yml',
+        job: 'posthog_build',
+        step: 'verify-boot',
+        scenario: { name, github, vars: PUBLIC_IMAGES_PAUSED },
+        runs,
+    })),
 ]
 
 const namedJobs = (file: string): Set<string> =>
