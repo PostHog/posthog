@@ -1,5 +1,7 @@
 import uuid
 
+from unittest.mock import patch
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
@@ -904,6 +906,31 @@ class TestSCIMGroupsAPI(APILicensedTest):
         ]
         assert [group["members"] for group in data["Resources"]] == [*members, []]
         assert len(larger_page_queries) == len(small_page_queries)
+
+    def test_groups_list_keeps_members_across_query_batches(self) -> None:
+        first_role, second_role = sorted(self._create_groups(2), key=lambda role: role.id)
+        second_member = User.objects.create_and_join(self.organization, "second-member@example.com", None)
+        third_member = User.objects.create_and_join(self.organization, "third-member@example.com", None)
+        role_members = {
+            first_role.id: (self.user, second_member, third_member),
+            second_role.id: (self.user, second_member),
+        }
+        RoleMembership.objects.bulk_create(
+            [RoleMembership(role_id=role_id, user=user) for role_id, users in role_members.items() for user in users]
+        )
+
+        with (
+            patch("posthog.api.scim.group.MEMBERSHIP_QUERY_BATCH_SIZE", 2),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            response = self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert {
+            group["id"]: sorted(member["value"] for member in group["members"])
+            for group in response.json()["Resources"]
+        } == {str(role_id): sorted(str(user.id) for user in users) for role_id, users in role_members.items()}
+        assert sum(f'FROM "{RoleMembership._meta.db_table}"' in query["sql"] for query in queries) == 3
 
     def test_groups_list_pagination_with_start_index(self):
         self._create_groups(5)

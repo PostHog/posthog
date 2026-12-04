@@ -4,7 +4,7 @@ from typing import Union, cast
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from django_scim import constants
 from django_scim.adapters import SCIMGroup
@@ -16,6 +16,9 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from products.access_control.backend.models.role import Role, RoleMembership
 
 logger = logging.getLogger(__name__)
+
+# Bound the rows Django can buffer when server-side cursors are disabled.
+MEMBERSHIP_QUERY_BATCH_SIZE = 10_000
 
 
 class PostHogSCIMGroup(SCIMGroup):
@@ -52,13 +55,25 @@ class PostHogSCIMGroup(SCIMGroup):
             RoleMembership.objects.filter(role_id__in=members_by_role)
             .valid_for_authorization()
             .filter(user__in=User.objects.humans())
+            .order_by("role_id", "user_id")
             .values_list("role_id", "user_id", "user__email")
         )
         users_url = f"/scim/v2/{config.scim_slug}/Users"
-        for role_id, user_id, email in memberships.iterator():
-            member_id = str(user_id)
-            members_by_role[role_id].append({"value": member_id, "$ref": f"{users_url}/{member_id}", "display": email})
-        return members_by_role
+        remaining_memberships = memberships
+        while True:
+            batch = list(remaining_memberships[:MEMBERSHIP_QUERY_BATCH_SIZE])
+            for role_id, user_id, email in batch:
+                member_id = str(user_id)
+                members_by_role[role_id].append(
+                    {"value": member_id, "$ref": f"{users_url}/{member_id}", "display": email}
+                )
+            if len(batch) < MEMBERSHIP_QUERY_BATCH_SIZE:
+                return members_by_role
+
+            last_role_id, last_user_id, _ = batch[-1]
+            remaining_memberships = memberships.filter(
+                Q(role_id__gt=last_role_id) | Q(role_id=last_role_id, user_id__gt=last_user_id)
+            )
 
     @classmethod
     def serialize_page(cls, queryset: QuerySet[Role], config: IdentityProviderConfig) -> list[dict]:
