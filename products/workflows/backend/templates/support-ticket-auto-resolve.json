@@ -159,13 +159,16 @@
         },
         {
             "id": "wait_5d",
-            "name": "Wait 5 days",
-            "description": "",
+            "name": "Wait before nudge",
+            "description": "Waits for the duration configured in the initial_wait_seconds variable (default 5 days = 432000 seconds).",
             "type": "delay",
             "on_error": null,
             "filters": null,
             "config": {
-                "delay_duration": "5d"
+                "delay_until": {
+                    "expression": "dateAdd('second', toInt(variables.initial_wait_seconds), toDateTime(timestamp))"
+                },
+                "max_delay_duration": "365d"
             },
             "output_variable": null
         },
@@ -191,7 +194,7 @@
         },
         {
             "id": "still_pending_5d",
-            "name": "Still pending, no reply for 5 days?",
+            "name": "Still pending, no reply during wait?",
             "description": "Stop if the customer replied or the ticket changed status.",
             "type": "conditional_branch",
             "on_error": null,
@@ -199,12 +202,12 @@
             "config": {
                 "conditions": [
                     {
-                        "name": "Still pending, quiet for 5 days",
+                        "name": "Still pending, quiet for initial wait",
                         "filters": {
                             "source": "events",
                             "properties": [
                                 {
-                                    "key": "variables.ticket.status = 'pending' and dateDiff('day', toDateTime(variables.ticket.last_message_at), now()) >= 5",
+                                    "key": "variables.ticket.status = 'pending' and dateDiff('second', toDateTime(variables.ticket.last_message_at), now()) >= toInt(variables.initial_wait_seconds)",
                                     "type": "hogql",
                                     "value": null
                                 }
@@ -532,6 +535,12 @@
             "type": "string",
             "default": "",
             "label": "CSAT survey link"
+        },
+        {
+            "key": "initial_wait_seconds",
+            "type": "number",
+            "default": "432000",
+            "label": "Initial wait before nudge (seconds)"
         }
     ],
     "billable_action_types": ["function", "function_email"]

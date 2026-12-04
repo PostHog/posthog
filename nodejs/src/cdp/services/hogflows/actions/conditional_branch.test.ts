@@ -897,4 +897,110 @@ describe('action.conditional_branch', () => {
             expect(waitInvocation.state.currentAction!.rekeyWake).toBe(false)
         })
     })
+
+    describe('auto-resolve elapsed wait condition with initial_wait_seconds', () => {
+        // Compiled from:
+        // variables.ticket.status = 'pending' and dateDiff('second', toDateTime(variables.ticket.last_message_at), now()) >= toInt(variables.initial_wait_seconds)
+        const AUTO_RESOLVE_CONDITION_BYTECODE = [
+            '_H',
+            1,
+            32,
+            'pending',
+            32,
+            'status',
+            32,
+            'ticket',
+            32,
+            'variables',
+            1,
+            3,
+            11,
+            32,
+            'initial_wait_seconds',
+            32,
+            'variables',
+            1,
+            2,
+            2,
+            'toInt',
+            1,
+            32,
+            'second',
+            32,
+            'last_message_at',
+            32,
+            'ticket',
+            32,
+            'variables',
+            1,
+            3,
+            2,
+            'toDateTime',
+            1,
+            2,
+            'now',
+            0,
+            2,
+            'dateDiff',
+            3,
+            14,
+            3,
+            2,
+        ]
+
+        const NOW = '2025-01-10T00:00:00.000Z'
+
+        beforeEach(() => {
+            jest.useFakeTimers()
+            jest.setSystemTime(new Date(NOW))
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+        })
+
+        it.each([
+            ['5d elapsed matches', '432000', 'pending', 432000, 'condition_1'],
+            ['2d elapsed matches', '172800', 'pending', 172800, 'condition_1'],
+            ['12h elapsed matches', '43200', 'pending', 43200, 'condition_1'],
+            ['1.5d elapsed matches', '129600', 'pending', 129600, 'condition_1'],
+            ['customer reply within wait falls through', '43200', 'pending', 43199, 'condition_2'],
+            ['status changed from pending falls through', '43200', 'open', 43200, 'condition_2'],
+        ])('%s', async (_label, waitSeconds, status, elapsedSeconds, expectedActionId) => {
+            action.config.conditions = [
+                {
+                    filters: {
+                        bytecode: AUTO_RESOLVE_CONDITION_BYTECODE,
+                        properties: [
+                            {
+                                key: "variables.ticket.status = 'pending' and dateDiff('second', toDateTime(variables.ticket.last_message_at), now()) >= toInt(variables.initial_wait_seconds)",
+                                type: 'hogql',
+                                value: null,
+                            },
+                        ],
+                    },
+                },
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
+            ]
+            invocation.state.variables = {
+                initial_wait_seconds: waitSeconds,
+                ticket: {
+                    status,
+                    last_message_at: DateTime.fromISO(NOW).minus({ seconds: elapsedSeconds }).toISO(),
+                },
+            }
+
+            const handler = new ConditionalBranchHandler({
+                getMemberCohortIds: jest.fn(),
+                getCohortMembership: jest.fn(),
+            } as any)
+            const result = await handler.execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, expectedActionId))
+        })
+    })
 })

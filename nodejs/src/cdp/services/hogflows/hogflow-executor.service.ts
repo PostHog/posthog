@@ -113,6 +113,18 @@ function dropErrorContinuedPast(result: CyclotronJobInvocationResult<CyclotronJo
     }
 }
 
+function buildDefaultVariables(hogFlow: HogFlow): Record<string, any> {
+    return (
+        hogFlow.variables?.reduce(
+            (acc, variable) => {
+                acc[variable.key] = variable.default ?? null
+                return acc
+            },
+            {} as Record<string, any>
+        ) || {}
+    )
+}
+
 export function createHogFlowInvocation(
     globals: HogFunctionInvocationGlobals,
     hogFlow: HogFlow,
@@ -288,10 +300,16 @@ export class HogFlowExecutorService {
                 continue
             }
 
+            const defaultVariables = buildDefaultVariables(hogFlow)
+            const flowFilterGlobals =
+                Object.keys(defaultVariables).length > 0
+                    ? { ...filterGlobals, variables: defaultVariables }
+                    : filterGlobals
+
             const filterResults = await filterFunctionInstrumented({
                 fn: hogFlow,
                 filters: trigger.filters,
-                filterGlobals,
+                filterGlobals: flowFilterGlobals,
                 caller: 'build_hogflow_invocations',
             })
 
@@ -642,7 +660,7 @@ export class HogFlowExecutorService {
             const filterResult = await filterFunctionInstrumented({
                 fn: hogFlow,
                 filters: hogFlow.trigger.filters,
-                filterGlobals: invocation.filterGlobals,
+                filterGlobals: { ...invocation.filterGlobals, variables: invocation.state.variables },
                 caller: 'hogflow_exit_condition',
             })
             triggerMatch = filterResult.match

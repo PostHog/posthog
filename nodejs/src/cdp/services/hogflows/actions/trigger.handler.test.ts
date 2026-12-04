@@ -221,4 +221,91 @@ describe('TriggerHandler', () => {
 
         expect(result.nextAction?.id).toEqual('exit')
     })
+
+    describe('variable-backed event trigger filtering', () => {
+        // Compiled from: event = 'survey sent' and properties.$survey_id = variables.csat_survey_id
+        const SURVEY_VARIABLE_BYTECODE = [
+            '_H',
+            1,
+            32,
+            'csat_survey_id',
+            32,
+            'variables',
+            1,
+            2,
+            32,
+            '$survey_id',
+            32,
+            'properties',
+            1,
+            2,
+            11,
+            32,
+            'survey sent',
+            32,
+            'event',
+            1,
+            1,
+            11,
+            3,
+            2,
+        ]
+
+        it.each([
+            ['matches configured survey id', 'survey-csat-1', 'survey-csat-1', true],
+            ['skips unrelated survey id', 'survey-csat-1', 'survey-other-2', false],
+            ['skips when variable is empty', '', 'survey-csat-1', false],
+            ['skips when variable is empty and event has no survey id', '', undefined, false],
+        ])('%s', async (_label, configuredId, eventSurveyId, shouldMatch) => {
+            const triggerConfig: HogFlow['trigger'] = {
+                type: 'event',
+                filters: {
+                    events: [{ id: 'survey sent', name: 'Survey sent', type: 'events' }],
+                    properties: [
+                        {
+                            key: '$survey_id',
+                            type: 'event',
+                            value: '{variables.csat_survey_id}',
+                            operator: 'exact',
+                        },
+                    ],
+                    bytecode: SURVEY_VARIABLE_BYTECODE,
+                } as any,
+            }
+            const hogFlow = new FixtureHogFlowBuilder()
+                .withWorkflow({
+                    actions: {
+                        trigger: { type: 'trigger', config: triggerConfig as any },
+                        exit: { type: 'exit', config: {} },
+                    },
+                    edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],
+                })
+                .build()
+            hogFlow.variables = [
+                { key: 'csat_survey_id', label: 'CSAT survey ID', type: 'string', default: configuredId },
+            ]
+            const action = findActionByType(hogFlow, 'trigger')!
+            const invocation = createExampleHogFlowInvocation(hogFlow, {
+                event: {
+                    event: 'survey sent',
+                    properties: eventSurveyId !== undefined ? { $survey_id: eventSurveyId } : {},
+                } as any,
+            })
+            invocation.state.variables = { csat_survey_id: configuredId }
+            invocation.state.currentAction = { id: action.id, startedAtTimestamp: Date.now() }
+
+            const result = { logs: [] } as any
+            const handlerResult = await new TriggerHandler(fakeIntegrationLookup()).execute({
+                invocation,
+                action,
+                result,
+            })
+
+            if (shouldMatch) {
+                expect(handlerResult.nextAction?.id).toEqual('exit')
+            } else {
+                expect(handlerResult).toEqual({ finished: true, skipped: true })
+            }
+        })
+    })
 })

@@ -836,3 +836,46 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         template_ids = [t["id"] for t in response.json()["results"]]
         assert template_id in template_ids
+
+    def test_support_csat_responses_template_scopes_to_csat_survey_id(self):
+        clear_template_cache()
+        templates = {t["id"]: t for t in load_global_templates()}
+        template = templates["01a1352a-0c41-0000-8e51-47f2d6b09c3a"]
+
+        variable_keys = [v["key"] for v in template["variables"]]
+        assert "csat_survey_id" in variable_keys
+
+        trigger_action = next(a for a in template["actions"] if a["type"] == "trigger")
+        assert template["trigger"] == trigger_action["config"]
+
+        filters = template["trigger"]["filters"]
+        assert "properties" not in filters["events"][0]
+        assert filters["properties"] == [
+            {"key": "$survey_id", "type": "event", "value": "{variables.csat_survey_id}", "operator": "exact"},
+            {"key": "$survey_completed", "type": "event", "value": True, "operator": "exact"},
+            {"key": "ticket_id", "type": "event", "value": "is_set", "operator": "is_set"},
+        ]
+
+    def test_support_auto_resolve_template_shares_initial_wait_variable(self):
+        clear_template_cache()
+        templates = {t["id"]: t for t in load_global_templates()}
+        template = templates["01a1352a-0c41-0000-a4c2-6e1d0f8b3a57"]
+
+        variables_by_key = {v["key"]: v for v in template["variables"]}
+        assert variables_by_key["initial_wait_seconds"]["default"] == "432000"
+
+        actions_by_id = {a["id"]: a for a in template["actions"]}
+        wait_config = actions_by_id["wait_5d"]["config"]
+        assert "delay_duration" not in wait_config
+        assert "variables.initial_wait_seconds" in wait_config["delay_until"]["expression"]
+        assert "now()" not in wait_config["delay_until"]["expression"]
+
+        branch_expr = actions_by_id["still_pending_5d"]["config"]["conditions"][0]["filters"]["properties"][0]["key"]
+        assert "variables.initial_wait_seconds" in branch_expr
+        assert "dateDiff('second'" in branch_expr
+
+        assert actions_by_id["wait_2d"]["config"]["delay_duration"] == "2d"
+        nudge_branch_expr = actions_by_id["still_pending_7d"]["config"]["conditions"][0]["filters"]["properties"][0][
+            "key"
+        ]
+        assert "variables.messages_after_nudge" in nudge_branch_expr
