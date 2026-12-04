@@ -39,6 +39,9 @@ Drifted workspaces require an environment in the path, so the source lists the e
 An environment that returns 404 during this fan-out is skipped.
 The drift report rows are plain JSON objects without a JSON:API `id`, so the key is `workspace_id`.
 The requests send `format=json` and `sort=workspace-name`.
+The route documents only `application/json`, and the environments list is JSON:API, so this run sends `Accept: application/vnd.api+json, application/json`.
+The API overview says that every list method returns `meta.pagination`, so drift pages use the same paginator.
+The spec documents account users and resource usages as JSON:API resources with an `id` and a `type`.
 
 The billing usage report (`/reports/billing`) is not a table.
 Its rows have no ID and no period, and a required date range sets what each row counts.

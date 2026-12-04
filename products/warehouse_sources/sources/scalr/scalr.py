@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from products.warehouse_sources.sources.scalr._config import ScalrSourceConfig
-from products.warehouse_sources.sources.scalr.settings import ENDPOINTS, ScalrEndpoint
+from products.warehouse_sources.sources.scalr.settings import ENDPOINTS, JSONAPI_MEDIA_TYPE, ScalrEndpoint
 from products.warehouse_sources.sources.sdk import (
     BearerTokenAuth,
     Endpoint,
@@ -21,7 +21,7 @@ from products.warehouse_sources.sources.sdk import (
     rest_api_resources,
 )
 
-HEADERS = {"Accept": "application/vnd.api+json", "Content-Type": "application/vnd.api+json"}
+HEADERS = {"Accept": JSONAPI_MEDIA_TYPE, "Content-Type": JSONAPI_MEDIA_TYPE}
 PAGINATOR: JSONResponseCursorPaginatorConfig = {
     "type": "cursor",
     "cursor_path": "meta.pagination.next-page",
@@ -214,12 +214,11 @@ def scalr_source(
         "client": {
             "base_url": base_url(config, inputs.team_id, api_version),
             "auth": {"type": "bearer", "token": config.api_token},
-            "headers": HEADERS,
+            "headers": {**HEADERS, "Accept": endpoint.accept},
             "allowed_hosts": [],
             "allow_redirects": False,
             "request_timeout": 30,
-            # A sampled response would keep the state file that flatten_state_version removes.
-            "capture": inputs.schema_name != "state_versions",
+            "capture": endpoint.capture,
             "paginator": PAGINATOR,
         },
         "resources": resources,

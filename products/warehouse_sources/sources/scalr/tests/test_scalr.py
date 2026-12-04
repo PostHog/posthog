@@ -277,6 +277,7 @@ def test_list_walks_every_page_with_its_sort_and_account_filter(
     for request in result.requests:
         assert request.query["sort"] == (sort,)
         assert request.query.get("filter[account]") == account
+        assert request.headers["accept"] == "application/vnd.api+json"
 
 
 def drift(workspace_id: str | None, last_check_at: str | None = "2025-01-01T00:00:00Z") -> dict[str, Any]:
@@ -284,6 +285,7 @@ def drift(workspace_id: str | None, last_check_at: str | None = "2025-01-01T00:0
         "workspace-id": workspace_id,
         "workspace-name": "example-workspace",
         "environment-id": "env-1",
+        "environment-name": "production",
         "drift-report-id": "dr-1",
         "drifted-resources-count": 2,
         "status": "awaiting_manual_action",
@@ -329,6 +331,7 @@ def test_drifted_workspaces_fan_out_over_environments(config: ScalrSourceConfig)
         ("/api/iacp/v3/reports/environments/env-3/drifted-workspaces", "1"),
     ]
     assert result.requests[0].param("filter[account]") == "acc-example"
+    assert {request.headers["accept"] for request in result.requests} == {"application/vnd.api+json, application/json"}
     for request in result.requests[1:]:
         assert request.param("format") == "json"
         assert request.param("sort") == "workspace-name"

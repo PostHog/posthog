@@ -1,5 +1,7 @@
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
 
+JSONAPI_MEDIA_TYPE = "application/vnd.api+json"
+
 
 @frozen
 class ScalrEndpoint:
@@ -12,6 +14,10 @@ class ScalrEndpoint:
     included_type: str | None = None
     # A table whose IDs fill the `{parent_id}` placeholder in the path, one request series per parent row.
     parent: str | None = None
+    # A fan-out run sends one Accept header to the parent list and to this route.
+    accept: str = JSONAPI_MEDIA_TYPE
+    # Sample capture keeps raw responses, so turn it off for routes whose responses hold secrets.
+    capture: bool = True
 
 
 ENDPOINTS = {
@@ -37,6 +43,8 @@ ENDPOINTS = {
         sort="created-at",
         account_filter=False,
         parent="workspaces",
+        # A sampled response would keep the state file that flatten_state_version removes.
+        capture=False,
     ),
     "account_users": ScalrEndpoint(path="account-users", sort="created-at", partition_key=None),
     # The report is scoped to the token's account and documents no account filter or creation time.
@@ -49,6 +57,8 @@ ENDPOINTS = {
         partition_key=None,
         account_filter=False,
         parent="environments",
+        # The drift report documents only application/json, and its environments parent is JSON:API.
+        accept=f"{JSONAPI_MEDIA_TYPE}, application/json",
     ),
 }
 
