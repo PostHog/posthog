@@ -5,7 +5,9 @@ import type { VizSpec } from '../../vizTypes'
 import { metricOptionsSchema } from '../metric/metricSpec'
 
 // The trend options read the sparkline this chart does not draw.
-const bigNumberOptionsSchema = metricOptionsSchema.pick({ format: true, lowerIsBetter: true, thresholds: true })
+const bigNumberOptionsSchema = metricOptionsSchema
+    .pick({ format: true, lowerIsBetter: true, thresholds: true })
+    .extend({ value: z.enum(['latest', 'average']).optional().describe('Value') })
 
 export type BigNumberOptions = z.infer<typeof bigNumberOptionsSchema>
 
