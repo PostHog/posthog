@@ -20,16 +20,14 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const { timezone } = useContext(PanelHostContext)
     const [ref, { width }] = useElementSize<HTMLDivElement>()
     const { thresholds } = options
-    const { current, compared, change } = splitPrevious(frames)
-    const first = current.slice(0, 1)
     const average = options.summary === 'average'
+    const { current, compared, change } = splitPrevious(frames, average ? 'average' : 'total')
+    const first = current.slice(0, 1)
     const value = (average ? averageValue : latestValue)(first)
     if (value === null) {
         return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
-    // A compared query's change is from its previous period; otherwise the card measures it across the sparkline.
-    const comparedChange = change === null ? null : { value: change }
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
     return (
@@ -38,8 +36,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
-            // The change across the sparkline is first point to last, which says nothing about an average.
-            {...(compared ? { change: comparedChange } : average ? { change: null } : {})}
+            {...restingChange(compared, change, average)}
             restingSubtitle={average ? 'Average' : undefined}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
@@ -64,6 +61,19 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             )}
         </Metric>
     )
+}
+
+// A compared query's change is from its previous period. Otherwise the card measures it across the sparkline, first point
+// to last, which says nothing about an average.
+function restingChange(
+    compared: boolean,
+    change: number | null,
+    average: boolean
+): { change?: { value: number } | null } {
+    if (compared) {
+        return { change: change === null ? null : { value: change } }
+    }
+    return average ? { change: null } : {}
 }
 
 let measureContext: CanvasRenderingContext2D | null = null
