@@ -28,6 +28,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
+import type { Experiment } from '~/types'
 
 import {
     visionScannersAffectedCohortCreate,
@@ -35,12 +36,14 @@ import {
     visionScannersPartialUpdate,
     visionScannersRetrieve,
 } from '../generated/api'
-import type { ReplayScannerApi, ScannerTypeEnumApi } from '../generated/api.schemas'
+import type { ReplayScannerApi, ScannerExperimentScopeApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { draftChanges, scannerModelChoice } from './draftChanges'
 import { clampDurationFilter, durationFilterError } from './durationBounds'
 import {
     ExperimentScannerContext,
+    buildExperimentScope,
+    scannerScopeEnabled,
     buildExperimentTargeting,
     experimentScannerConfig,
     scannerExperimentScope,
@@ -97,6 +100,65 @@ function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
         return { prompt: '', length: 'medium', experiment_id: null, variants: null, balance_variants: true }
     }
     return { prompt: '' }
+}
+
+/**
+ * Sends a scope only when the person edited one, or whenever the scanner is new.
+ *
+ * On an update, the model's own save mirrors the column from the older stores, so an unchanged
+ * resend buys nothing: the serializer reads any written scope as "this row is scope-owned" and
+ * retires the store behind it. A rebuilt scope never equals its mirror either, because
+ * `variants_source` is a key only this editor writes.
+ *
+ * A create has no stored row to mirror, so that comparison has nothing to say. It still matches
+ * when the scanner was prefilled from an experiment, because the prefill goes through
+ * `loadScannerSuccess` and so becomes `originalScanner`. Dropping the scope there leaves nothing
+ * targeting the experiment in either store, and the new scanner watches every session.
+ */
+function withExperimentScope(
+    scanner: ScannerFormValues,
+    original: ScannerFormValues | null,
+    experiment: Experiment | null,
+    isNew: boolean
+): ScannerFormValues {
+    const draft = scanner.scope
+    const withoutScope = (): ScannerFormValues => {
+        const { scope: _scope, ...rest } = scanner
+        return rest as ScannerFormValues
+    }
+    if (!scannerScopeEnabled()) {
+        return withoutScope()
+    }
+    if (!draft) {
+        return withoutScope()
+    }
+    if (draft.kind !== 'experiment') {
+        return withoutScope()
+    }
+    // Retiring this type's store drops the `experiment_id` it needs to build.
+    if (scanner.scanner_type === 'experiment') {
+        return withoutScope()
+    }
+    if (!isNew && original && objectsEqual(draft, original.scope)) {
+        return withoutScope()
+    }
+    const scope = buildExperimentScope(
+        {
+            experimentId: draft.experiment_id ?? null,
+            variants: draft.variants ?? null,
+            balance: draft.balance,
+            startOnLaunch: draft.start_on_launch,
+        },
+        experiment,
+        original?.scope ?? null
+    )
+    if (!scope) {
+        return withoutScope()
+    }
+    // Left out, not cleared: sending it is refused as a second writer, clearing it as a scope
+    // removal. The serializer retires it once it accepts the scope.
+    const { experiment_targeting: _targeting, ...rest } = scanner
+    return { ...rest, scope } as ScannerFormValues
 }
 
 function omitQuery(scanner: ReplayScanner): Omit<ReplayScanner, 'query'> {
@@ -253,6 +315,9 @@ export interface replayScannerLogicActions {
     setScannerManualErrors: (errors: Record<string, any>) => {
         errors: Record<string, any>
     }
+    setScannerScopeExperiment: (experimentId: number | null) => {
+        experimentId: number | null
+    }
     setScannerType: (scannerType: ScannerType) => {
         scannerType: ScannerTypeEnumApi
     }
@@ -265,6 +330,9 @@ export interface replayScannerLogicActions {
     }
     setScannerValues: (values: DeepPartial<ScannerFormValues>) => {
         values: DeepPartial<ScannerFormValues>
+    }
+    setScopeWantsExperiment: (wantsExperiment: boolean) => {
+        wantsExperiment: boolean
     }
     submitScanner: () => {
         value: boolean
@@ -366,6 +434,10 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
         linkExperimentContext: (context: ExperimentScannerContext) => ({ context }),
         setExperimentVariant: (variantKey: string | null) => ({ variantKey }),
         setScannerExperiment: (experimentId: number | null) => ({ experimentId }),
+        setScannerScopeExperiment: (experimentId: number | null) => ({ experimentId }),
+        // Which option the scope card shows. The card needs the picker before an experiment is
+        // picked, so this intent has to reach the validator, which only sees the form.
+        setScopeWantsExperiment: (wantsExperiment: boolean) => ({ wantsExperiment }),
         detachExperimentContext: true,
         // Pass the experiment the wizard was entered from to restore that link with the context.
         rebuildExperimentContext: (linkedExperimentId: number | null = null) => ({ linkedExperimentId }),
@@ -390,7 +462,7 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
         turnOnSelfDrivingFailure: true,
     }),
 
-    forms(({ props, actions }) => ({
+    forms(({ props, actions, values }) => ({
         scanner: {
             defaults: newScanner(teamLogic.findMounted()?.values.currentTeam?.name),
             errors: (scanner: ScannerFormValues) => {
@@ -426,7 +498,34 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                         configErrors.scale = 'Scale max must be greater than min'
                     }
                 }
+                // "All variants" is expanded from the loaded experiment, so with none loaded there
+                // is nothing to expand and the API refuses a scope naming none. Blocking the save
+                // beats dropping the scope, which would sweep every session the filters match.
+                // A create sends whatever it holds, prefill included, so it is always checked.
+                const scopeDraft = scanner.scope
+                const scopeChanged =
+                    props.id === 'new' || !objectsEqual(scopeDraft ?? null, values.originalScanner?.scope ?? null)
+                const scopeNeedsVariants =
+                    scannerScopeEnabled() &&
+                    scopeChanged &&
+                    scopeDraft?.kind === 'experiment' &&
+                    !!scopeDraft.experiment_id &&
+                    !scopeDraft.variants?.length &&
+                    !values.experimentContext
+
+                // "An experiment" chosen with none picked. The stub the choice writes has the kind
+                // and no id, and saving it would watch every session the filters match.
+                const scopeNeedsExperiment =
+                    scannerScopeEnabled() && scopeDraft?.kind === 'experiment' && !scopeDraft.experiment_id
+
                 return {
+                    // kea-forms types an array field's error as the array, so the nested shape it
+                    // accepts at runtime needs the cast.
+                    scope: (scopeNeedsExperiment
+                        ? { experiment_id: 'Pick the experiment to watch, or choose all sessions' }
+                        : scopeNeedsVariants
+                          ? { variants: 'Pick the variants to watch, or wait for the experiment to load' }
+                          : undefined) as DeepPartialMap<ScannerExperimentScopeApi, ValidationErrorType> | undefined,
                     sampling_rate:
                         scanner.sampling_rate > 0 && scanner.sampling_rate <= 1
                             ? undefined
@@ -468,7 +567,13 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     name:
                         rest.name?.trim() || defaultScannerName(teamLogic.values.currentTeam?.name, rest.scanner_type),
                 }
-                const body = apiScanner.query == null ? omitQuery(apiScanner) : apiScanner
+                const scoped = withExperimentScope(
+                    apiScanner,
+                    values.originalScanner,
+                    values.experimentContext?.experiment ?? null,
+                    props.id === 'new'
+                )
+                const body = scoped.query == null ? omitQuery(scoped) : scoped
                 try {
                     if (props.id === 'new') {
                         const { creationMethod, entryPoint, goalDraftBaseline } = newScannerProvenance(props.id)
@@ -853,6 +958,34 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 actions.setScannerValue('experiment_targeting', buildExperimentTargeting(context))
             },
 
+            setScopeWantsExperiment: ({ wantsExperiment }) => {
+                // The intent has to live in the form, because kea-forms caches validation against
+                // the form object. Held only beside it, switching to "An experiment" and saving
+                // would reuse the previous valid result and create a scanner with no scope.
+                if (!wantsExperiment) {
+                    if (values.scanner?.scope) {
+                        actions.setScannerValue('scope', null)
+                    }
+                    return
+                }
+                if (!values.scanner?.scope) {
+                    // An experiment-less stub: the validator refuses it until the picker fills it in.
+                    actions.setScannerValue('scope', { kind: 'experiment', experiment_id: null, variants: null })
+                }
+            },
+            setScannerScopeExperiment: ({ experimentId }) => {
+                if (values.experimentContext && values.experimentContext.experiment.id !== experimentId) {
+                    actions.setExperimentContext(null)
+                }
+                if (experimentId === null) {
+                    actions.setScannerValue('scope', null)
+                    return
+                }
+                // Variants reset with the experiment: the previous one's keys do not exist on this one.
+                actions.setScannerValue('scope', { kind: 'experiment', experiment_id: experimentId, variants: null })
+                actions.rebuildExperimentContext()
+            },
+
             setScannerExperiment: ({ experimentId }) => {
                 // A failed rebuild would otherwise leave the previous experiment's context in place.
                 if (values.experimentContext && values.experimentContext.experiment.id !== experimentId) {
@@ -862,11 +995,24 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 actions.rebuildExperimentContext()
             },
 
+            // kea-forms re-runs the validator on form changes only, so the variants error raised
+            // while the experiment was in flight would stick until another field is touched.
+            setExperimentContext: ({ context }) => {
+                if (context && values.showScannerErrors) {
+                    actions.setScannerValue('scope', values.scanner?.scope ?? null)
+                }
+            },
+
             // Clearing the context alone would leave the persisted targeting silently filtering to
             // exposed persons with nothing in the Triggers UI able to show or remove it.
             detachExperimentContext: () => {
                 if (values.scanner?.experiment_targeting) {
                     actions.setScannerValue('experiment_targeting', null)
+                    // Leaving the mirror of the store just cleared would keep the filter card and
+                    // the estimate scoped to an experiment this scanner no longer targets.
+                    if (values.scanner?.scope) {
+                        actions.setScannerValue('scope', null)
+                    }
                 }
             },
 

@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mongodb.so
     _MONGO_INVALID_CONNECTION_STRING_MESSAGE,
     _MONGO_NO_COLLECTIONS_MESSAGE,
     _MONGO_NOT_AUTHORIZED_MESSAGE,
+    _MONGO_PERCENT_ENCODED_HOST_MESSAGE,
     _MONGO_SERVER_TOO_OLD_MESSAGE,
     _MONGO_SRV_RECORD_MISSING_MESSAGE,
     _MONGO_SRV_SCHEME_REQUIRED_MESSAGE,
@@ -253,6 +254,14 @@ class TestMongoValidateCredentialsErrorTrackingNoise:
             (
                 InvalidURI("Username and password must be escaped according to RFC 3986, use urllib.parse.quote_plus"),
                 _MONGO_UNESCAPED_CREDENTIALS_MESSAGE,
+                False,
+            ),
+            (
+                InvalidURI(
+                    "Percent-encoding is only allowed in Unix domain socket paths and IPv6 zone indexes, "
+                    "not in hostnames"
+                ),
+                _MONGO_PERCENT_ENCODED_HOST_MESSAGE,
                 False,
             ),
             (

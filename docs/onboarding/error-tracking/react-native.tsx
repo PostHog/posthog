@@ -95,7 +95,7 @@ export const getReactNativeSteps = (ctx: OnboardingComponentsContext): StepDefin
 
                                 const App = () => {
                                   return (
-                                    <PostHogProvider apiKey="<ph_project_token>">
+                                    <PostHogProvider projectToken="<ph_project_token>">
                                       <PostHogErrorBoundary
                                         fallback={YourFallbackComponent}
                                         additionalProperties={{ screen: "home" }}
