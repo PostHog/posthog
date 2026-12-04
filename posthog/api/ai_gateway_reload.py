@@ -34,15 +34,7 @@ AI_RELOAD_REQUESTED = "ai_reload_requested"
 RETRY = {"detail": "Billing couldn't start the reload. Ask again with the same reload key."}
 
 
-class AIGatewayReloadRequestSerializer(serializers.Serializer):
-    body = serializers.CharField(
-        trim_whitespace=False,
-        help_text=(
-            "The message that you signed, as the exact JSON string that you signed. Set `type` to "
-            "`ai_reload_requested` and `organization_id` to the organization whose AI balance reached its "
-            "low-balance threshold. Set a new `reload_key` for each crossing, and send the same key to ask again."
-        ),
-    )
+class AIGatewayEnvelopeSerializer(serializers.Serializer):
     signed_at = serializers.CharField(
         trim_whitespace=False,
         help_text='The UTC time of the signature in whole seconds, such as "2026-11-23T18:04:05Z".',
@@ -53,6 +45,17 @@ class AIGatewayReloadRequestSerializer(serializers.Serializer):
         help_text=(
             "The HMAC-SHA256 of `signed_at`, a period and `body`, under the key that `key_id` names. "
             "Send it in lowercase hex."
+        ),
+    )
+
+
+class AIGatewayReloadRequestSerializer(AIGatewayEnvelopeSerializer):
+    body = serializers.CharField(
+        trim_whitespace=False,
+        help_text=(
+            "The message that you signed, as the exact JSON string that you signed. Set `type` to "
+            "`ai_reload_requested` and `organization_id` to the organization whose AI balance reached its "
+            "low-balance threshold. Set a new `reload_key` for each crossing, and send the same key to ask again."
         ),
     )
 
@@ -82,7 +85,7 @@ class AIGatewayReloadView(APIView):
     parser_classes = [JSONParser]
 
     def post(self, request: Request) -> Response:
-        if not _sent_the_gateway_token(request):
+        if not sent_the_gateway_token(request):
             return Response({"detail": "Invalid service credential"}, status=status.HTTP_401_UNAUTHORIZED)
         AIGatewayReloadRequestSerializer(data=request.data).is_valid(raise_exception=True)
         try:
@@ -113,7 +116,7 @@ class AIGatewayReloadView(APIView):
         return Response(_answer(answer), status=status.HTTP_202_ACCEPTED)
 
 
-def _sent_the_gateway_token(request: Request) -> bool:
+def sent_the_gateway_token(request: Request) -> bool:
     expected = settings.AI_GATEWAY_INTERNAL_TOKEN or ""
     authorization = request.headers.get("Authorization", "")
     prefix = "Bearer "

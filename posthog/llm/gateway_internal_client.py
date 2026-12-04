@@ -44,6 +44,12 @@ SIGNED_MESSAGE_ROUTES = {
     "ai_reload_outcome": SignedMessageRoute(
         method="PUT", path="/internal/accounts/{organization_id}/reloads/{key}", key_field="reload_key"
     ),
+    "ai_reservations_revoked": SignedMessageRoute(
+        method="POST", path="/internal/accounts/{organization_id}/revocations"
+    ),
+    "ai_credit_available": SignedMessageRoute(
+        method="POST", path="/internal/accounts/{organization_id}/credit-available"
+    ),
 }
 
 

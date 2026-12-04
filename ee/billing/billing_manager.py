@@ -1423,6 +1423,29 @@ class BillingManager:
             raise BillingServiceResponseError(res.status_code, res.text)
         return res.json()
 
+    def send_ai_reservation_call(
+        self, organization: Organization, billing_path: str, envelope: Mapping[str, Any]
+    ) -> bytes:
+        """Pass the AI gateway's signed reservation call to billing, unchanged, and return billing's signed answer.
+
+        `billing_path` is billing's route below /api/ai-credits/: `reservations`, or
+        `reservations/<reservation_id>/consume`, `/settle` or `/continue`. Billing checks the signature, books the
+        call and answers 200 with its own signed envelope. This returns the answer's bytes as billing sent them,
+        because the gateway checks billing's signature over the exact body string. Billing answers a repeat of an
+        operation ID with the same bytes. Any other status raises `BillingServiceResponseError`, whose status
+        code tells a refusal from a failure.
+        """
+        res = http_session.post(
+            f"{BILLING_SERVICE_URL}/api/ai-credits/{billing_path}",
+            headers=self.get_auth_headers(organization, service_action="ai_credit_reload"),
+            json=envelope,
+            timeout=10,
+        )
+        if res.status_code != 200:
+            # Not handle_billing_service_error, for the reason in reload_ai_balance.
+            raise BillingServiceResponseError(res.status_code, res.text)
+        return res.content
+
     def open_external_credit_pool(self, organization: Organization, *, grant_id: str, cents: int, day: str) -> None:
         res = http_session.post(
             f"{BILLING_SERVICE_URL}/api/rated-usage/external-credit-pools",
