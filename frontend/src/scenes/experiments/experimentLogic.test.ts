@@ -2866,6 +2866,46 @@ describe('experimentLogic', () => {
             }
         )
 
+        it.each<{ desc: string; exposures: any; expected: Record<string, unknown> }>([
+            {
+                desc: 'before the exposure answer, which can still add a finding',
+                exposures: null,
+                expected: { health_finding_count: 2, health_issue_count: 1, health_findings_loaded: false },
+            },
+            {
+                desc: 'after the exposure answer',
+                exposures: {
+                    timeseries: [],
+                    total_exposures: {},
+                    health_findings: [healthFinding('zero_exposures', 'flag_not_called')],
+                },
+                expected: { health_finding_count: 3, health_issue_count: 2, health_findings_loaded: true },
+            },
+        ])('reports the issues apart from the notes when the health tab opens, $desc', ({ exposures, expected }) => {
+            setHealthFindingsFlag(true)
+            const keyedLogic = mountKeyedLogic()
+            const captureSpy = jest.spyOn(posthog, 'capture').mockReturnValue(undefined as any)
+            keyedLogic.actions.setExperiment(
+                createExperiment({ id: 7, ...running, feature_flag: flag(true, multivariantFilters) })
+            )
+            keyedLogic.actions.loadExperimentHealthSuccess({
+                findings: [
+                    healthFinding('no_metric', null),
+                    { ...healthFinding('split_changed_mid_run', 'rebalanced'), severity: 'info' },
+                ],
+                checks: [],
+            })
+            if (exposures) {
+                keyedLogic.actions.loadExposuresSuccess(exposures)
+            }
+
+            keyedLogic.actions.reportHealthChecksOpened('tab')
+
+            const openedEvents = captureSpy.mock.calls.filter(([event]) => event === 'experiment health checks opened')
+            expect(openedEvents).toHaveLength(1)
+            expect(openedEvents[0][1]).toMatchObject(expected)
+        })
+
         it('loads the health with each experiment load and after a changed input, comparing only once and reporting what the edit changed', async () => {
             const health: ExperimentHealthApi = { findings: [healthFinding('no_metric', null)], checks: [] }
             const healthAfterEdit: ExperimentHealthApi = {

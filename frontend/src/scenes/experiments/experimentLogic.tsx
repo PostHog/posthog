@@ -83,19 +83,23 @@ import { featureFlagCalledMetricNames } from 'products/experiments/frontend/feat
 import { experimentsHealthRetrieve, experimentsMigrateCreate } from 'products/experiments/frontend/generated/api'
 import type { ExperimentHealthApi } from 'products/experiments/frontend/generated/api.schemas'
 import {
+    type ExperimentHealthCheckOpenKind,
     type ExperimentHealthChecksOpenedFrom,
     type ExperimentHealthFinding,
     type ExperimentHealthFindingActionKind,
     type ExperimentHealthFindingOpenKind,
     type ExperimentHealthFindingRating,
+    type ExperimentHealthSummaryView,
     type ExperimentHealthUi,
     captureExperimentHealthChecked,
     captureExperimentHealthCheckExpanded,
-    captureExperimentHealthOverviewOpened,
+    captureExperimentHealthCheckListToggled,
+    captureExperimentHealthSummaryOpened,
     captureExperimentHealthChecksOpened,
     captureExperimentHealthFindingActedOn,
     captureExperimentHealthFindingNoteSent,
     captureExperimentHealthFindingOpened,
+    captureExperimentHealthFindingOpenedByDefault,
     captureExperimentHealthFindingRated,
     captureExperimentHealthFindingShown,
     captureExperimentHealthRechecked,
@@ -781,8 +785,15 @@ export interface experimentLogicActions {
         experiment: Experiment
         forceRefresh: boolean
     }
-    reportHealthCheckExpanded: (check: HealthPanelCheck) => {
+    reportHealthCheckExpanded: (
+        check: HealthPanelCheck,
+        openKind: ExperimentHealthCheckOpenKind
+    ) => {
         check: HealthPanelCheck
+        openKind: ExperimentHealthCheckOpenKind
+    }
+    reportHealthCheckListToggled: (expanded: boolean) => {
+        expanded: boolean
     }
     reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => {
         openedFrom: ExperimentHealthChecksOpenedFrom
@@ -808,6 +819,9 @@ export interface experimentLogicActions {
         finding: ExperimentHealthFinding
         openKind: ExperimentHealthFindingOpenKind
     }
+    reportHealthFindingOpenedByDefault: (finding: ExperimentHealthFinding) => {
+        finding: ExperimentHealthFinding
+    }
     reportHealthFindingRated: (
         finding: ExperimentHealthFinding,
         rating: ExperimentHealthFindingRating
@@ -818,8 +832,8 @@ export interface experimentLogicActions {
     reportHealthFindingShown: (finding: ExperimentHealthFinding) => {
         finding: ExperimentHealthFinding
     }
-    reportHealthOverviewOpened: () => {
-        value: true
+    reportHealthSummaryOpened: (view: ExperimentHealthSummaryView) => {
+        view: ExperimentHealthSummaryView
     }
     resetRunningExperiment: () => {
         value: true
@@ -1141,8 +1155,13 @@ export const experimentLogic = kea<experimentLogicType>([
         }),
         reportHealthFindingNoteSent: (finding: ExperimentHealthFinding, note: string) => ({ finding, note }),
         reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => ({ openedFrom }),
-        reportHealthCheckExpanded: (check: HealthPanelCheck) => ({ check }),
-        reportHealthOverviewOpened: true,
+        reportHealthCheckExpanded: (check: HealthPanelCheck, openKind: ExperimentHealthCheckOpenKind) => ({
+            check,
+            openKind,
+        }),
+        reportHealthFindingOpenedByDefault: (finding: ExperimentHealthFinding) => ({ finding }),
+        reportHealthCheckListToggled: (expanded: boolean) => ({ expanded }),
+        reportHealthSummaryOpened: (view: ExperimentHealthSummaryView) => ({ view }),
         setExperimentMissing: true,
         setExperiment: (experiment: Partial<Experiment>) => ({ experiment }),
         setLaunchExperimentLoading: (loading: boolean) => ({ loading }),
@@ -1655,22 +1674,35 @@ export const experimentLogic = kea<experimentLogicType>([
         reportHealthFindingNoteSent: ({ finding, note }) => {
             captureExperimentHealthFindingNoteSent(values.experiment, finding, values.healthUi, note)
         },
-        reportHealthCheckExpanded: ({ check }) => {
-            captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi)
+        reportHealthCheckExpanded: ({ check, openKind }) => {
+            captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi, openKind)
         },
-        reportHealthOverviewOpened: () => {
-            captureExperimentHealthOverviewOpened(
+        reportHealthFindingOpenedByDefault: ({ finding }) => {
+            captureExperimentHealthFindingOpenedByDefault(values.experiment, finding, values.healthUi)
+        },
+        reportHealthCheckListToggled: ({ expanded }) => {
+            captureExperimentHealthCheckListToggled(
+                values.experiment,
+                values.healthChecks ?? [],
+                expanded,
+                values.healthUi
+            )
+        },
+        reportHealthSummaryOpened: ({ view }) => {
+            captureExperimentHealthSummaryOpened(
                 values.experiment,
                 values.healthChecks ?? [],
                 values.healthFindings?.length ?? 0,
-                values.healthUi
+                values.healthUi,
+                view
             )
         },
         reportHealthChecksOpened: ({ openedFrom }) => {
             captureExperimentHealthChecksOpened(
                 values.experiment,
                 values.healthChecks ?? [],
-                values.healthFindings?.length ?? 0,
+                values.healthFindings ?? [],
+                !values.healthPending && (values.isExperimentDraft || values.exposures !== null),
                 values.healthUi,
                 openedFrom
             )

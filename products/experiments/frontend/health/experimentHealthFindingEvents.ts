@@ -26,6 +26,7 @@ import type {
 import { getTotalExposures, hasSampleRatioMismatch } from './exposureHealth'
 import { healthCheckShowsDecidingValue } from './healthCheckValues'
 import { type HealthPanelCheck, countHealthChecks } from './healthPanelChecks'
+import { type HealthPanelFinding, healthIssues } from './healthPanelFindings'
 
 // pinned: `finding_code` property values. Insights group and filter on them, so a rename breaks those insights.
 export type ExperimentHealthFindingCode =
@@ -73,7 +74,11 @@ export interface ExperimentHealthFinding {
 }
 
 // pinned: `open_kind` property values, for the same reason as the codes above.
-export type ExperimentHealthFindingOpenKind = 'evidence' | 'docs' | 'why'
+// Every kind is a reader's choice. The `_issue` kinds are the panel's previous and next issue buttons, and `overview` is
+// a count on the overview. Insights that count clicks on a finding's list item read `why`. A finding that the panel
+// opens without a click sends `experiment health finding opened by default` instead, so this event keeps counting
+// choices only.
+export type ExperimentHealthFindingOpenKind = 'evidence' | 'docs' | 'why' | 'next_issue' | 'previous_issue' | 'overview'
 
 // pinned: `action_kind` property values, for the same reason as the codes above.
 export type ExperimentHealthFindingActionKind =
@@ -219,6 +224,18 @@ export function captureExperimentHealthFindingOpened(
     })
 }
 
+export function captureExperimentHealthFindingOpenedByDefault(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture(
+        'experiment health finding opened by default',
+        healthFindingEventProperties(experiment, finding, healthUi)
+    )
+}
+
 export function captureExperimentHealthFindingActedOn(
     experiment: Experiment,
     finding: ExperimentHealthFinding,
@@ -265,7 +282,8 @@ export function captureExperimentHealthFindingNoteSent(
 export function captureExperimentHealthChecksOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
-    findingCount: number,
+    findings: HealthPanelFinding[],
+    findingsLoaded: boolean,
     healthUi: ExperimentHealthUi,
     openedFrom: ExperimentHealthChecksOpenedFrom
 ): void {
@@ -274,7 +292,13 @@ export function captureExperimentHealthChecksOpened(
         experiment_id: experiment.id,
         experiment_status: getExperimentStatus(experiment),
         health_ui: healthUi,
-        health_finding_count: findingCount,
+        // Counts the notes too. Insights that ask whether the reader had a problem read `health_issue_count`.
+        health_finding_count: findings.length,
+        // pinned: property name
+        health_issue_count: healthIssues(findings).length,
+        // pinned: property name. False while the health answer or the exposure answer is still loading. The zero
+        // exposures finding comes from the exposure answer, so until it arrives the counts can miss it.
+        health_findings_loaded: findingsLoaded,
         checks_passed: countHealthChecks(checks, 'passed'),
         checks_finding: countHealthChecks(checks, 'finding'),
         checks_not_applicable: countHealthChecks(checks, 'not_applicable'),
@@ -284,10 +308,16 @@ export function captureExperimentHealthChecksOpened(
     })
 }
 
+// pinned: `open_kind` property values of `experiment health check expanded`. `list` is a click on the check in the list,
+// and `overview` is a count on the overview, which opens the first check with that outcome. Events from before the
+// overview counts carry none and mean the list.
+export type ExperimentHealthCheckOpenKind = 'list' | 'overview'
+
 export function captureExperimentHealthCheckExpanded(
     experiment: Experiment,
     check: HealthPanelCheck,
-    healthUi: ExperimentHealthUi
+    healthUi: ExperimentHealthUi,
+    openKind: ExperimentHealthCheckOpenKind
 ): void {
     // pinned: analytics event name, so renaming it breaks insights
     posthog.capture('experiment health check expanded', {
@@ -298,15 +328,21 @@ export function captureExperimentHealthCheckExpanded(
         check_status: check.status,
         // pinned: property name. It means that the check shows the value that decided its status.
         check_has_measurement: healthCheckShowsDecidingValue(check),
+        open_kind: openKind,
         surface: 'experiment_page',
     })
 }
 
-export function captureExperimentHealthOverviewOpened(
+// pinned: `summary_view` property values. Events from before the setup had its own entry carry none and mean the
+// overview, which showed the setup and analysis too.
+export type ExperimentHealthSummaryView = 'overview' | 'setup'
+
+export function captureExperimentHealthSummaryOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
     findingCount: number,
-    healthUi: ExperimentHealthUi
+    healthUi: ExperimentHealthUi,
+    view: ExperimentHealthSummaryView
 ): void {
     // pinned: analytics event name, so renaming it breaks insights
     posthog.capture('experiment health summary opened', {
@@ -316,6 +352,26 @@ export function captureExperimentHealthOverviewOpened(
         health_finding_count: findingCount,
         checks_passed: countHealthChecks(checks, 'passed'),
         checks_finding: countHealthChecks(checks, 'finding'),
+        summary_view: view,
+        surface: 'experiment_page',
+    })
+}
+
+export function captureExperimentHealthCheckListToggled(
+    experiment: Experiment,
+    checks: HealthPanelCheck[],
+    expanded: boolean,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health check list toggled', {
+        experiment_id: experiment.id,
+        experiment_status: getExperimentStatus(experiment),
+        health_ui: healthUi,
+        expanded,
+        checks_passed: countHealthChecks(checks, 'passed'),
+        checks_not_applicable: countHealthChecks(checks, 'not_applicable'),
+        checks_not_checked: countHealthChecks(checks, 'not_checked'),
         surface: 'experiment_page',
     })
 }

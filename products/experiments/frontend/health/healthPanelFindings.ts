@@ -79,3 +79,7 @@ export function healthPanelFindings(
 export function healthIssues(findings: HealthPanelFinding[] | null): HealthPanelFinding[] {
     return findings?.filter(({ severity }) => severity !== 'info') ?? []
 }
+
+export function healthNotes(findings: HealthPanelFinding[] | null): HealthPanelFinding[] {
+    return findings?.filter(({ severity }) => severity === 'info') ?? []
+}

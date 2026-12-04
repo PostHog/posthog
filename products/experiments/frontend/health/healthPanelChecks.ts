@@ -86,6 +86,30 @@ export function countHealthChecks(checks: HealthPanelCheck[], status: HealthPane
     return checks.filter((check) => check.status === status).length
 }
 
+export interface HealthCheckOutcomeCount {
+    status: ListedHealthCheck['status']
+    count: number
+    /** Reads after the count, as in "3 without issue". */
+    label: string
+}
+
+export function healthCheckOutcomeCounts(checks: ListedHealthCheck[]): HealthCheckOutcomeCount[] {
+    return (['passed', 'not_checked', 'not_applicable'] as const)
+        .map((status) => {
+            const count = countHealthChecks(checks, status)
+            const label =
+                status === 'passed'
+                    ? 'without issue'
+                    : status === 'not_checked'
+                      ? "couldn't check"
+                      : count === 1
+                        ? "doesn't apply"
+                        : "don't apply"
+            return { status, count, label }
+        })
+        .filter(({ count }) => count > 0)
+}
+
 export function healthChipState(findings: HealthPanelFinding[] | null): HealthChipState {
     const issues = healthIssues(findings)
     // A note needs no action, so the header marks only an experiment with an issue to fix.
