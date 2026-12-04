@@ -557,6 +557,7 @@ class OrgReport(UsageReportCounters):
     teams: dict[str, UsageReportCounters]
     usage_sources: dict[str, UsageCounterMode] | None = dataclasses.field(default=None, kw_only=True)
     counter_comparisons: dict[str, UsageCounterComparison] | None = dataclasses.field(default=None, kw_only=True)
+    ai_gateway_only: Literal[True] | None = dataclasses.field(default=None, kw_only=True)
     # The AI gateway's usage for the day in integer micro-dollars, from `add_ai_gateway_usage`.
     # A None key stays out of the report.
     posthog_ai_credit_paid_micros_in_period: int | None = dataclasses.field(default=None, kw_only=True)
@@ -4100,6 +4101,7 @@ def add_ai_gateway_usage(
         usage_by_org = {org_id: usage_by_org[org_id] for org_id in organization_ids if org_id in usage_by_org}
     missing = usage_by_org.keys() - org_reports.keys()
     for report in _empty_org_reports(missing, period.start):
+        report.ai_gateway_only = True
         org_reports[report.organization_id] = report
 
     without_report = 0
@@ -4150,7 +4152,7 @@ def _get_full_org_usage_report_as_dict(full_report: FullUsageReport) -> dict[str
         **dataclasses.asdict(full_report),
         "has_non_zero_usage": has_non_zero_usage(full_report),
     }
-    for field in ("usage_sources", "counter_comparisons", *AI_GATEWAY_USAGE_KEYS):
+    for field in ("usage_sources", "counter_comparisons", "ai_gateway_only", *AI_GATEWAY_USAGE_KEYS):
         if report[field] is None:
             del report[field]
     return report

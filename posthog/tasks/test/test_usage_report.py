@@ -2653,6 +2653,30 @@ def _gateway_response(
     return httpx.Response(status, json=body, request=httpx.Request("GET", "http://gw"))
 
 
+def _serialize_gateway_reports(reports: dict[str, OrgReport]) -> dict[str, dict[str, Any]]:
+    metadata = InstanceMetadata(
+        deployment_infrastructure="test",
+        realm="cloud",
+        period={
+            "start_inclusive": AI_GATEWAY_DAY.start.isoformat(),
+            "end_inclusive": AI_GATEWAY_DAY.end.isoformat(),
+        },
+        site_url="https://us.posthog.com",
+        product="cloud",
+        helm=None,
+        clickhouse_version=None,
+        users_who_logged_in=None,
+        users_who_logged_in_count=None,
+        users_who_signed_up=None,
+        users_who_signed_up_count=None,
+        table_sizes=None,
+        plugins_installed=None,
+        plugins_enabled=None,
+        instance_tag="test",
+    )
+    return {org_id: serialize_full_org_report(report, metadata) for org_id, report in reports.items()}
+
+
 @override_settings(AI_GATEWAY_INTERNAL_URL="http://gw", AI_GATEWAY_INTERNAL_TOKEN="tok")
 class TestAIGatewayUsage(SimpleTestCase):
     def _org_report(self, organization_id: str, **counters: int) -> OrgReport:
@@ -2667,29 +2691,6 @@ class TestAIGatewayUsage(SimpleTestCase):
             teams={},
             **{**zeroed, **counters},
         )
-
-    def _serialized(self, reports: dict[str, OrgReport]) -> dict[str, dict[str, Any]]:
-        metadata = InstanceMetadata(
-            deployment_infrastructure="test",
-            realm="cloud",
-            period={
-                "start_inclusive": AI_GATEWAY_DAY.start.isoformat(),
-                "end_inclusive": AI_GATEWAY_DAY.end.isoformat(),
-            },
-            site_url="https://us.posthog.com",
-            product="cloud",
-            helm=None,
-            clickhouse_version=None,
-            users_who_logged_in=None,
-            users_who_logged_in_count=None,
-            users_who_signed_up=None,
-            users_who_signed_up_count=None,
-            table_sizes=None,
-            plugins_installed=None,
-            plugins_enabled=None,
-            instance_tag="test",
-        )
-        return {org_id: serialize_full_org_report(report, metadata) for org_id, report in reports.items()}
 
     def test_gateway_rows_survive_a_flag_rollback_and_unknown_products_are_skipped(self) -> None:
         reports = {
@@ -2711,7 +2712,8 @@ class TestAIGatewayUsage(SimpleTestCase):
         ):
             add_ai_gateway_usage(reports, AI_GATEWAY_DAY)
 
-        serialized = self._serialized(reports)
+        serialized = _serialize_gateway_reports(reports)
+        assert all("ai_gateway_only" not in report for report in serialized.values())
         assert {key: serialized[ORG_WITH_ROWS][key] for key in AI_GATEWAY_USAGE_KEYS} == {
             "posthog_ai_credit_paid_micros_in_period": 12_000_000,
             "posthog_ai_overage_micros_in_period": 250,
@@ -2748,7 +2750,7 @@ class TestAIGatewayUsage(SimpleTestCase):
         expect_error_event: bool,
     ) -> None:
         reports = {ORG_WITH_ROWS: self._org_report(ORG_WITH_ROWS, event_count_in_period=3)}
-        before = self._serialized(reports)
+        before = _serialize_gateway_reports(reports)
 
         with (
             self.settings(AI_GATEWAY_INTERNAL_URL="" if gateway_answer is None else "http://gw"),
@@ -2757,7 +2759,7 @@ class TestAIGatewayUsage(SimpleTestCase):
         ):
             add_ai_gateway_usage(reports, AI_GATEWAY_DAY)
 
-        assert self._serialized(reports) == before
+        assert _serialize_gateway_reports(reports) == before
         assert mock_get.called is (gateway_answer is not None)
         assert mock_capture_exception.called is expect_error_event
 
@@ -2802,6 +2804,7 @@ class TestAIGatewayOnlyReport(TestCase):
         assert report.date == "2026-11-04"
         assert (report.team_count, report.teams, report.organization_user_count) == (0, {}, 0)
         assert report.event_count_in_period == 0
+        assert _serialize_gateway_reports(reports)[org_id]["ai_gateway_only"] is True
         assert report.inbox_usage_credit_paid_micros_in_period == 7
         assert has_non_zero_usage(report)
 
