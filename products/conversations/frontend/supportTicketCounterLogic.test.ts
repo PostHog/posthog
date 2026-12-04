@@ -9,9 +9,18 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
+import { browserNotificationLogic } from './browserNotificationLogic'
+import { playNotificationSound } from './playNotificationSound'
 import { supportTicketCounterLogic } from './supportTicketCounterLogic'
 
 jest.mock('lib/utils/bootTiming', () => ({ onFirstSceneRendered: jest.fn() }))
+jest.mock('./playNotificationSound', () => ({ playNotificationSound: jest.fn() }))
+
+const setTabHidden = (hidden: boolean): void => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+}
 
 describe('supportTicketCounterLogic', () => {
     let logic: ReturnType<typeof supportTicketCounterLogic.build>
@@ -32,6 +41,8 @@ describe('supportTicketCounterLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+        setTabHidden(false)
+        localStorage.clear()
         jest.useRealTimers()
         jest.restoreAllMocks()
     })
@@ -70,4 +81,45 @@ describe('supportTicketCounterLogic', () => {
         await jest.advanceTimersByTimeAsync(1)
         expect(unreadCount).toHaveBeenCalledTimes(2)
     })
+
+    it.each([
+        { soundEnabled: true, counts: [3, 4], expectedSounds: 1 },
+        { soundEnabled: true, counts: [3, 2], expectedSounds: 0 },
+        { soundEnabled: false, counts: [3, 4], expectedSounds: 0 },
+    ])(
+        'plays $expectedSounds sounds for counts $counts with sound enabled $soundEnabled',
+        async ({ soundEnabled, counts, expectedSounds }) => {
+            browserNotificationLogic.mount()
+            browserNotificationLogic.actions.setSoundEnabled(soundEnabled)
+            jest.mocked(playNotificationSound).mockClear()
+            unreadCount.mockResolvedValueOnce({ count: counts[0] }).mockResolvedValueOnce({ count: counts[1] })
+
+            logic.mount()
+            renderScene()
+            await jest.advanceTimersByTimeAsync(1)
+            expect(playNotificationSound).not.toHaveBeenCalled()
+
+            await jest.advanceTimersByTimeAsync(5_001)
+            expect(logic.values.unreadCount).toBe(counts[1])
+            expect(playNotificationSound).toHaveBeenCalledTimes(expectedSounds)
+        }
+    )
+
+    it.each([
+        { soundEnabled: true, expectedLoads: 2 },
+        { soundEnabled: false, expectedLoads: 1 },
+    ])(
+        'loads the count $expectedLoads times on a hidden tab with sound enabled $soundEnabled',
+        async ({ soundEnabled, expectedLoads }) => {
+            browserNotificationLogic.mount()
+            browserNotificationLogic.actions.setSoundEnabled(soundEnabled)
+            logic.mount()
+            renderScene()
+            await jest.advanceTimersByTimeAsync(1)
+
+            setTabHidden(true)
+            await jest.advanceTimersByTimeAsync(5_001)
+            expect(unreadCount).toHaveBeenCalledTimes(expectedLoads)
+        }
+    )
 })
