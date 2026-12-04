@@ -3066,15 +3066,18 @@ describe('handwritten tools in products', () => {
         expect(() => discoverProductTools(root)).toThrow('explain-chart.ts is missing')
     })
 
-    it('rejects a definition that claims to combine other tools', () => {
+    it.each([
+        ['combines', ['query-trends']],
+        ['always_available', true],
+    ])('rejects a definition that sets %s', (key, value) => {
         const root = productsDir({
             'insights/mcp/tools/definitions.json': JSON.stringify({
-                'explain-chart': { ...definition, combines: ['query-trends'] },
+                'explain-chart': { ...definition, [key]: value },
             }),
             'insights/mcp/tools/explain-chart.ts': 'export default () => ({})',
         })
 
-        expect(() => discoverProductTools(root)).toThrow('`combines`')
+        expect(() => discoverProductTools(root)).toThrow(`\`${key}\``)
     })
 
     it('registers each tool under its name in the barrel', () => {

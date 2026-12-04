@@ -2839,6 +2839,9 @@ interface ProductTool {
  * Finds `products/<name>/mcp/tools/definitions.json`. Each key is a tool name, its value has the shape of an
  * entry in `schema/tool-definitions.json`, and `<tool-name>.ts` next to it default-exports the tool factory.
  */
+// The catalog lets these keys widen which tools a caller gets, so a product definition, which skips MCP review, cannot set them.
+const CORE_ONLY_TOOL_KEYS = ['combines', 'always_available']
+
 function discoverProductTools(productsDir: string): ProductTool[] {
     const tools: ProductTool[] = []
     for (const product of fs.readdirSync(productsDir, { withFileTypes: true })) {
@@ -2860,11 +2863,12 @@ function discoverProductTools(productsDir: string): ProductTool[] {
                     `${path.relative(REPO_ROOT, definitionsPath)} defines "${name}", but ${name}.ts is missing next to it`
                 )
             }
-            // The catalog trusts `combines` to widen a held tool grant, so only a validated query wrapper may set it.
-            if ('combines' in definition) {
-                throw new Error(
-                    `${path.relative(REPO_ROOT, definitionsPath)}: "${name}" sets \`combines\`, which only a query wrapper file such as products/product_analytics/mcp/query-wrappers.yaml supports`
-                )
+            for (const key of CORE_ONLY_TOOL_KEYS) {
+                if (key in definition) {
+                    throw new Error(
+                        `${path.relative(REPO_ROOT, definitionsPath)}: "${name}" sets \`${key}\`, which only a core tool definition or a query wrapper file can set`
+                    )
+                }
             }
             tools.push({ name, module: `products/${product.name}/mcp/tools/${name}`, definition })
         }
