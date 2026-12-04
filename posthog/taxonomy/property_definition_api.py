@@ -1,8 +1,8 @@
 import json
 import uuid
 import hashlib
-import functools
 import dataclasses
+from collections.abc import Collection, Iterable
 from contextlib import nullcontext
 from typing import Any, Optional, Self, Union, cast
 
@@ -23,7 +23,12 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.statement_timeout import statement_timeout
-from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
+from posthog.api.tagged_item import (
+    BULK_UPDATE_TAGS_MAX_TAGS,
+    TAG_NAME_MAX_LENGTH,
+    TaggedItemSerializerMixin,
+    TaggedItemViewSetMixin,
+)
 from posthog.api.utils import action
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -35,15 +40,19 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE, property_usage_instance_id
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
+from posthog.permissions import request_subject
 from posthog.settings import EE_AVAILABLE
-from posthog.taxonomy.definition_listing import (
-    DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
-    DefinitionListTimedOut,
-    definition_list_select_column,
-    definition_read_db_alias,
-)
+from posthog.taxonomy.definition_listing import DEFINITION_LIST_STATEMENT_TIMEOUT_MS, DefinitionListTimedOut
+from posthog.taxonomy.definition_metadata_view import METADATA_FIELDS, with_metadata
 from posthog.taxonomy.definition_search import search_plan
+from posthog.taxonomy.property_examples import (
+    EXAMPLE_VALUES_CONTEXT_KEY,
+    PROPERTY_INCLUDE_PARAMETER,
+    ExampleValuesFieldMixin,
+    fetch_example_values,
+)
 from posthog.taxonomy.query_usage import (
     INCLUDE_PARAMETER,
     MAX_DEFINITIONS_FOR_USAGE_ORDERING,
@@ -67,7 +76,16 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
-from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
+from products.access_control.backend.facade import api as access_control_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.event_definitions.backend.facade.api import (
+    definition_list_columns,
+    definition_list_db_alias,
+    get_definition_metadata,
+    lock_definition_for_delete,
+)
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
@@ -94,18 +112,11 @@ class PropertyDefinitionsTimedOut(DefinitionListTimedOut):
     default_detail = "Loading properties took too long. Try a narrower search, or try again in a moment."
 
 
-@functools.cache
-def property_definition_model(is_enterprise: bool) -> type[PropertyDefinition]:
-    """The model the list query runs through, which the enterprise extension replaces."""
-    if is_enterprise:
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
-        return EnterprisePropertyDefinition
-    return PropertyDefinition
+_LIST_REPLICA_OPT_IN = "EnterprisePropertyDefinition"
 
 
 def read_db_alias() -> str:
-    return definition_read_db_alias(property_definition_model(EE_AVAILABLE))
+    return definition_list_db_alias("property", _LIST_REPLICA_OPT_IN if EE_AVAILABLE else None)
 
 
 class SeenTogetherQuerySerializer(serializers.Serializer):
@@ -272,6 +283,17 @@ def parse_json_encoded_list(value: str) -> list[str]:
     return [str(item) for item in decoded]
 
 
+def example_value_names(definitions: Iterable[PropertyDefinition], restricted_names: Collection[str]) -> list[str]:
+    # A restriction on `customer.ssn` also covers `customer`, because an object property's values carry its children.
+    return [
+        definition.name
+        for definition in definitions
+        if definition.type == PropertyDefinition.Type.EVENT
+        and not getattr(definition, "hidden", False)
+        and not access_control_api.property_key_overlaps_restriction(definition.name, restricted_names)
+    ]
+
+
 class PropertyDefinitionQuerySerializer(serializers.Serializer):
     search = serializers.CharField(
         help_text="Searches properties by name",
@@ -353,6 +375,14 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
         default=None,
     )
 
+    tags = serializers.CharField(
+        help_text=(
+            "JSON-encoded list of tag names, at most 100 names of up to 255 characters each. "
+            "Keeps properties that carry any of them."
+        ),
+        required=False,
+    )
+
     ordering = serializers.ChoiceField(
         choices=QueryUsageOrdering.choices,
         required=False,
@@ -369,6 +399,15 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
 
     def validate_excluded_properties(self, value: str) -> list[str]:
         return parse_json_encoded_list(value)
+
+    def validate_tags(self, value: str) -> list[str]:
+        tags = parse_json_encoded_list(value)
+        # Tag writes are capped at these sizes, so a longer list or name can match nothing and only costs the query.
+        if len(tags) > BULK_UPDATE_TAGS_MAX_TAGS:
+            raise ValidationError(f"At most {BULK_UPDATE_TAGS_MAX_TAGS} tags")
+        if any(len(tag) > TAG_NAME_MAX_LENGTH for tag in tags):
+            raise ValidationError(f"Tag names are at most {TAG_NAME_MAX_LENGTH} characters")
+        return tags
 
     def validate(self, attrs):
         type_ = attrs.get("type", "event")
@@ -607,6 +646,27 @@ class QueryContext:
             )
         return self
 
+    def with_tags_filter(self, tags: list[str] | None) -> Self:
+        if not tags:
+            return self
+        # EXISTS, not a join, keeps one row per definition, so the page stays a page and the count stays a count.
+        tags_filter = (
+            " AND EXISTS (SELECT 1 FROM posthog_taggeditem"
+            " JOIN posthog_tag ON posthog_tag.id = posthog_taggeditem.tag_id"
+            " WHERE posthog_taggeditem.content_type_id = %(tagged_content_type_id)s"
+            f" AND posthog_taggeditem.object_uuid = {self.property_definition_table}.id"
+            " AND posthog_tag.name = ANY(%(tags)s))"
+        )
+        return dataclasses.replace(
+            self,
+            excluded_properties_filter=self.excluded_properties_filter + tags_filter,
+            params={
+                **self.params,
+                "tags": tags,
+                "tagged_content_type_id": content_type_for(PropertyDefinition).id,
+            },
+        )
+
     def with_restricted_filter(self, restricted_property_names: set[str]) -> Self:
         if not restricted_property_names:
             return self
@@ -748,7 +808,11 @@ ALWAYS_EXCLUDED_EVENT_PROPERTIES = set(
 
 
 class PropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin,
+    QueryUsageFieldMixin,
+    ExampleValuesFieldMixin,
+    TaggedItemSerializerMixin,
+    serializers.ModelSerializer,
 ):
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -772,6 +836,7 @@ class PropertyDefinitionSerializer(
             "type",
             "group_type_index",
             "query_usage",
+            "example_values",
         )
 
     def validate(self, data):
@@ -867,18 +932,8 @@ class PropertyDefinitionViewSet(
 
             order_by_verified = False
             if EE_AVAILABLE:
-                enterprise_model = property_definition_model(EE_AVAILABLE)
-
-                # Prevent fetching deprecated `tags` field. Tags are separately fetched in TaggedItemSerializerMixin
-                property_definition_fields = ", ".join(
-                    [
-                        definition_list_select_column(f, PropertyDefinition, _METADATA_TABLE)
-                        for f in enterprise_model._meta.get_fields()
-                        if isinstance(f, Field) and f.column is not None and f.column not in ["deprecated_tags", "tags"]
-                    ]
-                )
-
-                queryset = enterprise_model.objects
+                property_definition_fields = ", ".join(definition_list_columns("property", METADATA_FIELDS["property"]))
+                queryset = queryset.using(read_db_alias())
 
                 order_by_verified = True
 
@@ -953,6 +1008,7 @@ class PropertyDefinitionViewSet(
                     else set()
                 )
                 .with_verified_filter(query.validated_data.get("verified"), use_enterprise_taxonomy=EE_AVAILABLE)
+                .with_tags_filter(query.validated_data.get("tags"))
             )
 
             span.set_attribute("joins_event_property", query_context.should_join_event_property)
@@ -1046,14 +1102,40 @@ class PropertyDefinitionViewSet(
             return queryset
         return super().filter_queryset(queryset)
 
+    def dangerously_get_required_scopes(self, request: request.Request, view: Any) -> list[str] | None:
+        # Example values are captured event data, which every other read of property values gates behind
+        # query:read. The result replaces the default scope, so both are listed.
+        if getattr(view, "action", None) == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(request):
+            return ["property_definition:read", "query:read"]
+        return None
+
     def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         serializer = super().get_serializer(*args, **kwargs)
-        if args and self._wants_query_usage():
-            definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if not args:
+            return serializer
+        definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if self._wants_query_usage():
             serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(
                 definitions, with_previous=self.action == "retrieve"
             )
+        if self.action == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(self.request):
+            examples = self._example_values_by_name(definitions)
+            if examples is not None:
+                serializer.context[EXAMPLE_VALUES_CONTEXT_KEY] = examples
         return serializer
+
+    def _example_values_by_name(self, definitions: list[PropertyDefinition]) -> dict[str, list[str]] | None:
+        # Session users carry no scopes, so the query:read scope in dangerously_get_required_scopes misses them, and
+        # AccessControlPermission checks only the property_definition resource. A member denied query access
+        # must not read captured values here either. The list still loads, without the examples.
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(self.request),
+        ):
+            return None
+        names = example_value_names(definitions, self._get_restricted_property_names("event"))
+        return fetch_example_values(self.team, names)
 
     def _wants_query_usage(self) -> bool:
         if self.action not in ("list", "retrieve"):
@@ -1079,8 +1161,8 @@ class PropertyDefinitionViewSet(
             self.team, PROPERTY_USAGE_APP_SOURCE, instance_ids, with_previous=with_previous
         )
 
-    def get_serializer_class(self) -> type[serializers.ModelSerializer]:
-        serializer_class: type[serializers.ModelSerializer] = self.serializer_class
+    def get_serializer_class(self) -> type[serializers.Serializer]:
+        serializer_class: type[serializers.Serializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_property_definition import EnterprisePropertyDefinitionSerializer
 
@@ -1120,14 +1202,12 @@ class PropertyDefinitionViewSet(
         if not EE_AVAILABLE or self.action == "destroy":
             return non_enterprise_property
 
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
         metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
             str(non_enterprise_property.id)
         )
-        return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
+        return with_metadata("property", non_enterprise_property, metadata)
 
-    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, INCLUDE_PARAMETER])
+    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         event_type = request.query_params.get("type", "event")
 
@@ -1194,6 +1274,10 @@ class PropertyDefinitionViewSet(
 
         # Virtual properties exist for events, persons, and groups
         if v.get("type") not in ["event", "person", "group"]:
+            return False
+
+        # Virtual properties carry no tags
+        if v.get("tags"):
             return False
 
         # explicit name filter  (?properties=a,b,c)

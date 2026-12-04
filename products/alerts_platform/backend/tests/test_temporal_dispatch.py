@@ -1,7 +1,7 @@
 """PR 2 rules, each asserted against a real Temporal test server:
 
 - the real dispatcher takes everything, starts one abandoned evaluation, and reports nothing remaining
-- a bound source's evaluation starts on its binding's queue, under its binding's timeout
+- a bound source's evaluation starts on its binding's queue, under its binding's timeout plus its start offset
 - discovery runs once per tick chain, never in a continued run
 - the tick awaits dispatcher reports and never an evaluation child
 - the tick exits cleanly with remaining work once its dispatch budget is spent
@@ -16,6 +16,7 @@ import uuid
 import asyncio
 import datetime as dt
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from dataclasses import replace
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -39,15 +40,17 @@ from products.alerts_platform.backend.facade.contracts import (
     OrchestrateResult,
     SourceDispatchInputs,
     SourceDispatchReport,
+    SourceEvaluationInputs,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind
 from products.alerts_platform.backend.facade.temporal import (
     EVALUATION_ACTIVITIES,
     EVALUATION_WORKFLOWS,
     SHARED_ORCHESTRATION_WORKFLOWS,
 )
 from products.alerts_platform.backend.temporal import postgres, workflows
-from products.alerts_platform.backend.temporal.sources import SOURCE_BINDINGS, SourceBinding
+from products.alerts_platform.backend.temporal.sources import APPEARANCE_WORKFLOW_NAME, SOURCE_BINDINGS, SourceBinding
 from products.alerts_platform.backend.temporal.workflows import (
     AlertsPlatformEvaluateWorkflow,
     AlertsPlatformInputs,
@@ -228,6 +231,7 @@ async def run_tick(client: Client, tick_id: str) -> OrchestrateResult:
 async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(environment: WorkflowEnvironment) -> None:
     client = environment.client
     dispatcher_id = f"dispatch-{uuid.uuid4()}"
+    second_chunk = replace(key("b"), chunk=1, chunks=2)
     orchestration_worker, evaluation_worker = workers(client)
     async with orchestration_worker, evaluation_worker:
         report: SourceDispatchReport = await client.execute_workflow(
@@ -236,7 +240,7 @@ async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(envi
                 tick_id="tick",
                 source=SourceKind.LOGS,
                 page=0,
-                batch_keys=[key("a"), key("b"), key("c")],
+                batch_keys=[key("a"), key("b"), second_chunk],
                 cutoff="2026-09-16T10:00:00+00:00",
             ),
             id=dispatcher_id,
@@ -251,7 +255,7 @@ async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(envi
             evaluation_workflow_ids=[
                 f"alerts-eval-logs-{key('a').team_id}-{key('a').slot}",
                 f"alerts-eval-logs-{key('b').team_id}-{key('b').slot}",
-                f"alerts-eval-logs-{key('c').team_id}-{key('c').slot}",
+                f"alerts-eval-logs-{key('b').team_id}-{key('b').slot}-c1",
             ],
         )
         history = await client.get_workflow_handle(dispatcher_id).fetch_history()
@@ -274,8 +278,38 @@ async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(envi
         assert (await evaluation.describe()).status == WorkflowExecutionStatus.COMPLETED
 
 
+@pytest.mark.parametrize(
+    "spread_seconds, team_1_offset",
+    [
+        (0, 0.0),
+        # Literal values, so an offset that changes between processes, as `hash()` of a string
+        # does, fails here instead of moving every team's start on each deploy.
+        (20, 7.787),
+        (45, 27.787),
+    ],
+)
+def test_a_teams_start_offset_is_fixed_and_inside_its_sources_spread(spread_seconds: int, team_1_offset: float) -> None:
+    binding = SourceBinding(
+        workflow="test-bound-evaluation",
+        task_queue="test-bound-evaluation-queue",
+        evaluation_timeout=dt.timedelta(minutes=2),
+        discovery_limit=1,
+        start_spread=dt.timedelta(seconds=spread_seconds),
+    )
+    assert binding.start_offset_seconds(SourceKind.METRICS, 1) == team_1_offset
+    offsets = {binding.start_offset_seconds(SourceKind.METRICS, team_id) for team_id in range(1, 200)}
+    if spread_seconds == 0:
+        assert offsets == {0.0}
+    else:
+        assert all(0 <= offset < spread_seconds for offset in offsets)
+        assert len(offsets) > 100
+        chunk_offsets = {binding.start_offset_seconds(SourceKind.METRICS, 1, chunk) for chunk in range(4)}
+        assert len(chunk_offsets) == 4
+
+
+@pytest.mark.parametrize("spread_seconds", [0, 20])
 async def test_a_bound_source_evaluates_on_its_own_queue_under_its_own_timeout(
-    environment: WorkflowEnvironment,
+    environment: WorkflowEnvironment, spread_seconds: int
 ) -> None:
     client = environment.client
     dispatcher_id = f"dispatch-{uuid.uuid4()}"
@@ -284,6 +318,7 @@ async def test_a_bound_source_evaluates_on_its_own_queue_under_its_own_timeout(
         task_queue="test-bound-evaluation-queue",
         evaluation_timeout=dt.timedelta(minutes=12),
         discovery_limit=1,
+        start_spread=dt.timedelta(seconds=spread_seconds),
     )
     orchestration_worker, evaluation_worker = workers(client)
     with patch.dict(SOURCE_BINDINGS, {SourceKind.INSIGHT: binding}):
@@ -305,11 +340,58 @@ async def test_a_bound_source_evaluates_on_its_own_queue_under_its_own_timeout(
     history = await client.get_workflow_handle(dispatcher_id).fetch_history()
     (initiated,) = events_of(history, EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED)
     child = initiated.start_child_workflow_execution_initiated_event_attributes
-    assert (child.workflow_type.name, child.task_queue.name, child.workflow_execution_timeout.ToTimedelta()) == (
+    offset = binding.start_offset_seconds(SourceKind.INSIGHT, key("bound").team_id)
+    (evaluation_inputs,) = await client.data_converter.decode(child.input.payloads, [SourceEvaluationInputs])
+    assert (
+        child.workflow_type.name,
+        child.task_queue.name,
+        child.workflow_execution_timeout.ToTimedelta(),
+        evaluation_inputs.start_offset_seconds,
+    ) == (
         binding.workflow,
         binding.task_queue,
-        binding.evaluation_timeout,
+        binding.evaluation_timeout + dt.timedelta(seconds=offset),
+        offset,
     )
+    assert (offset > 0) == (spread_seconds > 0)
+
+
+@pytest.mark.asyncio
+async def test_an_appearance_key_starts_the_platform_evaluation_beside_the_source_one(
+    environment: WorkflowEnvironment,
+) -> None:
+    client = environment.client
+    dispatcher_id = f"dispatch-{uuid.uuid4()}"
+    threshold = key("both")
+    appearance = replace(threshold, alert_kind=PlatformAlertKind.APPEARANCE)
+    orchestration_worker, evaluation_worker = workers(client)
+    async with orchestration_worker, evaluation_worker:
+        report = await client.execute_workflow(
+            AlertsPlatformSourceDispatchWorkflow.run,
+            SourceDispatchInputs(
+                tick_id="tick",
+                source=SourceKind.LOGS,
+                page=0,
+                batch_keys=[threshold, appearance],
+                cutoff="2026-09-16T10:00:00+00:00",
+            ),
+            id=dispatcher_id,
+            task_queue=ORCHESTRATION_QUEUE,
+            execution_timeout=dt.timedelta(seconds=30),
+        )
+
+    history = await client.get_workflow_handle(dispatcher_id).fetch_history()
+    started = {
+        event.start_child_workflow_execution_initiated_event_attributes.workflow_id: (
+            event.start_child_workflow_execution_initiated_event_attributes.workflow_type.name
+        )
+        for event in events_of(history, EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED)
+    }
+    threshold_id = f"alerts-eval-logs-{threshold.team_id}-{threshold.slot}"
+    assert set(started) == {threshold_id, f"{threshold_id}-appearance"}
+    assert started[f"{threshold_id}-appearance"] == APPEARANCE_WORKFLOW_NAME
+    assert started[threshold_id] != APPEARANCE_WORKFLOW_NAME
+    assert report.dispatched == 2
 
 
 async def test_a_key_whose_evaluation_still_runs_is_skipped_without_losing_the_page(

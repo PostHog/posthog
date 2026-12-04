@@ -137,18 +137,18 @@ def _client_config(api_token: str, api_version: str) -> ClientConfig:
     }
 
 
-def get_channel_id(api_token: str, api_version: str) -> str:
-    """Resolve the 24-hex channel id every other endpoint is scoped by."""
+def get_channel(api_token: str, api_version: str) -> dict[str, Any]:
+    """Fetch GET /channels/me, whose 24-hex id (and username) scope every other endpoint."""
     response = _tracked_session(api_token).get(
         f"{streamelements_base_url(api_version)}/channels/me",
         headers={"Authorization": f"Bearer {api_token}", "Accept": "application/json"},
         timeout=30,
     )
     response.raise_for_status()
-    channel_id = response.json().get("_id")
-    if not channel_id:
+    channel = response.json()
+    if not channel.get("_id"):
         raise ValueError("StreamElements did not return a channel id for this token")
-    return str(channel_id)
+    return channel
 
 
 def validate_credentials(api_token: str, api_version: str) -> tuple[bool, str | None]:
@@ -190,8 +190,11 @@ def streamelements_source(
     config = STREAMELEMENTS_ENDPOINTS[endpoint]
 
     path = config.path
-    if "{channel}" in path:
-        path = path.format(channel=get_channel_id(api_token, api_version))
+    if "{channel}" in path or "{username}" in path:
+        channel = get_channel(api_token, api_version)
+        if "{username}" in path and not channel.get("username"):
+            raise ValueError("StreamElements did not return a channel username for this token")
+        path = path.format(channel=channel["_id"], username=channel.get("username"))
 
     params: dict[str, Any] = dict(config.params)
     use_incremental = should_use_incremental_field and config.supports_incremental
@@ -221,6 +224,8 @@ def streamelements_source(
         # except for single-object endpoints, whose dict body intentionally becomes one row.
         "data_selector_required": config.returns_list,
     }
+    if config.response_actions:
+        endpoint_config["response_actions"] = config.response_actions
 
     rest_config: RESTAPIConfig = {
         "client": _client_config(api_token, api_version),

@@ -50,7 +50,6 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
-import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
@@ -64,7 +63,11 @@ import {
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
 } from './helpers/tracking-code'
-import { transactionalEmailIdentity, transactionalEmailIdentityTags } from './helpers/transactional-email-identity'
+import {
+    callerEmailTags,
+    transactionalEmailIdentity,
+    transactionalEmailIdentityTags,
+} from './helpers/transactional-email-identity'
 import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
 import {
@@ -85,10 +88,12 @@ import {
 import {
     MessageHeader,
     SesEmail,
+    SesSend,
     SesSendOutcomeKind,
     SesSendOutcomeOf,
     SesThrottleErrorName,
     SesTransport,
+    sesClientMode,
 } from './ses-transport'
 
 const emailEngagementSettingReadFailuresTotal = new Counter({
@@ -110,7 +115,6 @@ const AUTO_SUBMITTED_HEADER_NAME = 'Auto-Submitted'
 const AUTO_SUBMITTED_HEADER_VALUE = 'auto-generated'
 const AUTO_SUBMITTED_HEADER: MessageHeader = { Name: AUTO_SUBMITTED_HEADER_NAME, Value: AUTO_SUBMITTED_HEADER_VALUE }
 const SES_HEADER_VALUE_MAX_LENGTH = 870
-const UNSUBSCRIBE_URL_PLACEHOLDER = /\{\{\s*unsubscribe_url\s*\}\}/g
 
 // References ends with the parent's ID (RFC 5322 section 3.6.4). One that would pass SES's header limit keeps the
 // thread root and the newest IDs, as RFC 5537 section 3.4.4 does.
@@ -140,6 +144,13 @@ const emailQueueToSendMs = new Histogram({
     help: 'Milliseconds an email waits on the email queue before its handoff to SES. For source="transactional_api" the wait starts when cdp-api created the job, or at its scheduled time for a scheduled send, so it is the time from the API\'s 202 or the scheduled time to SES and includes every throttled or rate-limited retry. For source="workflow" the wait starts at the job\'s scheduled time: when the job joined the email queue, or when a delayed or rescheduled send became due, so a retried send measures only its last wait. priority_class is the email queue lane. team_capped is true when the team sending cap delayed the send, so that alerts can leave out a wait that the cap causes on purpose. with_files is true for an email that carries attachment files, so plain sends can be read apart from them.',
     labelNames: ['source', 'priority_class', 'team_capped', 'with_files'],
     buckets: [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
+})
+
+const emailAcceptToSesMs = new Histogram({
+    name: 'cdp_email_accept_to_ses_ms',
+    help: 'Milliseconds from acceptedAt (falling back to queueCreatedAt when absent, or state.scheduledAt if later; includes retry waits) for transactional_api sends, or from queueDueAt for workflow sends (current dequeue attempt), until AWS SES returns a message ID on the standard (non-sandbox) sender path. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
+    labelNames: ['source', 'priority_class', 'with_files', 'mode'],
+    buckets: [5, 10, 20, 35, 50, 75, 100, 150, 250, 500, 1_000, 2_500, 5_000, 10_000],
 })
 
 type EmailQueueWait = { source: 'transactional_api' | 'workflow'; startedAt: DateTime; teamCapped: boolean }
@@ -1109,6 +1120,7 @@ export class EmailService {
                         ? {
                               $email_transactional: true,
                               ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
+                              ...(params.tags && { $email_tags: params.tags }),
                           }
                         : {}),
                     $email_to: params.to.email,
@@ -1234,11 +1246,10 @@ export class EmailService {
             // function. Checking here means callers can't bypass it by taking a different upstream
             // route. Suppressed addresses are removed from every list. A suppressed `to` is replaced by
             // the first deliverable cc address, and the send is skipped only when none is left.
-            const recipients = this.withoutMarketingCopies(invocation, params, addLog)
             const suppressionOptions: SuppressionCheckOptions = {
                 transactional: invocation.hogFunction?.metadata?.message_category_type === 'transactional',
             }
-            const suppression = await removeSuppressedRecipients(recipients, (email) =>
+            const suppression = await removeSuppressedRecipients(params, (email) =>
                 this.emailSuppressionService.isSuppressed(invocation.teamId, email, suppressionOptions)
             )
             if (suppression.skip) {
@@ -1262,16 +1273,16 @@ export class EmailService {
                 )
             }
             // Always send the lists the suppression check parsed, so delivery uses the addresses it checked.
-            const deliverableParams = this.withUnsubscribeLink(invocation, {
-                ...recipients,
+            const deliverableParams = {
+                ...params,
                 to:
                     suppression.promotedTo ??
-                    (recipients.to?.email
-                        ? { ...recipients.to, email: quoteMailbox(unquoteMailbox(recipients.to.email)) }
-                        : recipients.to),
+                    (params.to?.email
+                        ? { ...params.to, email: quoteMailbox(unquoteMailbox(params.to.email)) }
+                        : params.to),
                 cc: suppression.cc,
                 bcc: suppression.bcc,
-            })
+            }
 
             return {
                 kind: 'proceed',
@@ -1735,6 +1746,7 @@ export class EmailService {
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
                           { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
+                          ...callerEmailTags(params.tags),
                           ...(this.templateTagsTeams(result.invocation.teamId)
                               ? transactionalEmailIdentityTags(
                                     params.template ?? result.invocation.hogFunction?.metadata
@@ -1810,66 +1822,37 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
+        const priorityClass = getEmailQueuePriorityClass(result.invocation.hogFunction.metadata)
         if (queueWait) {
             emailQueueToSendMs
                 .labels({
                     source: queueWait.source,
-                    priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                    priority_class: priorityClass,
                     team_capped: queueWait.teamCapped ? 'true' : 'false',
                     with_files: withFiles,
                 })
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const outcome = await this.sesTransport.send(
-            deadline
-                ? { email: sendEmailParams, files, deadline }
-                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
-        )
-        return messageIdOrSendError(outcome, from.email)
-    }
-
-    private withoutMarketingCopies(
-        invocation: CyclotronJobInvocationHogFunction,
-        params: CyclotronInvocationQueueParametersEmailType,
-        addLog: ReturnType<typeof createAddLogFunction>
-    ): CyclotronInvocationQueueParametersEmailType {
-        if (invocation.state?.send?.category?.type !== 'marketing') {
-            return params
+        const send: SesSend = deadline
+            ? { email: sendEmailParams, files, deadline }
+            : {
+                  email: sendEmailParams,
+                  mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
+              }
+        const outcome = await this.sesTransport.send(send)
+        const messageId = messageIdOrSendError(outcome, from.email)
+        if (queueWait) {
+            emailAcceptToSesMs
+                .labels({
+                    source: queueWait.source,
+                    priority_class: priorityClass,
+                    with_files: withFiles,
+                    mode: sesClientMode(send),
+                })
+                .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
-        if (params.cc?.trim() || params.bcc?.trim()) {
-            addLog(
-                'warn',
-                "Not sending this email's copies: a marketing email goes only to its recipient, with their own unsubscribe link."
-            )
-        }
-        return { ...params, cc: undefined, bcc: undefined }
-    }
-
-    private withUnsubscribeLink(
-        invocation: CyclotronJobInvocationHogFunction,
-        params: CyclotronInvocationQueueParametersEmailType
-    ): CyclotronInvocationQueueParametersEmailType {
-        if (invocation.state?.send?.category?.type !== 'marketing' || !params.to?.email) {
-            return params
-        }
-        const url = this.recipientTokensService.generatePreferencesUrl(
-            { team_id: invocation.teamId, identifier: unquoteMailbox(params.to.email) },
-            preferencesTokenSourceForInvocation(invocation)
-        )
-        const expandedBytes = (body: string | undefined, link: string): number =>
-            (body?.match(UNSUBSCRIBE_URL_PLACEHOLDER) ?? []).reduce(
-                (total, placeholder) => total + Buffer.byteLength(link) - placeholder.length,
-                Buffer.byteLength(body ?? '')
-            )
-        if (exceedsLargestSend(expandedBytes(params.html, escapeHtml(url)) + expandedBytes(params.text, url))) {
-            throw new MessageTooLargeError()
-        }
-        return {
-            ...params,
-            html: params.html.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => escapeHtml(url)),
-            text: params.text?.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => url),
-        }
+        return messageId
     }
 
     private generateUnsubscribeHeaders(

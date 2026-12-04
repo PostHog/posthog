@@ -21,7 +21,6 @@ from posthog.models.product_intent.product_intent import (
     enqueue_product_activation_calc_debounced,
 )
 from posthog.models.team.team import Team
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.utils import get_instance_realm
 
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -29,6 +28,7 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models.session_recording import SessionRecording
 from products.surveys.backend.models import Survey
 from products.workflows.backend.facade.testing import create_workflow_for_test
 

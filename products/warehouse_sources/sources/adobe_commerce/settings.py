@@ -129,6 +129,31 @@ ADOBE_COMMERCE_ENDPOINTS: dict[str, AdobeCommerceEndpointConfig] = {
         path="/taxClasses/search",
         primary_keys=["class_id"],
     ),
+    "sales_rules": AdobeCommerceEndpointConfig(
+        name="sales_rules",
+        path="/salesRules/search",
+        primary_keys=["rule_id"],
+    ),
+    "attribute_sets": AdobeCommerceEndpointConfig(
+        name="attribute_sets",
+        path="/products/attribute-sets/sets/list",
+        primary_keys=["attribute_set_id"],
+    ),
+    # Only stores with the B2B modules expose this route.
+    "companies": AdobeCommerceEndpointConfig(
+        name="companies",
+        path="/company/",
+        primary_keys=["id"],
+        full_refresh_sort_field="entity_id",
+    ),
+    # Rows carry no id of their own: Magento keys them on the (sku, source_code) pair, so pages
+    # sort on the table's hidden `source_item_id` column to stay stable.
+    "inventory_source_items": AdobeCommerceEndpointConfig(
+        name="inventory_source_items",
+        path="/inventory/source-items",
+        primary_keys=["sku", "source_code"],
+        full_refresh_sort_field="source_item_id",
+    ),
     "store_views": AdobeCommerceEndpointConfig(
         name="store_views",
         path="/store/storeViews",

@@ -193,7 +193,7 @@ class TestPaginationAndResume:
                 (
                     "reason",
                     {"error": "start_date test-key is invalid"},
-                    "Tenjin rejected the request: start_date REDACTED is invalid",
+                    "Tenjin rejected the request: start_date [REDACTED] is invalid",
                 ),
                 (
                     "no_reason",

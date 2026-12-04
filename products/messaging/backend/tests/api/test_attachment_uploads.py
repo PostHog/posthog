@@ -290,15 +290,13 @@ class TestAttachmentUploads(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_key_without_the_send_scope", ("hog_flow:read",), True, status.HTTP_403_FORBIDDEN),
-            ("a_key_with_the_workflows_scope", ("hog_flow:write",), True, status.HTTP_200_OK),
-            ("while_sending_from_code_is_off", ("transactional_email:write",), False, status.HTTP_404_NOT_FOUND),
+            ("a_key_without_the_send_scope", ("hog_flow:read",), status.HTTP_403_FORBIDDEN),
+            ("a_key_with_the_workflows_scope", ("hog_flow:write",), status.HTTP_200_OK),
         ]
     )
     def test_takes_uploads_from_whoever_can_send_from_code(
-        self, mock_post, flag, _capture, _name, scopes, flag_on, expected_status
+        self, mock_post, _flag, _capture, _name, scopes, expected_status
     ):
-        flag.return_value = flag_on
         mock_post.configure_mock(**_cdp_answers(200, {"files": [UPLOAD_INVOICE, PRESENT_LOGO]}))
 
         response = self._upload(TWO_FILES, scopes)

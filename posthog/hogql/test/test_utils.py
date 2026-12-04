@@ -1,5 +1,7 @@
 import time
+from datetime import UTC, datetime
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest import TestCase
 
@@ -10,7 +12,7 @@ from parameterized import parameterized
 from posthog.hogql import ast
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import pretty_print_in_tests
-from posthog.hogql.utils import deserialize_hx_ast, ilike_matches, like_matches
+from posthog.hogql.utils import deserialize_hx_ast, ilike_matches, is_integer_timezone, like_matches
 
 
 class TestIlikeMatches(BaseTest):
@@ -438,7 +440,7 @@ class TestUtils(SimpleTestCase):
                 }
             )
 
-        self.assertEqual(str(e.exception), f"Invalid join constraint type: {constraint_type}")
+        self.assertEqual(str(e.exception), "Invalid value of type 'str' for 'JoinConstraint.constraint_type'")
 
     def test_deserialize_hx_ast(self):
         assert deserialize_hx_ast(
@@ -533,6 +535,53 @@ class TestUtils(SimpleTestCase):
                 }
             )
         self.assertEqual(str(e.exception), "Invalid or missing '__hx_ast' kind: Invalid")
+
+    @parameterized.expand(
+        [
+            (
+                "node_of_another_class",
+                {"__hx_ast": "SampleExpr", "sample_value": {"__hx_ast": "Field", "chain": ["event"]}},
+                "Invalid value of type 'Field' for 'SampleExpr.sample_value'",
+            ),
+            (
+                "plain_value_where_a_node_is_declared",
+                {"__hx_ast": "SampleExpr", "sample_value": 1},
+                "Invalid value of type 'int' for 'SampleExpr.sample_value'",
+            ),
+            (
+                "text_where_a_list_is_declared",
+                {"__hx_ast": "Field", "chain": "event"},
+                "Invalid value of type 'str' for 'Field.chain'",
+            ),
+            (
+                "boolean_where_a_number_is_declared",
+                {"__hx_ast": "Field", "chain": [True]},
+                "Invalid value of type 'bool' for 'Field.chain'",
+            ),
+            (
+                "unknown_operator",
+                {"__hx_ast": "ArithmeticOperation", "op": "~", "left": 1, "right": 2},
+                "Invalid value of type 'str' for 'ArithmeticOperation.op'",
+            ),
+            (
+                "settings_object",
+                {"__hx_ast": "SelectQuery", "select": [1], "settings": {"max_threads": 1}},
+                "Invalid value of type 'dict' for 'SelectQuery.settings'",
+            ),
+            ("missing_field", {"__hx_ast": "Field"}, "Invalid value of type 'NoneType' for 'Field.chain'"),
+            ("resolved_type_as_a_node", {"__hx_ast": "StringType"}, "Invalid or missing '__hx_ast' kind: StringType"),
+            (
+                "resolved_type_on_a_node",
+                {"__hx_ast": "Field", "chain": ["event"], "type": {"__hx_ast": "StringType"}},
+                "Invalid or missing '__hx_ast' kind: StringType",
+            ),
+        ]
+    )
+    def test_deserialize_hx_ast_rejects_a_value_of_the_wrong_type(self, _name: str, node: dict, message: str) -> None:
+        with self.assertRaises(ValueError) as raised:
+            deserialize_hx_ast(node)
+
+        self.assertEqual(str(raised.exception), message)
 
 
 class TestPrettyPrintInTests(TestCase):
@@ -649,3 +698,27 @@ class TestPrettyPrintInTests(TestCase):
 
     def test_none_query_returns_empty_string(self) -> None:
         self.assertEqual(pretty_print_in_tests(None, 1), "")
+
+
+class TestIsIntegerTimezone(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("utc", "UTC", None, True),
+            ("kathmandu_quarter_hour", "Asia/Kathmandu", None, False),
+            ("kolkata_half_hour", "Asia/Kolkata", None, False),
+            ("unknown", "Not/A Timezone", None, False),
+            ("new_york_ambiguous", "America/New_York", datetime(2026, 11, 1, 1, 30, tzinfo=UTC), True),
+            ("new_york_nonexistent", "America/New_York", datetime(2026, 3, 8, 2, 30, tzinfo=UTC), True),
+            ("london_ambiguous", "Europe/London", datetime(2026, 10, 25, 1, 30, tzinfo=UTC), True),
+            ("london_nonexistent", "Europe/London", datetime(2026, 3, 29, 1, 30, tzinfo=UTC), True),
+            ("sydney_ambiguous", "Australia/Sydney", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), True),
+            ("sydney_nonexistent", "Australia/Sydney", datetime(2026, 10, 4, 2, 30, tzinfo=UTC), True),
+            ("adelaide_ambiguous", "Australia/Adelaide", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), False),
+        ]
+    )
+    def test_is_integer_timezone(self, _name: str, timezone: str, instant: datetime | None, expected: bool) -> None:
+        if instant is None:
+            assert is_integer_timezone(timezone) is expected
+            return
+        with time_machine.travel(instant, tick=False):
+            assert is_integer_timezone(timezone) is expected

@@ -8,7 +8,8 @@ from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
-from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
+from posthog.admin.authorization import DELETION_AUTHORIZED_GROUPS
+from posthog.admin.console.organization_sign_in_panels import PLATFORM_FEATURES
 from posthog.admin.console.panels import Fact, Gate, Operation, Panel, ReasonForm, Tone
 from posthog.admin.console.registry import console
 from posthog.event_usage import get_request_analytics_properties, report_user_action
@@ -165,8 +166,8 @@ def _other_environments(team: Team) -> str:
     return f" It also deletes the project's other environments: {', '.join(others)}." if others else ""
 
 
-# Staff access alone must not start an irreversible deletion, so the ClickHouse team decides who may.
-DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP)
+# Staff access alone must not start an irreversible deletion, so only the authorized groups may.
+DELETION_GATE = Gate.group(*DELETION_AUTHORIZED_GROUPS)
 
 
 @console.register_panel
@@ -174,7 +175,7 @@ class ProjectDeletionPanel(Panel):
     record = "team"
     key = "deletion"
     title = "Deletion"
-    owner = None
+    owner = PLATFORM_FEATURES
     order = 10
     danger = True
 

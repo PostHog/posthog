@@ -51,6 +51,12 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext, Mul
 
 logger = structlog.get_logger(__name__)
 
+SUGGESTIONS_JSON_RETRY_PROMPT = (
+    "Your last reply did not contain the JSON object the task asks for. "
+    "Reply now with only that JSON object, matching the ScoutSuggestionBatch schema in the task. "
+    "Keep the suggestions you already found. Do not add prose or code fences."
+)
+
 
 def _valid_cron(expression: str) -> bool:
     # The same rule the scout create API applies, so a stored schedule can never fail on create.
@@ -251,8 +257,12 @@ async def arun_scout_suggestions(
             mcp_gateway_server_ids=[],
             ai_stage=SUGGESTIONS_AI_STAGE,
             max_poll_seconds=settings.max_runtime_s,
-            # No prose salvage: an unparseable close-out is a failed generation, since no human is
-            # there to repair it and the Create action needs the structured draft.
+            # A prose close-out usually still holds the scan's findings, so one follow-up turn on the
+            # same session asks for them as JSON before the generation fails.
+            json_retry_prompt=SUGGESTIONS_JSON_RETRY_PROMPT,
+            # No prose salvage: a close-out that is still unparseable after the retry is a failed
+            # generation, since no human is there to repair it and the Create action needs the
+            # structured draft.
             fallback_from_text=None,
         )
         task_run_id = str(session.task_run.id)

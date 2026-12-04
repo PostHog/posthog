@@ -20,6 +20,9 @@ _STATIC_SCHEMAS = [
     "financial_actions",
     "customers",
     "instruments",
+    "dispute_evidence",
+    "dispute_scheme_files",
+    "issuing_transactions",
 ]
 
 
@@ -124,6 +127,9 @@ class TestCheckoutComSource:
             "financial_actions": ["payment_requested_on"],
             "customers": ["payment_requested_on"],
             "instruments": ["payment_requested_on"],
+            "dispute_evidence": ["dispute_last_update"],
+            "dispute_scheme_files": ["dispute_last_update"],
+            "issuing_transactions": ["created_on"],
         }
 
     @mock.patch(DISCOVER_PATCH)

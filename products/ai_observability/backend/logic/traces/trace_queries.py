@@ -102,6 +102,15 @@ class GitStampRow:
 
 
 @frozen
+class DistributedIdRow:
+    uuid: str
+    event: str
+    timestamp: datetime
+    otel_trace_id: str | None
+    otel_span_id: str | None
+
+
+@frozen
 class PersonRow:
     distinct_id: str
     display_name: str | None
@@ -185,6 +194,15 @@ _SELECTED: dict[str, ast.Expr] = {
 }
 
 
+_DISTRIBUTED_ID_COLUMNS: dict[str, ast.Expr] = {
+    "uuid": ast.Field(chain=["uuid"]),
+    "event": ast.Field(chain=["event"]),
+    "timestamp": ast.Field(chain=["timestamp"]),
+    "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
+    "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
+}
+
+
 def _select(selected: dict[str, ast.Expr] = _SELECTED) -> list[ast.Expr]:
     return [
         expr if isinstance(expr, ast.Field) and expr.chain == [alias] else ast.Alias(alias=alias, expr=expr)
@@ -214,9 +232,11 @@ def filter_conditions() -> ast.Placeholder:
     return ast.Placeholder(expr=ast.Field(chain=["filter_conditions"]))
 
 
-def _trace_rows_query(columns: Sequence[str] = tuple(_SELECTED)) -> ast.SelectQuery:
+def _trace_rows_query(
+    columns: Sequence[str] = tuple(_SELECTED), selected: dict[str, ast.Expr] = _SELECTED
+) -> ast.SelectQuery:
     return ast.SelectQuery(
-        select=_select({column: _SELECTED[column] for column in columns}),
+        select=_select({column: selected[column] for column in columns}),
         select_from=ai_events(),
         where=ast.And(exprs=[event_in(TRACE_EVENT_NAMES), filter_conditions()]),
         order_by=[
@@ -328,6 +348,12 @@ def _git_stamps_query() -> ast.SelectQuery:
         select_from=ast.JoinExpr(table=_trace_rows_query(columns)),
         where=ast.Call(name="notEmpty", args=[branch]),
     )
+
+
+def _distributed_ids_query() -> ast.SelectQuery:
+    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows. Events
+    # without an id are kept: an empty result would send the read to the shared events table.
+    return _trace_rows_query(tuple(_DISTRIBUTED_ID_COLUMNS), _DISTRIBUTED_ID_COLUMNS)
 
 
 def _node_query(selection: ast.Expr) -> ast.SelectQuery:
@@ -1178,4 +1204,28 @@ def load_trace_git_rows(
         for uuid, timestamp, branch, repo in read_trace(
             "ai_trace_git", _git_stamps_query, team, user, trace_id, timestamp_hint, widen_unhinted=False
         )
+    )
+
+
+def load_trace_distributed_id_rows(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> tuple[DistributedIdRow, ...]:
+    return tuple(
+        DistributedIdRow(
+            uuid=str(uuid),
+            event=event,
+            timestamp=timestamp,
+            otel_trace_id=read_text(otel_trace_id),
+            otel_span_id=read_text(otel_span_id),
+        )
+        for uuid, event, timestamp, otel_trace_id, otel_span_id in read_trace(
+            "ai_trace_distributed_ids",
+            _distributed_ids_query,
+            team,
+            user,
+            trace_id,
+            timestamp_hint,
+            widen_unhinted=False,
+        )
+        if read_text(otel_trace_id)
     )

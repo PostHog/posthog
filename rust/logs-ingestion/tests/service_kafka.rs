@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use common::{array, canonical, get, js_sort_cmp, load_json, scenarios_dir, string};
 use futures::FutureExt;
-use ingestion_framework::{Headers, IngestionOutputs, KafkaMessage, OutputMessage};
+use ingestion_framework_node_port::{Headers, IngestionOutputs, KafkaMessage, OutputMessage};
 use logs_ingestion::avro::decode_container;
 use logs_ingestion::js::{json_parse, json_stringify, JsObject, JsString, JsValue};
 use logs_ingestion::pipeline::scenario::{kafka_message, scenario_parts, PinnedClock};

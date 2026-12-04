@@ -1,0 +1,237 @@
+from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
+from typing import TYPE_CHECKING, Literal, cast
+
+from pydantic import JsonValue
+
+from posthog.schema import RecordingsQuery
+
+from posthog.models.team import Team
+from posthog.models.user import User
+
+from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.authorization.backend.facade.contracts import Subject
+from products.session_replay.backend import data_retention
+from products.session_replay.backend.facade.contracts import (
+    BumpStuckCounterInput,
+    RecordingBlock,
+    RecordingsSystemStatus,
+    SavedFilterViews,
+)
+from products.session_replay.backend.logic import recordings
+from products.session_replay.backend.recording_deletion_form import (
+    RECENT_RUNS,
+    describe_query,
+    normalize_date_filter,
+    session_ids_from_csv,
+)
+from products.session_replay.backend.temporal.rasterize_recording.activities import stuck_counter
+from products.session_replay.backend.temporal.rasterize_recording.render_input import rasterization_input_from_context
+from products.session_replay.backend.temporal.rasterize_recording.storage_keys import content_location_from_s3_uri
+
+if TYPE_CHECKING:
+    from posthog.models.organization import ProductFeature
+
+from products.session_replay.backend.temporal.rasterize_recording.types import (
+    compute_params_fingerprint,
+    navigation_from_export_context,
+)
+
+__all__ = [
+    "RECENT_RUNS",
+    "batch_session_exists",
+    "bump_stuck_counter",
+    "collection_session_ids",
+    "compute_params_fingerprint",
+    "content_location_from_s3_uri",
+    "create_default_playlists",
+    "describe_query",
+    "ensure_recording",
+    "list_recording_blocks",
+    "navigation_from_export_context",
+    "normalize_date_filter",
+    "parse_feature_to_entitlement",
+    "rasterization_input_from_context",
+    "read_stuck_session_ids",
+    "recording_access_ref",
+    "recording_access_satisfied",
+    "recording_status_month_to_date",
+    "recording_viewer_access",
+    "recordings_query_from_filters",
+    "recordings_query_from_params",
+    "recordings_query_has_event_filters",
+    "recordings_viewed_count",
+    "retention_period_in_days",
+    "retention_violates_entitlement",
+    "saved_filter_recordings_query",
+    "saved_filter_view_counts",
+    "session_id_lower_bound",
+    "session_ids_from_csv",
+    "shared_recording_data",
+    "soon_to_expire_session_counts",
+    "store_pinned_recording_metadata",
+    "validate_retention_period",
+]
+
+
+async def bump_stuck_counter(inputs: BumpStuckCounterInput) -> None:
+    """Count one more failed render envelope against a session, so repeat offenders are quarantined."""
+    await stuck_counter.bump_stuck_counter(inputs)
+
+
+def read_stuck_session_ids(team_id: int, session_ids: list[str]) -> set[str]:
+    """The sessions among `session_ids` that the rasterizer has quarantined."""
+    return stuck_counter.read_stuck_session_ids(team_id, session_ids)
+
+
+def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
+    """Object-level viewer access per session with a recording row. Sessions without one are left out.
+
+    `subject=None` means the principal of the current request.
+    """
+    return recordings.recording_viewer_access(team_id, session_ids, subject)
+
+
+def recording_access_ref(team_id: int, session_id: str) -> ObjectAccessRef | None:
+    return recordings.recording_access_ref(team_id, session_id)
+
+
+async def list_recording_blocks(team_id: int, session_id: str) -> list[RecordingBlock]:
+    """The recording's blocks; listing keys off the session and team only, so no row is needed."""
+    return await recordings.list_recording_blocks(team_id, session_id)
+
+
+def create_default_playlists(team_id: int, playlists: Iterable[Mapping[str, object]]) -> None:
+    recordings.create_default_playlists(team_id, playlists)
+
+
+def store_pinned_recording_metadata(team: Team, session_ids: list[str]) -> None:
+    """Store start_time and retention on pinned recordings so collection counts drop them once they expire."""
+    recordings.store_pinned_recording_metadata(team, session_ids)
+
+
+def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
+    """The recordings query a saved filter holds, or None when the user can't view it."""
+    return recordings.saved_filter_recordings_query(team, short_id, user)
+
+
+def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
+    """The newest pinned session ids of a collection, or None when the user can't view it."""
+    return recordings.collection_session_ids(team, short_id, user, limit=limit)
+
+
+def validate_retention_period(retention_period: str | None) -> bool:
+    return data_retention.validate_retention_period(retention_period)
+
+
+def parse_feature_to_entitlement(retention_feature: Mapping[str, object] | None) -> str | None:
+    """The longest retention period the organization's plan allows, or None when the plan grants none."""
+    return data_retention.parse_feature_to_entitlement(cast("ProductFeature | None", retention_feature))
+
+
+def retention_violates_entitlement(current_retention: str, highest_retention_entitlement: str) -> bool:
+    return data_retention.retention_violates_entitlement(current_retention, highest_retention_entitlement)
+
+
+def recordings_viewed_count(team_id: int) -> int:
+    return recordings.recordings_viewed_count(team_id)
+
+
+def saved_filter_view_counts(
+    period_start: datetime, period_end: datetime, *, team_id_start: int | None = None, team_id_end: int | None = None
+) -> list[SavedFilterViews]:
+    """Each named saved filter with its views in (period_start, period_end], most viewed first."""
+    return recordings.saved_filter_view_counts(
+        period_start, period_end, team_id_start=team_id_start, team_id_end=team_id_end
+    )
+
+
+def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_threshold: int) -> dict[int, int]:
+    """Sessions that expire within ttl_threshold days, per team in [team_id_start, team_id_end). Teams with none are absent."""
+    from products.session_replay.backend.queries import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        session_replay_events,
+    )
+
+    return session_replay_events.soon_to_expire_session_counts(
+        team_id_start=team_id_start, team_id_end=team_id_end, ttl_threshold=ttl_threshold
+    )
+
+
+def recording_status_month_to_date() -> RecordingsSystemStatus:
+    from products.session_replay.backend.system_status_queries import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        get_recording_status_month_to_date,
+    )
+
+    return get_recording_status_month_to_date()
+
+
+def batch_session_exists(team: Team, session_ids: list[str]) -> dict[str, bool]:
+    """Whether each session has a recording in ClickHouse."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    return SessionReplayEvents().batch_exists(session_ids, team)
+
+
+def session_id_lower_bound(session_id: str) -> datetime | None:
+    """The earliest a UUIDv7 session can have started, from the time its id carries; None for other ids."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        uuidv7_session_lower_bound,
+    )
+
+    return uuidv7_session_lower_bound(session_id)
+
+
+def retention_period_in_days(retention_period: str | None) -> int:
+    return data_retention.retention_period_in_days(retention_period)
+
+
+def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQuery:
+    """The recordings query that universal recording filters describe."""
+    from products.session_replay.backend.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        convert_filters_to_recordings_query,
+    )
+
+    return convert_filters_to_recordings_query(filters)
+
+
+def recordings_query_from_params(params: dict[str, JsonValue]) -> RecordingsQuery:
+    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        filter_from_params_to_query,
+    )
+
+    return filter_from_params_to_query(params)
+
+
+def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
+    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        recordings_query_has_event_filters as has_event_filters,
+    )
+
+    return has_event_filters(query)
+
+
+def ensure_recording(team_id: int, session_id: str) -> None:
+    """Persist the recording's row if it has none yet, so a share or export can link to it."""
+    recordings.ensure_recording(team_id, session_id)
+
+
+def recording_access_satisfied(
+    team_id: int, session_id: str, subject: Subject | None, required_level: Literal["viewer", "editor"]
+) -> bool:
+    """Whether the subject may view or edit the recording.
+
+    A recording with no row yet has no object-level rules, so the project's recording access decides.
+    `subject=None` means the principal of the current request.
+    """
+    return recordings.recording_access_satisfied(team_id, session_id, subject, required_level)
+
+
+def shared_recording_data(
+    team_id: int, session_id: str, *, serializer_context: Mapping[str, object], create_missing: bool
+) -> dict[str, JsonValue] | None:
+    """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
+    return recordings.shared_recording_data(
+        team_id, session_id, serializer_context=serializer_context, create_missing=create_missing
+    )

@@ -505,23 +505,29 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     })
                     .describe('What to run.'),
                 time: zod
-                    .object({
-                        to: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
-                            .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
-                        from: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
-                            .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
-                    })
+                    .union([
+                        zod.object({
+                            to: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
+                                .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
+                            from: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
+                                .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
+                        }),
+                        zod.null(),
+                    ])
+                    .optional()
                     .describe(
-                        "The panel's time range. Relative expressions keep the cache key the same across reloads."
+                        "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
                     ),
                 variables: zod
                     .record(zod.string(), zod.unknown())
                     .nullish()
-                    .describe('SQL variable values by variable ID, as `\/query` takes in `variables_override`.'),
+                    .describe(
+                        'Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `\/query` takes in `variables_override`, pass through as they are.'
+                    ),
                 interval: zod
                     .string()
                     .max(dashboardV2QueryBatchCreateBodyQueriesItemIntervalMax)
@@ -558,12 +564,12 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                             key: zod
                                 .string()
                                 .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax)
-                                .describe("The property's name, such as `$browser`."),
+                                .describe("The property's name, such as `$browser`. For a cohort, the cohort's ID."),
                             type: zod
-                                .enum(['event', 'person'])
-                                .describe('\* `event` - Event\n\* `person` - Person')
+                                .enum(['event', 'person', 'cohort'])
+                                .describe('\* `event` - Event\n\* `person` - Person\n\* `cohort` - Cohort')
                                 .describe(
-                                    'Whether `key` is an event or a person property.\n\n\* `event` - Event\n\* `person` - Person'
+                                    'Whether `key` is an event property, a person property, or a cohort the person is in.\n\n\* `event` - Event\n\* `person` - Person\n\* `cohort` - Cohort'
                                 ),
                             operator: zod
                                 .string()

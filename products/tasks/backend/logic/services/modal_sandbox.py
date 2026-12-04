@@ -31,6 +31,7 @@ from modal._utils.async_utils import synchronizer as modal_synchronizer
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     SandboxFilesystemNotADirectoryError as ModalSandboxFilesystemNotADirectoryError,
     SandboxFilesystemNotFoundError as ModalSandboxFilesystemNotFoundError,
@@ -38,6 +39,7 @@ from modal.exception import (
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
 )
+from modal.experimental import image_delete as modal_image_delete
 from modal.stream_type import StreamType
 from modal.types import (
     FileInfo as ModalFileInfo,
@@ -688,18 +690,21 @@ def _build_slim_template_image() -> modal.Image:
 
 
 def _build_canvas_template_image() -> modal.Image:
-    # The builder script and its platform manifest are baked in beside the
-    # npm dependencies, so a build only ships its project payload into the
-    # sandbox. node resolves /scripts/node_modules from the script's parent.
+    # The builder directory is baked in beside the npm dependencies, so a build
+    # only ships its project payload into the sandbox. node resolves
+    # /scripts/node_modules from the script's parent.
     builder_dir = Path(settings.CANVAS_BUILDER_DIR)
     return (
         _build_slim_template_image()
         .add_local_file(str(builder_dir / "package.json"), "/scripts/package.json", copy=True)
         .add_local_file(str(builder_dir / "package-lock.json"), "/scripts/package-lock.json", copy=True)
         .run_commands("npm ci --prefix /scripts --omit=dev --no-audit --no-fund")
-        .add_local_file(str(builder_dir / "build.mjs"), "/scripts/canvas-builder/build.mjs", copy=True)
-        .add_local_file(str(builder_dir / "manifest.json"), "/scripts/canvas-builder/manifest.json", copy=True)
-        .add_local_file(str(builder_dir / "canvas-sdk.mjs"), "/scripts/canvas-builder/canvas-sdk.mjs", copy=True)
+        .add_local_dir(
+            str(builder_dir),
+            "/scripts/canvas-builder",
+            copy=True,
+            ignore=["node_modules", "package.json", "package-lock.json"],
+        )
     )
 
 
@@ -1994,7 +1999,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         except Exception as e:
             logger.warning(f"Best-effort prune of heavy directories under {path} failed for sandbox {self.id}: {e}")
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         if not self.is_running():
             raise SandboxNotRunningError(
                 f"Sandbox not in running state.",
@@ -2013,7 +2018,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         try:
             quoted_path = shlex.quote(path)
             self._sandbox.exec("bash", "-c", f"mkdir -p {quoted_path} && test -d {quoted_path}", timeout=30).wait()
-            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=None)
+            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=ttl_seconds)
             snapshot_id = image.object_id
 
             logger.info(f"Created directory snapshot for sandbox {self.id}, path: {path}, snapshot ID: {snapshot_id}")
@@ -2069,11 +2074,12 @@ class ModalSandbox(AgentServerLaunchMixin):
 
     @staticmethod
     def delete_snapshot(external_id: str) -> None:
-        logger.info(f"Deleting snapshot {external_id}")
         try:
-            logger.info(f"Snapshot {external_id} marked for cleanup")
-        except Exception as e:
-            logger.warning(f"Failed to delete snapshot {external_id}: {e}")
+            modal_image_delete(external_id)
+        except ModalNotFoundError:
+            logger.info(f"Snapshot {external_id} is already gone")
+            return
+        logger.info(f"Deleted snapshot {external_id}")
 
     def destroy(self) -> None:
         try:

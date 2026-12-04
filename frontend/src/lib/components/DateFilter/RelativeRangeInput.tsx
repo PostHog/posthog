@@ -56,7 +56,7 @@ export function RelativeRangeInput({
 
     return (
         <div className={cn('flex items-center gap-2', className)}>
-            <InputGroup className="w-28">
+            <InputGroup size="sm" className="w-24">
                 <InputGroupAddon align="inline-start">
                     <InputGroupButton
                         size="icon-xs"
@@ -89,7 +89,7 @@ export function RelativeRangeInput({
                 value={value.unit}
                 onValueChange={(unit) => onChange({ ...value, unit: unit as RelativeRangeUnit })}
             >
-                <SelectTrigger size="sm" className="w-auto gap-1" aria-label="Unit">
+                <SelectTrigger className="w-auto gap-1" aria-label="Unit">
                     <SelectValue>{(unit: RelativeRangeUnit) => unitLabel(unit, value.count)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent {...selectContentProps}>

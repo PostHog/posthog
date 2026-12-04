@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from typing import Any, Optional, Union, cast
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, run_clickhouse_statement_in_parallel
@@ -10,9 +11,14 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Team
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
+from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.taxonomy import definition_search
 from posthog.taxonomy.property_definition_api import (
     PropertyDefinitionQuerySerializer,
@@ -20,9 +26,11 @@ from posthog.taxonomy.property_definition_api import (
     PropertyDefinitionViewSet,
     PropertyUsageMetricsRequestSerializer,
     QueryContext,
+    example_value_names,
 )
 from posthog.test.fixtures import create_app_metric2
 
+from products.event_definitions.backend.facade.testing import set_definition_metadata
 from products.event_definitions.backend.models import EventDefinition, EventProperty, PropertyDefinition
 
 
@@ -146,12 +154,30 @@ class TestPropertyDefinitionAPI(APIBaseTest):
         [
             ["malformed excluded_properties", "excluded_properties=abc"],
             ["malformed event_names", "event_names=%27"],
+            ["malformed tags", "tags=abc"],
         ]
     )
     def test_list_property_definitions_rejects_malformed_json_query_params(self, _name: str, query: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.pk}/property_definitions/?{query}")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_list_property_definitions_filtered_by_tag(self):
+        for name, tags in (("plan", ["billing", "revenue"]), ("purchase", ["billing"])):
+            definition = PropertyDefinition.objects.get(team=self.team, name=name)
+            response = self.client.patch(
+                f"/api/projects/{self.team.pk}/property_definitions/{definition.id}/", {"tags": tags}
+            )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"tags": '["billing", "revenue"]'}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        # A property with both tags appears once, and no virtual property carries a tag.
+        assert sorted(row["name"] for row in response.json()["results"]) == ["plan", "purchase"]
+        assert response.json()["count"] == 2
 
     def test_list_property_definitions_with_exclude_restricted(self):
         from posthog.constants import AvailableFeature
@@ -1163,6 +1189,7 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["defaults", {}],
             ["event with event_names", {"type": "event", "event_names": '["foo","bar"]'}],
             ["empty excluded_properties list", {"excluded_properties": "[]"}],
+            ["tags at the write limits", {"tags": json.dumps(["t" * 255] * 100)}],
             ["person", {"type": "person"}],
             ["group with valid index", {"type": "group", "group_type_index": 3}],
         ]
@@ -1178,6 +1205,8 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["excluded_properties not JSON", {"excluded_properties": "abc"}],
             ["excluded_properties not a list", {"excluded_properties": "1"}],
             ["excluded_properties with nested list", {"excluded_properties": '[["foo"]]'}],
+            ["more tags than a tag write allows", {"tags": json.dumps([f"t{i}" for i in range(101)])}],
+            ["tag name longer than a tag write allows", {"tags": json.dumps(["t" * 256])}],
             ["group type without index", {"type": "group"}],
             ["group_type_index above limit", {"type": "group", "group_type_index": 77}],
             ["negative group_type_index", {"type": "group", "group_type_index": -1}],
@@ -1186,6 +1215,22 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
     )
     def test_invalid_query(self, _name: str, data: dict[str, Any]) -> None:
         assert not PropertyDefinitionQuerySerializer(data=data).is_valid()
+
+
+class TestExampleValueNames(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ["restricted child hides its parent object", {"customer.ssn"}],
+            ["restricted object hides its flat child keys", {"customer"}],
+        ]
+    )
+    def test_leaves_out_properties_that_overlap_a_restriction(self, _name: str, restricted: set[str]) -> None:
+        definitions = [
+            PropertyDefinition(name=name, type=PropertyDefinition.Type.EVENT)
+            for name in ("customer", "customer.ssn", "customer_tier", "plan")
+        ]
+
+        assert example_value_names(definitions, restricted) == ["customer_tier", "plan"]
 
 
 class TestPropertyUsageMetricsRequestSerializer(SimpleTestCase):
@@ -1353,3 +1398,104 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == expected_status
         assert response.json()["code"] == expected_code
+
+
+class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
+    def test_lists_the_first_values_of_visible_event_properties(self) -> None:
+        PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
+        PropertyDefinition.objects.create(team=self.team, name="never_seen", type=PropertyDefinition.Type.EVENT)
+        secret = PropertyDefinition.objects.create(team=self.team, name="secret", type=PropertyDefinition.Type.EVENT)
+        set_definition_metadata("property", secret.pk, hidden=True)
+        now = datetime.now()
+        sync_execute(
+            "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",
+            [
+                (self.team.pk, "event", "plan", value, 1, now)
+                # An unmerged duplicate must not take one of the three places.
+                for value in ("pro", "free", "enterprise", "basic", "basic")
+            ]
+            + [(self.team.pk, "event", "secret", "hunter2", 1, now)],
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"type": "event", "include": "example_values"}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        examples = {
+            row["name"]: row["example_values"]
+            for row in response.json()["results"]
+            if row["name"] in {"plan", "never_seen", "secret"}
+        }
+        assert (examples["plan"], examples["never_seen"], examples["secret"]) == (
+            ["basic", "enterprise", "free"],
+            [],
+            None,
+        )
+
+    def test_example_values_are_left_out_without_query_access(self) -> None:
+        from products.access_control.backend.facade.testing import create_access_control
+
+        PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
+        sync_execute(
+            "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",
+            [(self.team.pk, "event", "plan", "pro", 1, datetime.now())],
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        create_access_control(
+            team_id=self.team.pk,
+            resource="query",
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        cache.clear()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"type": "event", "include": "example_values"}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        plan = next(row for row in response.json()["results"] if row["name"] == "plan")
+        assert plan["example_values"] is None
+
+    @parameterized.expand(
+        [
+            (
+                "definitions_only",
+                ["property_definition:read"],
+                {"include": "example_values"},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "definitions_and_queries",
+                ["property_definition:read", "query:read"],
+                {"include": "example_values"},
+                status.HTTP_200_OK,
+            ),
+            ("definitions_only_without_examples", ["property_definition:read"], {}, status.HTTP_200_OK),
+        ]
+    )
+    def test_example_values_need_query_read_on_api_keys(
+        self, _name: str, scopes: list[str], params: dict[str, str], expected_status: int
+    ) -> None:
+        personal_api_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Definitions key",
+            user=self.user,
+            secure_value=hash_key_value(personal_api_key),
+            scopes=scopes,
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/",
+            {"type": "event", **params},
+            HTTP_AUTHORIZATION=f"Bearer {personal_api_key}",
+        )
+
+        assert response.status_code == expected_status, response.json()

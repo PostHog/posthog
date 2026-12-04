@@ -1,3 +1,4 @@
+import base64
 import datetime as dt
 import contextvars
 from collections.abc import Callable, Iterator
@@ -10,6 +11,7 @@ from structlog.types import FilteringBoundLogger
 from products.warehouse_sources.sources.depot.settings import (
     ARTIFACTS,
     FAILURE_DIAGNOSES,
+    JOB_ATTEMPT_LOGS,
     JOB_ATTEMPTS,
     JOB_METRICS,
     PRIMARY_KEYS,
@@ -19,6 +21,7 @@ from products.warehouse_sources.sources.sdk import (
     DEFAULT_RETRY,
     ResumableSourceManager,
     SourceResponse,
+    from_epoch,
     frozen,
     make_tracked_session,
     parse_datetime_value,
@@ -40,6 +43,10 @@ RUN_FETCH_CONCURRENCY = 8
 # A finished run has no failed or cancelled job left to diagnose.
 DIAGNOSED_RUN_STATUSES = frozenset({"failed", "cancelled"})
 LIST_ARTIFACTS_PAGE_SIZE = 500
+# Depot's maximum. Pages also stop at 4 MiB of log text.
+JOB_ATTEMPT_LOGS_PAGE_SIZE = 10_000
+LOG_READ_RESTART_REQUIRED = "LOG_READ_RESTART_REQUIRED"
+MAX_LOG_READ_RESTARTS = 3
 # Connect sends every RPC as a POST. Every RPC this source calls is a read, so a retry is as safe as
 # a retried GET.
 _DEPOT_RETRY = DEFAULT_RETRY.new(allowed_methods=frozenset(DEFAULT_RETRY.allowed_methods or ()) | {"POST"})
@@ -310,6 +317,112 @@ def _run_failure_diagnosis_batches(session: Session, run: JSONObject) -> Iterato
         yield rows
 
 
+def _log_read_restart_required(response: Response) -> bool:
+    """Depot sends this ErrorInfo reason when the earlier pages of a log read can no longer be continued."""
+    if response.ok:
+        return False
+    try:
+        details = response.json().get("details") or []
+    except ValueError:
+        return False
+    for detail in details:
+        if LOG_READ_RESTART_REQUIRED in str(detail.get("debug") or ""):
+            return True
+        value = detail.get("value") or ""
+        try:
+            # Connect sends the detail as protobuf in unpadded base64. The reason is a plain string field in it.
+            if LOG_READ_RESTART_REQUIRED.encode() in base64.b64decode(value + "=" * (-len(value) % 4)):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _log_row(line: JSONObject, attempt_columns: JSONObject) -> JSONObject:
+    # Connect leaves out fields that hold their zero value, such as stream 0 (stdout) or a line outside any step.
+    timestamp_ms = _int_or_none(line.get("timestampMs")) or 0
+    return {
+        **attempt_columns,
+        "step_key": line.get("stepKey", ""),
+        "step_id": line.get("stepId") or None,
+        "step_name": line.get("stepName") or None,
+        "stream": line.get("stream", 0),
+        "line_number": line.get("lineNumber", 0),
+        "timestamp_ms": timestamp_ms,
+        "logged_at": from_epoch(timestamp_ms, "ms"),
+        "body": line.get("body", ""),
+    }
+
+
+def _attempt_log_batches(session: Session, attempt_columns: JSONObject) -> Iterator[list[JSONObject]]:
+    body: JSONObject = {
+        "attemptId": attempt_columns["attempt_id"],
+        "order": "asc",
+        "pageSize": JOB_ATTEMPT_LOGS_PAGE_SIZE,
+    }
+    restarts = 0
+    # Lines arrive in (timestamp, line number) order. After a restart, the lines up to the last position
+    # handed on are skipped, so a page is never yielded twice. Lines at that position are compared by key.
+    last_position: tuple[int, int] | None = None
+    keys_at_last_position: set[tuple[str, int]] = set()
+    skip_through: tuple[tuple[int, int], frozenset[tuple[str, int]]] | None = None
+    while True:
+        response = _post(session, "GetJobAttemptLogs", body)
+        if "pageToken" in body and restarts < MAX_LOG_READ_RESTARTS and _log_read_restart_required(response):
+            # An attempt ID pins the read, so a read without a token is the same as the token Depot returns.
+            restarts += 1
+            if last_position is not None:
+                skip_through = (last_position, frozenset(keys_at_last_position))
+            body = {key: value for key, value in body.items() if key != "pageToken"}
+            continue
+        response.raise_for_status()
+        page = response.json()
+        lines = page.get("lines", [])
+        rows: list[JSONObject] = []
+        for line in lines:
+            row = _log_row(line, attempt_columns)
+            position = (row["timestamp_ms"], row["line_number"])
+            key = (row["step_key"], row["stream"])
+            if skip_through is not None and (
+                position < skip_through[0] or (position == skip_through[0] and key in skip_through[1])
+            ):
+                continue
+            if position != last_position:
+                last_position, keys_at_last_position = position, set()
+            keys_at_last_position.add(key)
+            rows.append(row)
+        if rows:
+            yield rows
+        # A token comes with every page that has lines, so a finished read ends on hasMore. Depot leaves
+        # hasMore unset for reads without options, and then an empty page ends the read.
+        has_more = page.get("hasMore")
+        next_page_token = page.get("nextPageToken")
+        if not next_page_token or not (bool(lines) if has_more is None else has_more):
+            return
+        body = {**body, "pageToken": next_page_token}
+
+
+def _run_job_attempt_log_batches(session: Session, run: JSONObject) -> Iterator[list[JSONObject]]:
+    workflows = _call(session, "GetRunStatus", {"runId": run["runId"]}).get("workflows", [])
+    for workflow in workflows:
+        for job in workflow.get("jobs", []):
+            for attempt in job.get("attempts", []):
+                yield from _attempt_log_batches(
+                    session,
+                    {
+                        "run_id": run["runId"],
+                        "run_created_at": run["createdAt"],
+                        "workflow_id": workflow["workflowId"],
+                        "workflow_name": workflow.get("name"),
+                        "workflow_path": workflow.get("workflowPath"),
+                        "job_id": job["jobId"],
+                        "job_key": job.get("jobKey"),
+                        "attempt_id": attempt["attemptId"],
+                        "attempt": attempt.get("attempt"),
+                    },
+                )
+
+
 def _run_job_attempt_batches(session: Session, run: JSONObject) -> Iterator[list[JSONObject]]:
     rows = _run_attempt_rows(session, run)
     if rows:
@@ -321,6 +434,7 @@ _RUN_BATCHES: dict[str, Callable[[Session, JSONObject], Iterator[list[JSONObject
     JOB_METRICS: _run_job_metrics_batches,
     ARTIFACTS: _run_artifact_batches,
     FAILURE_DIAGNOSES: _run_failure_diagnosis_batches,
+    JOB_ATTEMPT_LOGS: _run_job_attempt_log_batches,
 }
 
 

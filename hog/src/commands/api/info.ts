@@ -1,4 +1,5 @@
 import { defineCommand } from '@/core/command'
+import { withoutPosthogPrefix } from '@/core/text'
 import { findTool, grantedScopes, groupSlug, toolKind } from '@/posthog/api-tools'
 
 interface InputSchema {
@@ -61,5 +62,5 @@ export default defineCommand({
         out.notes({ notes: [out.style(`Run \`hog api schema ${result.name} <field>\` to see a nested field.`, 'dim')] })
     },
 
-    telemetry: ({ args }) => ({ tool: args.tool }),
+    telemetry: ({ args }) => ({ tool: withoutPosthogPrefix(args.tool) }),
 })

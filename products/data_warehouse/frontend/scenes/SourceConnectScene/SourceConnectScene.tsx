@@ -1,20 +1,22 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
+import type { ReactNode } from 'react'
 
-import { IconQuestion } from '@posthog/icons'
+import { IconArrowLeft, IconQuestion } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
+import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTitle'
+import { AuthSceneCard } from 'scenes/authentication/shared/authScene/AuthScene'
+import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
-
-import { SceneContent } from '~/layout/scenes/components/SceneContent'
-import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
 import { SourceFormComponent } from '../../shared/components/forms/SourceForm'
 import { MigrationPrefillConfirm } from '../../shared/components/MigrationPrefillConfirm'
 import { SourceIcon } from '../../shared/components/SourceIcon'
+import { SourceConnectIndex } from './SourceConnectIndex'
 import { sourceConnectSceneLogic } from './sourceConnectSceneLogic'
 
 export const scene: SceneExport = {
@@ -22,17 +24,38 @@ export const scene: SceneExport = {
     logic: sourceConnectSceneLogic,
 }
 
+// Chromeless, like the OAuth consent page, because people arrive from an agent or a terminal to do one thing.
+function ConnectLayout({ children }: { children: ReactNode }): JSX.Element {
+    return (
+        <AuthSceneBackdrop className="h-full overflow-y-auto py-6 px-4">
+            <div className="flex flex-col items-center w-full max-w-2xl mx-auto">
+                <AuthSceneCard>
+                    <div className="flex flex-col gap-4">{children}</div>
+                </AuthSceneCard>
+            </div>
+        </AuthSceneBackdrop>
+    )
+}
+
 export function SourceConnectScene(): JSX.Element {
+    const { kind } = useValues(sourceConnectSceneLogic)
+
+    return <ConnectLayout>{kind ? <SourceConnectForm /> : <SourceConnectIndex />}</ConnectLayout>
+}
+
+function SourceConnectForm(): JSX.Element {
     const {
         kind,
+        returnToIndex,
         sourceConfig,
         storedCredential,
         availableSourcesLoading,
         isCredentialsFormSubmitting,
-        migrationParams,
         migrationPrefillLoading,
         migrationPrefill,
-        prefillConfirmed,
+        oauthRedirectUrl,
+        submitDisabledReason,
+        sourceConnectMethod,
     } = useValues(sourceConnectSceneLogic)
     const { setCredentialsFormValue } = useActions(sourceConnectSceneLogic)
 
@@ -43,31 +66,54 @@ export function SourceConnectScene(): JSX.Element {
 
     if (!sourceConfig) {
         return (
-            <SceneContent>
-                <LemonBanner type="error" action={{ children: 'Browse sources', to: urls.dataWarehouseSourceNew() }}>
-                    {kind
-                        ? "This link names a source we don't support."
-                        : "This link doesn't say which source to connect."}{' '}
-                    Choose your source from the full list to set it up.
-                </LemonBanner>
-            </SceneContent>
+            <LemonBanner type="error" action={{ children: 'Browse sources', to: urls.dataWarehouseSourceNew() }}>
+                {kind ? "This link names a source we don't support." : "This link doesn't say which source to connect."}{' '}
+                Choose your source from the full list to set it up.
+            </LemonBanner>
         )
     }
 
     const sourceLabel = sourceConfig.label ?? sourceConfig.name
+    const howToConnect = {
+        oauth: `Sign in to ${sourceLabel} to connect it.`,
+        credentials: `Enter the connection details for ${sourceLabel}.`,
+        both: `Sign in to ${sourceLabel} or enter its connection details.`,
+    }[sourceConnectMethod ?? 'credentials']
 
     return (
-        <SceneContent>
-            <SceneTitleSection
-                name={`Connect ${sourceLabel}`}
-                resourceType={{ type: 'data_pipeline' }}
-                description={
-                    storedCredential
-                        ? undefined
-                        : `Connect your ${sourceLabel} account or enter its credentials. Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone — including the assistant that sent you here.`
-                }
-            />
-            <div className="max-w-200">
+        <>
+            {returnToIndex && (
+                <div>
+                    <LemonButton
+                        type="tertiary"
+                        size="small"
+                        icon={<IconArrowLeft />}
+                        to={urls.dataWarehouseSourceConnect()}
+                        data-attr="warehouse-connect-back-to-index"
+                    >
+                        All found sources
+                    </LemonButton>
+                </div>
+            )}
+            <div className="flex flex-col items-center gap-4">
+                <span className="flex items-center justify-center w-14 h-14 rounded-full border border-[color:var(--auth-scene-note-border)] bg-[var(--auth-scene-note-bg)]">
+                    <SourceIcon type={sourceConfig.name} sizePx={36} disableTooltip />
+                </span>
+                <AuthCardTitle
+                    title={`Connect ${sourceLabel}`}
+                    sub={
+                        storedCredential
+                            ? undefined
+                            : `${howToConnect} ${
+                                  returnToIndex
+                                      ? 'PostHog stores the connection encrypted and creates the source when you save.'
+                                      : 'Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone, including the assistant that sent you here.'
+                              }`
+                    }
+                    className="w-full"
+                />
+            </div>
+            <div>
                 {storedCredential ? (
                     <LemonBanner type="success">
                         <p className="font-semibold mb-1">{sourceLabel} credentials saved. You can close this tab.</p>
@@ -84,10 +130,6 @@ export function SourceConnectScene(): JSX.Element {
                         enableFormOnSubmit
                         className="space-y-4"
                     >
-                        <div className="flex items-center gap-2">
-                            <SourceIcon type={sourceConfig.name} size="small" />
-                            <span className="font-semibold">{sourceLabel}</span>
-                        </div>
                         {(sourceConfig.permissionsCaption || sourceConfig.docsUrl) && (
                             <div className="flex flex-row items-center gap-1">
                                 {sourceConfig.permissionsCaption && (
@@ -121,31 +163,20 @@ export function SourceConnectScene(): JSX.Element {
                             showAccessMethodSelector={false}
                             showCdcConfig={false}
                             setSourceConnectionDetailsValue={setCredentialsFormValue}
-                            oauthRedirectUrl={
-                                urls.dataWarehouseSourceConnect(sourceConfig.name) +
-                                (migrationParams
-                                    ? `&migration_id=${encodeURIComponent(migrationParams.migrationId)}&migration_item_id=${encodeURIComponent(migrationParams.itemId)}`
-                                    : '')
-                            }
+                            oauthRedirectUrl={oauthRedirectUrl}
                         />
                         <LemonButton
                             type="primary"
                             htmlType="submit"
                             loading={isCredentialsFormSubmitting}
-                            disabledReason={
-                                isCredentialsFormSubmitting
-                                    ? 'Saving…'
-                                    : migrationPrefill && !prefillConfirmed
-                                      ? 'Confirm the server above first'
-                                      : undefined
-                            }
+                            disabledReason={submitDisabledReason}
                         >
-                            Save credentials
+                            {returnToIndex ? 'Save and create source' : 'Save credentials'}
                         </LemonButton>
                     </Form>
                 )}
             </div>
-        </SceneContent>
+        </>
     )
 }
 
