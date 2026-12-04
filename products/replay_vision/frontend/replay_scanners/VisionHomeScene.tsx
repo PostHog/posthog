@@ -59,16 +59,20 @@ export function VisionHomeScene(): JSX.Element {
 
             {/* One grid, so the two headings share a row and the rail's cards start level with the highlight cards.
                 Below lg it is one column in source order: the rail, then the feed. */}
-            <div className="grid grid-cols-1 gap-x-6 gap-y-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
+            <div className="grid grid-cols-1 gap-x-6 gap-y-4 lg:grid-cols-[16rem_auto_minmax(0,1fr)]">
+                <div
+                    aria-hidden
+                    className="hidden w-px bg-border-primary lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:block"
+                />
                 <VisionScannerRail
                     headingClassName="lg:col-start-1 lg:row-start-1 lg:self-center"
                     listClassName="lg:col-start-1 lg:row-start-2"
                 />
                 {/* The empty state explains the feed on its own, and a project without scanners has nothing to filter. */}
                 {!(emptyReason === 'no-scanners' && !feedItems?.length) && (
-                    <HighlightFeedHeader className="lg:col-start-2 lg:row-start-1" />
+                    <HighlightFeedHeader className="lg:col-start-3 lg:row-start-1" />
                 )}
-                <div className="min-w-0 lg:col-start-2 lg:row-start-2">
+                <div className="min-w-0 lg:col-start-3 lg:row-start-2">
                     <HighlightFeedTab />
                 </div>
             </div>
