@@ -265,18 +265,22 @@ class TestScoreTeam(_FlagEdits):
         window = self._window()
         assert (self.errors_by_hour.call_count, read.call_count, score.failed, window.scored_until) == (1, 0, 1, None)
 
-    def test_keeps_a_close_that_the_life_cycle_stores_while_the_score_runs(self) -> None:
-        def close_then_read(_team: Team, edits: list[Any], _start: datetime, _end: datetime) -> dict[str, WindowData]:
-            FlagObservationWindow.objects.for_team(self.team.pk).update(
-                state="closed", close_reason="reverted", closed_at=SCORED_AT
-            )
+    @parameterized.expand(
+        [
+            ("a_life_cycle_close", {"state": "closed", "close_reason": "reverted", "closed_at": SCORED_AT}),
+            ("a_later_score", {"scored_until": SCORED_AT}),
+        ]
+    )
+    def test_keeps_what_another_tick_stores_while_the_score_runs(self, _name: str, stored: dict[str, Any]) -> None:
+        def store_then_read(_team: Team, edits: list[Any], _start: datetime, _end: datetime) -> dict[str, WindowData]:
+            FlagObservationWindow.objects.for_team(self.team.pk).update(**stored)
             return {edit.id: _window_data(200) for edit in edits}
 
-        with patch("products.feature_flags.backend.flag_windows.scoring.read_window_data", side_effect=close_then_read):
+        with patch("products.feature_flags.backend.flag_windows.scoring.read_window_data", side_effect=store_then_read):
             score_team(self.team.pk, SCORED_AT)
 
         window = self._window()
-        assert (window.state, window.close_reason, window.scored_until) == ("closed", "reverted", None)
+        assert {field: getattr(window, field) for field in stored} == stored
 
     def test_leaves_a_revert_to_the_life_cycle(self) -> None:
         FeatureFlag.objects.filter(pk=self.flag.pk).update(filters=_filters(10))
