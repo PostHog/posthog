@@ -12227,10 +12227,10 @@ Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjk3NDQ/table-of-conte
 - [x] `Mailing lists (GET /API/v3/directories/{directoryId}/mailinglists)` — identify distribution audiences and compare results by mailing list (high)
 - [x] `Directories (GET /API/v3/directories)` — identify contact directories and discover parents for audience tables (high)
 - [x] `Distribution history (GET /API/v3/distributions/{distributionId}/history)` — measure recipient delivery and participation for existing survey distributions (high)
-- [ ] `Mailing list contacts (GET /API/v3/directories/{directoryId}/mailinglists/{mailingListId}/contacts)` — analyze audience membership and compare response rates across recipient segments (medium)
-- [ ] `Group members (GET /API/v3/groups/{groupId}/members)` — connect existing groups and users to analyze organizational membership (medium)
-- [ ] `Contact transactions (GET /API/v3/directories/{directoryId}/contacts/{contactId}/transactions)` — connect customer interactions with survey feedback (medium)
-- [ ] `Survey versions (GET /API/v3/survey-definitions/{surveyId}/versions)` — track questionnaire changes that affect comparisons across response periods (medium)
+- [x] `Mailing list contacts (GET /API/v3/directories/{directoryId}/mailinglists/{mailingListId}/contacts)` — analyze audience membership and compare response rates across recipient segments (medium)
+- [x] `Group members (GET /API/v3/groups/{groupId}/members)` — connect existing groups and users to analyze organizational membership (medium)
+- [ ] `Contact transactions (GET /API/v3/directories/{directoryId}/contacts/{contactId}/transactions)` — connect customer interactions with survey feedback (medium) Skipped: needs one request per directory contact (directories -> contacts -> transactions), too costly at directory scale.
+- [x] `Survey versions (GET /API/v3/survey-definitions/{surveyId}/versions)` — track questionnaire changes that affect comparisons across response periods (medium)
 - [ ] `Tickets (GET /API/v3/tickets)` — measure follow-up workload and resolution after customer feedback (medium)
 - [ ] `SMS distributions (GET /API/v3/distributions/sms)` — compare survey outreach and results across email and SMS channels (medium)
 
