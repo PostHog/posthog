@@ -336,39 +336,35 @@ class TestVercelProxyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert response.json() == {"error": "No Vercel integration found for this organization"}
 
-    @parameterized.expand(
-        [
-            ("installation_gone", "invalid_grant", status.HTTP_410_GONE, {"error": "Vercel installation is finalized"}),
-            (
-                "our_credentials",
-                "invalid_client",
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                {"error": "Failed to retrieve Vercel credentials"},
-            ),
-        ]
-    )
-    def test_proxy_reports_a_refused_token(self, _name, code, expected_status, expected_body, mock_license):
-        mock_license.return_value = self.license
+    def _proxy_with_refused_token(self, code: str):
         self.vercel.replace(
             responses.POST,
             VERCEL_OAUTH_TOKEN_URL,
             status=400,
             json={"error": {"code": code, "message": "Refused"}},
         )
-
-        response = self.unauthenticated_client.post(
+        return self.unauthenticated_client.post(
             "/api/vercel/proxy/",
-            {
-                "path": "/billing/invoices",
-                "method": "POST",
-                "body": {},
-            },
+            {"path": "/billing/invoices", "method": "POST", "body": {}},
             format="json",
             **self._get_auth_headers(),
         )
 
-        assert response.status_code == expected_status
-        assert response.json() == expected_body
+    def test_proxy_returns_410_when_vercel_no_longer_knows_the_installation(self, mock_license):
+        mock_license.return_value = self.license
+
+        response = self._proxy_with_refused_token("invalid_grant")
+
+        assert response.status_code == status.HTTP_410_GONE
+        assert response.json() == {"error": "Vercel installation is finalized"}
+
+    def test_proxy_returns_500_when_vercel_refuses_our_credentials(self, mock_license):
+        mock_license.return_value = self.license
+
+        response = self._proxy_with_refused_token("invalid_client")
+
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        assert response.json() == {"error": "Failed to retrieve Vercel credentials"}
 
     def test_proxy_validates_request_body(self, mock_license):
         mock_license.return_value = self.license
