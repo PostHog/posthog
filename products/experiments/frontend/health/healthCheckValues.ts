@@ -131,6 +131,17 @@ function confidenceLevelReading(values: HealthCheckValues | undefined): HealthRe
     )
 }
 
+function secondaryMetricsReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const count = numberValue(values, 'secondary_metric_count')
+    const significant = numberValue(values, 'significant_secondary_metric_count')
+    if (count === null) {
+        return null
+    }
+    return significant === null
+        ? reading('Secondary metrics', formatCount(count))
+        : reading('Significant secondary metrics', `${formatCount(significant)} of ${formatCount(count)}`)
+}
+
 function textReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
     const value = values?.[key]
     return reading(label, typeof value === 'string' ? value : null)
@@ -212,8 +223,6 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
     const calculatedAt = values?.calculated_at
 
     const uncheckedMetrics = numberValue(values, 'unchecked_metric_count')
-    const secondaryMetrics = numberValue(values, 'secondary_metric_count')
-    const significantSecondaryMetrics = numberValue(values, 'significant_secondary_metric_count')
 
     return [
         exposedReading(values, units),
@@ -255,17 +264,7 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             primaryMetrics === null || waitingMetrics !== null ? null : formatCount(primaryMetrics)
         ),
         confidenceLevelReading(values),
-        reading(
-            'Significant secondary metrics',
-            secondaryMetrics === null || significantSecondaryMetrics === null
-                ? null
-                : `${formatCount(significantSecondaryMetrics)} of ${formatCount(secondaryMetrics)}`
-        ),
-        // With the significant secondary metrics, the line above already shows the secondary metric count.
-        reading(
-            'Secondary metrics',
-            secondaryMetrics === null || significantSecondaryMetrics !== null ? null : formatCount(secondaryMetrics)
-        ),
+        secondaryMetricsReading(values),
         calculatedMetricsReading(values),
         numberReading('Metrics whose calculation failed', values, 'failed_metric_count', formatCount),
         invalidMetricsReading(values),

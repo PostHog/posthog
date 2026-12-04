@@ -19,7 +19,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthReaderAccess,
     ExperimentHealthValueKey,
 )
-from products.experiments.backend.health.checks.result_ready import WAITS_FOR_DAYS
+from products.experiments.backend.health.checks.result_ready import QUESTIONED_BY_A_WARNING, WAITS_FOR_DAYS
 from products.experiments.backend.health.checks.secondary_significance import (
     NEEDS_CURRENT_SETTINGS,
     NEEDS_PRIMARY_METRIC_ANALYSIS,
@@ -30,7 +30,14 @@ from products.experiments.backend.health.checks.secondary_significance import (
     secondary_significance,
     secondary_significance_values,
 )
-from products.experiments.backend.health.context import HealthContext, PrimaryMetric, SecondaryMetric, SecondaryMetrics
+from products.experiments.backend.health.context import (
+    ExposureCohort,
+    ExposureEvents,
+    HealthContext,
+    PrimaryMetric,
+    SecondaryMetric,
+    SecondaryMetrics,
+)
 from products.experiments.backend.health.secondary_metrics import load_secondary_metrics
 from products.experiments.backend.health.skips import CheckOutcome, not_applicable, not_checked
 from products.experiments.backend.health.test.factories import RUNNING_CONTEXT
@@ -239,6 +246,22 @@ class TestSecondarySignificance(TestCase):
             ),
             ("first_days", replace(BORDERLINE_STEPS, hours_since_launch=48), not_applicable(WAITS_FOR_DAYS)),
             (
+                "a_bias_warning",
+                replace(
+                    BORDERLINE_STEPS,
+                    exposure_events=ExposureEvents(
+                        custom_event=None,
+                        required_flag_key="flag",
+                        variant_property="$feature_flag_response",
+                        flag_key_filters=(),
+                        cohort_ids=(7,),
+                        member_cohort_ids=frozenset({7}),
+                    ),
+                    exposure_cohorts=(ExposureCohort(id=7, name="Paying users", is_static=False),),
+                ),
+                not_applicable(QUESTIONED_BY_A_WARNING),
+            ),
+            (
                 "a_primary_variant_without_an_analysis",
                 _context([[0.97], [0.5]], primary=[FLAT, None]),
                 not_checked(NEEDS_PRIMARY_METRIC_ANALYSIS),
@@ -271,7 +294,6 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
     @parameterized.expand(
         [
             ("current_settings", False, (ExperimentHealthCheckStatus.FINDING, None)),
-            # The row matches only by its display key, as after a change of the confidence level.
             ("earlier_settings", True, (ExperimentHealthCheckStatus.NOT_CHECKED, NEEDS_CURRENT_SETTINGS)),
         ]
     )

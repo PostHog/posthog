@@ -328,8 +328,6 @@ class PrimaryMetric:
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
-    # Whether `result` used earlier settings, such as another confidence level, because no result under the current
-    # settings is stored yet.
     result_from_earlier_settings: bool = False
 
     @property

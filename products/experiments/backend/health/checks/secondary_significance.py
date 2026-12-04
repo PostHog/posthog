@@ -91,7 +91,7 @@ def secondary_significance_values(ctx: HealthContext) -> CheckValues:
     }
 
 
-def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
+def _not_applicable(ctx: HealthContext) -> CheckSkip | None:
     if ctx.archived:
         return not_applicable(NOT_ON_ARCHIVED)
     if not ctx.is_launched:
@@ -102,6 +102,13 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
         return not_applicable(NEEDS_PRIMARY_METRIC)
     if ctx.secondary_metric_count == 0:
         return not_applicable(NEEDS_SECONDARY_METRIC)
+    return None
+
+
+def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
+    skip = _not_applicable(ctx)
+    if skip is not None:
+        return skip
     primary, secondary = ctx.primary_metric, ctx.secondary_metrics
     if primary is None:
         return not_checked(PRIMARY_METRIC_UNREADABLE)
