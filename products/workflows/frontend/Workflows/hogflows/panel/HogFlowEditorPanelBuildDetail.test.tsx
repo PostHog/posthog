@@ -574,7 +574,20 @@ describe('HogFlowEditorPanelBuildDetail', () => {
     }, 20000)
 
     it('does not switch a step that stopped being a Slack step while the switch waited for an answer', async () => {
-        useMocks(slackStepMocks())
+        const mocks = slackStepMocks()
+        const webhookTemplate = slackTemplate('template-webhook', 'Webhook', 'Webhook URL', 'url', 'Where to send', {
+            label: 'Body',
+        })
+        useMocks({
+            ...mocks,
+            get: {
+                ...mocks.get,
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [channelTemplate, webhookTemplate],
+                    count: 3,
+                },
+            },
+        })
         await renderChannelStep()
         await waitForSwitchEnabled()
         jest.useFakeTimers()
