@@ -46,7 +46,7 @@ export const NO_PG_FAULTS: PgFaults = {
     pgWriterDown: () => false,
 }
 
-export type HeldRead<A> = { faultId: string; answer: A; applied(): void }
+export type HeldRead<A> = { faultId: string; answer: A; applied(): void; endedAt(): number | undefined }
 
 export type ReadFaults = {
     throttle(): HeldRead<ReadThrottle> | undefined
@@ -287,28 +287,22 @@ function shaperOf(throttle: ReadFaults['throttle']): (connection: number) => Sha
 }
 
 // A pooler with no free server holds a query until one frees up, and answers it with an error once it waited too long.
-function starve(
-    client: net.Socket,
-    server: net.Socket,
-    held: HeldRead<ReadPoolExhausted>,
-    exhausted: () => boolean,
-    resume: () => void
-): void {
+function starve(client: net.Socket, server: net.Socket, held: HeldRead<ReadPoolExhausted>, resume: () => void): void {
     held.applied()
-    const deadline = performance.now() + held.answer.waitMs
+    const deadline = Date.now() + held.answer.waitMs
     let check: NodeJS.Timeout | undefined
     const stop = (): void => clearTimeout(check)
-    // A recheck lands on the deadline, so a fault that ends before it passes the query and one that outlasts it times out.
+    // A timer can run late, so the query passes only when its fault ended before the deadline, whenever the check runs.
     const recheck = (): void => {
-        const remaining = deadline - performance.now()
-        if (!exhausted()) {
+        const endedAt = held.endedAt()
+        if (endedAt !== undefined && endedAt < deadline) {
             client.off('close', stop)
             resume()
-        } else if (remaining <= 0) {
+        } else if (Date.now() >= deadline) {
             client.end(POOL_WAIT_TIMEOUT)
             server.destroy()
         } else {
-            check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, remaining))
+            check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, deadline - Date.now()))
         }
     }
     check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, held.answer.waitMs))
@@ -352,17 +346,11 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
                 const poolExhausted = startsCycle ? reads.poolExhausted() : undefined
                 if (poolExhausted !== undefined) {
                     starved = [message]
-                    starve(
-                        client,
-                        server,
-                        poolExhausted,
-                        () => reads.poolExhausted()?.faultId === poolExhausted.faultId,
-                        () => {
-                            const queued = starved ?? []
-                            starved = undefined
-                            queued.forEach(send)
-                        }
-                    )
+                    starve(client, server, poolExhausted, () => {
+                        const queued = starved ?? []
+                        starved = undefined
+                        queued.forEach(send)
+                    })
                     return
                 }
                 send(message)

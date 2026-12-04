@@ -339,12 +339,17 @@ export class FaultList {
     }
 
     remove(id: string): boolean {
-        const before = this.faults.length
-        this.faults = this.faults.filter((fault) => fault.id !== id)
-        return this.faults.length < before
+        const removed = this.faults.find((fault) => fault.id === id)
+        if (removed === undefined) {
+            return false
+        }
+        this.end(removed)
+        this.faults = this.faults.filter((fault) => fault !== removed)
+        return true
     }
 
     clear(): void {
+        this.faults.forEach((fault) => this.end(fault))
         this.faults = []
         this.firstApplied.clear()
         this.hits.clear()
@@ -417,7 +422,12 @@ export class FaultList {
                 this.firstApplied.set(fault.id, Date.now())
             }
         }
-        return { faultId: fault.id, answer: fault.rule.answer, applied }
+        const endedAt = (): number | undefined => (fault.until <= Date.now() ? fault.until : undefined)
+        return { faultId: fault.id, answer: fault.rule.answer, applied, endedAt }
+    }
+
+    private end(fault: ActiveFault): void {
+        fault.until = Math.min(fault.until, Date.now())
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {

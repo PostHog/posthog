@@ -550,20 +550,23 @@ describe('the edge in front of the main read database', () => {
         const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '1500ms' } }))
         const client = await connected()
         const closedByProxy = new Promise((resolve) => client.once('end', resolve))
-        const read = client.query('SELECT 1 AS one').catch((error: unknown) => error)
+        const sentAt = performance.now()
+        const read = client
+            .query('SELECT 1 AS one')
+            .catch((error: unknown) => error)
+            .then((answer) => ({ answer, answeredAt: performance.now() }))
         expect(await held.observed()).toBe(true)
-        const heldAt = performance.now()
         await new Promise((resolve) => setTimeout(resolve, releaseAfterMs))
         await held.release()
 
-        const answer = await read
+        const { answer, answeredAt } = await read
 
         if (releaseAfterMs < 1500) {
             expect(answer).toMatchObject({ rows: [{ one: 1 }] })
             await client.end()
         } else {
             expect(answer).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
-            expect(performance.now() - heldAt).toBeGreaterThanOrEqual(1500 - 50)
+            expect(answeredAt - sentAt).toBeGreaterThanOrEqual(1490)
             await closedByProxy
         }
     })
