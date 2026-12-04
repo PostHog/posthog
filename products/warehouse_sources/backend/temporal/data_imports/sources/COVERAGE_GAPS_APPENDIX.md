@@ -4826,7 +4826,7 @@ Note: The live docs page returns Cloudflare 403 to non-browser clients and the s
 
 ## Discourse — gaps
 
-Today (10): `admin_users`, `badges`, `categories`, `group_members`, `groups`, `posts`, `tags`, `topics`, `user_actions`, `users`
+Today (12): `admin_users`, `badges`, `categories`, `group_members`, `groups`, `posts`, `tag_groups`, `tags`, `topics`, `user_actions`, `user_badges`, `users`
 
 Diffed against: <https://docs.discourse.org/openapi.json>
 
@@ -4834,13 +4834,13 @@ Diffed against: <https://docs.discourse.org/openapi.json>
 - [x] `GET /admin/users.json and /admin/users/list/{flag}.json` — full user records (email, last_seen_at, trust_level, suspended state) — /directory_items.json only exposes a period-windowed public subset (high)
 - [x] `GET /user_actions.json` — per-user activity stream (likes, replies, posts) — the event table for community engagement analysis (medium)
 - [x] `GET /admin/badges.json` — lookup table resolving badge IDs on user badges (medium)
-- [ ] `GET /user-badges/{username}.json` — user↔badge grants with granted_at; the gamification/engagement fact table (medium)
-- [ ] `GET /tag_groups.json` — lookup that groups the tags table into categories (medium)
-- [ ] `GET /t/{id}/posts.json` — authoritative topic→post ordering; the /posts.json id-walk can miss posts in long topics (low)
-- [ ] `GET /notifications.json` — notification events per user (low)
+- [x] `GET /user-badges/{username}.json` — user↔badge grants with granted_at; the gamification/engagement fact table (medium)
+- [x] `GET /tag_groups.json` — lookup that groups the tags table into categories (medium)
+- [ ] `GET /t/{id}/posts.json` — authoritative topic→post ordering; the /posts.json id-walk can miss posts in long topics (low). Skipped: `/posts.json` pages by `id < before` with a limit of 50 over every public regular post, so it does not miss posts in long topics. The per-topic route adds only whispers, hidden posts and small actions, which the source leaves out, at one or more requests per topic.
+- [ ] `GET /notifications.json` — notification events per user (low). Skipped: without `username` it returns only the API user's own inbox. With `username`, an admin key reads every member's private inbox, including private message notifications.
 - [ ] `GET /discourse-post-event/events.json` — calendar/event plugin records for communities that run events (low)
 
-Note: `/admin/users/list/{flag}.json` is the same user records as `/admin/users.json` filtered by a status flag, so it is served by the one `admin_users` table rather than a table per flag. Email addresses are not synced: `show_emails=true` writes a staff action log entry per request, which would bury the customer's own audit log. The topics table is backed by /latest.json, which is a rolling recency feed rather than a full topic list — /c/{slug}/{id}.json (category topics) or /top.json would broaden historical coverage. Nothing is discovered dynamically; the endpoint set is static in settings.py.
+Note: `/admin/users/list/{flag}.json` is the same user records as `/admin/users.json` filtered by a status flag, so it is served by the one `admin_users` table rather than a table per flag. Email addresses are not synced: `show_emails=true` writes a staff action log entry per request, which would bury the customer's own audit log. The topics table is backed by /latest.json, which is a rolling recency feed rather than a full topic list — /c/{slug}/{id}.json (category topics) or /top.json would broaden historical coverage. Nothing is discovered dynamically; the endpoint set is static in settings.py. The `user_badges` table drops the post a badge was granted for (`topic_id`, `topic_title`, `post_number`), because the admin identity sees it also in private messages and restricted categories.
 
 ## Dixa — gaps
 
@@ -12227,10 +12227,10 @@ Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjk3NDQ/table-of-conte
 - [x] `Mailing lists (GET /API/v3/directories/{directoryId}/mailinglists)` — identify distribution audiences and compare results by mailing list (high)
 - [x] `Directories (GET /API/v3/directories)` — identify contact directories and discover parents for audience tables (high)
 - [x] `Distribution history (GET /API/v3/distributions/{distributionId}/history)` — measure recipient delivery and participation for existing survey distributions (high)
-- [ ] `Mailing list contacts (GET /API/v3/directories/{directoryId}/mailinglists/{mailingListId}/contacts)` — analyze audience membership and compare response rates across recipient segments (medium)
-- [ ] `Group members (GET /API/v3/groups/{groupId}/members)` — connect existing groups and users to analyze organizational membership (medium)
-- [ ] `Contact transactions (GET /API/v3/directories/{directoryId}/contacts/{contactId}/transactions)` — connect customer interactions with survey feedback (medium)
-- [ ] `Survey versions (GET /API/v3/survey-definitions/{surveyId}/versions)` — track questionnaire changes that affect comparisons across response periods (medium)
+- [x] `Mailing list contacts (GET /API/v3/directories/{directoryId}/mailinglists/{mailingListId}/contacts)` — analyze audience membership and compare response rates across recipient segments (medium)
+- [x] `Group members (GET /API/v3/groups/{groupId}/members)` — connect existing groups and users to analyze organizational membership (medium)
+- [ ] `Contact transactions (GET /API/v3/directories/{directoryId}/contacts/{contactId}/transactions)` — connect customer interactions with survey feedback (medium) Skipped: needs one request per directory contact (directories -> contacts -> transactions), too costly at directory scale.
+- [x] `Survey versions (GET /API/v3/survey-definitions/{surveyId}/versions)` — track questionnaire changes that affect comparisons across response periods (medium)
 - [ ] `Tickets (GET /API/v3/tickets)` — measure follow-up workload and resolution after customer feedback (medium)
 - [ ] `SMS distributions (GET /API/v3/distributions/sms)` — compare survey outreach and results across email and SMS channels (medium)
 

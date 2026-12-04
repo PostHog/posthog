@@ -501,6 +501,7 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             searchTermKeywordTable: syncedTable(source, 'search_term_keyword_stats'),
             performanceMaxSearchTermTable: syncedTable(source, 'performance_max_search_term_stats'),
             adTable: syncedTable(source, 'ad'),
+            adGroupTable: syncedTable(source, 'ad_group'),
             keywordTable: syncedTable(source, 'keyword'),
         }
     }
