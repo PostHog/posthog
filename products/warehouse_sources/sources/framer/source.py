@@ -26,6 +26,15 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 
+FRAMER_BUSY_MESSAGE = (
+    "Framer's API was too busy to serve your project, so this sync run did not finish. "
+    "This is on Framer's side, and the next sync runs on schedule."
+)
+FRAMER_NOT_ANSWERING_MESSAGE = (
+    "Framer's API stopped responding during this sync, so it did not finish. "
+    "This is usually on Framer's side, and the next sync runs on schedule."
+)
+
 
 @SourceRegistry.register
 class FramerSource(SimpleSource[FramerSourceConfig]):
@@ -67,9 +76,21 @@ class FramerSource(SimpleSource[FramerSourceConfig]):
             "Framer API error PROXY",
             "Framer API error SERVER_BUSY",
             # The server also reports a dropped connection to its headless browser mid-navigation
-            # as a generic `INTERNAL` code, so this one is matched on message text rather than
+            # as a generic `INTERNAL` code, so these are matched on message text rather than
             # code — `INTERNAL` alone is too broad to classify as retryable.
             "Navigation failed: connection",
+            "Navigation failed: network",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        # Without these, a run that outlasts Temporal's retries stores Framer's raw error code.
+        return {
+            "Framer API error POOL_EXHAUSTED": FRAMER_BUSY_MESSAGE,
+            "Framer API error SERVER_BUSY": FRAMER_BUSY_MESSAGE,
+            "Framer API error TIMEOUT": FRAMER_NOT_ANSWERING_MESSAGE,
+            "Framer API error CONNECTION_CLOSED": FRAMER_NOT_ANSWERING_MESSAGE,
+            "Navigation failed: connection": FRAMER_NOT_ANSWERING_MESSAGE,
+            "Navigation failed: network": FRAMER_NOT_ANSWERING_MESSAGE,
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:

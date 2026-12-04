@@ -792,7 +792,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean

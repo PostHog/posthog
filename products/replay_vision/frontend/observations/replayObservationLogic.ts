@@ -25,7 +25,6 @@ import { visionObservationsRetrieve, visionObservationsViewedCreate } from '../g
 import type { ReplayObservationApi, VisionObservationsRetrieveParams } from '../generated/api.schemas'
 import { scheduleObservationPoll } from '../logics/observationPolling'
 import { requestObservationRetry } from '../logics/observationRetry'
-import { withHighlightAliases, withRetiredFilterParams } from '../replay_scanners/observationListParams'
 import { ReplayScannerTab } from '../replay_scanners/replayScannerSceneLogic'
 import { OBSERVATION_LIST_FILTER_KEYS, OBSERVATION_LIST_URL_PARAM_KEYS } from '../replay_scanners/types'
 import { searchBreadcrumb } from '../search/observationQueries'
@@ -53,8 +52,7 @@ export interface ReplayObservationLogicProps {
 const NUMERIC_FILTER_KEYS: readonly string[] = ['min_score', 'max_score']
 
 /** List filters carried in the observation URL; passed to retrieve so prev/next stay within the filtered set. */
-export function neighborFilterParams(rawSearchParams: Record<string, unknown>): VisionObservationsRetrieveParams {
-    const searchParams = withHighlightAliases(rawSearchParams)
+export function neighborFilterParams(searchParams: Record<string, unknown>): VisionObservationsRetrieveParams {
     const params: Record<string, string | number> = {}
     for (const key of OBSERVATION_LIST_FILTER_KEYS) {
         const value = searchParams[key]
@@ -91,8 +89,7 @@ export function observationParentUrl(
  * The list view an observation was opened from, read back off its own URL, so going back returns to
  * the tab, filters, sort, and page the reader left rather than the scanner's overview.
  */
-export function scannerReturnParams(rawSearchParams: Record<string, unknown>): Record<string, string> {
-    const searchParams = withHighlightAliases(rawSearchParams)
+export function scannerReturnParams(searchParams: Record<string, unknown>): Record<string, string> {
     const params: Record<string, string> = {}
     for (const key of ['tab', 'q', 'scanner', 'similar', ...OBSERVATION_LIST_URL_PARAM_KEYS]) {
         const value = searchParams[key]
@@ -387,7 +384,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                     const response = await visionObservationsRetrieve(
                         String(teamId),
                         props.id,
-                        values.pageNeighbors ? undefined : withRetiredFilterParams(values.neighborParams)
+                        values.pageNeighbors ? undefined : values.neighborParams
                     )
                     // The poll and the stream both reload, so a slow in-flight response must not land over a settled one.
                     breakpoint()

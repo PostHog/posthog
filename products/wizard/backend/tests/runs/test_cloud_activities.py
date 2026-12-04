@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -31,7 +32,10 @@ from products.wizard.backend.facade.contracts import (
     GitRepositoryWorkspace,
     WizardRunDTO,
     WizardRunGitDiffArtifactDTO,
+    WizardRunNotebookArtifactDTO,
     WizardRunPullRequestArtifactDTO,
+    WizardRunSpendProjectionArtifactDTO,
+    WizardSpendRange,
 )
 from products.wizard.backend.facade.enums import (
     WizardRunArtifactType,
@@ -584,9 +588,79 @@ def test_create_run_artifacts_retries_only_transient_failures_and_logs_the_step(
     assert "fake-wizard-api-key-for-test" not in str(logs)
 
 
+def _result_file(**fields: object) -> bytes:
+    saving = {
+        "id": "replay-sampling",
+        "title": "Record half of the sessions",
+        "billing_type": "session_replay",
+        "unit": "recordings",
+        "before": 20000,
+        "after": {"low": 10000, "high": 10000},
+        "evidence": "Half of the recordings are under 10 seconds",
+        "tradeoff": "Fewer replays for support",
+        "effort": "setting",
+        "fixed_in": "notebook",
+    }
+    return json.dumps(
+        {"version": 1, "notebook_short_id": "abc123", "dashboard_ids": [4], "insight_ids": [], "savings": [saving]}
+        | fields
+    ).encode()
+
+
+_BILLING = {
+    "projected_total_amount_usd": "140.00",
+    "products": [
+        {
+            "type": "session_replay",
+            "tiers": [
+                {"unit_amount_usd": "0", "up_to": 1000},
+                {"unit_amount_usd": "0.01", "up_to": 10000},
+                {"unit_amount_usd": "0.005", "up_to": None},
+            ],
+            "projected_usage": 20000,
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "result_file,billing,result_artifact_types,skipped",
+    [
+        pytest.param(None, None, set(), None, id="no_result_file"),
+        pytest.param(
+            _result_file(),
+            _BILLING,
+            {WizardRunArtifactType.NOTEBOOK, WizardRunArtifactType.SPEND_PROJECTION},
+            None,
+            id="notebook_and_priced_projection",
+        ),
+        pytest.param(
+            _result_file(),
+            None,
+            {WizardRunArtifactType.NOTEBOOK},
+            (WizardRunArtifactType.SPEND_PROJECTION, "billing_unavailable"),
+            id="notebook_without_billing",
+        ),
+        pytest.param(
+            _result_file(version=2),
+            _BILLING,
+            set(),
+            (WizardRunArtifactType.NOTEBOOK, "The result file has an unsupported version"),
+            id="unsupported_result_file",
+        ),
+    ],
+)
 @pytest.mark.django_db(transaction=True)
 @patch("products.wizard.backend.logic.artifacts.service.object_storage.write")
-def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMock, team, user) -> None:
+def test_create_run_artifacts_persists_git_diff_pull_request_and_result_file(
+    _write: MagicMock,
+    team,
+    user,
+    result_file: bytes | None,
+    billing: dict | None,
+    result_artifact_types: set[WizardRunArtifactType],
+    skipped: tuple[WizardRunArtifactType, str] | None,
+) -> None:
     run = _create_cloud_run(team.id, user.id)
     worker_store.record_provisioned_worker(team.id, run.id, _provisioning())
     wizard_facade.update_run_status(team.id, run.id, WizardRunStatus.RUNNING)
@@ -603,9 +677,13 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     with (
         patch(
             "products.wizard.backend.temporal.activities.handoff.cloud_worker.create_git_repository_handoff",
-            return_value=WizardWorkerResult(diff=diff, pull_request=pull_request),
+            return_value=WizardWorkerResult(diff=diff, pull_request=pull_request, result_file=result_file),
         ) as handoff,
         patch("products.wizard.backend.logic.workers.service.get_sandbox_class") as sandbox_class,
+        patch(
+            "products.wizard.backend.logic.artifacts.spend_projection._get_organization_billing", return_value=billing
+        ),
+        capture_logs() as logs,
     ):
         sandbox = sandbox_class.return_value.get_by_id.return_value
         sandbox.read_cpu_usage_usec.return_value = 1_000_000
@@ -626,6 +704,7 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     assert {artifact.artifact_type for artifact in artifacts} == {
         WizardRunArtifactType.GIT_DIFF,
         WizardRunArtifactType.PULL_REQUEST,
+        *result_artifact_types,
     }
     git_diff_artifact = next(artifact for artifact in artifacts if isinstance(artifact, WizardRunGitDiffArtifactDTO))
     assert git_diff_artifact.size_bytes == len(diff)
@@ -634,6 +713,16 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     )
     assert pull_request_artifact.url == pull_request.url
     assert pull_request_artifact.number == pull_request.number
+    for artifact in artifacts:
+        if isinstance(artifact, WizardRunNotebookArtifactDTO):
+            assert (artifact.short_id, artifact.dashboard_ids) == ("abc123", (4,))
+        if isinstance(artifact, WizardRunSpendProjectionArtifactDTO):
+            assert artifact.saving_monthly == WizardSpendRange(low=50, high=50)
+            assert artifact.items[0].fixed_in == "notebook"
+    skipped_logs = [log for log in logs if log["event"] == "wizard_artifact_skipped"]
+    assert [(log["artifact_type"], log["reason"]) for log in skipped_logs] == (
+        [(skipped[0].value, skipped[1])] if skipped else []
+    )
     assert wizard_facade.get_run(team.id, run.id).status == WizardRunStatus.COMPLETED
     worker = apps.get_model("wizard", "WizardWorker").objects.for_team(team.id).get(run_id=run.id)
     assert worker.resource_usage is not None

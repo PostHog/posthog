@@ -15,6 +15,7 @@
         "posthog-js": "catalog:"
     },
     "devDependencies": {
+        "@testing-library/dom": ">=9.3.4",
         "kea-test-utils": "catalog:"
     },
     "peerDependencies": {

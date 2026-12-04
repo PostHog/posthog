@@ -12,6 +12,6 @@ export {
     readProfile,
 } from './load'
 export type { LoadOptions, LoadedCard } from './load'
-export { Backlog, Card, CdpRole, Named, Profile, RunningOnQueue, ValveEntry, stepsOf } from './schema'
+export { Backlog, Card, CdpRole, Liveness, Named, Profile, RunningOnQueue, ValveEntry, stepsOf } from './schema'
 export type { Step } from './schema'
 export type { Target } from './target'

@@ -23,6 +23,7 @@ USER_PATH = "/v2/users/example-user/"
 APP_PATH = USER_PATH + "apps/example-app/"
 USER_URL = "https://api.clarifai.com" + USER_PATH
 BASE_URL = "https://api.clarifai.com" + APP_PATH
+ROOT_URL = "https://api.clarifai.com/v2/"
 
 
 @pytest.fixture
@@ -58,6 +59,7 @@ class TestClarifaiTransport:
             ("pipelines", BASE_URL + "pipelines", "pipelines", {}),
             ("apps", USER_URL + "apps", "apps", {}),
             ("searches", BASE_URL + "searches", "searches", {}),
+            ("label_orders", BASE_URL + "label_orders", "label_orders", {}),
             ("compute_clusters", USER_URL + "compute_clusters", "compute_clusters", {}),
             ("deployments", USER_URL + "deployments", "deployments", {}),
         ],
@@ -101,6 +103,32 @@ class TestClarifaiTransport:
             assert response.on_complete is not None
             response.on_complete()
             manager.clear_state.assert_called_once_with()
+
+    @pytest.mark.parametrize("probe", [False, True])
+    def test_status_codes_read_one_unpaginated_page_at_the_root(
+        self, config: ClarifaiSourceConfig, manager: MagicMock, probe: bool
+    ) -> None:
+        statuses = [
+            {"code": 10000, "description": "Ok"},
+            {"code": 11007, "description": "Insufficient scopes", "details": "", "http_status_code": 403},
+        ]
+        with requests_mock.Mocker() as http:
+            # A second request, which only a paginated read sends, fails at once.
+            http.get(
+                ROOT_URL + "status_codes",
+                [{"json": {"status": {"code": 10000}, "statuses": statuses}}, {"json": {"status": {"code": 11101}}}],
+            )
+            if probe:
+                assert ClarifaiSource().validate_credentials(config, 42, "status_codes") == (True, None)
+            else:
+                response = ClarifaiClient(config, 42, "v2").source("status_codes", "test-job", manager)
+                rows = [row for page in cast(Iterable[list[dict[str, Any]]], response.items()) for row in page]
+                assert rows == statuses
+                assert response.primary_keys == ["code"]
+                manager.save_state.assert_not_called()
+            assert len(http.request_history) == 1
+            assert http.request_history[0].qs == {}
+            assert http.request_history[0].headers["Authorization"] == "Key fake-clarifai-pat"
 
     @pytest.mark.parametrize(
         ("endpoint", "prefix", "parent", "parent_key", "child_suffix", "data_key", "child_row", "expected_row"),
