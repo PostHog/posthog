@@ -427,6 +427,25 @@ export const getConfiguredSensitiveValues = (hogFunction: HogFunctionType): stri
     return getSensitiveValues(hogFunction, configured)
 }
 
+const RUST_DEBUG_ESCAPED = /[\\"\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\p{Grapheme_Extend}]/gu
+const RUST_DEBUG_SHORT_ESCAPES: Record<string, string> = {
+    '\0': '\\0',
+    '\t': '\\t',
+    '\r': '\\r',
+    '\n': '\\n',
+    '\\': '\\\\',
+    '"': '\\"',
+    ' ': ' ',
+}
+
+// Rust's `Debug` spelling of a string. A Rust HogVM error that prints a value uses it, and it writes
+// control and invisible characters as `\u{b}` where JSON writes `\u000b`.
+const rustDebugEscape = (value: string): string =>
+    value.replace(
+        RUST_DEBUG_ESCAPED,
+        (char) => RUST_DEBUG_SHORT_ESCAPES[char] ?? `\\u{${char.codePointAt(0)!.toString(16)}}`
+    )
+
 export const redactSensitiveValues = (message: string, sensitiveValues?: string[]): string => {
     // Callers pass `err.message` straight from a catch, where `err` is `any` and need not be an
     // Error at all, so a non-string reaches this despite the signature. Hand it back untouched
@@ -446,7 +465,7 @@ export const redactSensitiveValues = (message: string, sensitiveValues?: string[
         // Hog prints a string inside a list or dict with its own escaping, which an interpolated
         // response body carries into a message.
         const hogPrinted = escapeString(sensitiveValue).slice(1, -1)
-        for (const form of [sensitiveValue, jsonEncoded, hogPrinted]) {
+        for (const form of [sensitiveValue, jsonEncoded, hogPrinted, rustDebugEscape(sensitiveValue)]) {
             variants.add(form)
             // A thrown Hog error prints its message with each `'` escaped as `\'`.
             variants.add(form.replaceAll("'", "\\'"))

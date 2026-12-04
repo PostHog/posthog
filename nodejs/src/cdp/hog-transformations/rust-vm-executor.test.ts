@@ -76,6 +76,11 @@ const PRINT_30_TIMES = [
 ]
 const DIVIDE_BY_ZERO = ['_H', 1, 33, 0, 33, 1, 9, 38]
 const throwing = (message: string): unknown[] => ['_H', 1, 32, message, 2, 'Error', 1, 49]
+// ed25519Verify rejects a list as its encoding and prints it. All four arguments are that list.
+const printingInNativeError = (value: string): unknown[] => {
+    const list = [32, value, 43, 1]
+    return ['_H', 1, ...list, ...list, ...list, ...list, 2, 'ed25519Verify', 4, 38]
+}
 const CALL_MESSAGING_PREFERENCES_URL = ['_H', 1, 2, 'generateMessagingPreferencesUrl', 0, 38]
 
 const outcomeCount = async (outcome: string): Promise<number> =>
@@ -198,13 +203,18 @@ describe('RustVmExecutor', () => {
             throwing('token is secret-token'),
             'Uncaught exception: Error: token is ***REDACTED***',
         ],
+        [
+            'a native call that prints a value with control characters, with sensitive values redacted',
+            printingInNativeError('secret\u000b-\u200btoken'),
+            `Native call failed: ed25519Verify: encoding must be 'hex' or 'base64', got Array([Lit(String(Shared("***REDACTED***")))])`,
+        ],
     ])(
         'a rust execution error from %s becomes the result error with an error log, without falling back',
         (_name, bytecode, expectedError) => {
             const invocation = createExampleInvocation({ bytecode })
             invocation.state.globals.event.uuid = 'event-1'
 
-            const result = executor.execute(invocation, ['secret-token'])
+            const result = executor.execute(invocation, ['secret-token', 'secret\u000b-\u200btoken'])
 
             expect(result).not.toBeNull()
             expect(result!.error).toEqual(expectedError)
