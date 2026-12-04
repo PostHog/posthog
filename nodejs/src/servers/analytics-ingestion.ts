@@ -34,7 +34,6 @@ import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-pers
 import {
     FlushBatchStoresOutputs,
     createGroupProducePromises,
-    createPersonProducePromises,
 } from '~/ingestion/common/steps/event-processing/flush-batch-stores-step'
 import { TopHog } from '~/ingestion/framework/tophog'
 import {
@@ -266,7 +265,6 @@ export async function startAnalyticsIngestion(
             PERSON_MERGE_FOLD_TEAM_ALLOWLIST: config.PERSON_MERGE_FOLD_TEAM_ALLOWLIST,
             PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: config.PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS,
             PERSON_MERGE_RESEND_WAIT_MS: config.PERSON_MERGE_RESEND_WAIT_MS,
-            PERSON_JSONB_SIZE_ESTIMATE_ENABLE: config.PERSON_JSONB_SIZE_ESTIMATE_ENABLE,
             PERSON_PROPERTIES_UPDATE_ALL: config.PERSON_PROPERTIES_UPDATE_ALL,
             FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: config.FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS,
             FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: config.FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS,
@@ -338,7 +336,6 @@ export function createPersonhogPersonsStore(
         | 'PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS'
         | 'PERSONHOG_SYNC_MERGE_MOVE_LIMIT'
         | 'PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST'
-        | 'PERSON_PROPERTIES_UPDATE_ALL'
     >
 ): { store: PersonhogPersonsStore; closers: Array<() => void> } {
     const missing = [
@@ -386,7 +383,6 @@ export function createPersonhogPersonsStore(
     const store = new PersonhogPersonsStore(writeRepository, {
         maxConcurrentUpdates: config.PERSONHOG_STORE_MAX_CONCURRENT_UPDATES,
         flushTransientRetryBudgetMs: config.PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS,
-        updateAllProperties: config.PERSON_PROPERTIES_UPDATE_ALL,
         syncMergeMoveLimit: config.PERSONHOG_SYNC_MERGE_MOVE_LIMIT,
         requestTimeoutMs: config.PERSONHOG_TIMEOUT_MS,
         mergeTimeoutMs: config.PERSONHOG_MERGE_TIMEOUT_MS,
@@ -410,10 +406,7 @@ async function drainPersonsStore(stores: AnalyticsStores): Promise<void> {
     if (!personsStore) {
         return
     }
-    const flushResults = await personsStore.flush()
-    if (stores.ingestionOutputs) {
-        await Promise.all(createPersonProducePromises(flushResults, stores.ingestionOutputs))
-    }
+    await personsStore.flush()
     await personsStore.shutdown()
 }
 
