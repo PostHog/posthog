@@ -419,6 +419,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.js`, `.mjs` or `.cjs` file is a JavaScript bundle when its sourcemap exists, through its `sourceMappingURL` comment or a `.map` file next to it
 - a `.bundle` or `.jsbundle` file is a React Native bundle when its sourcemap exists
 - a `.map` file is a Hermes map when it has `x_hermes_function_offsets`, which only the Hermes compiler writes
+- a `.map` file with a `debugId` uploads on its own, under that ID, when the file next to it with its name minus `.map` is an ELF, Mach-O or Windows executable and no bundle in the selected paths references the map. `bun build --compile --sourcemap=external` writes such a map, and hog skips the executable
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
 - any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others

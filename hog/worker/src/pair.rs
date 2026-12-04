@@ -12,6 +12,7 @@ use sourcemap::SourceMap;
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -20,7 +21,7 @@ use crate::{
         CHUNKID_COMMENT_PREFIX, CHUNKID_PLACEHOLDER, CHUNK_ID_NAMESPACE, CODE_SNIPPET_TEMPLATE,
         CODE_SNIPPET_WITH_RELEASE_TEMPLATE, QUOTED_CHUNKID_PLACEHOLDER, RELEASE_ID_PLACEHOLDER,
     },
-    node,
+    native, node,
 };
 
 // A release id longer than this between the snippet halves is not one hog or posthog-cli wrote.
@@ -29,6 +30,7 @@ pub const SOURCEMAP_REFERENCE_PREFIXES: [&str; 2] =
     ["//# sourceMappingURL=", "//@ sourceMappingURL="];
 pub const CHUNK_ID_COMMENT: &str = "//# chunkId=";
 pub const DEBUG_ID_COMMENT: &str = "//# debugId=";
+const MAP_EXTENSION: &str = "map";
 
 fn build_code_snippet(chunk_id: &str, release_id: Option<&str>) -> Result<String> {
     let Some(release_id) = release_id else {
@@ -146,6 +148,7 @@ pub struct SourcePair {
     pub map_path: PathBuf,
     pub source: String,
     pub map: SourceMapContent,
+    pub map_only: bool,
 }
 
 pub enum Unreadable {
@@ -241,7 +244,60 @@ pub fn read_pair(
         map_path,
         source,
         map,
+        map_only: false,
     })
+}
+
+// Only hog: the map `bun build --compile` writes beside an executable has no bundle, so its source
+// is a stub that names the debug id. Bun maps the executable's frames to the original files when
+// it runs, so PostHog only reads the map's `sources` and `sourcesContent`.
+pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
+    let map_path = dunce::canonicalize(path).map_err(|error| {
+        Unreadable::Skipped(format!(
+            "failed to read sourcemap: {}",
+            node::message(&error, "lstat", path)
+        ))
+    })?;
+    let map: SourceMapContent = node::read(&map_path)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .map_err(|message| Unreadable::Skipped(format!("failed to read sourcemap: {message}")))?;
+
+    let composed = map.fields.contains_key(HERMES_FUNCTION_OFFSETS);
+    let debug_id = match &map.debug_id {
+        Some(debug_id) if is_map_only(&map_path, Some(debug_id.as_str()), composed) => {
+            debug_id.clone()
+        }
+        _ => return Err(Unreadable::NoSourcemap),
+    };
+    Ok(SourcePair {
+        source_path: map_path.clone(),
+        map_path,
+        source: format!("{DEBUG_ID_COMMENT}{debug_id}"),
+        map,
+        map_only: true,
+    })
+}
+
+// Only hog: a map left behind by an old bundle stays skipped, as in posthog-cli, so only a map next
+// to a compiled executable uploads on its own.
+fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == MAP_EXTENSION)
+        && debug_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        && !composed
+        && is_executable(&path.with_extension(""))
+}
+
+// A Windows executable starts with `MZ`. `native` does not detect one, because hog uploads no debug
+// info from it.
+const PE_MAGIC: &[u8; 2] = b"MZ";
+
+fn is_executable(path: &Path) -> bool {
+    let mut magic = [0u8; 2];
+    native::magic_format(path).is_some()
+        || fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .is_ok_and(|()| &magic == PE_MAGIC)
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
@@ -272,35 +328,52 @@ pub fn has_sourcemap(path: &Path, public_path_prefix: Option<&str>) -> bool {
 // Hermes compiler composed apart from Metro's packager map.
 const HERMES_FUNCTION_OFFSETS: &str = "x_hermes_function_offsets";
 
-pub fn is_composed_map(path: &Path) -> bool {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ComposedProbe>(&bytes).ok())
-        .is_some_and(|probe| probe.0)
+#[derive(Default)]
+pub struct MapKind {
+    pub composed: bool,
+    pub map_only: bool,
 }
 
-// Discovery asks this of every `.map` in a build, so values are skipped, not built. It fails where
-// reading a `SourceMapContent` fails, so it agrees with that on what counts as a map.
-struct ComposedProbe(bool);
-
-impl<'de> Deserialize<'de> for ComposedProbe {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(ComposedProbeVisitor)
+pub fn probe_map(path: &Path) -> MapKind {
+    let Some(probe) = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MapProbe>(&bytes).ok())
+    else {
+        return MapKind::default();
+    };
+    MapKind {
+        composed: probe.composed,
+        map_only: is_map_only(path, probe.debug_id.as_deref(), probe.composed),
     }
 }
 
-struct ComposedProbeVisitor;
+// Discovery asks this of every `.map` in a build, so values are skipped, not built, except the
+// debug id. It fails where reading a `SourceMapContent` fails, so it agrees with that on what
+// counts as a map.
+struct MapProbe {
+    composed: bool,
+    debug_id: Option<String>,
+}
 
-impl<'de> Visitor<'de> for ComposedProbeVisitor {
-    type Value = ComposedProbe;
+impl<'de> Deserialize<'de> for MapProbe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(MapProbeVisitor)
+    }
+}
+
+struct MapProbeVisitor;
+
+impl<'de> Visitor<'de> for MapProbeVisitor {
+    type Value = MapProbe;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
         formatter.write_str("a sourcemap object")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ComposedProbe, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MapProbe, A::Error> {
         let mut typed_seen = [false; 3];
         let mut composed = false;
+        let mut debug_id = None;
         while let Some(key) = map.next_key::<String>()? {
             let typed = match key.as_str() {
                 "release_id" => Some(0),
@@ -314,7 +387,10 @@ impl<'de> Visitor<'de> for ComposedProbeVisitor {
                     if std::mem::replace(&mut typed_seen[index], true) {
                         return Err(de::Error::custom(format!("duplicate field `{key}`")));
                     }
-                    map.next_value::<Option<String>>()?;
+                    let value = map.next_value::<Option<String>>()?;
+                    if key == "debugId" {
+                        debug_id = value;
+                    }
                 }
                 None => {
                     composed |= key == HERMES_FUNCTION_OFFSETS;
@@ -322,7 +398,7 @@ impl<'de> Visitor<'de> for ComposedProbeVisitor {
                 }
             }
         }
-        Ok(ComposedProbe(composed))
+        Ok(MapProbe { composed, debug_id })
     }
 }
 
