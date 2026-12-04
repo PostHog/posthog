@@ -157,6 +157,13 @@ def _window_data(exposed_errors: int | None, hours: int = 13, caught_up_at: int 
     return WindowData(exposure=exposure, errors=(), last_values=())
 
 
+def _read_counts(data: WindowData) -> Any:
+    return patch(
+        "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+        side_effect=lambda _team, edits, _start, _end: {edit.id: data for edit in edits},
+    )
+
+
 def _no_errors(_team: Team, kinds: list[int | None], _day: date) -> dict[int | None, list[HourErrors]]:
     return {kind: [HourErrors(active=0, with_errors=0)] * 24 for kind in kinds}
 
@@ -194,20 +201,14 @@ class TestScoreTeam(_FlagEdits):
     def test_stores_what_the_state_machine_decides(
         self, _name: str, data: WindowData, state: str, close_reason: str | None
     ) -> None:
-        with patch(
-            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-            side_effect=lambda _team, edits, _start, _end: {edit.id: data for edit in edits},
-        ):
+        with _read_counts(data):
             score_team(self.team.pk, SCORED_AT)
 
         window = self._window()
         assert (window.state, window.close_reason, window.scored_until) == (state, close_reason, EDITED_AT + 13 * HOUR)
 
     def test_reads_the_counts_once_per_hour(self) -> None:
-        with patch(
-            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
-        ) as read:
+        with _read_counts(_window_data(0)) as read:
             score_team(self.team.pk, SCORED_AT)
             score_team(self.team.pk, SCORED_AT + timedelta(minutes=15))
             score_team(self.team.pk, SCORED_AT + HOUR)
@@ -231,10 +232,7 @@ class TestScoreTeam(_FlagEdits):
         self, _name: str, query: str, side_effect: Any
     ) -> None:
         with (
-            patch(
-                "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-                side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
-            ),
+            _read_counts(_window_data(0)),
             patch(f"products.feature_flags.backend.flag_windows.scoring.{query}", side_effect=side_effect),
         ):
             score = score_team(self.team.pk, SCORED_AT)
@@ -300,20 +298,14 @@ class TestScoreTeam(_FlagEdits):
 
     def test_leaves_a_revert_to_the_life_cycle(self) -> None:
         FeatureFlag.objects.filter(pk=self.flag.pk).update(filters=_filters(10))
-        with patch(
-            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(200) for edit in edits},
-        ):
+        with _read_counts(_window_data(200)):
             score_team(self.team.pk, SCORED_AT)
 
         window = self._window()
         assert (window.state, window.scored_until) == ("open", None)
 
     def test_reads_the_errors_of_a_complete_day_once(self) -> None:
-        with patch(
-            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
-        ):
+        with _read_counts(_window_data(0)):
             score_team(self.team.pk, SCORED_AT)
             score_team(self.team.pk, SCORED_AT + HOUR)
 
