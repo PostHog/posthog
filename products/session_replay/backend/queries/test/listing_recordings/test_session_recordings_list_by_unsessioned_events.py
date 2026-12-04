@@ -440,3 +440,8 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
 )
 def test_stable_superset_widens_only_unstable_parts(_name: str, expr: str, expected: str) -> None:
     assert clear_locations(_stable_superset(parse_expr(expr))) == clear_locations(parse_expr(expected))
+
+
+def test_stable_superset_keeps_person_properties_on_a_persons_on_events_team() -> None:
+    expr = parse_expr("event = 'a' and person.properties.email = 'x'")
+    assert clear_locations(_stable_superset(expr, person_properties_joined=False)) == clear_locations(expr)

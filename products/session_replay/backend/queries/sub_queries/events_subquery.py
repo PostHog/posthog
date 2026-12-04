@@ -95,10 +95,14 @@ class _CandidateUnsafeFinder(TraversingVisitor):
 
     That is a part that is random or row-unstable, so a second evaluation could disagree with the
     events scan, or one that reads a team-wide person or cohort table, which the events scan
-    already reads once.
+    already reads once. Person properties only count when they are joined: on a persons-on-events
+    team they are an events column, the cheapest selective part of the filter.
     """
 
-    found = False
+    def __init__(self, person_properties_joined: bool) -> None:
+        super().__init__()
+        self.found = False
+        self.person_properties_joined = person_properties_joined
 
     def visit_call(self, node: ast.Call) -> None:
         # matchesAction expands in the resolver, after this visit, so its action's predicate is unseen.
@@ -111,7 +115,7 @@ class _CandidateUnsafeFinder(TraversingVisitor):
         self.found = True
 
     def visit_field(self, node: ast.Field) -> None:
-        if node.chain and node.chain[0] == "person":
+        if self.person_properties_joined and node.chain and node.chain[0] == "person":
             self.found = True
         super().visit_field(node)
 
@@ -121,14 +125,14 @@ class _CandidateUnsafeFinder(TraversingVisitor):
         super().visit_compare_operation(node)
 
 
-def _stable_superset(expr: ast.Expr) -> ast.Expr:
+def _stable_superset(expr: ast.Expr, person_properties_joined: bool = True) -> ast.Expr:
     """A filter that keeps every row `expr` can keep, with the parts the candidate scan should skip made true.
 
     Only those parts widen, so an action's event name still bounds the scan. The events scan
     applies the whole filter, so a wider candidate set does not change which events match.
     """
     if isinstance(expr, ast.And | ast.Or):
-        parts = [_stable_superset(part) for part in expr.exprs]
+        parts = [_stable_superset(part, person_properties_joined) for part in expr.exprs]
         is_true = [isinstance(part, ast.Constant) and part.value is True for part in parts]
         if isinstance(expr, ast.Or):
             return ast.Constant(value=True) if any(is_true) else ast.Or(exprs=parts)
@@ -136,7 +140,7 @@ def _stable_superset(expr: ast.Expr) -> ast.Expr:
         if not kept:
             return ast.Constant(value=True)
         return kept[0] if len(kept) == 1 else ast.And(exprs=kept)
-    unsafe = _CandidateUnsafeFinder()
+    unsafe = _CandidateUnsafeFinder(person_properties_joined)
     unsafe.visit(expr)
     return ast.Constant(value=True) if unsafe.found else expr
 
@@ -411,7 +415,11 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
         # Evaluated twice, a random or block-dependent filter could drop an id here that matches
         # in the events scan, and a person or cohort filter would read its team-wide table twice.
         # Those parts of the filter are widened to true.
-        candidate_filter = _stable_superset(filter_expr)
+        candidate_filter = _stable_superset(
+            filter_expr,
+            person_properties_joined=self._team.person_on_events_mode
+            in (PersonsOnEventsMode.DISABLED, PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED),
+        )
         return ast.SelectQuery(
             select=[ast.Field(chain=["distinct_id"])],
             select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
