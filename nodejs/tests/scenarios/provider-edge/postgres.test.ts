@@ -510,43 +510,71 @@ describe('the edge in front of the main read database', () => {
         expect(await Promise.race([throttledRead, Promise.resolve('pending')])).toBe('pending')
     })
 
-    test('keeps a connection on the pooler it first had when a later throttle names more poolers', async () => {
+    test.each([
+        ['keeps a connection on the pooler it first had when a later throttle names more poolers', 2, 3, 1],
+        ['wraps a connection whose pooler a later throttle with fewer poolers lacks onto one it has', 3, 2, 2],
+    ])('%s', async (_name, firstPoolers, laterPoolers, laterThrottled) => {
         const third = await Promise.all([connected(), connected()]).then(([second, third]) => {
             void second.end()
             return third
         })
-        const first = throttle({ bytesPerSecond: 10 ** 9, poolers: 2, throttled: 1 })
+        const first = throttle({ bytesPerSecond: 10 ** 9, poolers: firstPoolers, throttled: 1 })
         await third.query('SELECT 1')
         await first.release()
 
-        const later = throttle({ bytesPerSecond: 10 ** 9, latency: '60m', poolers: 3, throttled: 1 })
+        const later = throttle({
+            bytesPerSecond: 10 ** 9,
+            latency: '60m',
+            poolers: laterPoolers,
+            throttled: laterThrottled,
+        })
         void third.query('SELECT 1').catch(() => undefined)
 
         expect(await later.observed(AbortSignal.timeout(3000))).toBe(true)
         third.end().catch(() => undefined)
     })
 
-    test('answers a query with the pooler wait timeout while the pool is exhausted, and closes the connection', async () => {
-        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '300ms' } }))
+    test('answers a query with the pooler wait timeout once its wait ends, though the fault ends before the next recheck, and closes the connection', async () => {
+        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '1500ms' } }))
         const client = await connected()
         const closedByProxy = new Promise((resolve) => client.once('end', resolve))
+        const startedAt = performance.now()
+        const releasedAfterWait = setTimeout(() => void held.release(), 1700)
 
         const error = await client.query('SELECT 1').catch((error: unknown) => error)
 
+        clearTimeout(releasedAfterWait)
         expect(error).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
+        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(1500)
         await closedByProxy
         expect(await held.observed()).toBe(true)
     })
 
-    test('passes a query the exhausted pool holds once the fault ends', async () => {
+    test.each([
+        ['passes a query the exhausted pool holds once the fault ends', false],
+        ['passes a query the exhausted pool holds once its fault ends, though another one starts at once', true],
+    ])('%s', async (_name, nextStartsAtOnce) => {
         const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '60m' } }))
         const client = await connected()
         const read = client.query('SELECT 1 AS one')
         expect(await held.observed()).toBe(true)
 
         await held.release()
+        if (nextStartsAtOnce) {
+            edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '60m' } }))
+        }
 
         expect((await read).rows).toEqual([{ one: 1 }])
+        await client.end()
+    })
+
+    test('answers a client in an open transaction while the pool is exhausted, as its transaction holds a server', async () => {
+        const client = await connected()
+        await client.query('BEGIN')
+        edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '60m' } }))
+
+        expect((await client.query('SELECT 1 AS one')).rows).toEqual([{ one: 1 }])
+        await client.query('COMMIT')
         await client.end()
     })
 

@@ -269,7 +269,7 @@ function shaperOf(throttle: ReadFaults['throttle']): (connection: number) => Sha
                 return 0
             }
             const { bytesPerSecond, latencyMs, poolers, throttled } = held.answer
-            pooler ??= connection % poolers
+            pooler = (pooler ?? connection) % poolers
             if (pooler >= throttled) {
                 return 0
             }
@@ -295,21 +295,21 @@ function starve(
     resume: () => void
 ): void {
     held.applied()
-    const startedAt = performance.now()
-    const check = setInterval(
-        () => {
-            if (!exhausted()) {
-                clearInterval(check)
-                resume()
-            } else if (performance.now() - startedAt >= held.answer.waitMs) {
-                clearInterval(check)
-                client.end(POOL_WAIT_TIMEOUT)
-                server.destroy()
-            }
-        },
-        Math.min(HOLD_RECHECK_MS, held.answer.waitMs)
-    )
-    client.once('close', () => clearInterval(check))
+    const deadline = performance.now() + held.answer.waitMs
+    let check: NodeJS.Timeout | undefined
+    const recheck = (): void => {
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) {
+            client.end(POOL_WAIT_TIMEOUT)
+            server.destroy()
+        } else if (!exhausted()) {
+            resume()
+        } else {
+            check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, remaining))
+        }
+    }
+    check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, held.answer.waitMs))
+    client.once('close', () => clearTimeout(check))
 }
 
 function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads: ReadFaults, shape: Shaper): void {
@@ -322,6 +322,7 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
     let enqueueInCycle = false
     const cycles: boolean[] = []
     let ready = false
+    let inTransaction = false
     let insertedInTransaction = false
     let insertedInCycle = false
     let held: Buffer[] = []
@@ -342,7 +343,9 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
                 return
             }
             if (started) {
-                const startsCycle = ready && !midCycle && cycles.length === 0 && message[0] !== TERMINATE
+                // A client in a transaction keeps its server connection, so only a client between transactions waits for one.
+                const startsCycle =
+                    ready && !inTransaction && !midCycle && cycles.length === 0 && message[0] !== TERMINATE
                 const poolExhausted = startsCycle ? reads.poolExhausted() : undefined
                 if (poolExhausted !== undefined) {
                     starved = [message]
@@ -350,7 +353,7 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
                         client,
                         server,
                         poolExhausted,
-                        () => reads.poolExhausted() !== undefined,
+                        () => reads.poolExhausted()?.answer === poolExhausted.answer,
                         () => {
                             const queued = starved ?? []
                             starved = undefined
@@ -396,6 +399,9 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
         typedLength,
         (message) => {
             const closesCycle = message[0] === READY_FOR_QUERY
+            if (closesCycle) {
+                inTransaction = message[TYPED_HEADER_BYTES] !== IDLE
+            }
             if (!ready) {
                 ready = closesCycle
                 answer(message)
