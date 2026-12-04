@@ -104,9 +104,17 @@ describe('formatPermissionErrorMessage', () => {
         expect(text).toContain('HTTP 403')
     })
 
-    it('tells a project-scoped token to use organization access on an organization endpoint', () => {
-        const error = new PostHogPermissionError({
+    it.each([
+        { label: 'the API reason', detail: 'Any wording the backend chooses.', reason: 'organization_access_required' },
+        {
+            label: 'an older server detail',
             detail: 'API keys with scoped projects are only supported on project-based endpoints.',
+            reason: undefined,
+        },
+    ])('tells a project-scoped token to use organization access, from $label', ({ detail, reason }) => {
+        const error = new PostHogPermissionError({
+            detail,
+            reason,
             url: 'https://us.posthog.com/api/organizations/abc/billing/subscription/',
             method: 'GET',
         })

@@ -546,8 +546,12 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
         ].join('\n')
     }
 
-    // The backend sends this detail when a token restricted to some projects calls an organization endpoint.
-    if (error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')) {
+    // The backend sends this reason when a token restricted to some projects calls an organization endpoint.
+    // A self-hosted PostHog from before the reason sends only this detail.
+    if (
+        error.reason === 'organization_access_required' ||
+        error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')
+    ) {
         return [
             'PostHog API permission denied',
             '',

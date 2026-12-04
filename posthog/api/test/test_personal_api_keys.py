@@ -1367,8 +1367,10 @@ class TestPersonalAPIKeysWithTeamScopeAPIAuthentication(PersonalAPIKeysBaseTest)
     def test_denies_access_to_org_resources(self):
         response = self._do_request(f"/api/organizations/{self.organization.id}/projects")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
         response = self._do_request(f"/api/organizations/{self.organization.id}")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
 
     def test_denies_access_to_non_scoped_org_and_team(self):
         response = self._do_request(f"/api/organizations/{self.other_organization.id}")
