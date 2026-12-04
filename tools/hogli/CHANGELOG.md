@@ -11,7 +11,7 @@ the GitHub Release body, so add the entry here before you cut the tag.
 
 ### Changed
 
-- The first-run telemetry notice lists check results among the data collected, so it covers check outcomes that a consumer's git hooks send.
+- The first-run telemetry notice now says that hogli collects check results. A repo's git hooks can send the results of their checks through hogli telemetry (for example, a lint run in pre-commit), and the old notice did not mention that.
 
 ## 0.2.0
 
