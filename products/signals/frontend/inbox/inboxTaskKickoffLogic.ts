@@ -24,7 +24,6 @@ import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import type { ActiveCreation } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { SidePanelTab, UserType } from '~/types'
 
 import {
@@ -450,7 +449,10 @@ async function createReportTask(
     }
     // The AI panel header reads the open task's title from Recent, which otherwise only picks up a new task
     // on its next poll, so the chat shows as "Untitled chat" until then. The task composer does the same.
-    todaySpacesLogic.findMounted()?.actions.loadRecentTasks()
+    // Lazy for the same reason as `loadRunStreamLogic`: todaySpacesLogic reaches the stream logic.
+    void retryImport(() => import('~/layout/today/todaySpacesLogic')).then(({ todaySpacesLogic }) =>
+        todaySpacesLogic.findMounted()?.actions.loadRecentTasks()
+    )
     return { taskId: task.id, runId: run.id }
 }
 
