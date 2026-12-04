@@ -96,7 +96,10 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
         FlagWindowsCursor.objects.for_team(team_id).get_or_create(team_id=team_id, defaults={"read_until": now})
         return TeamTick(opened=0, closed=0)
 
-    histories = flag_histories(team_id, cursor.read_until - READ_OVERLAP)
+    # An edit older than the longest window can open no window that stays open. So a cursor that fell behind, such as
+    # for a team that left the watch and came back, or a team whose ticks kept failing, reads no further back than that.
+    max_duration = WEB_WINDOW_PARAMETERS.max_duration
+    histories = flag_histories(team_id, max(cursor.read_until - READ_OVERLAP, now - max_duration))
     rows = list(FlagObservationWindow.objects.for_team(team_id).exclude(state=FlagWindowState.CLOSED))
     flag_ids = {history.flag_id for history in histories} | {row.feature_flag_id for row in rows}
     edit_ids = [
@@ -117,7 +120,7 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
         ),
         excluded_flag_ids=_excluded_flag_ids(team_id, flag_ids),
         now=now,
-        max_duration=WEB_WINDOW_PARAMETERS.max_duration,
+        max_duration=max_duration,
     )
     with transaction.atomic():
         _store(team_id, plan)
