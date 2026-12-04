@@ -1,6 +1,12 @@
 import type { MockResolverInfo } from '~/mocks/utils'
 
-import type { SuggestedMetricApi, SuggestedMetricsPageApi, UsageSnapshotApi } from './generated/api.schemas'
+import type {
+    MetricSuggestionApi,
+    MetricSuggestionListApi,
+    SuggestedMetricApi,
+    SuggestedMetricsPageApi,
+    UsageSnapshotApi,
+} from './generated/api.schemas'
 
 const MORE_METRICS = [
     'Activation rate',
@@ -21,20 +27,20 @@ const MORE_TOPICS = [
 // The scan drafts a name for each measure that it proposes, so each of these is a proposal row in the list.
 const MORE_DRAFTED_MEASURES = [
     {
-        name: 'checkout_completions',
+        name: 'checkoutCompletions',
         description: 'Orders that reach the end of checkout.',
         event: 'checkout completed',
     },
-    { name: 'seat_additions', description: 'Seats that teams add to a subscription.', event: 'seat added' },
-    { name: 'file_uploads', description: 'Files that members upload.', event: 'file uploaded' },
-    { name: 'shared_links_created', description: 'Links that members create to share a file.', event: 'link shared' },
-    { name: 'support_tickets_opened', description: 'Tickets that customers open.', event: 'ticket opened' },
-    { name: 'export_runs', description: 'Data exports that members start.', event: 'export started' },
-    { name: 'password_resets', description: 'Requests to reset a password.', event: 'password reset requested' },
-    { name: 'dashboard_views', description: 'Views of a dashboard.', event: 'dashboard viewed' },
-    { name: 'api_keys_created', description: 'API keys that members create.', event: 'api key created' },
-    { name: 'onboarding_completions', description: 'Teams that finish onboarding.', event: 'onboarding completed' },
-    { name: 'refund_requests', description: 'Refunds that customers request.', event: 'refund requested' },
+    { name: 'seatAdditions', description: 'Seats that teams add to a subscription.', event: 'seat added' },
+    { name: 'fileUploads', description: 'Files that members upload.', event: 'file uploaded' },
+    { name: 'sharedLinksCreated', description: 'Links that members create to share a file.', event: 'link shared' },
+    { name: 'supportTicketsOpened', description: 'Tickets that customers open.', event: 'ticket opened' },
+    { name: 'exportRuns', description: 'Data exports that members start.', event: 'export started' },
+    { name: 'passwordResets', description: 'Requests to reset a password.', event: 'password reset requested' },
+    { name: 'dashboardViews', description: 'Views of a dashboard.', event: 'dashboard viewed' },
+    { name: 'apiKeysCreated', description: 'API keys that members create.', event: 'api key created' },
+    { name: 'onboardingCompletions', description: 'Teams that finish onboarding.', event: 'onboarding completed' },
+    { name: 'refundRequests', description: 'Refunds that customers request.', event: 'refund requested' },
 ].map((draft) => ({ ...draft, definition: `SELECT count() FROM events WHERE event = '${draft.event}'` }))
 
 const PURCHASE_REVENUE_SOURCES: Pick<SuggestedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'> = {
@@ -158,8 +164,8 @@ const SUGGESTION_DEFAULTS = {
 export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
     {
         ...SUGGESTION_DEFAULTS,
-        key: 'proposal-purchase_revenue',
-        name: 'purchase_revenue',
+        key: 'proposal-purchaseRevenue',
+        name: 'purchaseRevenue',
         description: 'Total purchase amount across all customers.',
         sql: "SELECT sum(properties.amount) FROM events WHERE event = 'purchase'",
         measures: 2,
@@ -193,8 +199,8 @@ export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
     })),
     {
         ...SUGGESTION_DEFAULTS,
-        key: 'proposal-trial_starts',
-        name: 'trial_starts',
+        key: 'proposal-trialStarts',
+        name: 'trialStarts',
         description: 'How many teams start a trial.',
         sql: "SELECT count() FROM events WHERE event = 'trial started'",
         people: 1,
@@ -219,4 +225,58 @@ export function suggestedMetricsPage({ request }: MockResolverInfo): SuggestedMe
         results: matching.slice(offset, offset + Number(params.get('limit') ?? matching.length)),
         failure_reason: null,
     }
+}
+
+const suggestionId = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+
+const SUGGESTION_VARIANTS: MetricSuggestionApi[] = SUGGESTED_METRICS.flatMap(
+    ({ name, sql, description, measures, people, views, built, complexity, priority, ...sources }, index) =>
+        name
+            ? [
+                  {
+                      id: suggestionId(index),
+                      proposal: {
+                          name,
+                          description,
+                          definition: sql,
+                          measures,
+                          people,
+                          views,
+                          built,
+                          complexity,
+                          priority,
+                          charts: sources.charts,
+                          other_charts: sources.other_charts,
+                          surfaces: sources.surfaces,
+                          agents: sources.agents,
+                      },
+                  },
+              ]
+            : []
+)
+
+// A run can draft several definitions under one name. The second one here subtracts refunds.
+const NET_PURCHASE_REVENUE: MetricSuggestionApi = {
+    id: suggestionId(SUGGESTED_METRICS.length),
+    proposal: {
+        ...SUGGESTION_VARIANTS[0].proposal,
+        description: 'Purchase amount after refunds.',
+        definition: "SELECT sum(properties.amount) - sum(properties.refund) FROM events WHERE event = 'purchase'",
+        measures: 1,
+        people: 4,
+        views: 12,
+        built: 37,
+        charts: [],
+        other_charts: 0,
+        surfaces: [{ product: 'sql_editor', people: 4, runs: 37 }],
+        agents: null,
+    },
+}
+
+export const METRIC_SUGGESTIONS: MetricSuggestionListApi = {
+    enabled: true,
+    results: SUGGESTION_VARIANTS.map((variant, index) => ({
+        name: variant.proposal.name,
+        variants: index === 0 ? [variant, NET_PURCHASE_REVENUE] : [variant],
+    })),
 }

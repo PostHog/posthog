@@ -80211,11 +80211,18 @@ export namespace Schemas {
       proposal: ProposedMetric;
     }
 
+    export interface MetricSuggestionEntry {
+      /** Name of the proposed metric. It is the name of the first variant. The other variants have the same name, up to case and white space. */
+      name: string;
+      /** The proposals with this name, most used first. Each variant has its own definition. */
+      variants: MetricSuggestion[];
+    }
+
     export interface MetricSuggestionList {
       /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
       enabled: boolean;
-      /** The project's proposed metrics from the latest run, best first. A proposal is left out when it may read a table or view you can't access. */
-      results: MetricSuggestion[];
+      /** The project's proposed metrics from the latest run, one entry per name, best first. A proposal is left out when it may read a table or view you can't access. */
+      results: MetricSuggestionEntry[];
     }
 
     /**

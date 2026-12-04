@@ -1,0 +1,32 @@
+"""Group the proposed metrics list by name, so that the list shows each metric name once.
+
+A run can draft several definitions for one measure under one name. Each definition stays a variant of the entry,
+so that a person can compare the definitions and save the right one.
+"""
+
+from collections.abc import Callable, Iterable
+
+from ..facade.contracts import ListedSuggestion, ListedSuggestionEntry
+from .metric_suggestions import metric_suggestions_for_reader
+from .usage_proposed_metrics import proposal_rank
+from .usage_snapshots import UsageReader
+from .usage_uncovered import camel_case_name
+
+
+def _name_key(name: str) -> str:
+    # Rows from runs before drafted names became camelCase keep their old spelling, such as user_signups.
+    return camel_case_name(name).casefold()
+
+
+def entries_by_name(suggestions: Iterable[ListedSuggestion]) -> list[ListedSuggestionEntry]:
+    """One entry per name, at the list position of its best variant. Inside an entry, the variants keep the list rank."""
+    variants: dict[str, list[ListedSuggestion]] = {}
+    for suggestion in sorted(suggestions, key=lambda suggestion: proposal_rank(suggestion.proposal)):
+        variants.setdefault(_name_key(suggestion.proposal.name), []).append(suggestion)
+    return [ListedSuggestionEntry(name=named[0].proposal.name, variants=named) for named in variants.values()]
+
+
+def metric_suggestion_entries_for_reader(
+    team_id: int, reader: Callable[[], UsageReader]
+) -> list[ListedSuggestionEntry]:
+    return entries_by_name(metric_suggestions_for_reader(team_id, reader))
