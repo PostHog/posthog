@@ -8,13 +8,11 @@ import { QuillSuggestionsBanner } from 'products/warehouse_suggestions/frontend/
 import { warehouseSuggestionsLogic } from 'products/warehouse_suggestions/frontend/warehouseSuggestionsLogic'
 
 import { CatalogToReviewList } from './CatalogToReviewList'
-import { suggestedMetricsLogic } from './suggestedMetricsLogic'
+import { metricSuggestionsLogic } from './metricSuggestionsLogic'
 
 interface SuggestedMetricsProps {
     suggestedMetricCount: number
 }
-
-const OVERVIEW_SUGGESTIONS = { listKey: 'overview', pageSize: 1 }
 
 function CatalogToReviewWithSuggestions({ suggestedMetricCount }: SuggestedMetricsProps): JSX.Element | null {
     const { stripState } = useValues(warehouseSuggestionsLogic)
@@ -41,19 +39,9 @@ function CatalogToReviewRows({ suggestedMetricCount }: SuggestedMetricsProps): J
     return <CatalogToReviewWithSuggestions suggestedMetricCount={suggestedMetricCount} />
 }
 
-function CatalogToReviewWithSuggestedMetrics(): JSX.Element | null {
-    const { count } = useValues(suggestedMetricsLogic(OVERVIEW_SUGGESTIONS))
-
-    return <CatalogToReviewRows suggestedMetricCount={count} />
-}
-
 export function CatalogToReview(): JSX.Element | null {
-    const { featureFlags } = useValues(featureFlagLogic)
+    // The list holds no entries for a person who does not have proposed metrics, so the count is then 0.
+    const { entries } = useValues(metricSuggestionsLogic)
 
-    // The suggestions logic loads the list when it mounts, so it mounts only when the usage flag is on.
-    if (!featureFlags[FEATURE_FLAGS.DATA_CATALOG_USAGE]) {
-        return <CatalogToReviewRows suggestedMetricCount={0} />
-    }
-
-    return <CatalogToReviewWithSuggestedMetrics />
+    return <CatalogToReviewRows suggestedMetricCount={entries.length} />
 }

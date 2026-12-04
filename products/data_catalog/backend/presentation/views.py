@@ -766,8 +766,8 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not self._may_query(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
         reader = api.usage_reader(self.team, user, self.user_access_control)
-        suggestions = api.metric_suggestions_for_reader(self.team_id, reader)
-        return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
+        entries = api.metric_suggestion_entries_for_reader(self.team_id, reader)
+        return Response(MetricSuggestionListSerializer({"enabled": True, "results": entries}).data)
 
     @action(
         detail=False,

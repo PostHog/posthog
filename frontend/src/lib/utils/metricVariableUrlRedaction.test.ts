@@ -86,6 +86,14 @@ describe('redactMetricVariableUrl', () => {
             { name: '/api/environments/1/metrics/variable_options/', requestBody: '{"query":"SELECT 1"}' },
             { name: '/api/projects/1/data_catalog/usage/latest/', responseBody: '{"payload":{"uncovered":[]}}' },
             { name: '/api/projects/1/data_catalog/metrics/signups/usage/', responseBody: '{"adjusted_runs":[]}' },
+            {
+                name: '/api/projects/1/data_catalog/metric_suggestions/',
+                responseBody: JSON.stringify({
+                    results: [
+                        { proposal: { definition: "SELECT count() FROM events WHERE distinct_id = 'user-one'" } },
+                    ],
+                }),
+            },
             { name: '/api/dashboards/1', requestBody: JSON.stringify({ filters: { metricVariables: [] } }) },
         ]
         const snapshot = { type: 6, data: { plugin: 'rrweb/network@1', payload: { requests } } }
