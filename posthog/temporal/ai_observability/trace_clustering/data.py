@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import structlog
 
@@ -24,6 +25,9 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
 from posthog.temporal.ai_observability.trace_summarization.constants import EMBEDDING_DOCUMENT_ID_JOB_DELIMITER
 
 from products.ai_observability.backend.summarization.models import SummarizationMode
+
+if TYPE_CHECKING:
+    from products.ai_observability.backend.facade.generation_trends import TrendItem
 
 logger = structlog.get_logger(__name__)
 
@@ -183,48 +187,49 @@ def fetch_daily_trend_sample(
     cutoff: datetime,
     limit: int,
     analysis_level: AnalysisLevel,
-):
+) -> list["TrendItem"]:
     from posthog.clickhouse.client import sync_execute
 
     from products.ai_observability.backend.facade.generation_trends import TrendItem
 
-    if analysis_level == "generation":
-        source = """
-            SELECT toString(uuid) AS item_id, argMin(JSONExtractString(properties, '$ai_trace_id'), timestamp) AS parent_id,
-                min(timestamp) AS started
-            FROM events WHERE team_id = %(team)s AND event = '$ai_generation'
-                AND timestamp >= %(start)s AND timestamp < %(end)s GROUP BY item_id
-        """
-    else:
-        source = """
-            SELECT JSONExtractString(properties, '$ai_trace_id') AS item_id, item_id AS parent_id,
-                min(parseDateTime64BestEffortOrNull(JSONExtractString(properties, 'trace_timestamp'), 6, 'UTC')) AS started
-            FROM events WHERE team_id = %(team)s AND event = '$ai_trace_summary'
-                AND timestamp >= %(start)s AND timestamp < %(cutoff)s
-                AND JSONExtractString(properties, '$ai_clustering_job_id') = %(job)s
-            GROUP BY item_id HAVING started >= %(start)s AND started < %(end)s
-        """
+    is_generation = analysis_level == "generation"
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
         rows = sync_execute(
-            f"""
-            SELECT v.item_id, v.prepared, items.parent_id, items.started
-            FROM (
-                SELECT splitByString('::', document_id)[1] AS item_id,
-                    argMax(tuple(JSONExtractString(metadata, 'batch_run_id'), embedding),
-                        tuple(inserted_at, timestamp)) AS prepared
+            """
+            WITH eligible_embeddings AS (
+                SELECT splitByString('::', document_id)[1] AS item_id, metadata, embedding, inserted_at, timestamp
                 FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
                 WHERE team_id = %(team)s AND product = %(product)s AND document_type = %(document_type)s
                     AND timestamp >= %(start)s AND timestamp < %(cutoff)s
                     AND inserted_at < %(cutoff)s AND JSONExtractString(metadata, 'job_id') = %(job)s
                     AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND length(embedding) = 3072
+            ), sampled_items AS (
+                SELECT if(%(is_generation)s, toString(uuid), JSONExtractString(properties, '$ai_trace_id')) AS item_id,
+                    argMin(JSONExtractString(properties, '$ai_trace_id'), timestamp) AS parent_id,
+                    min(if(%(is_generation)s, timestamp,
+                        parseDateTime64BestEffortOrNull(JSONExtractString(properties, 'trace_timestamp'), 6, 'UTC'))) AS started
+                FROM events
+                WHERE team_id = %(team)s AND event = %(event)s
+                    AND timestamp >= %(start)s AND timestamp < %(event_end)s
+                    AND (%(is_generation)s OR JSONExtractString(properties, '$ai_clustering_job_id') = %(job)s)
+                    AND item_id GLOBAL IN (SELECT DISTINCT item_id FROM eligible_embeddings)
                 GROUP BY item_id
-            ) AS v GLOBAL INNER JOIN ({source}) AS items USING item_id
-            ORDER BY cityHash64(v.item_id), v.item_id LIMIT %(limit)s
+                HAVING started >= %(start)s AND started < %(end)s
+                ORDER BY cityHash64(item_id), item_id LIMIT %(limit)s
+            )
+            SELECT v.item_id, argMax(tuple(JSONExtractString(v.metadata, 'batch_run_id'), v.embedding),
+                       tuple(v.inserted_at, v.timestamp)) AS prepared, items.parent_id, items.started
+            FROM eligible_embeddings AS v GLOBAL INNER JOIN sampled_items AS items ON v.item_id = items.item_id
+            GROUP BY v.item_id, items.parent_id, items.started
+            ORDER BY cityHash64(v.item_id), v.item_id
             """,
             {
                 "team": team.id,
                 "job": job_id,
                 "scope": job_scope,
+                "is_generation": is_generation,
+                "event": "$ai_generation" if is_generation else "$ai_trace_summary",
+                "event_end": end if is_generation else cutoff,
                 "product": constants.LLMA_TRACE_PRODUCT,
                 "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE
                 if analysis_level == "generation"

@@ -118,22 +118,7 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
     async def run(self, inputs: TraceClusteringCoordinatorInputs) -> dict[str, Any]:
         """Execute coordinator workflow."""
         if inputs.generation_trends:
-            plan = await temporalio.workflow.execute_activity(
-                PLAN_GENERATION_TRENDS,
-                temporalio.workflow.now().isoformat(),
-                result_type=list[ClusteringWorkflowInputs],
-                start_to_close_timeout=DISCOVERY_ACTIVITY_TIMEOUT,
-                retry_policy=DISCOVERY_ACTIVITY_RETRY_POLICY,
-            )
-            for target in plan:
-                await temporalio.workflow.execute_child_workflow(
-                    DailyTraceClusteringWorkflow.run,
-                    target,
-                    id=f"generation-trends-{target.team_id}-{target.job_id}-{target.trend_day}",
-                    execution_timeout=constants.WORKFLOW_EXECUTION_TIMEOUT,
-                    retry_policy=constants.COORDINATOR_CHILD_WORKFLOW_RETRY_POLICY,
-                )
-            return {"trend_days": len(plan)}
+            return await self._run_trend_days()
 
         # Phase A: resolve teams and filters.
         # On continuation legs, these are passed in directly to avoid
@@ -325,3 +310,32 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
             "total_items": results_so_far["total_items"],
             "total_clusters": results_so_far["total_clusters"],
         }
+
+    async def _run_trend_days(self) -> dict[str, int]:
+        plan = await temporalio.workflow.execute_activity(
+            PLAN_GENERATION_TRENDS,
+            temporalio.workflow.now().isoformat(),
+            result_type=list[ClusteringWorkflowInputs],
+            start_to_close_timeout=DISCOVERY_ACTIVITY_TIMEOUT,
+            retry_policy=DISCOVERY_ACTIVITY_RETRY_POLICY,
+        )
+        failed_jobs: set[tuple[int, str]] = set()
+        first_failure = None
+        for target in plan:
+            job = (target.team_id, target.job_id)
+            if job in failed_jobs:
+                continue
+            try:
+                await temporalio.workflow.execute_child_workflow(
+                    DailyTraceClusteringWorkflow.run,
+                    target,
+                    id=f"generation-trends-{target.team_id}-{target.job_id}-{target.trend_day}",
+                    execution_timeout=constants.WORKFLOW_EXECUTION_TIMEOUT,
+                    retry_policy=constants.COORDINATOR_CHILD_WORKFLOW_RETRY_POLICY,
+                )
+            except temporalio.exceptions.ChildWorkflowError as error:
+                failed_jobs.add(job)
+                first_failure = first_failure or error
+        if first_failure is not None:
+            raise first_failure
+        return {"trend_days": len(plan)}

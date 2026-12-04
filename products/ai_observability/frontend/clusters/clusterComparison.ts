@@ -1,6 +1,6 @@
 import type { ClusteringJobApi, GenerationTrendDayApi, GenerationTrendGroupApi } from '../generated/api.schemas'
 import type { ClusteringLevel, ClusteringRun, ClusteringRunOption } from './types'
-import { getJobIdFromRunId, getTimestampBoundsFromRunId } from './types'
+import { getJobIdFromRunId } from './types'
 
 export interface GroupComparison {
     group: GenerationTrendGroupApi
@@ -54,7 +54,7 @@ export function compareClusterDays(today: GenerationTrendDayApi, previous?: Gene
     )
 }
 
-export function runJob(run: ClusteringRunOption): string {
+export function runJob(run: Pick<ClusteringRunOption, 'jobId' | 'runId'>): string {
     return run.jobId || getJobIdFromRunId(run.runId) || 'unassigned'
 }
 
@@ -77,8 +77,10 @@ export function clusterSelection(
     loadedRun: ClusteringRun | null,
     params: { clusterJob?: string; clusterDate?: string }
 ): ClusterSelection {
-    const latest = runs.find((r) => r.runId === runId)
-    const runJobId = latest ? runJob(latest) : runId ? (getJobIdFromRunId(runId) ?? 'unassigned') : null
+    const levelDays = history.filter((day) => day.analysis_level === level).sort((a, b) => b.day.localeCompare(a.day))
+    const linkedRun = runs.find((r) => r.runId === runId)
+    const linkedDay = levelDays.find((d) => d.run_id === runId)
+    const runJobId = linkedDay?.job_id ?? (runId ? runJob(linkedRun ?? { runId }) : null)
     const jobNames = new Map(jobs.filter((j) => j.analysis_level === level).map((j) => [j.id, j.name]))
     for (const run of runs) {
         const id = runJob(run)
@@ -86,18 +88,17 @@ export function clusterSelection(
             jobNames.set(id, run.jobName || (id === 'unassigned' ? 'Unassigned run' : `Job ${id.slice(0, 8)}`))
         }
     }
-    for (const d of history.filter((day) => day.analysis_level === level)) {
+    for (const d of levelDays) {
         jobNames.set(d.job_id, d.job_name)
     }
     if (runJobId && !jobNames.has(runJobId)) {
         jobNames.set(runJobId, runJobId === 'unassigned' ? 'Unassigned run' : `Job ${runJobId.slice(0, 8)}`)
     }
-    const jobId =
-        params.clusterJob && jobNames.has(params.clusterJob)
-            ? params.clusterJob
-            : (runJobId ?? jobNames.keys().next().value)
+    const requestedJob = params.clusterJob && jobNames.has(params.clusterJob) ? params.clusterJob : undefined
+    const latestJob = runs.length ? runJob(runs[0]) : levelDays[0]?.job_id
+    const jobId = runJobId ?? requestedJob ?? latestJob ?? jobNames.keys().next().value
     const jobRuns = runs.filter((r) => runJob(r) === jobId)
-    if (loadedRun && loadedRun.runId === runId && runJobId === jobId && !latest) {
+    if (loadedRun && loadedRun.runId === runId && runJobId === jobId && !linkedRun) {
         jobRuns.push({
             runId: loadedRun.runId,
             windowEnd: loadedRun.windowEnd,
@@ -105,26 +106,20 @@ export function clusterSelection(
             timestamp: loadedRun.timestamp,
         })
     }
-    const days = history
-        .filter((day) => day.analysis_level === level && day.job_id === jobId)
-        .sort((a, b) => b.day.localeCompare(a.day))
-    const runDate = (latest?.timestamp ?? (loadedRun?.runId === runId ? loadedRun?.timestamp : undefined))?.slice(0, 10)
-    const linkDate =
-        runId && /^\d+_(trace|generation)_\d{8}_/.test(runId)
-            ? getTimestampBoundsFromRunId(runId).dayStart.slice(0, 10)
-            : undefined
-    const selected = days.find((day) => day.run_id === runId)
-    const today =
-        selected ??
-        days.find((day) => day.day === (params.clusterDate ?? runDate ?? linkDate)) ??
-        (!runDate && !linkDate ? days[0] : undefined)
+    const days = levelDays.filter((day) => day.job_id === jobId)
+    const defaultDay = params.clusterDate ? days.find((day) => day.day === params.clusterDate) : days[0]
+    const today = runId ? linkedDay : defaultDay
     const previous = today && days.find((day) => day.clustered && day.day < today.day)
-    const dailyDates = new Set(days.map((day) => day.day))
+    const dailyRunIds = new Set(days.map((day) => day.run_id))
     const options = [
         ...days.map((day) => ({ value: day.run_id, date: day.day, daily: true })),
         ...jobRuns
-            .filter((run) => !dailyDates.has(run.timestamp?.slice(0, 10) ?? '') && !run.runId.endsWith('_daily'))
-            .map((run) => ({ value: run.runId, date: run.timestamp ?? run.label, daily: false })),
+            .filter((run) => !dailyRunIds.has(run.runId))
+            .map((run) => ({
+                value: run.runId,
+                date: run.timestamp ?? run.label,
+                daily: run.runId.endsWith('_daily'),
+            })),
     ].sort((a, b) => b.date.localeCompare(a.date))
     return { jobNames, jobId, jobRuns, days, today, previous, options }
 }

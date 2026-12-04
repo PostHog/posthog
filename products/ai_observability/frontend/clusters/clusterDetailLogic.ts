@@ -33,6 +33,7 @@ import {
     ClusterMetrics,
     ClusteringLevel,
     TraceSummary,
+    getClusterSummaryCutoff,
     getTimestampBoundsFromRunId,
     parseClusterMetrics,
 } from './types'
@@ -55,6 +56,7 @@ export interface ClusterData {
     runTimestamp: string
     windowStart: string
     windowEnd: string
+    summaryCutoff?: string
     clusteringLevel: ClusteringLevel
 }
 
@@ -333,7 +335,8 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                                 properties.$ai_window_end as window_end,
                                 properties.$ai_clusters as clusters,
                                 timestamp,
-                                properties.$ai_clustering_level as clustering_level
+                                properties.$ai_clustering_level as clustering_level,
+                                properties.$ai_summary_cutoff as summary_cutoff
                             FROM events
                             WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters', '$ai_trace_trend_day', '$ai_generation_trend_day')
                                 AND timestamp >= ${dayStart}
@@ -388,6 +391,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         runTimestamp: row[4],
                         windowStart: row[1],
                         windowEnd: row[2],
+                        summaryCutoff: getClusterSummaryCutoff(props.runId, row[2], row[6]),
                         clusteringLevel,
                     }
                 },
@@ -592,7 +596,8 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         windowStart,
                         windowEnd,
                         clusteringLevel,
-                        values.detectorEvaluationIds
+                        values.detectorEvaluationIds,
+                        values.clusterData?.summaryCutoff
                     )
                     breakpoint()
                     const summaries = { ...values.traceSummaries, ...loadedSummaries }
@@ -668,7 +673,8 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                     windowStart,
                     windowEnd,
                     clusteringLevel,
-                    values.detectorEvaluationIds
+                    values.detectorEvaluationIds,
+                    values.clusterData?.summaryCutoff
                 )
                 actions.setTraceSummaries(summaries)
             } catch (error) {

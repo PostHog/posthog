@@ -1,6 +1,11 @@
 """Tests for trace clustering coordinator workflow."""
 
+from datetime import UTC, datetime
+
 import pytest
+from unittest.mock import AsyncMock, patch
+
+from temporalio.exceptions import ChildWorkflowError
 
 from posthog.temporal.ai_observability.shared_activities import JobConfig, resolve_level_jobs_for_team
 from posthog.temporal.ai_observability.trace_clustering import constants
@@ -9,10 +14,42 @@ from posthog.temporal.ai_observability.trace_clustering.coordinator import (
     TraceClusteringCoordinatorWorkflow,
     _empty_clustering_results,
 )
+from posthog.temporal.ai_observability.trace_clustering.models import ClusteringWorkflowInputs
 
 
 class TestTraceClusteringCoordinatorWorkflow:
     """Tests for TraceClusteringCoordinatorWorkflow."""
+
+    @pytest.mark.asyncio
+    async def test_failed_day_skips_only_later_days_of_the_same_job(self) -> None:
+        targets = [
+            ClusteringWorkflowInputs(team_id=team, job_id=job, trend_day=day)
+            for team, job, day in [
+                (1, "a", "2026-02-01"),
+                (1, "a", "2026-02-02"),
+                (1, "b", "2026-02-01"),
+                (2, "c", "2026-02-01"),
+            ]
+        ]
+        failure = ChildWorkflowError(
+            "Job disabled",
+            namespace="test",
+            workflow_id="child",
+            run_id="run",
+            workflow_type="clustering",
+            initiated_event_id=1,
+            started_event_id=2,
+            retry_state=None,
+        )
+        children = AsyncMock(side_effect=[failure, None, None])
+        with (
+            patch("temporalio.workflow.now", return_value=datetime(2026, 2, 3, tzinfo=UTC)),
+            patch("temporalio.workflow.execute_activity", new=AsyncMock(return_value=targets)),
+            patch("temporalio.workflow.execute_child_workflow", new=children),
+            pytest.raises(ChildWorkflowError, match="Job disabled"),
+        ):
+            await TraceClusteringCoordinatorWorkflow().run(TraceClusteringCoordinatorInputs(generation_trends=True))
+        assert [call.args[1] for call in children.await_args_list] == [targets[0], targets[2], targets[3]]
 
     @pytest.mark.parametrize(
         "inputs,expected",

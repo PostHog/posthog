@@ -92,11 +92,16 @@ export interface ClusteringRun {
     runId: string // $ai_clustering_run_id
     windowStart: string // $ai_window_start
     windowEnd: string // $ai_window_end
+    summaryCutoff?: string
     totalItemsAnalyzed: number // Traces or generations depending on level
     clusters: Cluster[]
     timestamp: string // Event timestamp
     clusteringParams?: ClusteringParams // Parameters used for this run
     level?: ClusteringLevel // $ai_clustering_level - "trace" or "generation"
+}
+
+export function getClusterSummaryCutoff(runId: string, windowEnd: string, storedCutoff?: string): string | undefined {
+    return storedCutoff || (runId.endsWith('_daily') ? dayjs.utc(windowEnd).add(6, 'hours').toISOString() : undefined)
 }
 
 // Run option for the dropdown selector

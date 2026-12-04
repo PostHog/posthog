@@ -187,7 +187,8 @@ def process_trend_day(
     day = target.day
     start = datetime.combine(day, time.min, tzinfo=UTC)
     end = start + timedelta(days=1)
-    if end + GRACE > timezone.now():
+    summary_cutoff = end + GRACE
+    if summary_cutoff > timezone.now():
         raise ApplicationError("Cluster day is still open", non_retryable=True)
     job_scope = scope_key(target.analysis_level, target.event_filters)
     require_current_job(target.team_id, target.job_id, job_scope)
@@ -197,7 +198,7 @@ def process_trend_day(
     days = GenerationTrendDay.objects.filter(job=job, scope=scope)
     snapshot = days.filter(day=day).first()
     if snapshot is None:
-        sample, groups = prepare(job.team, job_scope, start, end, end + GRACE)
+        sample, groups = prepare(job.team, job_scope, start, end, summary_cutoff)
         with transaction.atomic():
             jobs.select_for_update().get()
             require_current_job(target.team_id, target.job_id, job_scope)
@@ -211,7 +212,7 @@ def process_trend_day(
     pending = snapshot.pending_membership
     if pending is not None and "clusters" in pending and not pending.get("labels_ready"):
         require_current_job(target.team_id, target.job_id, job_scope)
-        labels = label(job.team, pending["clusters"], pending.get("batch_run_ids", {}), start, end + GRACE, run_id)
+        labels = label(job.team, pending["clusters"], pending.get("batch_run_ids", {}), start, summary_cutoff, run_id)
         snapshot = _checkpoint_labels(snapshot, labels)
     if snapshot.pending_membership is not None:
         require_current_job(target.team_id, target.job_id, job_scope)
@@ -235,6 +236,7 @@ def process_trend_day(
                         "$ai_clustering_job_name": job.name,
                         "$ai_window_start": start.isoformat(),
                         "$ai_window_end": end.isoformat(),
+                        "$ai_summary_cutoff": summary_cutoff.isoformat(),
                         "$ai_total_items_analyzed": snapshot.sampled,
                         "$ai_clusters": pending["clusters"],
                     }

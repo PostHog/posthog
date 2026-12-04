@@ -1,14 +1,74 @@
 """Tests for data access layer in trace clustering."""
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
+from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event
 from unittest.mock import MagicMock, patch
 
+from parameterized import parameterized
+
+from posthog.clickhouse.client import sync_execute
+from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.data import (
+    fetch_daily_trend_sample,
     fetch_item_embeddings_for_clustering,
     fetch_item_summaries,
 )
+from posthog.temporal.ai_observability.trace_clustering.models import AnalysisLevel
+
+
+class TestDailyTrendSample(ClickhouseTestMixin, BaseTest):
+    @parameterized.expand([("generation",), ("trace",)])
+    def test_samples_only_job_members_from_the_requested_day(self, level: AnalysisLevel) -> None:
+        start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=2)
+        end = start + timedelta(days=1)
+        cutoff = end + timedelta(hours=6)
+        match, other_scope, other_day, late, no_embedding = [str(uuid4()) for _ in range(5)]
+        job = str(uuid4())
+        is_generation = level == "generation"
+        for item_id in [match, other_scope, other_day, late, no_embedding]:
+            started = start - timedelta(hours=1) if item_id == other_day else start + timedelta(hours=1)
+            _create_event(
+                team=self.team,
+                event="$ai_generation" if is_generation else "$ai_trace_summary",
+                event_uuid=item_id,
+                distinct_id="test",
+                timestamp=started if is_generation else end + timedelta(hours=1),
+                properties={
+                    "$ai_trace_id": item_id,
+                    "$ai_clustering_job_id": job,
+                    "trace_timestamp": started.isoformat(),
+                },
+            )
+        sync_execute(
+            """INSERT INTO writable_posthog_document_embeddings_text_embedding_3_large_3072
+               (team_id, product, document_type, document_id, metadata, timestamp, inserted_at, embedding) VALUES""",
+            [
+                (
+                    self.team.id,
+                    constants.LLMA_TRACE_PRODUCT,
+                    constants.LLMA_GENERATION_DOCUMENT_TYPE if is_generation else constants.LLMA_TRACE_DOCUMENT_TYPE,
+                    f"{item_id}::{job}::{scope}",
+                    json.dumps({"job_id": job, "job_scope": scope, "batch_run_id": "batch"}),
+                    end,
+                    cutoff if item_id == late else end,
+                    [1.0] * 3072,
+                )
+                for item_id, scope in [
+                    (match, "selected"),
+                    (other_scope, "other"),
+                    (other_day, "selected"),
+                    (late, "selected"),
+                ]
+            ],
+            settings={"insert_distributed_sync": 1},
+        )
+        sample = fetch_daily_trend_sample(self.team, job, "selected", start, end, cutoff, 1, level)
+        assert [(item.id, item.trace_id, item.batch_run_id) for item in sample] == [(match, match, "batch")]
+        assert len(sample[0].embedding) == 3072
 
 
 @pytest.fixture

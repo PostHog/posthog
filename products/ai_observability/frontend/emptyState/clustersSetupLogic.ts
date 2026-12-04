@@ -9,7 +9,13 @@ import { clusteringConfigLogic } from '../clusters/clusteringConfigLogic'
 import { CLUSTERING_RUNS_LOOKBACK_DAYS } from '../clusters/constants'
 import { llmAnalyticsClusteringConfigList } from '../generated/api'
 
-const CLUSTERING_RUN_EVENTS = ['$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters']
+const CLUSTERING_RUN_EVENTS = [
+    '$ai_trace_clusters',
+    '$ai_generation_clusters',
+    '$ai_evaluation_clusters',
+    '$ai_trace_trend_day',
+    '$ai_generation_trend_day',
+]
 
 /**
  * Setup detection for the clusters empty state. Three-state: a clustering run at

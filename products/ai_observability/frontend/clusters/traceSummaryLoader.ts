@@ -16,7 +16,8 @@ export async function loadTraceSummaries(
     windowStart: string,
     windowEnd: string,
     level: ClusteringLevel,
-    detectorEvaluationIds: string[]
+    detectorEvaluationIds: string[],
+    summaryCutoff?: string
 ): Promise<Record<string, TraceSummary>> {
     const missingItemIds = itemIds.filter((id) => !existingSummaries[id])
 
@@ -44,7 +45,7 @@ export async function loadTraceSummaries(
             FROM events
             WHERE event = ${eventName}
                 AND timestamp >= parseDateTimeBestEffort(${windowStart})
-                AND timestamp <= parseDateTimeBestEffort(${windowEnd})
+                AND timestamp ${hogql.raw(summaryCutoff ? '<' : '<=')} parseDateTimeBestEffort(${summaryCutoff ?? windowEnd})
                 AND ${hogql.raw(idExpression)} IN ${missingItemIds}
             GROUP BY item_id
             LIMIT ${missingItemIds.length}

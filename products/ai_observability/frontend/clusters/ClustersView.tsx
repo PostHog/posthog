@@ -56,6 +56,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
         currentRunLoading,
         filteredSortedClusters,
         effectiveRunId,
+        selectedRunId,
         isScatterPlotExpanded,
         propertyFilters,
         shouldFilterTestAccounts,
@@ -72,7 +73,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
         jobs,
         clusteringRuns,
         history,
-        effectiveRunId,
+        selectedRunId,
         currentRun,
         searchParams
     )

@@ -1,8 +1,30 @@
 import api from 'lib/api'
 
 import { deriveVerdict, loadTraceSummaries } from './traceSummaryLoader'
+import { getClusterSummaryCutoff } from './types'
 
 describe('loadTraceSummaries', () => {
+    it.each([
+        ['run_daily', '2026-02-02T04:00:00Z', '2026-02-02T04:00:00Z'],
+        ['run_daily', undefined, '2026-02-02T06:00:00.000Z'],
+        ['rolling', undefined, undefined],
+    ] as const)('uses the summary window for %s with cutoff %s', async (runId, stored, expected) => {
+        const dayEnd = '2026-02-02T00:00:00Z'
+        const cutoff = getClusterSummaryCutoff(runId, dayEnd, stored)
+        expect(cutoff).toBe(expected)
+        const query = jest.spyOn(api, 'queryHogQL').mockResolvedValue({ results: [] })
+        try {
+            await loadTraceSummaries(['trace'], {}, '2026-02-01', dayEnd, 'trace', [], cutoff)
+            expect(query.mock.calls[0][0]).toContain(
+                expected
+                    ? `timestamp < parseDateTimeBestEffort('${expected}')`
+                    : `timestamp <= parseDateTimeBestEffort('${dayEnd}')`
+            )
+        } finally {
+            query.mockRestore()
+        }
+    })
+
     it.each([
         ['not-a-uuid', undefined],
         ['', undefined],

@@ -43,6 +43,7 @@ import {
     ClusteringRunOption,
     ClusteringTarget,
     TraceSummary,
+    getClusterSummaryCutoff,
     getLevelFromRunId,
     getTimestampBoundsFromRunId,
     parseClusterMetrics,
@@ -542,7 +543,8 @@ export const clustersLogic = kea<clustersLogicType>([
                                 properties.$ai_clusters as clusters,
                                 timestamp,
                                 properties.$ai_clustering_params as clustering_params,
-                                properties.$ai_clustering_level as clustering_level
+                                properties.$ai_clustering_level as clustering_level,
+                                properties.$ai_summary_cutoff as summary_cutoff
                             FROM events
                             WHERE event = ${eventName}
                                 AND timestamp >= ${dayStart}
@@ -599,6 +601,7 @@ export const clustersLogic = kea<clustersLogicType>([
                         runId: row[0] as string,
                         windowStart: row[1] as string,
                         windowEnd: row[2] as string,
+                        summaryCutoff: getClusterSummaryCutoff(runId, row[2] as string, row[8] as string | undefined),
                         totalItemsAnalyzed: row[3] as number,
                         clusters: clustersData,
                         timestamp: row[5] as string,
@@ -892,7 +895,8 @@ export const clustersLogic = kea<clustersLogicType>([
                     run.windowStart,
                     run.windowEnd,
                     level,
-                    values.detectorEvaluationIds
+                    values.detectorEvaluationIds,
+                    run.summaryCutoff
                 )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
@@ -981,7 +985,8 @@ export const clustersLogic = kea<clustersLogicType>([
                             run.windowStart,
                             run.windowEnd,
                             values.clusteringLevel,
-                            values.detectorEvaluationIds
+                            values.detectorEvaluationIds,
+                            run.summaryCutoff
                         )
                         actions.setTraceSummaries(summaries)
                     } catch (error) {
