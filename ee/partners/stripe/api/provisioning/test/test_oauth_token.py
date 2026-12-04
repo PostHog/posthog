@@ -189,7 +189,10 @@ class TestOAuthToken(StripeProvisioningTestBase):
 
         assert res.status_code == expected_status, res.content
         if expected_status == 400:
-            assert res.json()["error"] == "invalid_grant"
+            assert res.json() == {
+                "error": "invalid_grant",
+                "error_description": "The connection was revoked; re-authorize.",
+            }
 
     def test_refresh_token_rotation(self):
         first = self._request_bearer_token().json()
