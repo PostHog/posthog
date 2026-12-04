@@ -474,7 +474,7 @@ class AssistantQueryExecutor:
         self,
         query: AnyPydanticModelQuery | AnyAssistantGeneratedQuery,
         execution_mode: Optional[ExecutionMode] = None,
-        debug_timing=False,
+        debug_timing: bool = False,
     ) -> dict:
         """
         Execute a query and return the response dict.

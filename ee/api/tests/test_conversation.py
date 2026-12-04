@@ -1,5 +1,6 @@
 import uuid
 import datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 from posthog.test.base import APIBaseTest
@@ -15,6 +16,7 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import Throttled
 from rest_framework.test import APIRequestFactory
+from temporalio.client import WorkflowExecutionStatus
 
 from posthog.schema import (
     AgentMode,
@@ -44,6 +46,7 @@ from products.tasks.backend.facade.access import PostHogAIAccessDecision
 from products.tasks.backend.models import Channel, Task, TaskRun
 
 from ee.api.conversation import ConversationViewSet, MessageSerializer, QueueMessageSerializer
+from ee.hogai.stream.redis_stream import ConversationRedisStream, get_conversation_stream_key
 
 
 async def _async_generator():
@@ -344,18 +347,30 @@ class TestConversation(APIBaseTest):
             user=self.user, label="Denials test", secure_value=hash_key_value(token), scopes=scopes
         )
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        conversation_id = uuid.uuid4()
+        received_inputs: list[ChatAgentWorkflowInputs] = []
+
+        async def start_workflow(
+            _workflow: object, inputs: ChatAgentWorkflowInputs, **_kwargs: object
+        ) -> SimpleNamespace:
+            received_inputs.append(inputs)
+            stream = ConversationRedisStream(get_conversation_stream_key(conversation_id))
+            await stream.write_to_stream(_async_generator())
+            return SimpleNamespace(
+                describe=AsyncMock(return_value=SimpleNamespace(status=WorkflowExecutionStatus.RUNNING))
+            )
+
         with patch(
-            "ee.hogai.core.executor.AgentExecutor.astream",
-            return_value=_async_generator(),
-        ) as mock_start_workflow_and_stream:
-            with patch("posthog.api.streaming.StreamingHttpResponse", side_effect=self._create_mock_streaming_response):
-                response = self.client.post(
-                    f"/api/environments/{self.team.id}/conversations/",
-                    {"content": "test query", "trace_id": str(uuid.uuid4()), "conversation": str(uuid.uuid4())},
-                )
+            "ee.hogai.core.executor.async_connect",
+            new=AsyncMock(return_value=SimpleNamespace(start_workflow=start_workflow)),
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/conversations/",
+                {"content": "test query", "trace_id": str(uuid.uuid4()), "conversation": str(conversation_id)},
+            )
+            self.assertEqual(b"".join(response), _generator_serialized_value)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        workflow_inputs = mock_start_workflow_and_stream.call_args[0][1]
-        self.assertEqual(workflow_inputs.credential_denied_scopes, expected_denied)
+        self.assertEqual([inputs.credential_denied_scopes for inputs in received_inputs], [expected_denied])
 
     def test_unauthenticated_request(self):
         self.client.logout()

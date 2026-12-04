@@ -7,6 +7,7 @@ from typing import cast
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Q
+from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 
 import pydantic
@@ -470,7 +471,7 @@ class ConversationViewSet(
         context["user"] = cast(User, self.request.user)
         return context
 
-    def create(self, request: Request, *args, **kwargs):
+    def create(self, request: Request, *args, **kwargs) -> Response | HttpResponse | StreamingHttpResponse:
         """
         Unified endpoint that handles both conversation creation and streaming.
 
