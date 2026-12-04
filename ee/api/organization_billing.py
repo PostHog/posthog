@@ -57,6 +57,7 @@ from ee.billing.exports import (
     exportable_team_ids,
 )
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, effective_billing_grants, visible_team_ids
+from ee.billing.quota_limiting import DAILY_USAGE_FIELD, counts_after_latest_report, quota_usage
 
 BILLING_ACCESS_DENIED = "You do not have access to Billing for this organization."
 
@@ -70,21 +71,47 @@ class CatalogKind(models.TextChoices):
 
 ORGANIZATION_BILLING_PROVIDER = {"posthog": "stripe", "vercel": "vercel"}
 
+# The same share as billing's usage status read, which warns from here.
+APPROACHING_LIMIT_RATIO = 0.8
 
-def _with_todays_usage(products: list[dict[str, Any]], organization_usage: dict[str, Any]) -> list[dict[str, Any]]:
-    """Product and add-on rows with today's usage added to the count and the ratio, as the root
-    billing read does. Billing's figures stop at the last report; PostHog holds today's."""
+
+def _with_unreported_usage(
+    products: list[dict[str, Any]],
+    organization_usage: dict[str, Any],
+    period_start: Optional[str],
+    usage_reported_through: Optional[str],
+) -> list[dict[str, Any]]:
+    """Product and add-on rows with PostHog's counts for the days after billing's latest report
+    added to the count and the ratio. The root billing read does the same. Billing's figures stop
+    at `usage_reported_through`. Without daily counts, PostHog adds only today's count."""
 
     def add(item: dict[str, Any]) -> dict[str, Any]:
         own = organization_usage.get(item.get("usage_key") or "")
-        todays = own.get("todays_usage") if isinstance(own, dict) else None
-        if not todays:
+        if not isinstance(own, dict):
             return item
-        current = int(item.get("current_usage") or 0) + int(todays)
+        daily_usage = own.get(DAILY_USAGE_FIELD)
+        if daily_usage is not None and period_start:
+            unreported = counts_after_latest_report(daily_usage, period_start, usage_reported_through)
+        else:
+            unreported = own.get("todays_usage") or 0
+        if not unreported:
+            return item
+        current = int(item.get("current_usage") or 0) + int(unreported)
         limit = item.get("usage_limit")
-        return {**item, "current_usage": current, "usage_ratio": current / limit if limit else 0}
+        usage_ratio = current / limit if limit else 0
+        # Billing's own test for the flag, applied to the count with the unreported days.
+        return {**item, "current_usage": current, "usage_ratio": usage_ratio, "has_exceeded_limit": usage_ratio >= 1}
 
-    return [{**add(product), "addons": [add(addon) for addon in product.get("addons", [])]} for product in products]
+    def add_to_addon(addon: dict[str, Any], product: dict[str, Any]) -> dict[str, Any]:
+        # An add-on without a usage key of its own shows its parent's count, at 0 when unsubscribed.
+        if not addon.get("usage_key") or addon["usage_key"] == product.get("usage_key"):
+            return addon
+        return add(addon)
+
+    return [
+        {**add(product), "addons": [add_to_addon(addon, product) for addon in product.get("addons", [])]}
+        for product in products
+    ]
 
 
 def fetch_invoice_document(url: str) -> requests.Response:
@@ -1153,12 +1180,19 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                     "quota_limiting_suspended_until": _iso(own.get("quota_limiting_suspended_until")),
                 }
             )
+        billing_period = _billing_period(data.get("billing_period"))
+        usage_reported_through = data.get("usage_reported_through")
         return Response(
             {
-                "billing_period": _billing_period(data.get("billing_period")),
-                "usage_reported_through": data.get("usage_reported_through"),
+                "billing_period": billing_period,
+                "usage_reported_through": usage_reported_through,
                 "usage_summary": usage_summary,
-                "products": _with_todays_usage(data.get("products", []), organization_usage),
+                "products": _with_unreported_usage(
+                    data.get("products", []),
+                    organization_usage,
+                    billing_period["current_period_start"] if billing_period else None,
+                    usage_reported_through,
+                ),
             }
         )
 
@@ -1177,21 +1211,33 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         data = self._manager().get_organization_usage_status(organization, grants)
         organization_usage = organization.usage or {}
 
-        def with_quota_state(item: dict[str, Any]) -> dict[str, Any]:
+        def with_quota_state(item: dict[str, Any], parent: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             own = organization_usage.get(item.get("usage_key") or "")
             own = own if isinstance(own, dict) else {}
-            return {
+            row = {
                 **item,
                 "quota_limited_until": _iso(own.get("quota_limited_until")),
                 "quota_limiting_suspended_until": _iso(own.get("quota_limiting_suspended_until")),
             }
+            limit = item.get("usage_limit")
+            # An add-on without a usage key of its own shows its parent's count, at 0 when unsubscribed.
+            shares_parent_count = parent is not None and item.get("usage_key") == parent.get("usage_key")
+            if own and limit and not shares_parent_count:
+                # Billing's flags stop at its last report. Quota limiting decides on this count.
+                count = quota_usage(organization_usage, own)
+                row["has_exceeded_limit"] = count >= limit
+                row["approaching_limit"] = count < limit and count / limit >= APPROACHING_LIMIT_RATIO
+            return row
 
         return Response(
             {
                 "billing_period": _billing_period(data.get("billing_period")),
                 "usage_reported_through": data.get("usage_reported_through"),
                 "products": [
-                    {**with_quota_state(product), "addons": [with_quota_state(a) for a in product.get("addons", [])]}
+                    {
+                        **with_quota_state(product),
+                        "addons": [with_quota_state(addon, product) for addon in product.get("addons", [])],
+                    }
                     for product in data.get("products", [])
                 ],
             }
