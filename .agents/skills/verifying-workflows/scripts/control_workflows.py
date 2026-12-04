@@ -270,6 +270,9 @@ def pinned_env(base: dict[str, str]) -> dict[str, str]:
 
 def cmd_launch(args: argparse.Namespace) -> int:
     refuse_local_database_settings()
+    previous = load_state() if CURRENT.exists() else {}
+    if previous.get("user_id") and not previous.get("api_keys_revoked"):
+        raise ControlError(f"Run {previous['run_id']} still has an unrevoked API key: run `control cleanup` first.")
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
@@ -536,7 +539,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
         api_key=workspace["personal_api_key"],
     )
     save_state(state)
-    print(f"workspace: team {state['team_id']}, user {state['user_email']}")
+    print(f"workspace: team {state['team_id']}, user {state['user_id']}")
 
     updated = django_shell(
         "from posthog.models import User; "
@@ -544,7 +547,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
         f"organization_membership__organization_id={state['organization_id']!r}).update(is_email_verified=True))"
     )
     if updated.splitlines()[-1] != "1":
-        raise ControlError(f"could not mark {state['user_email']} verified: {updated}")
+        raise ControlError(f"could not mark user {state['user_id']} verified: {updated}")
 
     team = state["team_id"]
     token = state["api_key"]
@@ -570,6 +573,8 @@ def cmd_send(args: argparse.Namespace) -> int:
         raise ControlError("Not seeded: run `control seed` first.")
     require_own_stack(run_dir())
     subject = args.subject or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
+    if any(sent["subject"] == subject for sent in state["sends"]):
+        raise ControlError(f"send {subject!r} exists in this run: give each send a unique subject")
     team = state["team_id"]
     status, workflow = http(
         "GET", f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/", token=state["api_key"]
@@ -716,7 +721,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.wait
     while True:
         accepted = acceptances_for(message_id, subject, since, until)
-        message_ids = {record["message_id"] for record in accepted}
+        message_ids = {record["message_id"] for record in accepted if record["relayed"]}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
             break
@@ -775,7 +780,7 @@ def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
     users, revoked, left = counts.split()
     if users != "1":
         raise ControlError(
-            f"the seeded user {state['user_email']} is not in the database `manage.py` reached, so the env "
+            f"the seeded user {state['user_id']} is not in the database `manage.py` reached, so the env "
             "differs from the launch's"
         )
     print(f"API keys of the seeded user revoked: {revoked}, left: {left}")

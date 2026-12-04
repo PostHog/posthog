@@ -18,13 +18,14 @@ Run every command from the repository root.
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
 Run it only on a machine you alone use, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
+Keep shared infrastructure settings, such as a shared database, broker, queue or CDP API, out of your shell and `.env.local`: the run pins only database settings, and its email-sandbox worker takes every job in the queue it reaches.
 Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, or when `.env.local` sets a database setting. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
+`launch` does four things. It refuses to start when the ports are taken, when `.env.local` sets a database setting, or while the previous run still has an unrevoked API key: run `control cleanup` for it first. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron. It drops the `ngrok` unit, so no tunnel reaches the run's stack.
 2. Adds three units: `maildev`, a container of the compose maildev image bound to 127.0.0.1 only, since the compose one listens on every interface; `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without the last two the test sender skips or fails.
@@ -73,9 +74,9 @@ $C delivery restore
 
 `seed`, `send` and `cleanup` send the run's API key only while phrocs runs this run's config, and `seed` runs once per run.
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
-It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject.
+It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject. `send --subject` refuses a subject this run already used.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
-`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later send with the same subject. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later send with the same subject. Only mail for an acceptance the stand-in relayed counts as delivered. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
 Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
 For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.
