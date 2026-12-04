@@ -1,3 +1,4 @@
+import math
 from datetime import UTC, datetime
 from typing import Optional, TypeIs
 
@@ -163,8 +164,12 @@ def budget_for_limit_context(limit_context: Optional[LimitContext]) -> Budget:
     return BUDGET_EXTENDED
 
 
-def _approximate_wait(open_until: datetime) -> str:
-    minutes = max(1, round((open_until - datetime.now(UTC)).total_seconds() / 60))
+def _seconds_until(open_until: datetime) -> int:
+    return max(1, math.ceil((open_until - datetime.now(UTC)).total_seconds()))
+
+
+def _approximate_wait(seconds: int) -> str:
+    minutes = max(1, round(seconds / 60))
     if minutes < 60:
         return f"{minutes} minute{'s' if minutes != 1 else ''}"
     hours = max(1, round(minutes / 60))
@@ -175,7 +180,8 @@ def build_failure_exception(record: QueryFailureRecord, *, with_scan: bool = Fal
     """Rebuild the remembered failure with its original exception class, so status codes and
     frontend error handling stay identical to a fresh failure. The original message leads and
     the breaker context follows it. ``with_scan`` puts the first failure's query scan pointer on
-    the copy, for a reader allowed to see it."""
+    the copy, for a reader allowed to see it. The replay carries the wait as ``Retry-After`` and a
+    ``query_failure_cache`` block in ``extra`` so clients can tell it was not run."""
     sentences = [record.detail]
     if record.consecutive_failures == 1:
         sentences.append("This query failed in a way that will repeat, so it was not run again.")
@@ -183,10 +189,20 @@ def build_failure_exception(record: QueryFailureRecord, *, with_scan: bool = Fal
         sentences.append(
             f"This query failed the same way {record.consecutive_failures} times in a row, so it was not run again."
         )
-    if record.open_until is not None:
-        sentences.append(f"It can run again in about {_approximate_wait(record.open_until)}.")
+    retry_after_seconds = _seconds_until(record.open_until) if record.open_until is not None else None
+    if retry_after_seconds is not None:
+        sentences.append(f"It can run again in about {_approximate_wait(retry_after_seconds)}.")
     error = FAILURE_KIND_EXCEPTIONS[record.kind](detail=" ".join(sentences))
     error.served_from_query_failure_cache = True  # type: ignore[attr-defined]
+    if retry_after_seconds is not None:
+        error.wait = retry_after_seconds  # type: ignore[attr-defined]
+    error.extra = {  # type: ignore[attr-defined]
+        "query_failure_cache": {
+            "kind": record.kind,
+            "consecutive_failures": record.consecutive_failures,
+            "retry_after_seconds": retry_after_seconds,
+        }
+    }
     if with_scan and record.query_scan is not None:
         error.cache_key = record.cache_key  # type: ignore[attr-defined]
         error.query_scan = record.query_scan  # type: ignore[attr-defined]

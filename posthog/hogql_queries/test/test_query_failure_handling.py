@@ -223,13 +223,48 @@ class TestQueryFailureHandling(SimpleTestCase):
             assert detail.endswith("It can run again in about 2 minutes.")
 
     def test_build_failure_exception_matches_fresh_too_many_bytes_shape(self):
-        record = _record("too_many_bytes", 1, "Limit for bytes to read exceeded: 1.10 TB, maximum: 1.00 TB")
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            record = _record(
+                "too_many_bytes",
+                1,
+                "Limit for bytes to read exceeded: 1.10 TB, maximum: 1.00 TB",
+                open_until=datetime.now(UTC) + timedelta(minutes=10),
+            )
+
+            error = build_failure_exception(record)
+            assert isinstance(error, ClickHouseBytesLimitExceeded)
+            assert error.status_code == 400
+            assert error.get_codes() == ["too_many_bytes"]
+            assert "was not run again" in str(error.detail)
+            assert error.wait == 600  # type: ignore[attr-defined]
+
+    def test_build_failure_exception_carries_retry_signal(self):
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            record = _record(
+                "timeout", 3, "Timed out", open_until=datetime.now(UTC) + timedelta(minutes=2, seconds=30.2)
+            )
+
+            error = build_failure_exception(record)
+            assert error.wait == 151  # type: ignore[attr-defined]
+            assert error.extra == {  # type: ignore[attr-defined]
+                "query_failure_cache": {"kind": "timeout", "consecutive_failures": 3, "retry_after_seconds": 151}
+            }
+            assert str(error.detail).endswith("It can run again in about 3 minutes.")
+
+    def test_build_failure_exception_past_deadline_waits_one_second(self):
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            record = _record("timeout", 1, "Timed out", open_until=datetime.now(UTC) - timedelta(seconds=5))
+
+            error = build_failure_exception(record)
+            assert error.wait == 1  # type: ignore[attr-defined]
+            assert error.extra["query_failure_cache"]["retry_after_seconds"] == 1  # type: ignore[attr-defined]
+
+    def test_build_failure_exception_without_deadline_has_no_wait(self):
+        record = _record("timeout", 1, "Timed out", open_until=None)
 
         error = build_failure_exception(record)
-        assert isinstance(error, ClickHouseBytesLimitExceeded)
-        assert error.status_code == 400
-        assert error.get_codes() == ["too_many_bytes"]
-        assert "was not run again" in str(error.detail)
+        assert getattr(error, "wait", None) is None
+        assert error.extra["query_failure_cache"]["retry_after_seconds"] is None  # type: ignore[attr-defined]
 
     def test_build_failure_exception_first_failure_wording(self):
         with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
