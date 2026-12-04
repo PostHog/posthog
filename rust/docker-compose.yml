@@ -92,6 +92,7 @@ services:
                 '-s3.port=19000',
                 '-dir=/data',
                 '-master.volumePreallocate=false',
+                '-s3.autoCreateBucket=false',
             ]
         healthcheck:
             test: ['CMD', 'test', '-f', '/tmp/objectstorage-ready']

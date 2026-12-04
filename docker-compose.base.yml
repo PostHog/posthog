@@ -317,6 +317,9 @@ services:
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
         # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
         # gRPC port from any client on the network, and 4.49 accepts them only from local ones.
+        # SeaweedFS creates a missing bucket when an Admin key writes to it, which S3 never does.
+        # The flag in `command` turns that off, so a write to a bucket the bootstrap did not
+        # create fails as it would in production.
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
         entrypoint:
@@ -368,6 +371,7 @@ services:
                 '-dir=/data',
                 '-volume.max=1000',
                 '-master.volumePreallocate=false',
+                '-s3.autoCreateBucket=false',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
         # this sentinel bin/wait-for-docker would treat the container as ready the instant

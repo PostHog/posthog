@@ -501,7 +501,10 @@ mod tests {
 
         config.temp_bucket_endpoint = "http://localhost:19000".to_string();
         config.temp_bucket_region = "us-east-1".to_string();
-        assert_eq!(config.temp_bucket_endpoint(), Some("http://localhost:19000"));
+        assert_eq!(
+            config.temp_bucket_endpoint(),
+            Some("http://localhost:19000")
+        );
         assert_eq!(config.temp_bucket_region(), Some("us-east-1"));
     }
 
