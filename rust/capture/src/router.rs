@@ -537,10 +537,7 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
     }
 }
 
-/// Once the pod drains, asks HTTP/1.1 clients to close the connection after this response.
-/// Their next request opens a new connection through the Service, which no longer routes to
-/// this pod. Without it, a client that pools keep-alive connections keeps sending on this pod
-/// until shutdown closes the connection under it.
+/// While draining, closes each connection after its response, so pooled clients reconnect to another pod.
 async fn close_connection_unless_ready(
     axum::extract::State(readiness): axum::extract::State<ReadinessHandler>,
     request: Request<Body>,

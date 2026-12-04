@@ -39,7 +39,6 @@ async fn start_server(prestop_drain_secs: u64, prestop_path: &Path) -> SocketAdd
     addr
 }
 
-// Reads the body too, so the next request on the connection starts on a clean boundary.
 async fn get_on(conn: &mut BufReader<TcpStream>, path: &str) -> Result<(u16, Vec<String>)> {
     conn.get_mut()
         .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
