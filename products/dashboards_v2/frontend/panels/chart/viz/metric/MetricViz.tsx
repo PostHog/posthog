@@ -22,7 +22,8 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const { thresholds } = options
     const { current, compared, change } = splitPrevious(frames)
     const first = current.slice(0, 1)
-    const value = (options.summary === 'average' ? averageValue : latestValue)(first)
+    const average = options.summary === 'average'
+    const value = (average ? averageValue : latestValue)(first)
     if (value === null) {
         return <span className="MetricViz__empty">-</span>
     }
@@ -37,7 +38,9 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
-            {...(compared ? { change: comparedChange } : {})}
+            // The change across the sparkline is first point to last, which says nothing about an average.
+            {...(compared ? { change: comparedChange } : average ? { change: null } : {})}
+            restingSubtitle={average ? 'Average' : undefined}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
             formatValue={(value) => formatMetricValue(value, options.format, (text) => textWidth(text) <= width)}
@@ -49,7 +52,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
             <div className="MetricViz__headline" ref={ref}>
                 <MetricValue />
-                {(trend || compared) && <MetricDelta />}
+                {((trend && !average) || compared) && <MetricDelta />}
             </div>
             {trend && <MetricSubtitle className="MetricViz__subtitle" />}
             {trend ? (
