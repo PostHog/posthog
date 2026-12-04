@@ -35,7 +35,7 @@ function positiveInteger(value: number, setting: string, cap = Number.MAX_SAFE_I
     return Math.min(value, cap)
 }
 
-// The SDK returns byte views over Node's shared 8 KiB pool, so holding one keeps the whole slab. The freeze is top level.
+// The SDK returns byte views over Node's shared Buffer pool, so holding one keeps the whole slab. The freeze is top level.
 function detachedRow(item: DynamoItem): DynamoItem {
     const copy: DynamoItem = {}
     for (const [name, value] of Object.entries(item)) {

@@ -30,7 +30,7 @@ PAGE_SIZE = 250
 ENDPOINTS = ("disputes",)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class CheckoutComResumeConfig:
     """Checkpoint for whichever endpoint the running job syncs.
 
@@ -38,8 +38,8 @@ class CheckoutComResumeConfig:
     syncs one schema, so the unused fields simply stay at their defaults.
     """
 
-    # Disputes paginate with limit/skip; static params are rebuilt from job
-    # inputs on resume.
+    # Disputes (and the dispute evidence and issuing transaction listings) paginate
+    # with limit/skip; static params are rebuilt from job inputs on resume.
     skip: int = 0
     # Report tables checkpoint the last fully-yielded report, so a resume
     # fast-forwards the listing and skips what already synced.
@@ -48,6 +48,14 @@ class CheckoutComResumeConfig:
     # Payments-search tables checkpoint the end of the last fully-processed
     # search window, which becomes the next attempt's range start.
     search_window_to: str | None = None
+    # Issuing transactions page newest-first within a `to`-bounded range (with `skip`
+    # above), so the range end is part of the checkpoint.
+    issuing_range_end: str | None = None
+    # Boundary rows of the previous issuing range that the current range reads again.
+    issuing_boundary_ids: list[str] | None = None
+    # Rows of the current issuing range, yielded before this checkpoint, that share its oldest
+    # second. Only those can fall into the next range's boundary.
+    issuing_range_tail_ids: list[str] | None = None
 
 
 def _hosts(environment: str) -> dict[str, str]:

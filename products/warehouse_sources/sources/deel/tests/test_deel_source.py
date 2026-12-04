@@ -21,7 +21,7 @@ class TestDeelSource:
         ],
     )
     def test_get_schemas_lists_dated_tables_only_on_the_dated_pin(self, api_version, dated_tables_listed):
-        dated_tables = {"it_seats", "it_clearance_requests", "time_off_policies", "equity_awards"}
+        dated_tables = {"it_seats", "it_clearance_requests", "time_off_policies", "equity_awards", "ats_job_postings"}
 
         names = {schema.name for schema in self.source.get_schemas(self.config, self.team_id, api_version=api_version)}
 

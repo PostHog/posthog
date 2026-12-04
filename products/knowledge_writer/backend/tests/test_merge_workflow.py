@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.conf import settings
 from django.core.cache import cache, caches
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 
 import requests
 from temporalio import activity
@@ -35,6 +35,7 @@ from products.knowledge_writer.backend.facade import finished_check_hooks
 from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
+from products.knowledge_writer.backend.feature_flags import WRITER_FLAG, WriterFlagUnreadable
 from products.knowledge_writer.backend.temporal.client import (
     docs_check_id,
     merge_check_workflow_id,
@@ -94,7 +95,7 @@ def github_webhook_view():
     dispatcher = WebhookDispatcher(ConsumerRegistry(providers=SPECS, consumers=WEBHOOK_CONSUMERS))
     with (
         patch("posthog.ingress.views.get_dispatcher", return_value=dispatcher),
-        patch("posthog.credentials_service.instance_settings.get_instance_setting", return_value=WEBHOOK_SECRET),
+        override_settings(GITHUB_WEBHOOK_SECRET=WEBHOOK_SECRET),
     ):
         yield build_webhook_view(build_github_provider("posthog"))
     reset_consumer_registry()
@@ -238,6 +239,15 @@ def test_a_redelivered_merged_pull_request_starts_one_merge_check(team, writer_e
             id="writer_disabled",
         ),
         pytest.param(
+            str(LINKED_INSTALLATION_ID),
+            PULL_REQUEST_NUMBER,
+            WriterFlagUnreadable(WRITER_FLAG),
+            False,
+            ("merge_check_failed", "admission_lookup_failed"),
+            DocsRequestSource.REPO_MERGE,
+            id="writer_flag_unreadable",
+        ),
+        pytest.param(
             None,
             PULL_REQUEST_NUMBER,
             False,
@@ -277,9 +287,9 @@ def test_a_merge_check_reads_github_only_for_a_numbered_pull_request_of_the_link
         origin=origin,
     )
     with (
-        patch(KNOWLEDGE_WRITER_ENABLED, return_value=is_writer_enabled),
+        patch(KNOWLEDGE_WRITER_ENABLED, side_effect=[is_writer_enabled]),
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=None) as docs_github,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         check_merge(inputs, is_final_attempt=True)
 
@@ -321,7 +331,9 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
         patch(
             f"{MERGE_WORKFLOW_MODULE}.run_merge_check", return_value=no_docs_report(LANDED, title="", reason="judge")
         ) as run_merge_check,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit", return_value=IntakeOutcome(status="no_docs")) as submit,
+        patch(
+            f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue", return_value=IntakeOutcome(status="no_docs")
+        ) as submit,
     ):
         finished = check_merge(inputs, is_final_attempt=True)
 
@@ -404,7 +416,7 @@ def test_a_team_past_its_check_budget_records_capped_merges_without_reading_gith
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", side_effect=[MagicMock(), None]) as docs_github,
         patch(f"{MERGE_WORKFLOW_MODULE}.judge_client", return_value=MagicMock()),
         patch(f"{MERGE_WORKFLOW_MODULE}.run_merge_check", side_effect=CheckDeadlineExceeded()),
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         with pytest.raises(CheckDeadlineExceeded):
             check_merge(inputs, is_final_attempt=False)
@@ -500,6 +512,7 @@ async def test_the_hourly_reconcile_starts_a_numbered_check_for_each_pull_reques
     older_page = [_closed_pull_request(7, merged_hours_ago=10, updated_hours_ago=10)]
     github = ClosedPullRequests({"PostHog/posthog": [[*recently_updated, *filler], older_page]})
     temporal = MagicMock(start_workflow=AsyncMock())
+    temporal.get_workflow_handle.return_value.signal = AsyncMock()
 
     with (
         patch.dict(
@@ -515,6 +528,7 @@ async def test_the_hourly_reconcile_starts_a_numbered_check_for_each_pull_reques
         reconciled_at = cache.get(reconciled_at_cache_key("PostHog/posthog"))
 
     assert github.requested_pages == [("PostHog/posthog", 1), ("PostHog/posthog", 2)]
+    temporal.get_workflow_handle.return_value.signal.assert_awaited_once_with("recheck", args=())
     async_connect.assert_awaited_once()
     started = [
         (call.kwargs["id"], call.args[1].repository, call.args[1].pull_request_number)

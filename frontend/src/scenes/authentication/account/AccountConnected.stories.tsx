@@ -68,6 +68,20 @@ export const GithubIntegrationConnectedFromChat: Story = {
     },
 }
 
+export const GithubIntegrationConnectedFromSetupStep: Story = {
+    parameters: {
+        pageUrl: pageUrlFor(
+            'github-integration',
+            '?connect_from=oauth_setup_step&provider=github&project_id=2&installation_id=12345&integration_id=42'
+        ),
+        testOptions: { snapshotBrowsers: [] },
+    },
+    render: () => {
+        useStorybookMocks({ get: { '/_preflight': cloudPreflight } })
+        return <AccountConnected kind="github-integration" />
+    },
+}
+
 export const GithubIntegrationPendingFromChat: Story = {
     parameters: {
         pageUrl: pageUrlFor('github-integration', '?connect_from=mcp&provider=github&github_install_pending=1'),

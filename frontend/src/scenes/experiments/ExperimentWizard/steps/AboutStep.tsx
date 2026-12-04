@@ -13,9 +13,9 @@ import type { FeatureFlagType } from '~/types'
 
 import { SelectExistingFeatureFlagModal } from 'products/experiments/frontend/modals/SelectExistingFeatureFlagModal/SelectExistingFeatureFlagModal'
 import { selectExistingFeatureFlagModalLogic } from 'products/experiments/frontend/modals/SelectExistingFeatureFlagModal/selectExistingFeatureFlagModalLogic'
+import { linkedFlagConfig } from 'products/experiments/frontend/utils'
 
 import { VariantsPanelLinkFeatureFlag } from '../../ExperimentForm/VariantsPanelLinkFeatureFlag'
-import { linkedFlagConfig } from '../../utils'
 import { experimentWizardLogic } from '../experimentWizardLogic'
 
 function RequiredMark(): JSX.Element {

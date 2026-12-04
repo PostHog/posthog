@@ -38,6 +38,7 @@ from .team_conversations_teams_channel_sync import TeamConversationsTeamsChannel
 from .team_conversations_teams_config import TeamConversationsTeamsConfig
 from .team_conversations_ticket_config import TeamConversationsTicketConfig
 from .ticket import Ticket
+from .ticket_external_reference import TicketExternalReference
 from .ticket_macro import TicketMacro
 from .ticket_view import TicketView
 from .ticket_view_favorite import TicketViewFavorite
@@ -85,6 +86,7 @@ __all__ = [
     "TeamConversationsTicketConfig",
     "Ticket",
     "TicketAssignment",
+    "TicketExternalReference",
     "TicketMacro",
     "TicketView",
     "TicketViewFavorite",

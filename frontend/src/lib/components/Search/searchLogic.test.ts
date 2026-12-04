@@ -110,8 +110,8 @@ describe('searchLogic', () => {
     })
 
     it.each([
-        ['materialized views', 'productsItems', 'Models'],
-        ['data modeling', 'productsItems', 'Models'],
+        ['materialized views', 'productsItems', 'Data catalog Tables & views'],
+        ['data modeling', 'productsItems', 'Data catalog Tables & views'],
         ['batch exports', 'productsItems', 'Destinations Batch exports'],
         ['insights', 'productsItems', 'Product analytics'],
         ['semantic layer', 'productsItems', 'Data catalog'],
@@ -129,16 +129,15 @@ describe('searchLogic', () => {
         ['data quality', true],
         ['dataquality', true],
         ['Data-Quality', true],
-        ['models data quality', true],
         ['', false],
-    ])('lists the Models data quality tab for search %j: %s', async (search, listed) => {
+    ])('lists the Data catalog data quality section for search %j: %s', async (search, listed) => {
         await searchOnceProductsLoad(search)
 
         const rows = logic.values.allCategories.flatMap((category) =>
-            category.items.filter((item) => item.href === urls.models('data-quality'))
+            category.items.filter((item) => item.href === urls.dataCatalog('data-quality'))
         )
         expect(rows.map((row) => ({ displayName: row.displayName, parentName: row.parentName }))).toEqual(
-            listed ? [{ displayName: 'Data quality', parentName: 'Models' }] : []
+            listed ? [{ displayName: 'Data quality', parentName: 'Data catalog' }] : []
         )
     })
 
@@ -384,5 +383,37 @@ describe('searchLogic', () => {
         await expectLogic(logic, () => logic.actions.setSearch('')).toFinishAllListeners()
 
         expect(cancelledQueryIds).toEqual([])
+    })
+
+    it.each([
+        ['a bare number', '4821', { 'experiment-4821': '#4821' }],
+        ['a number with a leading #', '#4821', { 'experiment-4821': '#4821' }],
+        ['a number with leading zeros', '04821', { 'experiment-4821': '#4821' }],
+        ['text', 'checkout', {}],
+    ])('labels only the row found by its ID, for %s', async (_label, search, expectedLabels) => {
+        personListMock.mockResolvedValue({ results: [] })
+        useMocks({
+            get: {
+                '/api/environments/:team_id/search/': {
+                    results: [
+                        { type: 'experiment', result_id: '4821', rank: 1, extra_fields: { name: 'Checkout redesign' } },
+                        { type: 'experiment', result_id: '17', rank: 0.6, extra_fields: { name: 'Checkout 4821' } },
+                        { type: 'action', result_id: '4821', rank: 0.5, extra_fields: { name: 'Checkout 4821' } },
+                    ],
+                },
+            },
+        })
+
+        await expectLogic(logic, () => logic.actions.setSearch(search)).toDispatchActions([
+            'loadUnifiedSearchResultsSuccess',
+        ])
+
+        const labels = Object.fromEntries(
+            Object.values(logic.values.unifiedSearchItems)
+                .flat()
+                .filter((item) => item.leadingLabel)
+                .map((item) => [item.id, item.leadingLabel])
+        )
+        expect(labels).toEqual(expectedLabels)
     })
 })

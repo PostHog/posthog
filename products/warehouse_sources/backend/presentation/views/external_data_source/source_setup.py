@@ -40,6 +40,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
+    latest_source_error,
     schema_needs_webhook,
     sources_missing_webhook,
     validate_source_prefix,
@@ -104,6 +105,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     source_type_supports_cdc,
     sql_schema_metadata,
     supports_adding_tables,
+    uses_ssh_tunnel,
     validate_and_coerce_row_filters,
 )
 from products.warehouse_sources.backend.facade.sync_alerts import create_default_failure_alert
@@ -218,8 +220,18 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
     client_secret = serializers.CharField(write_only=True)
     last_run_at = serializers.SerializerMethodField(read_only=True)
     created_by = serializers.SerializerMethodField(read_only=True)
-    latest_error = serializers.SerializerMethodField(read_only=True)
-    status = serializers.SerializerMethodField(read_only=True)
+    latest_error = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="The newest error among the source's enabled tables, with secrets redacted. Null when none has one.",
+    )
+    status = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, "
+            "Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never "
+            "count. `system.data_warehouse_sources.status` applies the same rule."
+        ),
+    )
     schemas = serializers.SerializerMethodField(read_only=True)
     engine = serializers.ChoiceField(
         source="connection_metadata.engine",
@@ -565,30 +577,35 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             return None
         return [schema for schema in prefetched if not schema.deleted]
 
-    def _active_schemas(self, instance: ExternalDataSource) -> list[ExternalDataSchema]:
-        """Schemas that are syncing or carry an error — derived in Python from the single `schemas`
-        prefetch rather than a second DB scan of the same (potentially huge) table."""
+    def _enabled_schemas(self, instance: ExternalDataSource) -> tuple[list[ExternalDataSchema], bool]:
+        """The enabled live schemas and whether the source has any live schema at all.
+
+        Read from the `schemas` prefetch when the list loaded it. Otherwise only the enabled rows are
+        loaded, once for both the status and the error, since a source can discover thousands of tables.
+        """
+        cached = getattr(instance, "_enabled_schemas", None)
+        if cached is not None:
+            return cached
         prefetched = self._prefetched_schemas(instance)
         if prefetched is not None:
-            return [schema for schema in prefetched if schema.should_sync or schema.latest_error is not None]
-        return list(instance.schemas.exclude(deleted=True).filter(Q(should_sync=True) | Q(latest_error__isnull=False)))
+            result = ([schema for schema in prefetched if schema.should_sync], bool(prefetched))
+        else:
+            live = instance.schemas.exclude(deleted=True)
+            enabled = list(live.filter(should_sync=True).only("status", "should_sync", "latest_error", "updated_at"))
+            result = (enabled, bool(enabled) or live.exists())
+        instance._enabled_schemas = result  # type: ignore[attr-defined]
+        return result
 
     def get_status(self, instance: ExternalDataSource) -> str:
-        return effective_source_status(self._active_schemas(instance), fallback=instance.status)
+        enabled, has_schemas = self._enabled_schemas(instance)
+        return effective_source_status(enabled, has_schemas=has_schemas, fallback=instance.status)
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_latest_error(self, instance: ExternalDataSource):
-        prefetched_schemas = self._prefetched_schemas(instance)
-        if prefetched_schemas is not None:
-            schema_with_error = next(
-                (schema for schema in prefetched_schemas if schema.latest_error is not None),
-                None,
-            )
-        else:
-            schema_with_error = instance.schemas.filter(latest_error__isnull=False).first()
-        if schema_with_error is None:
+        latest_error = latest_source_error(self._enabled_schemas(instance)[0])
+        if latest_error is None:
             return None
-        redacted = helpers.redact_error_message(schema_with_error.latest_error, self._error_redaction_values(instance))
+        redacted = helpers.redact_error_message(latest_error, self._error_redaction_values(instance))
         return truncate_error(redacted) if self.context.get(COMPACT_CONTEXT_KEY) else redacted
 
     def _error_redaction_values(self, instance: ExternalDataSource) -> frozenset[str]:
@@ -1398,6 +1415,16 @@ SETUP_400_DESCRIPTION = (
 )
 
 
+def _saved_source_uses_ssh_tunnel(source: ExternalDataSource) -> bool:
+    # Analytics only, and it runs after the update is saved, so no failure here may fail the request.
+    try:
+        config = base.SourceRegistry.get_source(source.source_type).parse_config(SourceInputsStore.load(source))
+        return uses_ssh_tunnel(config)
+    except Exception:
+        base.logger.warning("Could not read saved source inputs for analytics", source_id=str(source.pk), exc_info=True)
+        return False
+
+
 def _reserved_name_response() -> Response:
     return setup_error_response(
         SourceSetupErrorCode.RESERVED_NAME, f"{helpers.RESERVED_SOURCE_NAME_MESSAGE} Choose a different prefix."
@@ -1568,6 +1595,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "source_type": instance.source_type,
                 "created_via": instance.created_via,
                 "source_id": str(instance.pk),
+                "source_access_method": instance.access_method,
+                "ssh_tunnel_enabled": _saved_source_uses_ssh_tunnel(instance),
                 "used_stored_credential": "payload" in serializer.validated_data,
             },
             team=self.team,
@@ -2386,6 +2415,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "created_via": created_via,
                 "source_access_method": access_method,
                 "direct_query_enabled": direct_query_enabled,
+                "ssh_tunnel_enabled": uses_ssh_tunnel(source_config),
                 "schema_count": len(active_schemas),
                 "source_id": str(new_source_model.pk),
             },

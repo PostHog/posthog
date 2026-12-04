@@ -793,7 +793,8 @@ function ManagedSchemaTable({
                             <div className="flex flex-col">
                                 {lastSynced}
                                 <span className="text-xs text-muted">
-                                    Checked <TZLabel time={lastChecked} />, no new rows
+                                    {/* TZLabel's align-middle drops the time below the rest of the line */}
+                                    Checked <TZLabel time={lastChecked} className="align-baseline" />, no new rows
                                 </span>
                             </div>
                         )

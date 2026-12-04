@@ -23,6 +23,7 @@ from posthog.models.user import User
 from posthog.permissions import is_authenticated_via_project_secret_api_key, is_scout_sandbox_request
 from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
 
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.observations import ScannerResultSerializer
@@ -30,7 +31,8 @@ from products.replay_vision.backend.api.scanners.action_schemas import (
     BulkObserveResultSerializer,
     InlineScanConfigSerializer,
 )
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
@@ -55,7 +57,6 @@ from products.replay_vision.backend.scanner_access import (
 )
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.temporal.types import ScannerResult
 
 logger = structlog.get_logger(__name__)
@@ -258,10 +259,8 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
             raise ValidationError("Scan requests are only available in the project's main environment.")
         if self.action == "create":
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
-        if not self._is_service_call and not self.user_access_control.check_access_level_for_resource(
-            "session_recording", required_level="viewer"
-        ):
-            raise PermissionDenied("Scan requests return recording contents, so they need session recording access.")
+        if not self._is_service_call:
+            require_recording_access(self, "Using scan requests")
 
     @property
     def _is_service_call(self) -> bool:
@@ -350,11 +349,7 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
     )
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Scan sessions with a saved scanner or an inline question. Poll the returned request for results."""
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "Your organization needs to allow AI analysis before you run a Replay Vision scan.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.team.id, "run a Replay Vision scan")
         body = CreateObservationRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         data = body.validated_data

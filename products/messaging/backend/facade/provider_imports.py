@@ -7,14 +7,13 @@ Customer.io import in `customerio.py` stays available next to it.
 from collections.abc import Callable, Mapping
 from dataclasses import field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
-from posthog.ph_client import feature_enabled_or_false
 
 from products.messaging.backend.models.provider_import_run import (
     ImportProviderKey,
@@ -27,12 +26,13 @@ from products.messaging.backend.provider_imports.base import (
     ImportCredentialsConflict,
     ImportCredentialsInvalid,
     ImportCredentialsMissing,
-    ImportProvider,
     ImportProviderUnavailable,
     ImportStepSpec,
+    UnknownImportStep,
 )
 from products.messaging.backend.provider_imports.contacts import NEW_PEOPLE_STEP
-from products.messaging.backend.provider_imports.registry import PROVIDERS, UnknownImportProvider
+from products.messaging.backend.provider_imports.registry import PROVIDERS, UnknownImportProvider, get_provider
+from products.messaging.backend.provider_imports.resend import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 
 IMPORT_PROVIDER_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportProviderKey.choices]
 PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
@@ -40,14 +40,21 @@ PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
 ]
 IMPORT_STEP_STATUS_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportStepStatus.choices]
 
-TEMPLATE_IMAGES_FLAG = "workflows-import-template-images"
-
 # Steps that write people and cohorts, so starting one needs the rights the people upload needs.
 CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
 
 
+RejectionReason = Literal[
+    "unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials", "invalid_credentials"
+]
+
+
 class ProviderImportRejected(Exception):
     """The request can't start an import: unknown provider or step, or missing or invalid credentials."""
+
+    def __init__(self, message: str, reason: RejectionReason) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ProviderImportConflict(Exception):
@@ -63,6 +70,7 @@ class ImportStepOption:
     key: str
     label: str
     description: str
+    opt_in: bool = False
     needs: tuple[str, ...] = ()
     counts_as_events: bool = False
 
@@ -143,8 +151,8 @@ class ProviderImportRunState:
     settings: Mapping[str, str] = field(default_factory=dict)
 
 
-def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportProviderOption]:
-    """The providers this team can import from."""
+def list_import_providers() -> list[ImportProviderOption]:
+    """The providers a team can import from."""
     return [
         ImportProviderOption(
             key=provider.key,
@@ -156,16 +164,16 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
                     description=spec.description,
                     needs=spec.needs,
                     counts_as_events=spec.counts_as_events,
+                    opt_in=spec.opt_in,
                 )
                 for spec in provider.steps
-                if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
             ),
             retains_credentials=provider.retains_credentials,
             api_key_label=provider.api_key_label,
             api_key_help=provider.api_key_help,
             api_key_url=provider.api_key_url,
-            not_imported=_not_imported(provider, team_uuid, organization_id),
-            next_steps=_next_steps(provider, team_uuid, organization_id),
+            not_imported=provider.not_imported,
+            next_steps=(*provider.next_steps, *(step for spec in provider.steps for step in spec.next_steps)),
             settings=tuple(
                 ImportSettingOption(
                     key=spec.key,
@@ -178,52 +186,11 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
             ),
         )
         for provider in PROVIDERS.values()
-        if _flag_enabled(provider.feature_flag, team_uuid, organization_id)
     ]
 
 
-def _next_steps(provider: ImportProvider, team_uuid: str, organization_id: str) -> tuple[str, ...]:
-    provider_steps = provider.next_steps
-    if provider.hosted_images_next_step is not None and _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
-        provider_steps = tuple(step for step in provider_steps if step != provider.hosted_images_next_step)
-    return (
-        *provider_steps,
-        *(
-            step
-            for spec in provider.steps
-            if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
-            for step in spec.next_steps
-        ),
-    )
-
-
-def _not_imported(provider: ImportProvider, team_uuid: str, organization_id: str) -> str:
-    hidden_notes = (
-        spec.hidden_note
-        for spec in provider.steps
-        if spec.hidden_note and not _flag_enabled(spec.feature_flag, team_uuid, organization_id)
-    )
-    return " ".join(filter(None, (provider.not_imported, *hidden_notes)))
-
-
-def _flag_enabled(feature_flag: str | None, team_uuid: str, organization_id: str) -> bool:
-    if feature_flag is None:
-        return True
-    return feature_enabled_or_false(
-        feature_flag,
-        team_uuid,
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        send_feature_flag_events=False,
-    )
-
-
-def template_image_access(
-    team_uuid: str, organization_id: str, *, can_upload: Callable[[], bool]
-) -> runs.ImageAccess | None:
-    """Whether an import copies the images its emails show. None while that is off for the team."""
-    if not _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
-        return None
+def template_image_access(*, can_upload: Callable[[], bool]) -> runs.ImageAccess:
+    """Whether an import may copy the images its emails show."""
     return runs.COPY_IMAGES if can_upload() else runs.NO_IMAGE_ACCESS
 
 
@@ -253,12 +220,44 @@ def start_provider_import(
         ImportCredentialsMissing,
         ImportCredentialsInvalid,
     ) as e:
-        raise ProviderImportRejected(_rejection_message(e)) from e
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except (runs.ProviderImportAlreadyRunning, ImportCredentialsConflict) as e:
         raise ProviderImportConflict(str(e)) from e
     except ImportProviderUnavailable as e:
         raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e
     return _to_state(run)
+
+
+@frozen
+class DomainSetupCheckResult:
+    fits: tuple[str, ...]
+    wont_fit: tuple[str, ...]
+    unverified_slots_left: int
+    unverified_limit: int
+    checked_all: bool
+
+
+def check_domain_setup(
+    team_id: int, organization_id: str, provider: str, api_key: str | None
+) -> DomainSetupCheckResult:
+    """Say which domains an import's domain setup step would add before the organization's limit stops it.
+
+    Raises ProviderImportRejected for an unknown provider or a missing or rejected key, and ProviderImportUnavailable
+    when the provider can't answer.
+    """
+    try:
+        check = get_provider(provider).check_domain_setup(team_id, organization_id, api_key)
+    except (UnknownImportProvider, UnknownImportStep, ImportCredentialsMissing, ImportCredentialsInvalid) as e:
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
+    except ImportProviderUnavailable as e:
+        raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e
+    return DomainSetupCheckResult(
+        fits=check.fits,
+        wont_fit=check.wont_fit,
+        unverified_slots_left=check.unverified_slots_left,
+        unverified_limit=check.unverified_limit,
+        checked_all=check.checked_all,
+    )
 
 
 def list_provider_import_runs(team_id: int, limit: int = 20) -> list[ProviderImportRunState]:
@@ -276,6 +275,18 @@ def _rejection_message(error: Exception) -> str:
     if isinstance(error, UnknownImportProvider):
         return f"Unknown import provider: {error}."
     return str(error)
+
+
+def _rejection_reason(error: Exception) -> RejectionReason:
+    if isinstance(error, UnknownImportProvider):
+        return "unknown_provider"
+    if isinstance(error, (runs.InvalidImportSteps, UnknownImportStep)):
+        return "invalid_steps"
+    if isinstance(error, runs.InvalidImportSettings):
+        return "invalid_settings"
+    if isinstance(error, ImportCredentialsMissing):
+        return "missing_credentials"
+    return "invalid_credentials"
 
 
 def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImportRunState:

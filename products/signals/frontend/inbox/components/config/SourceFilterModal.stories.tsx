@@ -119,6 +119,7 @@ function preview(filtered: boolean): SourceFilterPreviewResponseApi {
         malformed_count: 0,
         passing: filtered ? PASSING : [...PASSING, ...EXCLUDED],
         excluded: filtered ? EXCLUDED : [],
+        skipped_table_count: 0,
     }
 }
 

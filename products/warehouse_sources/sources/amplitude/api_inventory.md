@@ -83,13 +83,14 @@ cost 1,000 in total, and a retention query costs 8 per day, so the window must s
   `rm=nday`, `i=1`: the default chart of new users who return with any event. Response:
   `data.series[0].values` maps each cohort date label to a list of `{count, outof, incomplete}`. Index 0
   holds the cohort size and index N + 1 holds day N, so we emit one row per cohort date and day.
-  Primary key: `["date", "day"]`. The docs show date labels as `Aug 14` (no year); we also accept
-  `YYYY-MM-DD`, and infer the year from the window end.
+  Primary key: `["date", "day"]`. Accepted date labels include `Aug 14`, `Aug 14, 2026`, and `YYYY-MM-DD`.
+  Labels without a year use the window end to infer the year.
 - `composition` — `GET /api/2/composition?p=<property>`, one request per built-in property the docs list
   (`version`, `country`, `city`, `region`, `DMA`, `language`, `platform`, `os`, `device`, `start_version`,
   `paying`). Response: `data.xValues` (property values) aligned with `data.series[0]` (unique users).
   Primary key: `["property", "value"]`. Values are stored as strings so every property shares one column
   type. Custom `gp:` properties need a name and have no list call, so they are not queried.
+  An HTTP 400 response skips that property and logs a warning. The sync continues with the remaining properties.
 - `revenue_ltv` — `GET /api/2/revenue/ltv`, one request per metric `m` (0 ARPU, 1 ARPPU, 2 total revenue,
   3 paying users) with `i=1`. Response: `data.series[0].values` maps each cohort date to
   `{r1d..r90d, count, paid, total_amount}`, which becomes one row with a `metric` label.
