@@ -466,7 +466,8 @@ export function createCdpValkeyShadowPools(
 export function createCdpCoreServices(
     config: CdpCoreServicesConfig,
     deps: CdpCoreServicesDeps,
-    redisName = 'cdp-redis'
+    redisName = 'cdp-redis',
+    serveStaleAfterMs?: number
 ): CdpCoreServices {
     const connection = config.CDP_REDIS_HOST
         ? {
@@ -504,12 +505,18 @@ export function createCdpCoreServices(
     // source has to be applied for `dualRead` / `dualWrite` to see it.
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
-    const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hogFunctionManager = new HogFunctionManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        serveStaleAfterMs
+    )
     const hogFlowManager = new HogFlowManagerService(
         deps.postgres,
         deps.pubSub,
         deps.encryptedFields,
-        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN,
+        serveStaleAfterMs
     )
 
     const hogWatcherConfig = {
