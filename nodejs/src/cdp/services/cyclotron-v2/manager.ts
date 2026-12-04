@@ -282,6 +282,34 @@ export const IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS = 1000
 export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
+export const QUEUE_FULL = 'CYCLOTRON_QUEUE_FULL'
+const CONNECT_REFUSED = 'ECONNREFUSED'
+const SERVER_STARTING_UP = '57P03'
+const SQLSTATE = /^[0-9A-Z]{5}$/
+// Class 08 and a terminated or crashed backend can arrive after Postgres committed.
+const MAY_FOLLOW_COMMIT = /^(08|57P01|57P02)/
+
+class CyclotronQueueFullError extends Error {
+    readonly code = QUEUE_FULL
+
+    constructor(depthLimit: number) {
+        super(`Cyclotron V2 queue is full (depth limit: ${depthLimit})`)
+        this.name = 'CyclotronQueueFullError'
+    }
+}
+
+/** True when an enqueue failed in a way that proves none of its rows committed. */
+export const isDefiniteRefusal = (error: unknown): boolean => {
+    if (typeof error !== 'object' || error === null || !('code' in error) || typeof error.code !== 'string') {
+        return false
+    }
+    const { code } = error
+    if (code === QUEUE_FULL || code === CONNECT_REFUSED || code === SERVER_STARTING_UP) {
+        return true
+    }
+    return 'severity' in error && SQLSTATE.test(code) && !MAY_FOLLOW_COMMIT.test(code)
+}
+
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
 function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {
     let timer: NodeJS.Timeout | undefined
@@ -1207,7 +1235,7 @@ export class CyclotronV2Manager {
 
     private async insertGuard(db: Pool | PoolClient = this.pool): Promise<void> {
         if (await timeEnqueuePhase('depth_check', 'manager', () => this.isFull(db))) {
-            throw new Error(`Cyclotron V2 queue is full (depth limit: ${this.depthLimit})`)
+            throw new CyclotronQueueFullError(this.depthLimit)
         }
     }
 

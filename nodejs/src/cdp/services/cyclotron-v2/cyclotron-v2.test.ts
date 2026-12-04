@@ -1,5 +1,5 @@
 import { AddressInfo, Socket, connect, createServer } from 'net'
-import { Client, Pool, PoolClient } from 'pg'
+import { Client, DatabaseError, Pool, PoolClient } from 'pg'
 import { Histogram, register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
@@ -26,7 +26,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronV2Manager } from './manager'
+import { CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -804,6 +804,58 @@ describe('Cyclotron V2', () => {
             } finally {
                 await smallManager.disconnect()
             }
+        })
+
+        describe('telling a refused enqueue from an unclear one', () => {
+            const enqueueError = async (manager: CyclotronV2Manager): Promise<unknown> => {
+                try {
+                    return await manager.createJob({ teamId: 1, queueName: QUEUE }).then(
+                        () => undefined,
+                        (error: unknown) => error
+                    )
+                } finally {
+                    await manager.disconnect()
+                }
+            }
+
+            const closedPortUrl = async (): Promise<string> => {
+                const server = createServer()
+                await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                const { port } = server.address() as AddressInfo
+                await new Promise((resolve) => server.close(resolve))
+                const url = new URL(DB_URL)
+                url.host = `127.0.0.1:${port}`
+                return url.toString()
+            }
+
+            const answeredByPostgres = (code: string): DatabaseError =>
+                Object.assign(new DatabaseError('answered by Postgres', 0, 'error'), { code, severity: 'FATAL' })
+
+            it.each([
+                { name: 'a full queue', error: () => enqueueError(createManager({ depthLimit: 0 })), definite: true },
+                {
+                    name: 'a refused connect',
+                    error: async () => enqueueError(createManager({ pool: { dbUrl: await closedPortUrl() } })),
+                    definite: true,
+                },
+                { name: 'a server still starting up', error: () => answeredByPostgres('57P03'), definite: true },
+                { name: 'an undefined table', error: () => answeredByPostgres('42P01'), definite: true },
+                { name: 'a statement timeout', error: () => answeredByPostgres('57014'), definite: true },
+                { name: 'a terminated backend', error: () => answeredByPostgres('57P01'), definite: false },
+                { name: 'a connection failure', error: () => answeredByPostgres('08006'), definite: false },
+                {
+                    name: 'a lost connection',
+                    error: () => new Error('Connection terminated unexpectedly'),
+                    definite: false,
+                },
+                {
+                    name: 'a broken pipe',
+                    error: () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
+                    definite: false,
+                },
+            ])('$name is a definite refusal: $definite', async ({ error, definite }) => {
+                expect(isDefiniteRefusal(await error())).toBe(definite)
+            })
         })
 
         it.each([false, true])(

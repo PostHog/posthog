@@ -34,6 +34,7 @@ import {
     counterUnmatchedEventNameInvoked,
 } from './metrics'
 import { PUSH_NOTIFICATION_OPENED_EVENT, buildPushOpenedMetric } from './push-open-tracking'
+import { queueRetryingRefusals } from './queue-retrying-refusals'
 
 const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -68,6 +69,8 @@ export class CdpEventsConsumer<
     private messageByGlobals = new WeakMap<HogFunctionInvocationGlobals, Message>()
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
+    // A failed batch exits the consumer, and the replay queues its runs again, so no batch may retry after one fails.
+    private aBatchFailed = false
 
     constructor(
         config: TConfig,
@@ -86,6 +89,7 @@ export class CdpEventsConsumer<
             consumerGroup: groupId,
             resolveMessage: (globals) => this.messageByGlobals.get(globals),
         })
+        this.assertEnqueueRetryBudgetFits()
         this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config, this.deadLetterService)
         this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config, this.deadLetterService)
     }
@@ -173,18 +177,76 @@ export class CdpEventsConsumer<
         return {
             // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask: Promise.all([
-                instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
-                    this.hogQueue.queueInvocations(hogInvocations)
+                this.failsTheBatch(
+                    instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
+                        this.hogQueue.queueInvocations(hogInvocations)
+                    )
                 ),
-                instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
-                    this.hogflowQueue.queueInvocations(hogflowInvocations)
+                this.failsTheBatch(
+                    instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
+                        this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
+                    )
                 ),
                 this.flushMonitoring(),
-                instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
-                    this.invocationResultsService.invocationResultsRowsService.flush()
+                this.failsTheBatch(
+                    instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
+                        this.invocationResultsService.invocationResultsRowsService.flush()
+                    )
                 ),
             ]),
             invocations: [...hogInvocations, ...hogflowInvocations],
+        }
+    }
+
+    private failsTheBatch<T>(task: Promise<T>): Promise<T> {
+        return task.catch((error: unknown) => {
+            this.aBatchFailed = true
+            throw error
+        })
+    }
+
+    private async queueHogFlowInvocations(
+        invocations: CyclotronJobInvocation[],
+        releaseMaskingClaims: (persisted: CyclotronJobInvocation[]) => Promise<void>
+    ): Promise<void> {
+        const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        if (budgetMs <= 0) {
+            return await this.hogflowQueue.queueInvocations(invocations)
+        }
+        const failure = await queueRetryingRefusals(invocations, {
+            queue: (invocationChunk) => this.hogflowQueue.queueInvocations(invocationChunk),
+            chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
+            parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
+            budgetMs,
+            stopped: () => this.aBatchFailed || this.kafkaConsumer.hasFailed(),
+            onFailure: () => {
+                this.aBatchFailed = true
+            },
+        })
+        if (!failure) {
+            return
+        }
+        // The replay builds these runs again. A claim left on a run that was never queued would mask it there.
+        const neverQueued = new Set(failure.neverQueued)
+        await releaseMaskingClaims(invocations.filter((invocation) => !neverQueued.has(invocation)))
+        throw failure.error
+    }
+
+    private assertEnqueueRetryBudgetFits(): void {
+        const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        if (budgetMs <= 0) {
+            return
+        }
+        const limits = {
+            CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
+            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
+        }
+        for (const [name, limitMs] of Object.entries(limits)) {
+            if (budgetMs >= limitMs) {
+                throw new Error(
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be below ${name} (${limitMs}): a retry past it can outlive a rebalance or time out the batch`
+                )
+            }
         }
     }
 
