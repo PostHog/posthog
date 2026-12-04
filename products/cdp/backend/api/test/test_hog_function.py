@@ -2453,6 +2453,51 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             },
         }
 
+    @parameterized.expand([("saved",), ("unsaved",)])
+    def test_client_compiled_code_is_never_stored_or_sent_to_a_test_run(self, saved: str):
+        marker = "client-compiled-marker"
+        compiled = {
+            "bytecode": ["_H", 1, 32, marker],
+            "bytecode_error": marker,
+            "bytecode_contract": marker,
+            "transpiled": {"lang": "ts", "code": marker, "stl": []},
+            "input_deps": [marker],
+        }
+        inputs = {key: {**value, **compiled} for key, value in EXAMPLE_FULL["inputs"].items()}
+        configuration = {
+            **EXAMPLE_FULL,
+            "inputs": inputs,
+            "filters": {"properties": [], **compiled},
+            "masking": {"ttl": 60, "hash": "{person.id}", **compiled},
+            "mappings": [
+                {
+                    "name": "Pageviews",
+                    "filters": {**EXAMPLE_FULL["filters"], **compiled},
+                    "inputs_schema": EXAMPLE_FULL["inputs_schema"],
+                    "inputs": inputs,
+                }
+            ],
+        }
+        function_id = "new"
+        if saved == "saved":
+            response = self.client.post(f"/api/projects/{self.team.id}/hog_functions/", data=configuration)
+            assert response.status_code == status.HTTP_201_CREATED, response.json()
+            function_id = response.json()["id"]
+            stored = HogFunction.objects.get(pk=function_id)
+            stored_content = [stored.inputs, stored.filters, stored.mappings, stored.masking, stored.transpiled]
+            assert marker not in json.dumps(stored_content), stored_content
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as invoke:
+            invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{function_id}/invocations/",
+                data={"configuration": configuration, "globals": {"event": {"event": "$pageview"}}},
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        sent = json.dumps(invoke.call_args.kwargs["payload"], default=str)
+        assert marker not in sent, sent
+
     @parameterized.expand([("actions", str), ("events", str), ("actions", float)])
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
