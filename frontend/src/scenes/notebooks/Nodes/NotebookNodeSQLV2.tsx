@@ -22,6 +22,7 @@ import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } 
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
+import { NotebookCellRestoreMessage } from './components/NotebookCellRestoreMessage'
 import { NotebookCellRunStatus } from './components/NotebookCellRunStatus'
 import { notebookDataframeHintLogic } from './components/notebookDataframeHintLogic'
 import { NotebookDataframeHintPopover } from './components/NotebookDataframeHintPopover'
@@ -406,13 +407,7 @@ const Component = ({
                 onDragStart={(event) => event.stopPropagation()}
             >
                 <NotebookCellRunStatus nodeId={nodeId} notebookLogic={notebookLogic} dataLogic={dataLogic} />
-                {resultRestoreUnavailable ? (
-                    <NotebookCellMessage className="p-2">
-                        Run the cell again to see its full results.
-                    </NotebookCellMessage>
-                ) : isRestoringResult ? (
-                    <NotebookCellMessage className="p-2">Loading saved results…</NotebookCellMessage>
-                ) : null}
+                <NotebookCellRestoreMessage dataLogic={dataLogic} />
                 {runError ? (
                     <NotebookCellMessage variant="error" className="p-2">
                         {runError}

@@ -13,6 +13,7 @@ import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } 
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
+import { NotebookCellRestoreMessage } from './components/NotebookCellRestoreMessage'
 import { NotebookCellRunStatus } from './components/NotebookCellRunStatus'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
@@ -178,13 +179,7 @@ const Component = ({
                 <NotebookCellRunStatus nodeId={nodeId} notebookLogic={notebookLogic} dataLogic={dataLogic} />
                 {hasOutput ? <NotebookCellOutputHeader>Results</NotebookCellOutputHeader> : null}
                 {hasStreamOutput && result ? <NotebookPythonStreamOutput result={result} /> : null}
-                {resultRestoreUnavailable ? (
-                    <NotebookCellMessage className="p-2">
-                        Run the cell again to see its full results.
-                    </NotebookCellMessage>
-                ) : isRestoringResult ? (
-                    <NotebookCellMessage className="p-2">Loading saved results…</NotebookCellMessage>
-                ) : null}
+                <NotebookCellRestoreMessage dataLogic={dataLogic} />
                 {runError ? (
                     <NotebookCellMessage variant="error" className="p-2">
                         {runError}
