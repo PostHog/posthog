@@ -210,3 +210,8 @@
 (allow file-write*
     (subpath (string-append (param "PROJECT") "/.husky/_"))
     (subpath (string-append (param "MAINREPO") "/.husky/_")))
+
+;; Older copies of bin/dev-sandbox (on branches cut before it stopped caching) keep
+;; their rendered profile in TMPDIR under this name and load it without checking it.
+;; Deny writes to that name so a sandbox started here cannot plant one for them.
+(deny file-write* (regex #"/posthog-dev-sandbox[-.][^/]*$"))

@@ -339,6 +339,37 @@ if [[ -z "$prof_left" ]]; then
 else
     die "wrapper stored files in TMPDIR: $prof_left"
 fi
+# Older copies of the wrapper still load profiles cached under these names.
+check_write_blocked "$prof_tmp/posthog-dev-sandbox-0000000000000000.sb" "legacy cached profile name"
+$SANDBOX "echo x > '$prof_tmp/planted' && mv '$prof_tmp/planted' '$prof_tmp/posthog-dev-sandbox-0000000000000000.sb.ok'" >/dev/null 2>&1
+report_write_blocked $? "legacy cached profile stamp, by rename"
+
+# 12b. When the sandbox cannot start, the wrapper refuses to run the command rather
+#      than run it unsandboxed: sandboxed code can cause these failures, for example
+#      by renaming a folder above the repo so its path cannot go in the profile.
+refuse_check() { # $1 = repo copy dir, $2 = label, $3 = SSH_AUTH_SOCK (optional)
+    local err
+    err="$(cd "$1" && SSH_AUTH_SOCK="${3:-${SSH_AUTH_SOCK:-}}" ./bin/dev-sandbox "touch '$1/ran'" 2>&1 >/dev/null)"
+    if [[ $? -ne 0 && ! -e "$1/ran" && "$err" == *"will not run"* ]]; then
+        pass "refuses to run: $2"
+    else
+        die "did not refuse: $2 (ran: $([[ -e "$1/ran" ]] && echo yes || echo no), stderr: $err)"
+    fi
+}
+refuse_root="$(cd "$(mktemp -d)" && pwd -P)"
+_bs_name=$'\\'
+_tmpdirs+=("$refuse_root")
+mkdir -p "$refuse_root/q\"uote/repo/bin" "$refuse_root/broken/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/q\"uote/repo/bin/"
+cp -p "$repo/bin/dev-sandbox" "$refuse_root/broken/bin/"
+printf '(version 1)\n(not-a-rule\n' >"$refuse_root/broken/bin/dev-sandbox.sb"
+refuse_check "$refuse_root/q\"uote/repo" "a folder above the repo cannot go in the profile"
+refuse_check "$refuse_root/broken" "profile does not compile"
+# The agent socket's folder can sit behind a symlink sandboxed code can rewrite.
+mkdir -p "$refuse_root/plain/bin" "$refuse_root/back${_bs_name}slash"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/plain/bin/"
+ln -s "$refuse_root/back${_bs_name}slash" "$refuse_root/agent"
+refuse_check "$refuse_root/plain" "SSH agent socket folder cannot go in the profile" "$refuse_root/agent/agent.sock"
 
 # 13. PATH is sanitized: read-denied $HOME dirs are dropped from the child PATH so a
 #     bare-command spawn keeps working. node/libuv resolve bare names via posix_spawnp,

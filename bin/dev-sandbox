@@ -16,8 +16,10 @@
 # contents (~/.ssh, ~/.aws, ...) stay denied.
 #
 # Failure policy:
-#   - non-macOS / sandbox-exec missing / profile missing / render fails -> passthrough
-#   - sandbox-exec cannot initialize the profile -> fail OPEN, loud warning
+#   - non-macOS / sandbox-exec missing / profile missing -> passthrough
+#   - the profile cannot be built or sandbox-exec cannot start it -> refuse to run,
+#     and say how to opt out. Sandboxed code can cause both (for example by renaming
+#     a folder above the repo), so running without the sandbox would let it opt out.
 #     (a working sandbox that merely *denies* a path is left to surface normally)
 
 set -euo pipefail
@@ -39,6 +41,11 @@ base_profile="$project/bin/dev-sandbox.sb"
 
 # Passthrough runs the developer's own command, so it gets the real PATH back.
 run_unsandboxed() { PATH="$inherited_path" exec /bin/bash -c "$cmd"; }
+
+refuse() { # $1 = reason
+    printf '❌ dev sandbox: %s, so it will not run.\nFix that, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$1" >&2
+    exit 1
+}
 
 if [[ "$(uname -s)" != "Darwin" ]] || [[ ! -x /usr/bin/sandbox-exec ]] || [[ ! -f "$base_profile" ]]; then
     run_unsandboxed
@@ -101,12 +108,8 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     [[ -d "$_gd" ]] || continue
     _raw="$_gd"
     _gd="$(cd "$_gd" 2>/dev/null && pwd -P || true)" # physical path: Seatbelt matches that
-    # Dropping the whole render over one git dir would leave the developer with no
-    # sandbox at all, so skip just this deny — but say so, since the config it would
-    # have protected stays writable.
     if unrenderable_path "$_gd"; then
-        echo "⚠️  dev sandbox: cannot deny writes to $_raw/config (path unresolvable or unrenderable)" >&2
-        continue
+        refuse "cannot deny writes to $_raw/config (path unresolvable or unrenderable)"
     fi
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
 done
@@ -130,7 +133,7 @@ emit_rule() { # emit_rule <operation> <path>...
 # by one sandboxed run and loaded by the next.
 render_profile() {
     local -a ancestors=()
-    local r p _a sock_dir
+    local r p _a sock_dir sock
     for r in "$project" "$mainrepo"; do
         p="${r%/*}"
         while [[ "$p" != "$HOME" && "$p" != "/" && -n "$p" ]]; do
@@ -139,12 +142,10 @@ render_profile() {
         done
     done
     ancestors+=("$HOME")
-    # These paths carry the read-allows the stack needs, so unlike a single git-dir
-    # deny they cannot be dropped individually — fail the render and run without a
-    # sandbox, loudly, rather than emit a profile missing part of what it grants.
+    # A profile missing any of these rules would grant less or deny less than intended.
     for _a in "${ancestors[@]}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
         if unrenderable_path "$_a"; then
-            echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
+            echo "dev sandbox: path is unrenderable: $_a" >&2
             return 1
         fi
     done
@@ -160,28 +161,31 @@ render_profile() {
     # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
     # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
     # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
+    # The resolved dir can sit behind a symlink sandboxed code can rewrite, so it
+    # gets the same check as every other path.
     if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
         sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
-        if [[ -n "$sock_dir" ]]; then
-            printf '(deny network-outbound (literal "%s/%s"))\n' "$sock_dir" "${SSH_AUTH_SOCK##*/}"
-        else
-            printf '(deny network-outbound (literal "%s"))\n' "$SSH_AUTH_SOCK"
+        sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
+        sock="${sock:-$SSH_AUTH_SOCK}"
+        if unrenderable_path "$sock"; then
+            echo "dev sandbox: SSH agent socket path is unrenderable: $sock" >&2
+            return 1
         fi
+        printf '(deny network-outbound (literal "%s"))\n' "$sock"
     fi
 }
 
-profile="$(render_profile)" || run_unsandboxed
+profile="$(render_profile)" || refuse "the sandbox profile could not be built"
 
 # Absolute path: the final exec below hands the child's PATH to `env`, and that PATH
 # deliberately keeps the repo's own writable bins — so a bare name here would let
 # sandboxed code plant the very binary that creates the sandbox.
 sandbox=(/usr/bin/sandbox-exec -p "$profile" -D HOME="$HOME" -D PROJECT="$project" -D MAINREPO="$mainrepo")
 
-# Init preflight. Fail OPEN if it can't initialize (e.g. the profile won't compile
-# on this OS).
-if ! "${sandbox[@]}" /usr/bin/true >/dev/null 2>&1; then
-    echo "⚠️  dev sandbox failed to initialize — running WITHOUT sandbox. Set POSTHOG_DEV_SANDBOX=0 to silence." >&2
-    run_unsandboxed
+# Init preflight, so a profile this macOS cannot compile fails with a clear message.
+if ! _init_err="$("${sandbox[@]}" /usr/bin/true 2>&1 >/dev/null)"; then
+    [[ -z "$_init_err" ]] || printf '%s\n' "$_init_err" >&2
+    refuse "the sandbox failed to start"
 fi
 
 # Drop $HOME PATH entries the sandbox denies, so bare-command spawns keep working.
