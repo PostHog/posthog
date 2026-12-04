@@ -54,8 +54,8 @@ from products.data_catalog.backend.tasks.tasks import probe_join_candidates_task
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.catalog_hints import synced_source_tables
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.testing import create_synced_table_from_rows
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
-from products.warehouse_sources.backend.test.utils import create_synced_table_from_rows
 
 TABLE, PERSONS = JoinCandidateTargetKind.TABLE, JoinCandidateTargetKind.PERSONS
 TEXT: dict[str, str | bool] = {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "valid": True}

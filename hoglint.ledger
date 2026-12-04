@@ -3090,7 +3090,6 @@ facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.m
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.motherduck.source.MotherduckSource	posthog.hogql.motherduck_connection_cache	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource	posthog.hogql.test.test_direct_postgres_query	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource	products.managed_warehouse.backend.tests.test_connection	dotted-path	1
-facade-bypass	products.warehouse_sources.backend.test.utils.create_synced_table_from_rows	products.data_catalog.backend.tests.test_join_probe	import	1
 facade-logic	products.customer_analytics.backend.facade.hogql._AccountCustomPropertiesHistoryTable	products.customer_analytics.backend.facade.hogql	1
 facade-logic	products.customer_analytics.backend.facade.hogql._AccountCustomPropertiesTable	products.customer_analytics.backend.facade.hogql	1
 facade-logic	products.customer_analytics.backend.facade.hogql._AccountEmailThreadsTable	products.customer_analytics.backend.facade.hogql	1
