@@ -5,7 +5,6 @@ import {
     ReadableSpan,
     SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
-import { register } from 'prom-client'
 
 import { LazyLoader } from './lazy-loader'
 import { delay } from './utils'
@@ -419,15 +418,10 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
             })
 
-            it('retries in the background and serves the new value once the reload succeeds', async () => {
+            it('reloads again on the next lookup and serves the new value once the reload succeeds', async () => {
                 loader.mockRejectedValueOnce(outage())
-                await settle(lazyLoader.get('key1'))
+                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
                 loader.mockResolvedValue({ key1: 'value2' })
-
-                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
-                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 7)
-                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
-                await jest.advanceTimersByTimeAsync(10)
 
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value2')
             })
@@ -492,28 +486,12 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).rejects.toThrow('query_wait_timeout')
             })
 
-            it('waits on a reload that has run for a whole refresh age, also one a cache hit started', async () => {
-                lazyLoader = new LazyLoader({
-                    name: 'test',
-                    loader,
-                    refreshAgeMs: 1000 * 120,
-                    refreshBackgroundAgeMs: 1000 * 30,
-                    refreshJitterMs: 0,
-                    serveStaleAfterMs: 5,
-                    bufferMs: 0,
-                })
-                const at = (seconds: number) => jest.spyOn(Date, 'now').mockReturnValue(start + seconds * 1000)
-                at(0)
-                loader.mockResolvedValueOnce({ key1: 'value1' })
-                await settle(lazyLoader.get('key1'))
+            it('waits on a reload that is still pending one refresh age past the deadline', async () => {
                 let finishReload: (values: Record<string, string>) => void = () => {}
                 loader.mockImplementationOnce(() => new Promise((resolve) => (finishReload = resolve)))
-                at(31)
-                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
-                at(125)
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
 
-                at(152)
+                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 10.5)
                 let served: string | null | undefined
                 void lazyLoader.get('key1').then((value) => (served = value))
                 await jest.advanceTimersByTimeAsync(20)
@@ -525,16 +503,10 @@ describe('LazyLoader', () => {
             })
 
             it('stops serving the cached value one refresh age past its deadline, however often the reload fails', async () => {
-                const deferredServes = async () =>
-                    (await register.getSingleMetric('lazy_loader_stale_serves')?.get())?.values.find(
-                        ({ labels }) => labels.name === 'test' && labels.reason === 'deferred'
-                    )?.value ?? 0
                 loader.mockRejectedValue(outage())
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
                 jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 9)
-                const servedBefore = await deferredServes()
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
-                expect(await deferredServes()).toBe(servedBefore + 1)
 
                 jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 10.5)
                 await expect(settle(lazyLoader.get('key1'))).rejects.toThrow('query_wait_timeout')
@@ -719,10 +691,10 @@ describe('LazyLoader', () => {
             loadSpy.mockClear()
             loader.mockClear()
 
-            // A hit while the refresh is in flight starts no second refresh
+            // Check in flight cache
             const result3 = await lazyLoader.get('key1')
             expect(result3).toBe('value1')
-            expect(loadSpy).toHaveBeenCalledTimes(0)
+            expect(loadSpy).toHaveBeenCalledTimes(1)
             expect(loader).toHaveBeenCalledTimes(0)
             loadSpy.mockClear()
             loader.mockClear()
@@ -762,33 +734,6 @@ describe('LazyLoader', () => {
             expect(await lazyLoader.get('key1')).toBeNull()
             expect(loadSpy).toHaveBeenCalledTimes(0)
             expect(loader).toHaveBeenCalledTimes(0)
-        })
-
-        it('waits before it retries a background refresh that failed, and serves the cached value meanwhile', async () => {
-            lazyLoader = new LazyLoader({
-                name: 'test',
-                loader,
-                refreshAgeMs: 1000 * 60 * 2,
-                refreshBackgroundAgeMs: 1000 * 60 * 1,
-                refreshJitterMs: 0,
-                serveStaleAfterMs: 5,
-            })
-            jest.useFakeTimers()
-            try {
-                loader.mockResolvedValueOnce({ key1: 'value1' })
-                await settle(lazyLoader.get('key1'))
-                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 1.5)
-                loader.mockRejectedValueOnce(outage()).mockResolvedValue({ key1: 'value2' })
-                await settle(lazyLoader.get('key1'))
-
-                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 1.5 + 5000)
-                expect(await settle(lazyLoader.get('key1'))).toBe('value1')
-                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 2.5)
-                expect(await settle(lazyLoader.get('key1'))).toBe('value1')
-                expect(await settle(lazyLoader.get('key1'))).toBe('value2')
-            } finally {
-                jest.useRealTimers()
-            }
         })
 
         it('re-caches a key that reloads from null to null', async () => {

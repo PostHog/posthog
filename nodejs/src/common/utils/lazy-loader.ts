@@ -45,7 +45,6 @@ const lazyLoaderStaleServes = new Counter({
 })
 
 export const SERVE_STALE_AFTER_MS = 5000
-const STALE_RETRY_MS = 10_000
 
 /**
  * We have a common pattern across consumers where we want to:
@@ -156,7 +155,6 @@ type CacheEntry<T> = {
 export class LazyLoader<T> {
     private cache: Record<string, CacheEntry<T> | undefined>
     private pendingLoads: Record<string, Promise<Record<string, T | null>> | undefined>
-    private pendingSince: Record<string, number> = Object.create(null)
 
     private refreshAgeMs: number
     private refreshNullAgeMs: number
@@ -296,22 +294,13 @@ export class LazyLoader<T> {
                     continue
                 }
 
-                // Past the first deadline only a failed reload's deferral keeps the value cached.
-                if (Date.now() > cached.staleUntil - this.refreshAgeMs) {
-                    lazyLoaderStaleServes.labels({ name: this.options.name, reason: 'deferred' }).inc()
-                }
-
                 if (backgroundRefreshAfter && Date.now() > backgroundRefreshAfter) {
-                    // Joining a pending reload on every hit of a hot key would pile up handlers on a
-                    // reload that hangs, so a hit only starts a refresh when none is pending.
-                    if (this.pendingLoads[key] === undefined) {
-                        void this.load([key]).catch((err) => {
-                            logger.warn(`[LazyLoader:${this.options.name}] Background refresh failed`, {
-                                key,
-                                error: String(err),
-                            })
+                    void this.load([key]).catch((err) => {
+                        logger.warn(`[LazyLoader:${this.options.name}] Background refresh failed`, {
+                            key,
+                            error: String(err),
                         })
-                    }
+                    })
                     lazyLoaderCacheHits.labels({ name: this.options.name, hit: 'hit_background' }).inc()
                     continue
                 }
@@ -384,8 +373,7 @@ export class LazyLoader<T> {
         const reload = await awaitDependency(settleWithin(loading, serveStaleAfterMs))
         const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
         // The wait can outlast an expiry or a markForRefresh, so check again before serving.
-        if (transient && this.canServeCached(keys) && !this.reloadHung(keys)) {
-            this.deferRefresh(keys)
+        if (transient && this.canServeCached(keys)) {
             lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keys.size)
             logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
                 outcome: reload.status,
@@ -403,34 +391,6 @@ export class LazyLoader<T> {
             results[key] = loaded[key]
         }
         return results
-    }
-
-    /** A hung reload is waited on, not hidden, so the consumer's health check can restart the process. */
-    private reloadHung(keys: Set<string>): boolean {
-        const now = Date.now()
-        return Array.from(keys).some((key) => now - (this.pendingSince[key] ?? now) >= this.refreshAgeMs)
-    }
-
-    private deferRefresh(keys: Iterable<string>): void {
-        const now = Date.now()
-        for (const key of keys) {
-            const entry = this.cache[key]
-            if (!entry) {
-                continue
-            }
-            if (!this.isServable(entry, now)) {
-                continue
-            }
-            const expiry = this.expiryOf(entry) ?? Infinity
-            // Cache hits skip the hung check, so the deadline must not outlast the point where the
-            // pending reload counts as hung.
-            const hungAt = (this.pendingSince[key] ?? Infinity) + this.refreshAgeMs - 1
-            entry.backgroundRefreshAfter = now + Math.min(STALE_RETRY_MS, this.refreshAgeMs)
-            entry.cacheUntil = Math.max(
-                entry.cacheUntil,
-                Math.min(now + this.refreshAgeMs, expiry, entry.staleUntil, hungAt)
-            )
-        }
     }
 
     private expiryOf(entry: CacheEntry<T>): number | undefined {
@@ -475,10 +435,8 @@ export class LazyLoader<T> {
             this.buffer.keys.add(key)
             pendingLoad = this.buffer.promise.finally(() => {
                 delete this.pendingLoads[key]
-                delete this.pendingSince[key]
             })
             this.pendingLoads[key] = pendingLoad
-            this.pendingSince[key] = Date.now()
             keyPromises.push(pendingLoad)
         }
 
@@ -517,15 +475,7 @@ export class LazyLoader<T> {
             }
         }).then(async (bufferedKeys) => {
             logger.debug('[LazyLoader]', this.options.name, 'Loading: ', bufferedKeys)
-            let loaded: Record<string, T | null>
-            try {
-                loaded = await this.invokeLoader(bufferedKeys)
-            } catch (error) {
-                if (this.options.serveStaleAfterMs !== undefined && isTransient(error)) {
-                    this.deferRefresh(bufferedKeys)
-                }
-                throw error
-            }
+            const loaded = await this.invokeLoader(bufferedKeys)
             this.setValues(loaded)
             return loaded
         })
