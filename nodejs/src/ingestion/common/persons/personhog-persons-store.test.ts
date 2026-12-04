@@ -919,7 +919,7 @@ describe('PersonhogPersonsStore', () => {
             })
         }
 
-        const processAlias = async (bound: ReturnType<PersonhogPersonsStore['forBatch']>): Promise<unknown> => {
+        const processAlias = async (bound: BatchBoundPersonsStore): Promise<unknown> => {
             const context = new PersonContext(
                 {
                     event: '$create_alias',
@@ -931,10 +931,8 @@ describe('PersonhogPersonsStore', () => {
                 { id: 1 } as Team,
                 'd1',
                 DateTime.fromMillis(3_600_000, { zone: 'utc' }),
-                true,
                 { queueMessages } as never,
                 bound,
-                0,
                 createDefaultSyncMergeMode()
             )
             const result = await new PersonEventProcessor(
@@ -962,7 +960,7 @@ describe('PersonhogPersonsStore', () => {
             'when identity answers %s, on the alias and on the next capture',
             async (outcome) => {
                 identityAnswers(outcome)
-                const bound = store.forBatch(0)
+                const bound = new BatchBoundPersonsStore(store, 0)
 
                 expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
                 expect((await bound.fetchForUpdate(1, 'd1'))?.properties).toEqual({ email: 'a@example.com' })
@@ -975,7 +973,7 @@ describe('PersonhogPersonsStore', () => {
         ])('through the normal lookup and without a warning, when the survivor read %s', async (_case, leaderRead) => {
             identityAnswers('attached')
             repository.fetchPersonById.mockImplementationOnce(leaderRead as never)
-            const bound = store.forBatch(0)
+            const bound = new BatchBoundPersonsStore(store, 0)
 
             expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
             expect(queueMessages).not.toHaveBeenCalled()
