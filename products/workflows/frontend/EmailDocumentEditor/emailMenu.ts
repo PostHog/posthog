@@ -27,7 +27,12 @@ export function safeMenuAttrs(attrs: Record<string, any> | undefined): EmailMenu
             .map((item: any) => ({ text: String(item.text ?? ''), url: String(item.url ?? '') })),
         layout,
         // Items under each other don't need anything between them, as in the old editor.
-        separator: layout === 'vertical' ? '' : String(attrs?.separator ?? '').slice(0, MENU_SEPARATOR_MAX_LENGTH),
+        separator:
+            layout === 'vertical'
+                ? ''
+                : Array.from(String(attrs?.separator ?? ''))
+                      .slice(0, MENU_SEPARATOR_MAX_LENGTH)
+                      .join(''),
     }
 }
 

@@ -154,7 +154,11 @@ export function EmailMenuFields({
                     limit={NUMBER_LIMITS.padding}
                     data-attr="email-editor-menu-padding-x"
                     aria-label="Item padding left and right"
-                    prefix={<span className="text-xs text-secondary">↔</span>}
+                    prefix={
+                        <span aria-hidden className="text-xs text-secondary">
+                            ↔
+                        </span>
+                    }
                     value={style.innerPaddingX}
                     placeholder={String(DEFAULT_MENU_PADDING_X)}
                     onChange={(next) => set({ innerPaddingX: next })}
@@ -163,7 +167,11 @@ export function EmailMenuFields({
                     limit={NUMBER_LIMITS.padding}
                     data-attr="email-editor-menu-padding-y"
                     aria-label="Item padding top and bottom"
-                    prefix={<span className="text-xs text-secondary">↕</span>}
+                    prefix={
+                        <span aria-hidden className="text-xs text-secondary">
+                            ↕
+                        </span>
+                    }
                     value={style.innerPaddingY}
                     placeholder={String(DEFAULT_MENU_PADDING_Y)}
                     onChange={(next) => set({ innerPaddingY: next })}

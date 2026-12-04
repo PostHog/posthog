@@ -707,7 +707,9 @@ function hexColor(value: unknown, fallback: string): string {
  */
 function menuBlocks(values: Record<string, any>, unsupported: Set<string>, hasExport: boolean): JSONContent[] {
     const padding = containerPadding(values)
-    const oldItems: { text?: string; link?: unknown }[] = Array.isArray(values.menu?.items) ? values.menu.items : []
+    const oldItems: { text?: string; link?: { values?: { target?: unknown } } }[] = Array.isArray(values.menu?.items)
+        ? values.menu.items
+        : []
     if (oldItems.length) {
         const itemPadding = parseSides(values.padding ?? '5px 15px')
         const vertical = values.layout === 'vertical'
@@ -716,10 +718,11 @@ function menuBlocks(values: Record<string, any>, unsupported: Set<string>, hasEx
         if (
             hasExport &&
             (urls.some((url) => url.trim() !== safeEmailLink(url)) ||
-                separator.length > MENU_SEPARATOR_MAX_LENGTH ||
+                Array.from(separator).length > MENU_SEPARATOR_MAX_LENGTH ||
+                oldItems.some((item) => item.link?.values?.target === '_self') ||
                 (itemPadding && (itemPadding.left !== itemPadding.right || itemPadding.top !== itemPadding.bottom)))
         ) {
-            unsupported.add('menus with a link missing https:// or uneven spacing')
+            unsupported.add('menus the new block would send differently')
             return []
         }
         return [

@@ -267,6 +267,19 @@ describe('unlayerToEmailDocument', () => {
             },
         },
         {
+            name: 'a link that opens in the same tab',
+            values: {
+                menu: {
+                    items: [
+                        {
+                            text: 'Shop',
+                            link: { name: 'web', values: { href: 'https://example.com/shop', target: '_self' } },
+                        },
+                    ],
+                },
+            },
+        },
+        {
             name: 'item padding that differs on each side',
             values: {
                 padding: '5px 10px 8px 20px',
@@ -280,7 +293,7 @@ describe('unlayerToEmailDocument', () => {
 
         const conversion = unlayerToEmailDocument(design([content('menu', values)]), exported)
 
-        expect(conversion.keptAsHtml).toEqual(['menus with a link missing https:// or uneven spacing'])
+        expect(conversion.keptAsHtml).toEqual(['menus the new block would send differently'])
         expect(conversion.document?.doc.content?.[0]).toMatchObject({ type: 'emailHtml' })
         expect(conversion.document?.doc.content?.[0].attrs?.html).toContain(
             `href="${values.menu.items[0].link.values.href}"`
@@ -289,6 +302,24 @@ describe('unlayerToEmailDocument', () => {
         expect(unlayerToEmailDocument(design([content('menu', values)])).document?.doc.content?.[0].type).toBe(
             'emailMenu'
         )
+    })
+
+    it('counts an emoji separator by characters, so a short one is rebuilt whole', () => {
+        const values = {
+            separator: '🌟🌟🌟🌟🌟🌟',
+            menu: {
+                items: [
+                    { text: 'Shop', link: { name: 'web', values: { href: 'https://example.com/shop' } } },
+                    { text: 'Blog', link: { name: 'web', values: { href: 'https://example.com/blog' } } },
+                ],
+            },
+        }
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="https://example.com/shop">Shop</a> 🌟🌟🌟🌟🌟🌟 <a href="https://example.com/blog">Blog</a></td></tr></tbody></table></div></div></body>`
+
+        const block = unlayerToEmailDocument(design([content('menu', values)]), exported).document?.doc.content?.[0]
+
+        expect(block).toMatchObject({ type: 'emailMenu', attrs: { separator: '🌟🌟🌟🌟🌟🌟' } })
+        expect(renderEmailHtml({ type: 'doc', content: [block!] })).toContain('🌟🌟🌟🌟🌟🌟')
     })
 
     it('hands a menu to the old editor as its own menu and gets the same block back', () => {
