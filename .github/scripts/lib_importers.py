@@ -17,7 +17,8 @@ are the only record of who uses it. The scan reads the checkout as it is, which 
 
 A graph that is missing, malformed, incomplete, dirty or stamped for other revisions writes `complete: false`, which
 PostMono widens. So does a deleted Python file under products/, because the graph describes the head tree and has no
-edge left for that file's importers. A failed git command exits nonzero and writes no file.
+edge left for that file's importers, and so does a Python source the scan cannot read, because it may be a consumer.
+A failed git command exits nonzero and writes no file.
 """
 
 import os
@@ -58,6 +59,10 @@ def import_pattern(module: str) -> re.Pattern[str]:
 
 
 class GraphProblem(Exception):
+    pass
+
+
+class UnreadableSource(Exception):
     pass
 
 
@@ -170,9 +175,10 @@ class LibImporters:
 
     def _imports(self, file: Path, pattern: re.Pattern[str]) -> bool:
         try:
-            return pattern.search(file.read_text(errors="replace")) is not None
-        except OSError:
-            return False
+            text = file.read_text(errors="replace")
+        except OSError as error:
+            raise UnreadableSource(f"cannot read {file}: {error}")
+        return pattern.search(text) is not None
 
     def products_importing(self, module: str) -> set[str]:
         pattern = import_pattern(module)
@@ -214,9 +220,13 @@ class LibImporters:
             return {"format": 1, "complete": False, "targets": []}
         importers: set[str] = set()
         django = False
-        for module in modules:
-            importers |= self.products_importing(module)
-            django = django or self.core_imports(module)
+        try:
+            for module in modules:
+                importers |= self.products_importing(module)
+                django = django or self.core_imports(module)
+        except UnreadableSource as problem:
+            sys.stderr.write(f"lib_importers: {problem}; the libs reach is incomplete\n")
+            return {"format": 1, "complete": False, "targets": []}
         reached = set(importers)
         if importers:
             deleted = self.deleted_product_python()

@@ -134,6 +134,19 @@ def test_a_deleted_product_file_writes_incomplete_evidence(tmp_path: Path) -> No
     assert evidence == {"format": 1, "complete": False, "targets": []}
 
 
+def test_an_unreadable_product_file_writes_incomplete_evidence(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    base = make_repo(repo, core_imports=False)
+    head = commit(repo, {"packages/owners-yaml/owners_yaml/__init__.py": "VERSION = 2\n"})
+    (repo / "products/gamma/backend/consumer.py").symlink_to(tmp_path / "missing.py")
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(graph_answer(head, {"alpha", "beta"})))
+
+    evidence = lib_importers.LibImporters(repo, base, head).evidence(graph)
+
+    assert evidence == {"format": 1, "complete": False, "targets": []}
+
+
 def test_the_cli_writes_stamped_evidence_and_needs_no_graph_without_a_lib_change(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     base = make_repo(repo, core_imports=True)
