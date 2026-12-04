@@ -70,6 +70,12 @@ def flag_histories(team_id: int, since: datetime) -> list[FlagHistory]:
     return [rebuild_history(flag.id, exposure_config(flag), entries[flag.id]) for flag in flags]
 
 
+def config_before(previous: FlagExposureConfig | None, after: FlagExposureConfig) -> FlagExposureConfig:
+    """The config before the version `after`, from the version `previous` before it."""
+    # A flag created in the range served nobody before.
+    return previous if previous is not None else dataclasses.replace(after, active=False)
+
+
 def settle(history: FlagHistory, quiet: timedelta = EDIT_QUIET_PERIOD) -> FlagHistory:
     """The history with each burst of versions less than `quiet` apart merged into the last version of the burst, so
     the burst is one edit from the config before its first version to the config of its last."""
