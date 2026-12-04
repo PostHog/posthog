@@ -1,4 +1,5 @@
 import { decode } from '@toon-format/toon'
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 
 import { buildToolResultPayload, capResponseToBudget } from '@/lib/build-tool-result'
@@ -815,21 +816,27 @@ describe('tool response budgets', () => {
             }
         )
 
-        const CUSTOM_COLUMNS = Array.from({ length: 50 }, (_, column) => `attributes.widget_field_${column}`)
+        function columnExpressions(width: number): string[] {
+            return Array.from({ length: 50 }, (_, column) => `concat('${column}', repeat('w', ${width}))`)
+        }
 
         /** The API returns each requested custom column on every row, ahead of the fixed fields, under a hashed alias. */
-        function addCustomColumns(response: Record<string, unknown>, width: number): void {
-            const aliases = CUSTOM_COLUMNS.map((_, column) => `col_${(0xa1b2c3d4e5f0 + column).toString(16)}`)
+        function addCustomColumns(response: Record<string, unknown>, width: number): string[] {
+            const expressions = columnExpressions(width)
+            const aliases = expressions.map(
+                (expression) => `col_${createHash('sha256').update(expression).digest('hex').slice(0, 12)}`
+            )
             response.results = (response.results as Record<string, unknown>[]).map((row) => ({
-                ...Object.fromEntries(aliases.map((alias) => [alias, 'w'.repeat(width)])),
+                ...Object.fromEntries(aliases.map((alias, column) => [alias, `${column}${'w'.repeat(width)}`])),
                 ...row,
             }))
             response.columns = aliases
+            return expressions
         }
 
         function giveFirstRowOwnResource(response: Record<string, unknown>, labelRepeats: number): Record<string, any> {
             const first = (response.results as Record<string, any>[])[0]!
-            first.resource_fingerprint = '18446744073709551999'
+            first.resource_fingerprint = '18446744073709551599'
             first.resource_attributes = {
                 ...createResourceAttributes(0),
                 'k8s.pod.labels': 'app=widget-api,'.repeat(labelRepeats),
@@ -853,9 +860,9 @@ describe('tool response budgets', () => {
         it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
             const { fingerprint, ...resource } = giveFirstRowOwnResource(response, 300)
-            addCustomColumns(response, 400)
+            const expressions = addCustomColumns(response, 400)
 
-            const capped = capLogs(await shapeLogs(response, CUSTOM_COLUMNS), 'json', 4_000)
+            const capped = capLogs(await shapeLogs(response, expressions), 'json', 4_000)
 
             expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([fingerprint])
             expect(capped.resources).toEqual({ [fingerprint]: resource })
@@ -871,9 +878,9 @@ describe('tool response budgets', () => {
                 const response = createLogsQueryResponse(POD_COUNT)
                 response.results = (response.results as unknown[]).slice(0, rowCount)
                 const { fingerprint } = giveFirstRowOwnResource(response, 2_500)
-                addCustomColumns(response, customColumnWidth)
+                const expressions = addCustomColumns(response, customColumnWidth)
 
-                const capped = capLogs(await shapeLogs(response, CUSTOM_COLUMNS), 'json', 4_000) as Record<string, any>
+                const capped = capLogs(await shapeLogs(response, expressions), 'json', 4_000) as Record<string, any>
                 const notice = capped._responseBudget as string
                 const listedCuts = notice.split(/; and \d+ more/)[0]!
                 const [first, ...rest] = capped.results as Record<string, any>[]
