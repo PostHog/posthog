@@ -302,6 +302,7 @@ rules:
       owners: team-platform-features
     - match:
           - '/frontend/src/exporter/ExportedInsight/*.test.*'
+          - '/frontend/src/exporter/ExporterLogin.test.tsx'
           - '/frontend/src/exporter/scenes/*.test.*'
           - '/frontend/src/lib/insights/*.test.*'
           - '/frontend/src/queries/nodes/DataTable/*.test.*'
