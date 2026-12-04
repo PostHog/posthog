@@ -181,32 +181,52 @@ services:
                         reverse_proxy plugins:6738
                     }
 
-                    # Browsers only need the presigned URLs for exports, media and symbol sets.
-                    # Recordings are read and written by services on the stack's network, so a
-                    # leaked key cannot download them through this route. A copy request could
-                    # move a recording to a prefix this route serves, so it is refused too.
-                    @objectstorage-recordings path /posthog/session_recordings*
-                    @objectstorage-copy {
+                    # Browsers use this route only through the presigned URLs Django hands out:
+                    # GET, HEAD and PUT on one object outside session_recordings, and a POST policy
+                    # upload to the bucket root. Everything else is refused, so a leaked key cannot
+                    # list, delete, copy, rename or reconfigure anything through this route.
+                    # SeaweedFS picks the S3 operation from the query string and from headers, so
+                    # object requests may only carry the presign parameters. A path with a dot
+                    # segment, a double slash or an encoded dot, slash or backslash is refused
+                    # before Caddy cleans it, so it cannot reach a recording.
+                    @objectstorage-object {
+                        method GET HEAD PUT
                         path /posthog/*
-                        header X-Amz-Copy-Source *
+                        not path /posthog/ /posthog/session_recordings*
+                        not header Authorization *
+                        not header X-Amz-Copy-Source *
+                        not header X-Amz-Rename-Source *
+                        expression <<CEL
+                            {query}.matches('^((?i:x-amz-[a-z0-9-]+|response-[a-z-]+|x-id)=[^&;]*(&|$$))*$$')
+                            && {query}.matches('(^|&)X-Amz-Algorithm=AWS4-HMAC-SHA256(&|$$)')
+                            && {query}.matches('(^|&)X-Amz-Credential=[^&]+')
+                            && {query}.matches('(^|&)X-Amz-Signature=[0-9a-f]{64}(&|$$)')
+                            && !{http.request.uri}.matches('^[^?]*((?i:%2e|%2f|%5c)|//|/[.][.]?(/|[?]|$$))')
+                            CEL
                     }
-
-                    handle @objectstorage-recordings {
-                        respond 403
+                    @objectstorage-post-policy {
+                        method POST
+                        path /posthog /posthog/
+                        expression `{query} == ''`
+                        not header Authorization *
+                        header Content-Type multipart/form-data*
                     }
-
-                    handle @objectstorage-copy {
-                        respond 403
-                    }
-
                     @objectstorage {
                         path /posthog
                         path /posthog/
                         path /posthog/*
                     }
 
-                    handle @objectstorage {
+                    handle @objectstorage-object {
                         reverse_proxy objectstorage:19000
+                    }
+
+                    handle @objectstorage-post-policy {
+                        reverse_proxy objectstorage:19000
+                    }
+
+                    handle @objectstorage {
+                        respond 403
                     }
 
                     handle {

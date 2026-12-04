@@ -349,6 +349,10 @@ async function createS3Client(endpoint, accessKeyId, secretAccessKey) {
             secretAccessKey,
         },
         forcePathStyle: true,
+        // By default the SDK checksums every upload. Over plain HTTP it reads a streamed body into
+        // memory to do that, which brings back the whole-object buffering that streaming avoids.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
     })
 }
 
@@ -443,21 +447,18 @@ async function copyObject(sourceClient, destClient, bucket, key) {
     const getCommand = new GetObjectCommand({ Bucket: bucket, Key: key })
     const response = await sourceClient.send(getCommand)
 
-    const chunks = []
-    for await (const chunk of response.Body) {
-        chunks.push(chunk)
-    }
-    const buffer = Buffer.concat(chunks)
-
+    // Stream the body into the upload, so memory stays flat however large the object is. A
+    // stream needs its length up front, and GetObject always reports it.
     const putCommand = new PutObjectCommand({
         Bucket: bucket,
         Key: key,
-        Body: buffer,
+        Body: response.Body,
+        ContentLength: response.ContentLength,
         ContentType: response.ContentType || 'application/octet-stream',
     })
     await destClient.send(putCommand)
 
-    return { size: buffer.length }
+    return { size: response.ContentLength }
 }
 
 async function listAllObjectsWithMetadata(client, bucket, prefix) {

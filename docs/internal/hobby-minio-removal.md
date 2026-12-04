@@ -66,8 +66,9 @@ Hobby now runs only `objectstorage`, and every service signs its requests with t
 - It takes over the old server's container name, `seaweedfs-main`. SeaweedFS does not lock its data directory, and Compose refuses to start a second container with that name, so two servers never share the volume.
 - `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it before the stack starts.
 - Only `objectstorage` runs during the copy. A running PostHog would delete expired exports that the copy then restores, and an upload could land between the copy's existence check and its write. Run by hand, the script stops a running stack and starts it again when it finishes.
+- The copy streams each object from the old server to the new one, so its memory use stays flat however large an export is.
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
-- At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
+- At each start, `objectstorage` deletes every identity except `posthog`, `replay` and `cymbal`. The open-access server accepted identity changes from any container, so an identity added to the old volume does not survive the upgrade.
 - The merge runs the copy tool from the `posthog` checkout, because the plugins image an upgrade pulls can be older than the checkout.
 - A merge that fails against an existing old volume records `OBJECTSTORAGE_MERGED=failed` in `.env`. A run that finds another run holding the lock changes nothing. While it says so, `bin/upgrade-hobby` and the installer's checks warn that the old objects are still unavailable, and each upgrade runs the merge again.
 - Do not roll back past this change. The old `seaweedfs` server signs with `any`/`any`, and the volume now requires the install's keys, so it cannot read the recordings.
@@ -108,8 +109,15 @@ SeaweedFS serves S3 without authentication while it has no identities: on a new 
 So `objectstorage` starts SeaweedFS without the S3 gateway first, writes and checks the identities, and only then starts S3.
 Until then, Caddy's `/posthog/*` route gets no answer from it, and the healthcheck passes only once S3 refuses an unsigned request.
 
-Caddy refuses `/posthog/session_recordings*` and any request with an `X-Amz-Copy-Source` header.
-Browsers only need presigned URLs for exports, media and symbol sets, so a leaked key cannot download recordings from the internet, or copy them to a prefix Caddy serves.
+Caddy's `/posthog/*` route passes only the requests that Django's presigned URLs make:
+
+- GET, HEAD and PUT on one object outside `session_recordings`, with only the presign parameters in the query string.
+- A POST policy upload to the bucket root, with an empty query string.
+
+It refuses everything else, before SeaweedFS sees it.
+This covers listing, deletes, copies, renames, ACLs and bucket settings, requests signed in an `Authorization` header, and paths with dot segments, double slashes or encoded slashes.
+So a leaked key cannot list, read, delete or move recordings from the internet.
+One gap remains: a leaked Admin key can sign its own POST policy for a key under `session_recordings` and overwrite a recording, because Caddy cannot read the key from the upload form.
 
 ## What else listens on the network
 

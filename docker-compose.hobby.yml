@@ -771,13 +771,14 @@ services:
         # them. Only then does it stop that process and start the full server with S3, which
         # reads the stored identities before it serves a request.
         #
-        # SeaweedFS keeps identities on the data volume and adds a new key next to the old ones.
-        # So each start deletes the posthog identity and registers it again with only the install
-        # key, which removes the dev key that older installs registered and any key from before a
-        # rotation. The next command deletes the dev key again, in case .env names it, and the
-        # last deletes any anonymous identity. The bootstrap ends only when one read of the
-        # posthog identity shows exactly one key, the install key, so a failed read or a failed
-        # delete never counts as done. The service reports ready only when S3 refuses an
+        # SeaweedFS keeps identities on the data volume, and the open-access server that used the
+        # seaweedfs volume accepted identity changes from any container. So each start replaces
+        # the whole IAM configuration with s3.iam.import: the posthog identity with only the
+        # install key, and the replay and cymbal identities. Any other user, key, service
+        # account, policy or group is gone, including the dev key that older installs
+        # registered and any key from before a rotation. The bootstrap ends only when one export
+        # of the configuration holds exactly those names and keys, so a failed import never
+        # counts as done. The service reports ready only when S3 refuses an
         # unsigned request. The keys reach the script through the environment, not through
         # compose interpolation, because every account on the host can read a process's
         # arguments. There is no duckgres here, so there is no ducklake-dev bucket either.
@@ -802,46 +803,59 @@ services:
                 done
                 /usr/bin/weed $$BOOTSTRAP -filer &
                 BOOTSTRAP_PID=$$!
+                # SeaweedFS reads the identities from a JSON file that holds the keys, so only this
+                # process may read it.
+                umask 077
+                IAM=/tmp/objectstorage-iam.json
+                for value in "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                    "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
+                    "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY"; do
+                    case "$$value" in *'"'* | *'\'*)
+                        echo "The object storage keys in .env must not contain a quote or a backslash" >&2
+                        exit 1 ;;
+                    esac
+                done
+                identity() {
+                    printf '{"name":"%s","credentials":[{"accessKey":"%s","secretKey":"%s","status":"Active"}],"actions":[%s]}' "$$1" "$$2" "$$3" "$$4"
+                }
                 # A scoped identity exists only while .env holds its own key, and never with the
                 # install's key, which would give it Admin under another name.
-                scoped_commands() {
-                    printf 's3.configure -user=%s -delete -apply\n' "$$1"
+                EXPECTED_NAMES=posthog
+                EXPECTED_KEYS="$$OBJECT_STORAGE_ACCESS_KEY_ID"
+                scoped() {
                     if [ -n "$$2" ] && [ "$$2" != "$$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
-                        printf 's3.configure -user=%s -access_key=%s -secret_key=%s -actions=%s -apply\n' "$$1" "$$2" "$$3" "$$4"
+                        printf ','
+                        identity "$$@"
+                        EXPECTED_NAMES="$$EXPECTED_NAMES $$1"
+                        EXPECTED_KEYS="$$EXPECTED_KEYS $$2"
                     fi
                 }
-                scoped_ok() {
-                    SCOPED=$$(echo "s3.configure -user=$$1" | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                    if [ -n "$$2" ] && [ "$$2" != "$$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
-                        [ "$$(echo "$$SCOPED" | grep -c '"accessKey"')" -eq 1 ] \
-                            && echo "$$SCOPED" | grep '"accessKey"' | grep -qF -- "\"$$2\"" \
-                            && ! echo "$$SCOPED" | grep -q '"Admin"'
-                    else
-                        ! echo "$$SCOPED" | grep -q '"accessKey"'
-                    fi
-                }
+                {
+                    printf '{"identities":['
+                    identity posthog "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" '"Admin"'
+                    scoped replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
+                        '"Read:posthog/session_recordings*","Write:posthog/session_recordings*","List:posthog/session_recordings*"'
+                    scoped cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY" \
+                        '"Read:posthog/symbolsets*","Write:posthog/symbolsets*","List:posthog"'
+                    printf ']}\n'
+                } > "$$IAM"
+                sorted() { printf '%s\n' $$1 | sort; }
+                exported() { echo "$$EXPORTED" | sed -n "s/^ *\"$$1\": *\"\([^\"]*\)\".*/\1/p" | sort; }
                 until
-                    {
-                        printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\ns3.configure -user=anonymous -delete -apply\n' \
-                            "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY"
-                        scoped_commands replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
-                            'Read:posthog/session_recordings*,Write:posthog/session_recordings*,List:posthog/session_recordings*'
-                        scoped_commands cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY" \
-                            'Read:posthog/symbolsets*,Write:posthog/symbolsets*,List:posthog'
-                    } | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
-                    IDENTITY=$$(echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                    IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    printf 's3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.iam.import -file %s -apply\n' "$$IAM" \
+                        | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
+                    EXPORTED=$$(echo 's3.iam.export' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                     echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
-                        && [ "$$(echo "$$IDENTITY" | grep -c '"accessKey"')" -eq 1 ] \
-                        && echo "$$IDENTITY" | grep '"accessKey"' | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                        && ! echo "$$IDENTITY" | grep -q object_storage_root_user \
-                        && echo "$$IDENTITIES" | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                        && ! echo "$$IDENTITIES" | grep -q '"name": *"anonymous"' \
-                        && scoped_ok replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" \
-                        && scoped_ok cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID"
+                        && [ "$$(exported name)" = "$$(sorted "$$EXPECTED_NAMES")" ] \
+                        && [ "$$(exported accessKey)" = "$$(sorted "$$EXPECTED_KEYS")" ] \
+                        && echo "$$EXPORTED" | grep -q '"accounts": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"serviceAccounts": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"policies": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"groups": *\[\]'
                 do
                     sleep 1
                 done
+                rm -f "$$IAM"
                 kill "$$BOOTSTRAP_PID"
                 wait "$$BOOTSTRAP_PID"
                 (
