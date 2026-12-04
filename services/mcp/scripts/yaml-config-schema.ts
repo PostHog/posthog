@@ -582,8 +582,10 @@ export const FEATURE_NAME_PATTERN = /^[a-z][a-z0-9_]*$/
 
 export const QueryWrapperToolConfigSchema = z
     .object({
-        /** Name of the definition in schema.json (e.g. "AssistantTrendsQuery") */
-        schema_ref: z.string(),
+        /** Name of the definition in schema.json (e.g. "AssistantTrendsQuery"). Set this or `combines`. */
+        schema_ref: z.string().optional(),
+        /** Enabled query wrappers, from any product, to run as one tool. Set this or `schema_ref`. */
+        combines: z.array(z.string()).min(2).optional(),
         enabled: z.boolean(),
         scopes: z.array(z.string()).optional(),
         annotations: z
@@ -666,13 +668,20 @@ export const QueryWrapperToolConfigSchema = z
         message: '`feature_flag_variant` requires `feature_flag` to be set',
         path: ['feature_flag_variant'],
     })
+    .refine((data) => (data.schema_ref === undefined) !== (data.combines === undefined), {
+        message: 'set exactly one of `schema_ref` and `combines`',
+    })
 
 export type QueryWrapperToolConfig = z.infer<typeof QueryWrapperToolConfigSchema>
 
-export type EnabledQueryWrapperToolConfig = Omit<QueryWrapperToolConfig, 'scopes' | 'annotations'> & {
+type EnabledWrapperBase = Omit<QueryWrapperToolConfig, 'scopes' | 'annotations' | 'schema_ref' | 'combines'> & {
     scopes: string[]
     annotations: { readOnly: boolean; destructive: boolean; idempotent: boolean }
 }
+
+export type EnabledQueryWrapperToolConfig = EnabledWrapperBase & { schema_ref: string }
+
+export type EnabledCombinedQueryWrapperConfig = EnabledWrapperBase & { combines: string[] }
 
 export const QueryWrappersConfigSchema = z
     .object({

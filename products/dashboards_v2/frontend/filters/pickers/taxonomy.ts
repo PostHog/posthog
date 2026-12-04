@@ -9,13 +9,24 @@ export type TaxonomyItem = {
     count?: number
 }
 
+export type TaxonomyList = {
+    items: TaxonomyItem[]
+    /** How many exist when the server sent only some of them. Left out, `items` is the whole list. */
+    total?: number
+}
+
 export type TaxonomyKind = {
     id: string
     label: string
     shortLabel: string
     icon?: 'event' | 'person' | 'cohort' | 'group' | 'session'
     /** With no search, the items to suggest, most useful first. With a search, every item whose name matches. */
-    load: (search: string, signal: AbortSignal) => Promise<TaxonomyItem[]>
+    load: (search: string, signal: AbortSignal) => Promise<TaxonomyList>
+    /**
+     * The items seen in a recent sample, each with its `share`. It loads apart from `load`,
+     * so a slow sample never holds back the list.
+     */
+    loadSeen?: (signal: AbortSignal) => Promise<TaxonomyItem[]>
     shareOf?: string
     countUnit?: { one: string; other: string }
 }
@@ -56,10 +67,11 @@ export function rankKind(
     searched: TaxonomyItem[],
     search: string,
     recentKeys: string[],
-    searchedFor: string = search.trim()
+    searchedFor: string = search.trim(),
+    seen: TaxonomyItem[] = []
 ): RankedKind {
     const byKey = new Map<string, TaxonomyItem>()
-    for (const item of [...suggested, ...searched]) {
+    for (const item of [...seen, ...suggested, ...searched]) {
         const known = byKey.get(item.key)
         byKey.set(item.key, known ? { ...item, ...known, type: known.type ?? item.type } : item)
     }
@@ -70,11 +82,11 @@ export function rankKind(
     const listed = searching ? matching : matching.filter((item) => !isFeatureFlagKey(item.key))
     const recent = recentKeys.flatMap((key) => listed.filter((item) => item.key === key))
     const rest = listed.filter((item) => !recentKeys.includes(item.key))
-    const seen = rest
+    const measured = rest
         .filter((item) => item.share !== undefined || item.count !== undefined)
         .sort((a, b) => (b.share ?? 0) - (a.share ?? 0) || (b.count ?? 0) - (a.count ?? 0))
     const other = rest.filter((item) => item.share === undefined && item.count === undefined)
-    return { recent, seen, other, flags, total: matching.length }
+    return { recent, seen: measured, other, flags, total: matching.length }
 }
 
 /** A share as a short percentage: "84%", "<1%" for a sliver, never "0%" for something that is set. */
