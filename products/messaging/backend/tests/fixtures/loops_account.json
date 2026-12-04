@@ -1,0 +1,144 @@
+{
+    "api_key": "fake-loops-api-key-for-tests",
+    "team_name": "Invented Bakery",
+    "lists": [
+        {"id": "list0news00000000000000a1", "name": "Product updates", "description": "Monthly news", "isPublic": true},
+        {"id": "list0beta00000000000000a2", "name": "Beta testers 🧪", "description": null, "isPublic": true},
+        {"id": "list0vip000000000000000a3", "name": "Internal VIPs", "description": "Hand-picked", "isPublic": false}
+    ],
+    "transactional_emails": [
+        {
+            "id": "txn0reset0000000000000b01",
+            "name": "Password reset",
+            "draftEmailMessageId": null,
+            "publishedEmailMessageId": "msg0reset0000000000000c01",
+            "transactionalGroupId": null,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "updatedAt": "2026-03-02T10:00:00.000Z",
+            "dataVariables": ["resetLink", "firstName"]
+        },
+        {
+            "id": "txn0receipt00000000000b02",
+            "name": "Order receipt — ünïcode",
+            "draftEmailMessageId": null,
+            "publishedEmailMessageId": "msg0receipt00000000000c02",
+            "transactionalGroupId": null,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "updatedAt": "2026-03-02T10:00:00.000Z",
+            "dataVariables": ["items", "total"]
+        },
+        {
+            "id": "txn0draft0000000000000b03",
+            "name": "Welcome (draft)",
+            "draftEmailMessageId": "msg0draft0000000000000c03",
+            "publishedEmailMessageId": null,
+            "transactionalGroupId": null,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "updatedAt": "2026-03-02T10:00:00.000Z",
+            "dataVariables": []
+        },
+        {
+            "id": "txn0mjml00000000000000b04",
+            "name": "Old MJML email",
+            "draftEmailMessageId": null,
+            "publishedEmailMessageId": "msg0mjml00000000000000c04",
+            "transactionalGroupId": null,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "updatedAt": "2026-03-02T10:00:00.000Z",
+            "dataVariables": ["code"]
+        },
+        {
+            "id": "txn0gone00000000000000b05",
+            "name": "Deleted content",
+            "draftEmailMessageId": null,
+            "publishedEmailMessageId": "msg0gone00000000000000c05",
+            "transactionalGroupId": null,
+            "createdAt": "2026-03-01T10:00:00.000Z",
+            "updatedAt": "2026-03-02T10:00:00.000Z",
+            "dataVariables": []
+        }
+    ],
+    "campaigns": [
+        {
+            "id": "cmp0spring00000000000d01",
+            "name": "Spring sale",
+            "status": "Sent",
+            "emailMessageId": "msg0spring00000000000c11",
+            "mailingListId": "list0news00000000000000a1",
+            "audienceSegmentId": null,
+            "audienceFilter": null,
+            "campaignGroupId": null,
+            "scheduling": {"method": "now", "timestamp": null},
+            "createdAt": "2026-04-01T10:00:00.000Z",
+            "updatedAt": "2026-04-01T10:00:00.000Z"
+        },
+        {
+            "id": "cmp0draft000000000000d02",
+            "name": "Summer teaser",
+            "status": "Draft",
+            "emailMessageId": "msg0summer00000000000c12",
+            "mailingListId": null,
+            "audienceSegmentId": null,
+            "audienceFilter": null,
+            "campaignGroupId": null,
+            "scheduling": {"method": "schedule", "timestamp": "2026-06-01T09:00:00.000Z"},
+            "createdAt": "2026-04-01T10:00:00.000Z",
+            "updatedAt": "2026-04-01T10:00:00.000Z"
+        }
+    ],
+    "email_messages": {
+        "msg0reset0000000000000c01": {
+            "transactionalId": "txn0reset0000000000000b01",
+            "subject": "Reset your password, {DATA_VARIABLE:firstName}",
+            "previewText": "The link works for an hour",
+            "fromName": "Invented Bakery",
+            "fromEmail": "hello",
+            "replyToEmail": "help@bakery.example.com",
+            "emailFormat": "styled",
+            "lmx": "<Style backgroundColor=\"#f4f4f4\" bodyColor=\"#ffffff\" /><H1 align=\"center\">Hi {data.firstName}</H1><Paragraph>Someone asked to reset your password. <Strong>Ignore this</Strong> if it wasn't you.</Paragraph><Button href=\"{data.resetLink}\" bgColor=\"#111111\" textColor=\"#ffffff\">Reset password</Button>",
+            "dataVariablesFallbacks": {"firstName": "there"}
+        },
+        "msg0receipt00000000000c02": {
+            "transactionalId": "txn0receipt00000000000b02",
+            "subject": "Your order: {data.total} €",
+            "previewText": "",
+            "fromName": "Bakery shop",
+            "fromEmail": "orders",
+            "replyToEmail": "",
+            "emailFormat": "styled",
+            "lmx": "<H2>Thanks! 🥐</H2><For variable=\"{data.items}\"><Paragraph>{data.items[].name} × {data.items[].qty}</Paragraph></For><Paragraph>Total: {data.total}</Paragraph><Component componentId=\"cmpnt000000000000000001\" />"
+        },
+        "msg0draft0000000000000c03": {
+            "transactionalId": "txn0draft0000000000000b03",
+            "subject": "Welcome aboard",
+            "previewText": "",
+            "fromName": "Invented Bakery",
+            "fromEmail": "hello",
+            "replyToEmail": "",
+            "emailFormat": "plain",
+            "lmx": "<Paragraph>Welcome to the bakery.</Paragraph>"
+        },
+        "msg0spring00000000000c11": {
+            "campaignId": "cmp0spring00000000000d01",
+            "subject": "{contact.firstName}, spring is here",
+            "previewText": "20% off croissants",
+            "fromName": "Invented Bakery",
+            "fromEmail": "news",
+            "replyToEmail": "news@bakery.example.com",
+            "emailFormat": "styled",
+            "lmx": "<Paragraph>Hi {contact.firstName}, members on the {contact.plan} plan get 20% off.</Paragraph><Image src=\"https://img.example.com/croissant.png\" alt=\"Croissant\" width=\"400\" /><Paragraph><Link href=\"{system.unsubscribe_link}\">Unsubscribe</Link></Paragraph>",
+            "contactPropertiesFallbacks": {"firstName": "friend"}
+        },
+        "msg0summer00000000000c12": {
+            "campaignId": "cmp0draft000000000000d02",
+            "subject": "Summer is coming",
+            "previewText": "",
+            "fromName": "Invented Bakery",
+            "fromEmail": "news",
+            "replyToEmail": "",
+            "emailFormat": "styled",
+            "lmx": "<Paragraph>Stay tuned.</Paragraph>"
+        }
+    },
+    "mjml_messages": ["msg0mjml00000000000000c04"]
+}
