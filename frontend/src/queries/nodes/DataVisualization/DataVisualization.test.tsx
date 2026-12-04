@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import type { RadialSlicePayload } from '@posthog/quill-charts'
 
+import { useMocks } from '~/mocks/jest'
 import { BIField } from '~/queries/schema/schema-business-intelligence'
 import { VisualizationNode, HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
@@ -225,5 +226,27 @@ describe('DataTableVisualization', () => {
             expect(mockLemonTable.mock.calls.length > 0 || !!screen.queryByText(/Chart with goal lines/)).toBe(true)
         )
         expect(!!screen.queryByText(/This chart shows only the first 100 rows/)).toBe(warns)
+    })
+
+    it('loads the results again when a failed query is retried', async () => {
+        let attempts = 0
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': () =>
+                    ++attempts === 1 ? [500, { detail: 'Server error' }] : [200, cachedResults],
+            },
+        })
+        render(
+            <DataTableVisualization
+                uniqueKey="data-visualization-retry"
+                query={query}
+                setQuery={jest.fn()}
+                readOnly
+                embedded
+            />
+        )
+
+        await userEvent.click(await screen.findByText('Try again'))
+        await waitFor(() => expect(mockLemonTable).toHaveBeenCalled())
     })
 })

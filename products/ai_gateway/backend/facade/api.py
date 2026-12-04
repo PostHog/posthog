@@ -107,3 +107,11 @@ def change_log_tools() -> list[contracts.ChangeLogTool]:
 def change_log(query: contracts.ChangeLogQuery) -> contracts.ChangeLogPage:
     """One page of the manual staff changes the gateway recorded, newest first. Raises `contracts.ChangeLogUnavailable`."""
     return logic.change_log(query)
+
+
+def product_usage(start: date, end: date) -> list[contracts.ProductUsage]:
+    """Each product's pricing rule, and its price and cost on the UTC days [start, end), highest price first.
+
+    Raises `contracts.ProductUsageUnavailable`.
+    """
+    return logic.product_usage(start, end)

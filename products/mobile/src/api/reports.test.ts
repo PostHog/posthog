@@ -1,7 +1,15 @@
 import { reportFixture } from '@/model/adapters/testFixtures'
 
 import { setAuthProvider } from './client'
-import { dismissReport, fetchInboxPage, fetchLatestReviewerArtefact, INBOX_PAGE_SIZE, resolveReport } from './reports'
+import {
+    dismissReport,
+    fetchInboxPage,
+    fetchLatestReviewerArtefact,
+    fetchReportTaskActions,
+    INBOX_PAGE_SIZE,
+    resolveReport,
+    runReportTaskAction,
+} from './reports'
 
 const SCOPE = { host: 'https://app.example.com', projectId: 2 }
 
@@ -171,5 +179,20 @@ describe('reports api', () => {
 
         expect(new URL(urls[0] ?? '').pathname).toBe('/api/projects/2/signals/reports/report-1/state/')
         expect(bodies[0]).toEqual(body)
+    })
+
+    test('the report actions list reads the actions endpoint', async () => {
+        await fetchReportTaskActions(SCOPE, 'report/1')
+        expect(urls.map((url) => new URL(url).pathname)).toEqual([
+            '/api/projects/2/signals/reports/report%2F1/actions/',
+        ])
+    })
+
+    test('running an action posts its kind and prompt index', async () => {
+        await runReportTaskAction(SCOPE, 'report-1', { action: 'suggested_prompt', suggested_prompt_index: 1 })
+        expect(urls.map((url) => new URL(url).pathname)).toEqual([
+            '/api/projects/2/signals/reports/report-1/actions/run/',
+        ])
+        expect(bodies).toEqual([{ action: 'suggested_prompt', suggested_prompt_index: 1 }])
     })
 })

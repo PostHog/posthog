@@ -19831,8 +19831,16 @@
                     "key": "color"
                 },
                 {
+                    "param": "kind",
+                    "key": "kind"
+                },
+                {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 },
                 {
                     "param": "order_key",
@@ -19950,6 +19958,10 @@
                 {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 }
             ],
             "injectBody": {},
@@ -52527,7 +52539,7 @@
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/tasks/{task_id}/runs/{id}/session_logs/",
+            "path": "/api/projects/{project_id}/tasks/{task_id}/runs/{id}/log_entries/",
             "pathParams": ["id", "task_id"],
             "fallbacks": [],
             "query": [
@@ -52552,8 +52564,18 @@
                     "csv": false
                 },
                 {
-                    "param": "offset",
-                    "key": "offset",
+                    "param": "output",
+                    "key": "output",
+                    "csv": false
+                },
+                {
+                    "param": "scope",
+                    "key": "scope",
+                    "csv": false
+                },
+                {
+                    "param": "start",
+                    "key": "start",
                     "csv": false
                 }
             ],
@@ -52572,7 +52594,9 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "start": ["offset"]
+            },
             "casts": {},
             "validators": []
         }
