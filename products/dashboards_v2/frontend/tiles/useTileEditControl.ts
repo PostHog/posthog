@@ -7,7 +7,9 @@ import type { TileEditControl } from './core/EditTileButton'
 
 export function useTileEditControl(id: string, panel: SavedPanel): TileEditControl | undefined {
     const { panels, disabledReasonFor, showEditor } = useDashboard()
-    if (!findPanel(panels, panel.type)?.Editor) {
+    const definition = findPanel(panels, panel.type)
+    // An editor renders nothing for settings that are not valid, so the button would open an empty panel.
+    if (!definition?.Editor || definition.configError(panel.config)) {
         return undefined
     }
     return {

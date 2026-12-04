@@ -5,11 +5,14 @@ import { type ReactNode, Suspense } from 'react'
 import { Badge } from '@posthog/quill'
 
 import type { DataFrame } from '../../../query/queryTypes'
-import { ErrorBoundary, PANEL_ERROR_TAG } from '../../core/ErrorBoundary'
+import { ErrorBoundary } from '../../core/ErrorBoundary'
 import { ChartPreviewContext } from '../chartPreviewContext'
 import { SAMPLE_FRAMES } from '../data/sampleFrames'
 import type { VizDefinition } from '../vizTypes'
 import { drawableFrames } from './drawableFrames'
+
+// pinned: error tracking tag. A preview that fails falls back to sample data, so it is told apart from a crashed tile.
+const PREVIEW_ERROR_TAG = 'dashboards-v2-chart-preview'
 
 function NoPreview(): JSX.Element {
     return <span className="ChartTypePreview__message">No preview</span>
@@ -30,7 +33,7 @@ function Drawing({
 }): JSX.Element {
     const Loading = viz.Loading
     return (
-        <ErrorBoundary resetKey={frames} tag={PANEL_ERROR_TAG} fallback={fallback}>
+        <ErrorBoundary resetKey={frames} tag={PREVIEW_ERROR_TAG} fallback={fallback}>
             {/* Drawn at twice the size and scaled down, so it looks like a tile rather than a cramped chart. */}
             <span className="ChartTypePreview__canvas">
                 <Suspense fallback={Loading ? <Loading options={options} /> : null}>
@@ -56,7 +59,11 @@ export function ChartTypePreview({
 }): JSX.Element {
     const parsed = viz.optionsSchema.safeParse(chartOptions ?? {})
     if (!parsed.success) {
-        return <NoPreview />
+        return (
+            <span className="ChartTypePreview">
+                <NoPreview />
+            </span>
+        )
     }
     const options = parsed.data
     const drawable = drawableFrames(viz, frames, options)

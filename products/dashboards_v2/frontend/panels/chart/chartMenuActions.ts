@@ -20,6 +20,9 @@ function optionActions(
     return chartOptionFields(viz).map(({ key, label, ...field }): MenuAction => {
         const dataAttr = `dashboard-v2-chart-option-${key}`
         const setOption = (value: unknown): void => {
+            if (options[key] === value) {
+                return
+            }
             captureChartOptionChanged(viz.type, key, 'menu')
             setConfig(withVizOption(panel.config, key, value))
         }
@@ -109,9 +112,11 @@ export function chartMenuActions(
                     disabledReason,
                     checked: viz.type === panel.config.viz.type,
                     onSelect: () => {
-                        if (viz.type !== panel.config.viz.type) {
-                            captureChartTypeChanged(panel.config.viz.type, viz.type, 'menu')
+                        // A menu's checked item can be picked again, and a switch of kind drops the options.
+                        if (viz.type === panel.config.viz.type) {
+                            return
                         }
+                        captureChartTypeChanged(panel.config.viz.type, viz.type, 'menu')
                         setConfig(withVizType(panel.config, viz.type))
                     },
                 })),

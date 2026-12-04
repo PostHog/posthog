@@ -289,7 +289,6 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
-            editingTileId,
             showEditor,
             lockingFilters,
             showLockFilters,
@@ -308,7 +307,6 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         copyImage,
         downloadingImage,
         slideshowTileId,
-        editingTileId,
         lockingFilters,
         refresh.button,
         refresh.refreshTile,
@@ -528,7 +526,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         </div>
                                     </div>
                                     <TileSlideshow />
-                                    <TileEditor dashboardRef={rootRef} />
+                                    <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
                                     <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>

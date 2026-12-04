@@ -98,8 +98,7 @@ export type DashboardState = Omit<
     /** The tile shown on its own over the dashboard, or null. Only the screen keeps it. */
     slideshowTileId: string | null
     showSlideshow: (id: string | null) => void
-    /** The tile whose editor is open beside the dashboard, or null. Only the screen keeps it. */
-    editingTileId: string | null
+    /** Opens the editor beside the dashboard for a tile, or closes it with null. */
     showEditor: (id: string | null) => void
     /** Whether the Lock filters dialog is open. Only the screen keeps it. */
     lockingFilters: boolean

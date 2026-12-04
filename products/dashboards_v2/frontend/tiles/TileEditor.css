@@ -20,6 +20,12 @@
     padding-bottom: 1rem;
 }
 
+/* The crash message fills its container, and only a tile gives it a height. */
+.TileEditor__crashed {
+    display: flex;
+    min-height: 12rem;
+}
+
 .TileEditor__loading {
     display: flex;
     justify-content: center;

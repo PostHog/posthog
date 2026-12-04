@@ -8,6 +8,8 @@
 }
 
 .EditorSection__trigger {
+    /* Lets a long summary shrink to its ellipsis. */
+    min-width: 0;
     padding: 0.625rem 1rem;
 }
 

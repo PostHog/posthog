@@ -235,6 +235,7 @@ const APM_PANELS = [
 ```
 
 - `Component` gets `{ frames, options }` and only runs when there are rows to draw. Loading, empty and error come from the chart states.
+- With `editor` on, the Edit panel also draws each kind as a small preview, from the frames of the chart being edited. So `Component` can get the result of a query written for another kind. Set `isEmpty` to say when the kind has nothing to draw from a result, and its preview then shows sample data.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
 - A boolean or enum option gets an entry in the chart options menu and a control in the tile's Edit panel. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
@@ -267,7 +268,7 @@ createChartPanel({
 })
 ```
 
-A chart tile also has an Edit button beside its menu button. It opens the panel beside the dashboard where a person changes the kind of chart and its options. It is not a menu entry, so `tileActions` cannot remove it. It is disabled when `disabledReasonFor('setPanelConfig')` gives a reason.
+Pass `editor: true` to give every chart tile an Edit button beside its menu button. It opens the panel beside the dashboard where a person changes the kind of chart and its options. It is not a menu entry, so `tileActions` cannot remove it, and removing `chart-type` from the menu does not stop a person switching the kind there. It is disabled when `disabledReasonFor('setPanelConfig')` gives a reason, and left out for a tile whose settings are not valid.
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 

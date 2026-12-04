@@ -1,6 +1,6 @@
 import './TileEditor.css'
 
-import { type RefObject, Suspense, useState } from 'react'
+import { type RefObject, Suspense, useEffect, useState } from 'react'
 
 import { IconX } from '@posthog/icons'
 import {
@@ -24,8 +24,15 @@ import { findPanel } from '../panels/core/panelSpec'
 import { PanelCrashed } from '../panels/core/PanelView'
 import { TileEditorPreview } from './TileEditorPreview'
 
-export function TileEditor({ dashboardRef }: { dashboardRef: RefObject<HTMLElement | null> }): JSX.Element {
-    const { activeTab, panels, editingTileId, showEditor, onEdit } = useDashboard()
+export function TileEditor({
+    editingTileId,
+    dashboardRef,
+}: {
+    /** Passed in rather than read from the dashboard state, so opening the panel does not re-render every tile. */
+    editingTileId: string | null
+    dashboardRef: RefObject<HTMLElement | null>
+}): JSX.Element {
+    const { activeTab, panels, showEditor, onEdit } = useDashboard()
     const editing = contentTilesInOrder(activeTab.tiles).find((tile) => tile.id === editingTileId)
     // The last tile stays while the panel slides out, so the panel does not empty first.
     const [shown, setShown] = useState(editing)
@@ -34,6 +41,13 @@ export function TileEditor({ dashboardRef }: { dashboardRef: RefObject<HTMLEleme
     }
     const Editor = shown && findPanel(panels, shown.panel.type)?.Editor
     const open = !!editing && !!Editor
+    // A tile that left the tab, such as by undo, must not open the panel again when a tile with its id comes back.
+    const gone = editingTileId !== null && !editing
+    useEffect(() => {
+        if (gone) {
+            showEditor(null)
+        }
+    }, [gone, showEditor])
 
     return (
         <Drawer swipeDirection="right" open={open} onOpenChange={(next) => !next && showEditor(null)}>
@@ -55,7 +69,15 @@ export function TileEditor({ dashboardRef }: { dashboardRef: RefObject<HTMLEleme
                         Editor && (
                             // The drawer's swipe takes a press on a control that is not a button, such as a switch, so it never clicks.
                             <div className="TileEditor__content" data-base-ui-swipe-ignore>
-                                <ErrorBoundary resetKey={shown.panel} tag={PANEL_ERROR_TAG} fallback={<PanelCrashed />}>
+                                <ErrorBoundary
+                                    resetKey={shown.panel}
+                                    tag={PANEL_ERROR_TAG}
+                                    fallback={
+                                        <div className="TileEditor__crashed">
+                                            <PanelCrashed />
+                                        </div>
+                                    }
+                                >
                                     <Suspense
                                         fallback={
                                             <div className="TileEditor__loading">
@@ -66,6 +88,8 @@ export function TileEditor({ dashboardRef }: { dashboardRef: RefObject<HTMLEleme
                                         <AppearanceScope themeId={shown.sectionThemeId}>
                                             <AppearanceScope themeId={shown.panel.appearance?.colorTheme}>
                                                 <Editor
+                                                    // A tile opened while the last one's panel slides out starts fresh.
+                                                    key={shown.id}
                                                     panel={shown.panel}
                                                     setConfig={(config) =>
                                                         onEdit({ edit: 'setPanelConfig', id: shown.id, config })

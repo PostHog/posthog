@@ -27,6 +27,18 @@ describe('useShownFrames', () => {
         expect(result.current).toBe(frames)
     })
 
+    it('keeps the frames while an edited panel has drawn nothing yet', () => {
+        const frames = framesOf([1])
+        showFrames(panel, {}, frames)
+        const { result, rerender } = renderHook((shown: ContentPanel<ChartConfig>) => useShownFrames(shown), {
+            initialProps: panel,
+        })
+
+        rerender({ ...panel, config: { ...panel.config, viz: { type: 'bar' } } })
+
+        expect(result.current).toBe(frames)
+    })
+
     it('gives nothing for a result without values, so the previews fall back to sample data', () => {
         showFrames(panel, {}, framesOf([]))
 

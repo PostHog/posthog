@@ -183,6 +183,8 @@ function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefin
  *   over the color a person picked.
  * - `menuActions` gets every chart's menu, with the chart's own entries added, so the host can add entries such as
  *   "Open in traces" or remove ones it does not want.
+ * - `editor` gives every chart tile an Edit button. It opens a panel beside the dashboard where a person changes the
+ *   kind of chart and its options.
  */
 export function createChartPanel({
     extraVizTypes = [],
@@ -191,6 +193,7 @@ export function createChartPanel({
     sampleData = false,
     backgroundColor,
     menuActions,
+    editor = false,
     clickActions = DEFAULT_CHART_CLICK_ACTIONS,
     defaultClick,
 }: {
@@ -200,6 +203,7 @@ export function createChartPanel({
     sampleData?: boolean
     backgroundColor?: ChartBackgroundColor
     menuActions?: (actions: MenuAction[], context: PanelMenuContext<ChartConfig>) => MenuAction[]
+    editor?: boolean
     /** What a click on a chart's item can do. Each tile picks one, all of them as a menu, or none. */
     clickActions?: ChartClickAction[]
     /** What a click does on a chart that doesn't set its own `click`: `menu` or an action's key. Left out, nothing. */
@@ -265,7 +269,7 @@ export function createChartPanel({
         ],
         Component: Chart,
         Loading: ChartLoading,
-        Editor,
+        Editor: editor ? Editor : undefined,
         menuActions: (actions, context) => {
             // Without a runner the chart draws no data, or made-up data, so there is nothing to export.
             const offersCsv = !!runQuery && !sampleData
