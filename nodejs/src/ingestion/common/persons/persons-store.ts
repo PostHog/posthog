@@ -67,7 +67,9 @@ export function isFoldRequest(request: MergePersonsRequest): boolean {
 
 export type MergeFoldAbortReason = 'limit' | 'conflict' | 'refused' | 'error'
 
-export interface MergePersonsResult extends MergeSagaResult {
+export interface MergePersonsResult extends Pick<MergeSagaResult, 'results'> {
+    /** The surviving person with its properties; null when the caller must look it up. */
+    survivor: InternalPerson | null
     /** Multi-source only: the fold did not apply and the caller falls back to per-event merges. */
     foldAborted?: MergeFoldAbortReason
 }

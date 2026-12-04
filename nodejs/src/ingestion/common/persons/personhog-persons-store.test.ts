@@ -919,8 +919,7 @@ describe('PersonhogPersonsStore', () => {
                 'd1',
                 DateTime.fromMillis(3_600_000, { zone: 'utc' }),
                 { queueMessages } as never,
-                bound,
-                createDefaultSyncMergeMode()
+                bound
             )
             const result = await new PersonEventProcessor(
                 context,
