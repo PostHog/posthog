@@ -6,7 +6,7 @@ One file per Workflows feature. Match the change you verify to one or more files
 
 `control launch` and `control seed` (see [`../SKILL.md`](../SKILL.md)) give every feature the same starting point:
 
-- the `workflows` and `debug_tools` stack, plus the SES stand-in and the email-sandbox worker
+- the `workflows` stack, plus a loopback maildev, the SES stand-in and the email-sandbox worker
 - a new organization and project from `setup_test`, with one user whose email is verified
 - the PostHog test sender provisioned for that project
 - one draft workflow: a manual trigger, one test sender step, and an exit

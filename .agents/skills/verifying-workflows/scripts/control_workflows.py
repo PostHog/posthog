@@ -45,7 +45,8 @@ SES_STANDIN_PORT = 4566
 SES_STANDIN = f"http://127.0.0.1:{SES_STANDIN_PORT}"
 TENANT_MAX_AGE_S = 300
 MAILDEV = "http://127.0.0.1:1080"
-INTENTS = ("workflows", "debug_tools")
+INTENTS = ("workflows",)
+MAILDEV_PORTS = (1080, 1025)
 TEST_SENDER_ADDRESS = "test-sender@example.com"
 
 SANDBOX_SENDER_FLAG = "workflows-sandbox-sender"
@@ -62,15 +63,19 @@ SANDBOX_ENV = {
     "WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST": "127.0.0.1",
     "WORKFLOWS_SANDBOX_EMAIL_TEST_URL": SANDBOX_WORKER,
     "UV_THREADPOOL_SIZE": "64",
+    "CDP_API_URL": "http://localhost:6738",
+    "INTERNAL_API_SECRET": "posthog123",
+    "INTERNAL_API_SECRET_FALLBACKS": "",
 }
 LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
 DATABASE_SCHEMES = {"postgres", "postgresql", "clickhouse"}
-DATABASE_HOST_ENV = re.compile(r"PGHOST|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
+DATABASE_HOST_ENV = re.compile(r"PGHOST|PGHOSTADDR|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
 DATABASE_LOCATION_ENV = re.compile(
-    r"PGHOST|\w*(POSTGRES|CLICKHOUSE)\w*HOST|\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL|\w*DSN"
+    r"PGHOST|PGHOSTADDR|\w*(POSTGRES|CLICKHOUSE)\w*HOST|\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL|\w*DSN"
 )
+DATABASE_URL_ENV = re.compile(r"\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL")
 KEYWORD_DSN_HOST = re.compile(r"(?:^|\s)(?:host|hostaddr)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
-KEYWORD_DSN = re.compile(r"(?:^|\s)(?:dbname|user|port|password)\s*=")
+LIBPQ_SERVICE_ENV = ("PGSERVICE", "PGSERVICEFILE")
 LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
 INVOCATION_TIMEOUT_S = 120
 HTTP = requests.Session()
@@ -190,17 +195,43 @@ def require_this_checkout(state: dict[str, Any]) -> None:
         )
 
 
+def own_stack_running(directory: Path) -> bool:
+    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
+    return str(directory / "phrocs.yaml") in phrocs
+
+
+def require_own_stack(directory: Path) -> None:
+    if not own_stack_running(directory):
+        raise ControlError(
+            "This run's stack is not running, so another service may answer on localhost:8010, and the run's API key "
+            "goes only to its own stack. Launch a new run."
+        )
+
+
 def listening(port: int) -> bool:
     out = subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout
     return bool(out.strip())
 
 
-def extra_procs() -> dict[str, Any]:
+def maildev_container(run_id: str) -> str:
+    return f"verify-workflows-maildev-{run_id}"
+
+
+def extra_procs(run_id: str) -> dict[str, Any]:
+    image = yaml.safe_load((REPO_ROOT / "docker-compose.base.yml").read_text())["services"]["maildev"]["image"]
+    ports = " ".join(f"-p 127.0.0.1:{port}:{port}" for port in MAILDEV_PORTS)
     standin = shlex.quote(str(SCRIPTS_DIR / "ses_standin.py"))
     worker = shlex.quote(
-        f"PLUGIN_SERVER_MODE=cdp-cyclotron-worker-email-sandbox HTTP_SERVER_PORT={SANDBOX_WORKER_PORT} ./bin/posthog-node"
+        "PLUGIN_SERVER_MODE=cdp-cyclotron-worker-email-sandbox "
+        'AWS_ACCESS_KEY_ID="$SES_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$SES_SECRET_ACCESS_KEY" '
+        f"HTTP_SERVER_PORT={SANDBOX_WORKER_PORT} ./bin/posthog-node"
     )
     return {
+        "maildev": {
+            "shell": f"bin/wait-for-docker && exec docker run --rm --name {maildev_container(run_id)} {ports} "
+            + shlex.quote(image),
+            "groups": {"layer": "Tools", "tech": "Docker"},
+        },
         "ses-standin": {
             "shell": f"python3 {standin} --port {SES_STANDIN_PORT} --tenant {SANDBOX_ENV['SES_SANDBOX_TENANT_NAME']} "
             '--evidence-dir "$VERIFY_WORKFLOWS_EVIDENCE"',
@@ -233,7 +264,7 @@ def database_hosts(name: str, value: str) -> list[str]:
     value = value.strip().strip("\"'")
     if "://" in value:
         url = urlsplit(value)
-        if url.scheme.split("+")[0] not in DATABASE_SCHEMES:
+        if url.scheme.split("+")[0] not in DATABASE_SCHEMES and not DATABASE_URL_ENV.fullmatch(name):
             return []
         hosts = split_hosts(url.netloc.rpartition("@")[2])
         for key, query_value in parse_qsl(url.query, keep_blank_values=True):
@@ -241,7 +272,7 @@ def database_hosts(name: str, value: str) -> list[str]:
                 hosts += split_hosts(query_value)
         return hosts
     keyword_hosts = KEYWORD_DSN_HOST.findall(value)
-    if keyword_hosts and KEYWORD_DSN.search(value):
+    if keyword_hosts:
         return [host for match in keyword_hosts for host in split_hosts(match)]
     if DATABASE_HOST_ENV.fullmatch(name):
         return split_hosts(value)
@@ -253,13 +284,16 @@ def env_file_entries(path: Path) -> list[tuple[str, str]]:
         return []
     entries = []
     for line in path.read_text().splitlines():
-        name, separator, value = line.partition("=")
+        name, separator, value = line.strip().partition("=")
+        name = name.strip()
         if separator and name and not name.startswith("#"):
             entries.append((name, value))
     return entries
 
 
-def launch_settings(base: dict[str, str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+def resolve_launch_env(
+    base: dict[str, str],
+) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str, str]], list[str]]:
     resolved = {name: (value, "the environment") for name, value in base.items()}
     overrides = []
     unchecked = []
@@ -273,13 +307,21 @@ def launch_settings(base: dict[str, str]) -> tuple[list[tuple[str, str, str]], l
                 resolved[name] = (value, file_name)
             elif file_name == ".env.local":
                 overrides.append((name, value, file_name))
-    settings = [(name, value, source) for name, (value, source) in resolved.items()]
-    return sorted(settings + overrides), unchecked
+    return resolved, overrides, unchecked
+
+
+def launch_env() -> dict[str, str]:
+    resolved, _, _ = resolve_launch_env({**os.environ, **SANDBOX_ENV})
+    return {name: value for name, (value, _) in resolved.items()}
 
 
 def shared_databases(base: dict[str, str]) -> list[str]:
-    settings, shared = launch_settings(base)
+    resolved, overrides, shared = resolve_launch_env(base)
+    settings = sorted([(name, value, source) for name, (value, source) in resolved.items()] + overrides)
     for name, value, source in settings:
+        if name in LIBPQ_SERVICE_ENV and value.strip():
+            shared.append(f"{name} from {source} names a libpq service this check cannot read")
+            continue
         remote = [host for host in database_hosts(name, value) if host not in LOCAL_DATABASE_HOSTS]
         if remote:
             shared.append(f"{name} from {source} points at {', '.join(remote)}")
@@ -293,7 +335,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             f"{'; '.join(shared)}. The run's email-sandbox worker consumes every job in its queue, so launch only "
             "against the local dev databases: unset these and launch again."
         )
-    for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT):
+    for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
                 f"Port {port} is already in use. Another stack runs here: stop it (`hogli down`) or drive it "
@@ -311,10 +353,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
     env = {**os.environ, "HOGLI_MPROCS_PATH": str(config_path)}
     subprocess.run(["hogli", "dev:apply", *INTENTS], cwd=REPO_ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
     config = yaml.safe_load(config_path.read_text())
-    config["procs"].update(extra_procs())
+    config["procs"].pop("ngrok", None)
+    config["procs"].update(extra_procs(run_id))
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
 
     standin_token = secrets.token_urlsafe(32)
+    ses_key_id = f"VERIFYWORKFLOWS{secrets.token_hex(8).upper()}"
     save_state(
         {
             "run_id": run_id,
@@ -332,6 +376,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
         "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
         "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
         "VERIFY_WORKFLOWS_STANDIN_TOKEN": standin_token,
+        "SES_ACCESS_KEY_ID": ses_key_id,
+        "SES_SECRET_ACCESS_KEY": secrets.token_urlsafe(32),
         "WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET": secrets.token_urlsafe(48),
     }
     log = (directory / "launch.log").open("w")
@@ -439,9 +485,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"Celery read the tenant {age} s ago" if age is not None else "Celery never read the tenant from the stand-in",
     )
 
-    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
+    own = own_stack_running(directory)
     ours = str(directory / "phrocs.yaml")
-    check("stack-owner", ours in phrocs, f"phrocs runs {'this run' if ours in phrocs else 'another config'}: {ours}")
+    check("stack-owner", own, f"phrocs runs {'this run' if own else 'another config'}: {ours}")
 
     launched_from = state.get("repo_root")
     same_checkout = launched_from in (None, str(REPO_ROOT))
@@ -460,7 +506,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "before you trust a run after a dependency, migration or env change",
     )
 
-    if state.get("team_id"):
+    if state.get("team_id") and not own:
+        check("test-sender", False, "not checked: the stack is not this run's, so the run's API key stays unsent")
+    elif state.get("team_id"):
         status, body = http(
             "GET", f"{DJANGO}/api/projects/{state['team_id']}/workflow_email_sandbox/status/", token=state["api_key"]
         )
@@ -544,7 +592,12 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 def django_shell(code: str) -> str:
     result = subprocess.run(
-        ["python", "manage.py", "shell", "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300
+        ["python", "manage.py", "shell", "-c", code],
+        cwd=REPO_ROOT,
+        env=launch_env(),
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     if result.returncode != 0:
         raise ControlError(f"manage.py shell failed: {result.stderr[-2000:]}")
@@ -553,6 +606,12 @@ def django_shell(code: str) -> str:
 
 def cmd_seed(args: argparse.Namespace) -> int:
     state = load_state()
+    if state.get("user_id") and not state.get("api_keys_revoked"):
+        raise ControlError(
+            f"This run already seeded team {state.get('team_id')}: send against it, or run `control cleanup` "
+            "and launch a new run."
+        )
+    require_own_stack(run_dir())
     status, body = http(
         "POST",
         f"{DJANGO}/api/setup_test/organization_with_team/",
@@ -602,6 +661,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     state = load_state()
     if not state.get("workflow_id"):
         raise ControlError("Not seeded: run `control seed` first.")
+    require_own_stack(run_dir())
     subject = args.subject or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
     team = state["team_id"]
     status, workflow = http(
@@ -612,7 +672,9 @@ def cmd_send(args: argparse.Namespace) -> int:
     workflow = {**workflow, **(workflow.get("draft") or {})}
     step = next((action for action in workflow["actions"] if action["id"] == state["action_id"]), None)
     if step is None or step.get("type") != "email_sandbox":
-        raise ControlError(f"the workflow has no test sender step {state['action_id']}: run `control seed` again")
+        raise ControlError(
+            f"the workflow has no test sender step {state['action_id']}: run `control cleanup` and launch a new run"
+        )
     step = copy.deepcopy(step)
     step["config"]["inputs"]["email"]["value"]["subject"] = subject
     actions = [step if action["id"] == state["action_id"] else action for action in workflow["actions"]]
@@ -822,13 +884,20 @@ def standin_mode(mode: str, token: str) -> tuple[int, Any]:
         return response.status_code, response.text[:2000]
 
 
-def revoke_api_keys(state: dict[str, Any]) -> None:
-    revoked = django_shell(
-        "from posthog.models import PersonalAPIKey; "
-        f"print(PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, "
-        f"user__email={state['user_email']!r}).delete()[0])"
-    )
-    print(f"API keys of the seeded user revoked: {revoked.splitlines()[-1]}")
+def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
+    keys = f"PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, user__email={state['user_email']!r})"
+    counts = django_shell(
+        f"from posthog.models import PersonalAPIKey; print({keys}.delete()[0], {keys}.count())"
+    ).splitlines()[-1]
+    revoked, left = counts.split()
+    print(f"API keys of the seeded user revoked: {revoked}, left: {left}")
+    if left != "0":
+        raise ControlError(f"{left} API keys of the seeded user are still in the database")
+    if own and state.get("api_key"):
+        status, _ = http("GET", f"{DJANGO}/api/users/@me/", token=state["api_key"])
+        if status not in (401, 403):
+            raise ControlError(f"the seeded key still answers HTTP {status} after revocation")
+        print(f"the seeded key now answers HTTP {status}")
 
 
 def cmd_delivery(args: argparse.Namespace) -> int:
@@ -843,9 +912,12 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     directory = run_dir()
     state = load_state()
     failures: list[str] = []
+    own = own_stack_running(directory)
     if state.get("workflow_id") and not state.get("workflow_archived"):
         if not state.get("api_key"):
             failures.append("the workflow is not archived, and the run state has no API key to archive it")
+        elif not own:
+            failures.append("this run's stack is not running, so the workflow stays unarchived")
         else:
             status, body = http(
                 "PATCH",
@@ -859,17 +931,17 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
                 state["workflow_archived"] = True
             else:
                 failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
-    archive_failed = bool(failures) and bool(state.get("api_key"))
-    if not archive_failed and state.get("user_id") and not state.get("api_keys_revoked"):
+    keep_running = own and bool(failures)
+    if not keep_running and state.get("user_id") and not state.get("api_keys_revoked"):
         try:
-            revoke_api_keys(state)
+            revoke_api_keys(state, own)
             state["api_keys_revoked"] = True
         except ControlError as revoke_error:
             failures.append(f"revoking the seeded user's API keys failed: {revoke_error}")
-    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
-    if archive_failed:
-        print("stack left running, since the archive needs Django")
-    elif str(directory / "phrocs.yaml") in phrocs:
+            keep_running = own
+    if keep_running:
+        print("stack left running, since the next `control cleanup` needs Django")
+    elif own:
         stopped = subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
         if stopped.returncode == 0:
             print("stack stopped")
@@ -877,6 +949,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             failures.append(f"`phrocs stop` exited {stopped.returncode}")
     else:
         print("phrocs is not running this run's config: left alone")
+    if not keep_running:
+        subprocess.run(["docker", "rm", "-f", maildev_container(directory.name)], capture_output=True, check=False)
     if not failures:
         state.pop("api_key", None)
     save_state(state)

@@ -17,21 +17,22 @@ Run every command from the repository root.
 ## Launch
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
-Nothing else may hold ports 8000, 6738, 6760 or 4566: stop another stack with `hogli down` first.
+Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, or when a database setting points outside the local dev stack: any Postgres or ClickHouse URL, including a `host` in its query string, a keyword DSN, or a host variable such as `PGHOST` or `CLICKHOUSE_HOST`. It reads them from the environment and from `.env.local`, `.env.development` and `.env.services`, as `bin/start` does, and it refuses a 1Password reference in a database location setting, which it cannot read, since the run's email-sandbox worker takes every job in its queue.
+`launch` does four things. It refuses to start when the ports are taken, or when a database setting points outside the local dev stack: any Postgres or ClickHouse URL, including a `host` in its query string, any setting with a `host=` or `hostaddr=` keyword, a host variable such as `PGHOST`, `PGHOSTADDR` or `CLICKHOUSE_HOST`, or a libpq service in `PGSERVICE` or `PGSERVICEFILE`. It reads them from the environment and from `.env.local`, `.env.development` and `.env.services`, as `bin/start` does, and it refuses a 1Password reference in a database location setting, which it cannot read, since the run's email-sandbox worker takes every job in its queue.
 
-1. Writes this run's phrocs config with `hogli dev:apply workflows debug_tools` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron; `debug_tools` brings maildev.
-2. Adds two units: `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without these two the test sender skips or fails.
+1. Writes this run's phrocs config with `hogli dev:apply workflows` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron. It drops the `ngrok` unit, so no tunnel reaches the run's stack.
+2. Adds three units: `maildev`, a container of the compose maildev image bound to 127.0.0.1 only, since the compose one listens on every interface; `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without the last two the test sender skips or fails.
 3. Starts the stack with `bin/start -d --custom <config>` and the settings in `SANDBOX_ENV` (`scripts/control_workflows.py`), so Django, Celery, the CDP API and both Node workers agree:
    - the test sender's switches, with `workflows-sandbox-sender` added to `PERSISTED_FEATURE_FLAGS` so the flag is on without seeding it
    - `SES_ENDPOINT` for Node and `AWS_ENDPOINT_URL_SESV2` for Django, both at the stand-in
+   - `CDP_API_URL` at the local CDP API and the dev `INTERNAL_API_SECRET`, so Django never forwards a send, or a credential from your shell, to another CDP API
    - `UV_THREADPOOL_SIZE=64`, because the dev Node process's Kafka consumers otherwise starve its Postgres logins
-   - a new random key per launch for the JWT the CDP API signs and the email-sandbox worker checks, and a new token for the stand-in's mode switch, kept in the run state
+   - a new random key per launch for the JWT the CDP API signs and the email-sandbox worker checks, a new token for the stand-in's mode switch, kept in the run state, and a new SES access key id, the only signature the stand-in accepts
 4. Waits until Django, the CDP API, the email-sandbox worker, the SES stand-in and maildev answer, and until Celery's tenant sync has called the stand-in once. Then it prints `stack ready` and exits 0. When the wait runs out, it prints the last lines of each unit's log in `.posthog/.generated/logs/`.
 
 A cold box spends most of the wait on migrations: Django answers 503 until `migrate-postgres` finishes.
@@ -69,6 +70,7 @@ $C send; $C check      # SUBMITTED_NOT_DELIVERED, exit 1
 $C delivery restore
 ```
 
+`seed`, `send` and `cleanup` send the run's API key only while phrocs runs this run's config, and `seed` runs once per run.
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
 It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
@@ -107,9 +109,9 @@ Proof standards:
 .agents/skills/verifying-workflows/scripts/control cleanup
 ```
 
-It archives the run's workflow, deletes the seeded user's API keys from the database, stops phrocs when it runs this run's config, and lists the evidence it kept.
+It archives the run's workflow, deletes the seeded user's API keys from the database the stack used, checks that the key now gets a 401, stops phrocs and the run's maildev when it runs this run's config, and lists the evidence it kept.
 It exits 1 when a step failed and keeps the API key, so a second `cleanup` can finish; on success it drops the key.
-When the archive fails it leaves the stack running, since the retry needs Django.
+When the archive or the revocation fails it leaves the stack running, since the retry needs Django.
 
 The run directory is shared across worktrees, so every command after `launch`, except `doctor`, refuses a checkout other than the one that launched the run.
 Docker services stay up, as after `hogli down`; they are shared across worktrees.
@@ -119,4 +121,4 @@ Run it after every failed attempt too, so the next `launch` finds the ports free
 
 - `scripts/control`: runs `control_workflows.py` inside Flox, so `hogli` and the repository's Python are on the path.
 - `scripts/control_workflows.py`: the CLI behind `control`; `SANDBOX_ENV`, the ports and the payloads live here.
-- `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant, and counts only a read of the run's tenant as the sync. `GET /_standin/health` and `POST /_standin/mode` drive it; the second needs the run's token, and `control delivery` wraps it.
+- `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant, and counts only a read of the run's tenant as the sync. `GET /_standin/health` and `POST /_standin/mode` drive it; the second needs the run's token, and `control delivery` wraps it. It answers only calls signed with the run's SES key id, 16 at a time, and keeps at most 1000 sends.

@@ -12,11 +12,13 @@ counts only a read of the configured `--tenant` as the sync that launch and doct
 
 `POST /_standin/mode` switches between the modes, and only with this run's token in
 `X-Standin-Token`, which `control launch` passes in `VERIFY_WORKFLOWS_STANDIN_TOKEN`.
+The SES calls count only when signed with this run's access key id, which `control launch`
+gives the stack in `SES_ACCESS_KEY_ID`, so another local process cannot add evidence.
 `drop` mode accepts the call and returns a message id, as SES does, but relays nothing.
 That is the failure a verification run must catch: the submission succeeds and the mail
 never arrives.
 
-Every accepted call is appended to `<evidence-dir>/ses-standin.jsonl`.
+Every accepted call is appended to `<evidence-dir>/ses-standin.jsonl`, up to `MAX_ACCEPTED`.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ GET_TENANT_PATH = "/v2/email/tenants/get"
 MODES = ("relay", "drop")
 MAX_BODY_BYTES = 10 * 1024 * 1024
 REQUEST_TIMEOUT_S = 30
+MAX_CONCURRENT_REQUESTS = 16
+MAX_ACCEPTED = 1000
 
 
 @dataclass(frozen=True)
@@ -58,13 +62,17 @@ class Accepted:
 
 
 class StandIn:
-    def __init__(self, smtp_host: str, smtp_port: int, evidence_dir: Path, mode: str, tenant: str, token: str) -> None:
+    def __init__(
+        self, smtp_host: str, smtp_port: int, evidence_dir: Path, mode: str, tenant: str, token: str, key_id: str
+    ) -> None:
         self.smtp_host = smtp_host
         self.smtp_port = smtp_port
         self.log_path = evidence_dir / "ses-standin.jsonl"
         self.mode = mode
         self.tenant = tenant
         self.token = token
+        self.key_id = key_id
+        self.slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         self.accepted = 0
         self.tenant_read_at: float | None = None
         self.lock = threading.Lock()
@@ -126,6 +134,26 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
             self._reply(404, {"message": f"No such operation: GET {self.path}"}, "UnknownOperationException")
 
         def do_POST(self) -> None:
+            if not standin.slots.acquire(blocking=False):
+                self._reply(503, {"message": "too many concurrent requests"}, "TooManyRequestsException")
+                return
+            try:
+                self._post()
+            finally:
+                standin.slots.release()
+
+        def _signed_by_this_run(self) -> bool:
+            authorization = self.headers.get("Authorization", "")
+            return f"Credential={standin.key_id}/" in authorization
+
+        def _post(self) -> None:
+            if self.path == "/_standin/mode":
+                allowed = hmac.compare_digest(self.headers.get("X-Standin-Token", ""), standin.token)
+            else:
+                allowed = self._signed_by_this_run()
+            if not allowed:
+                self._reply(403, {"message": "this stand-in serves only this run's stack"}, "AccessDeniedException")
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0") or 0)
             except ValueError:
@@ -135,9 +163,6 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 return
             body = self.rfile.read(length)
             if self.path == "/_standin/mode":
-                if not hmac.compare_digest(self.headers.get("X-Standin-Token", ""), standin.token):
-                    self._reply(403, {"message": "mode changes need this run's stand-in token"})
-                    return
                 mode = json.loads(body or b"{}").get("mode")
                 if mode not in MODES:
                     self._reply(400, {"message": f"mode must be one of {', '.join(MODES)}"})
@@ -154,6 +179,11 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 return
             if self.path != SEND_EMAIL_PATH:
                 self._reply(404, {"message": f"No such operation: POST {self.path}"}, "UnknownOperationException")
+                return
+            if standin.accepted >= MAX_ACCEPTED:
+                self._reply(
+                    429, {"message": f"the stand-in keeps at most {MAX_ACCEPTED} sends"}, "LimitExceededException"
+                )
                 return
             try:
                 record = standin.send(json.loads(body))
@@ -192,9 +222,10 @@ def main() -> None:
     parser.add_argument("--tenant", required=True)
     args = parser.parse_args()
     token = os.environ.get("VERIFY_WORKFLOWS_STANDIN_TOKEN", "")
-    if not token:
-        parser.error("VERIFY_WORKFLOWS_STANDIN_TOKEN is not set: start the stand-in through `control launch`")
-    standin = StandIn(args.smtp_host, args.smtp_port, args.evidence_dir, args.mode, args.tenant, token)
+    key_id = os.environ.get("SES_ACCESS_KEY_ID", "")
+    if not token or not key_id.startswith("VERIFYWORKFLOWS"):
+        parser.error("start the stand-in through `control launch`, which sets its token and the run's SES key id")
+    standin = StandIn(args.smtp_host, args.smtp_port, args.evidence_dir, args.mode, args.tenant, token, key_id)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(standin))
     sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode {args.mode}\n")
     server.serve_forever()
