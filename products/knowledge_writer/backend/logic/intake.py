@@ -14,7 +14,8 @@ from products.tasks.backend.facade import api as tasks_facade
 
 from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
-from ..feature_flags import is_agent_launch_enabled
+from ..facade.enums import DocsRequestSource
+from ..feature_flags import is_agent_launch_enabled, is_facts_brief_flag_enabled
 from ..settings import WriterSettings, writer_settings
 from . import facts_limits
 from .caps import (
@@ -127,6 +128,8 @@ def launch_request(
     if existing_task is not None and existing_task.id != replacing_task_id:
         return IntakeOutcome(status="duplicate", task_id=existing_task.id)
     team = Team.objects.get(id=team_id)
+    if request.source == DocsRequestSource.FACTS_BRIEF and not is_facts_brief_flag_enabled(team):
+        return IntakeOutcome(status="shadow")
     if not is_agent_launch_enabled(team):
         return IntakeOutcome(status="shadow")
     if daily_run_cap_reached(writer):

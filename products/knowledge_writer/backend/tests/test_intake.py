@@ -35,6 +35,7 @@ from products.knowledge_writer.backend.facade.contracts import DocsRequest, Merg
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.feature_flags import (
     AGENT_LAUNCH_FLAG,
+    FACTS_BRIEF_FLAG,
     OPEN_PULL_REQUESTS_AUTHORS_FLAG,
     OPEN_PULL_REQUESTS_FLAG,
 )
@@ -671,13 +672,27 @@ def test_nothing_runs_or_is_captured_while_the_writer_is_unconfigured_or_flagged
     start_workflow.assert_not_called()
 
 
+def _facts_brief_verdict():
+    verdict = _verdict()
+    assert verdict.request is not None
+    return dataclasses.replace(
+        verdict,
+        source=DocsRequestSource.FACTS_BRIEF,
+        request=dataclasses.replace(verdict.request, source=DocsRequestSource.FACTS_BRIEF),
+    )
+
+
 @pytest.mark.django_db
-def test_no_agent_starts_while_the_launch_flag_is_off(team, writer_env) -> None:
+@pytest.mark.parametrize(
+    "flag_off, verdict_of",
+    [(AGENT_LAUNCH_FLAG, _verdict), (FACTS_BRIEF_FLAG, _facts_brief_verdict)],
+)
+def test_no_agent_starts_while_the_launch_flag_is_off(team, writer_env, flag_off, verdict_of) -> None:
     with (
-        patch(FLAG_CHECK, side_effect=lambda flag, *args, **kwargs: flag != AGENT_LAUNCH_FLAG),
+        patch(FLAG_CHECK, side_effect=lambda flag, *args, **kwargs: flag != flag_off),
         patch(START_WORKFLOW) as start_workflow,
     ):
-        outcome = intake.submit(_verdict(), team_id=team.id)
+        outcome = intake.submit(verdict_of(), team_id=team.id)
 
     assert outcome.status == "shadow"
     start_workflow.assert_not_called()
