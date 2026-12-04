@@ -1617,9 +1617,8 @@ class HogFunctionViewSet(
         report_client_compiled_keys(
             request.data,
             route="hog_function",
-            team_id=self.team_id,
             user_id=getattr(request.user, "id", None),
-            authenticator_name=type(request.successful_authenticator).__name__,
+            credential_type=getattr(request.successful_authenticator, "activity_credential_type", "other"),
         )
         data = request.data
         tests_saved_config = False
