@@ -2,7 +2,7 @@ import type { EmailDomainStatusApi } from 'products/integrations/frontend/genera
 import type { ImportStepItemApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { ImportedDomainSender } from './importedDomainRecords'
-import { importNextActions } from './importNextActions'
+import { importNextActions } from './importRunNextActions'
 
 const runWithItems = (items: ImportStepItemApi[]): ProviderImportRunApi =>
     ({

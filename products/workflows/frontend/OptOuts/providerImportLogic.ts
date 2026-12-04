@@ -38,7 +38,7 @@ import {
     ImportedDomainSender,
     importedDomainSenders,
 } from './importedDomainRecords'
-import { ImportNextAction, ImportNextActionKey, importNextActions } from './importNextActions'
+import { ImportNextAction, ImportNextActionKey, importNextActions } from './importRunNextActions'
 import { optOutCategoriesLogic } from './optOutCategoriesLogic'
 import { ImportEntryPoint, sortProvidersByName } from './providerImportOrder'
 
