@@ -9353,8 +9353,10 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
-    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    /** Google Ads ad group table, used for the name and status of each ad group. */
     adGroupTable?: string
+    /** Google Ads daily ad group stats table, used for the spend of each ad group. */
+    adGroupStatsTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9402,8 +9404,9 @@ export type MarketingAnalyticsRecommendationRule =
     | 'keyword_tracking'
     | 'conversion_mismatch'
     | 'search_settings'
+    | 'ad_copy'
 
-export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
+export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
 export type MarketingAnalyticsRecommendationImpactDirection = 'save' | 'gain' | 'invest' | 'keep'
 
