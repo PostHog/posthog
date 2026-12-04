@@ -52,10 +52,10 @@ export function QuillNotebookChangesNotice({
                         <Button
                             variant="outline"
                             size="sm"
-                            icon={<IconInfo />}
                             onClick={() => setShowChanges(true)}
                             data-attr="notebook-review-changes"
                         >
+                            <IconInfo />
                             Review changes
                         </Button>
                     }

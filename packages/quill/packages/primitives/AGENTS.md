@@ -743,7 +743,9 @@ A Button or menu item that only needs a text tooltip takes the `tooltip` prop, a
 </Tooltip>
 ```
 
-To keep a tooltip beside the pointer as it moves along a long target, such as a resize handle, pass `trackCursorAxis` on `Tooltip`. Such a tooltip takes no hover and no clicks by default: it sits under the pointer, so a press or a release would otherwise land on it. Pass `disableHoverablePopup={false}` only if it must stay open while hovered.
+To keep a tooltip beside the pointer as it moves along a long target, such as a resize handle, pass `trackCursorAxis` on `Tooltip`. Such a tooltip takes no hover and no clicks by default: it sits under the pointer, so a press or a release would otherwise land on it.
+
+Tooltips are not hoverable by default. The popup dismisses when the pointer enters it, so a tooltip never catches a click meant for the content underneath. Pass `disableHoverablePopup={false}` only when the content is interactive (a link or a button). That is rare: content like that usually belongs in a `Popover`.
 
 For a row of icon buttons, share one tooltip across them so it slides from trigger to trigger instead of closing and reopening. Create a handle with `createTooltipHandle`, pass it and a `payload` to each `TooltipTrigger`, and render one `Tooltip` with the same handle that reads the payload:
 

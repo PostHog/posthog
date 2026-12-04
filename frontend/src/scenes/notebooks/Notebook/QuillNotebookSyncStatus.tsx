@@ -1,5 +1,6 @@
 import { useValues } from 'kea'
 
+import { IconCheck, IconPencil } from '@posthog/icons'
 import { Spinner, Text, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { NotebookLogicProps, notebookLogic } from './notebookLogic'
@@ -12,6 +13,14 @@ import { NOTEBOOK_SYNC_STATUS_COPY } from './notebookSyncStatusCopy'
 export function QuillNotebookSyncStatus(props: NotebookLogicProps): JSX.Element {
     const { syncStatus } = useValues(notebookLogic(props))
     const copy = NOTEBOOK_SYNC_STATUS_COPY[syncStatus]
+    const icon =
+        syncStatus === 'saving' ? (
+            <Spinner className="size-3 shrink-0" />
+        ) : syncStatus === 'unsaved' ? (
+            <IconPencil className="size-3 shrink-0" />
+        ) : (
+            <IconCheck className="size-3 shrink-0" />
+        )
 
     return (
         <Tooltip>
@@ -20,12 +29,12 @@ export function QuillNotebookSyncStatus(props: NotebookLogicProps): JSX.Element 
                     <Text
                         size="xs"
                         variant="muted"
-                        className="m-0 flex shrink-0 items-center gap-1 select-none"
+                        className="m-0 inline-flex w-16 shrink-0 items-center gap-1 select-none"
                         data-attr="notebook-sync-status"
                     />
                 }
             >
-                {syncStatus === 'saving' && <Spinner className="size-3" />}
+                {icon}
                 <span>{copy.label}</span>
             </TooltipTrigger>
             <TooltipContent side="bottom">{copy.tooltip}</TooltipContent>

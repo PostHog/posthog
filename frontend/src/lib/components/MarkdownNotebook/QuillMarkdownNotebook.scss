@@ -1,0 +1,203 @@
+// Block layout under the quill surface. The + and the drag handle share one gutter column left of the blocks, and the
+// comment button mirrors them on the right. Rows start at different depths (a cell sits on the canvas, a paragraph
+// inside a text group, a quote one level further in), so each container publishes how far its rows are inset and every
+// control subtracts it. Change a container's padding through these variables, or its controls leave the column.
+// Jupyter mode has its own prompt column, so it never gets this class.
+.MarkdownNotebook--quill-blocks {
+    --markdown-notebook-inline-control-width: 1.75rem;
+    --markdown-notebook-group-padding-x: 1rem;
+    --markdown-notebook-group-padding-y: 0.75rem;
+    --markdown-notebook-group-rail: 3px;
+    --markdown-notebook-group-border: 1px;
+    --markdown-notebook-accent-rail: 6px;
+    --markdown-notebook-accent-padding: 1rem;
+    --markdown-notebook-row-inset-left: 0rem;
+    --markdown-notebook-row-inset-right: 0rem;
+    --markdown-notebook-control-top: 0rem;
+    --markdown-notebook-h1-size: 2rem;
+    --markdown-notebook-h2-size: 1.5rem;
+    --markdown-notebook-h3-size: 1.25rem;
+
+    &:not(.MarkdownNotebook--comments-margin) .MarkdownNotebook__canvas {
+        padding-right: calc(var(--markdown-notebook-content-offset) + 0.125rem);
+    }
+
+    .MarkdownNotebook__text-group {
+        --markdown-notebook-row-inset-left: calc(
+            var(--markdown-notebook-content-offset) + var(--markdown-notebook-group-rail) +
+                var(--markdown-notebook-group-padding-x)
+        );
+        --markdown-notebook-row-inset-right: calc(
+            var(--markdown-notebook-group-border) + var(--markdown-notebook-group-padding-x)
+        );
+
+        padding: var(--markdown-notebook-group-padding-y) var(--markdown-notebook-group-padding-x);
+        margin-top: 0.25rem;
+        margin-bottom: 0.25rem;
+        border-width: var(--markdown-notebook-group-border);
+        border-left-width: var(--markdown-notebook-group-rail);
+    }
+
+    .MarkdownNotebook__blockquote-group,
+    .MarkdownNotebook__code-group {
+        --markdown-notebook-row-inset-left: calc(
+            var(--markdown-notebook-content-offset) + var(--markdown-notebook-accent-rail) +
+                var(--markdown-notebook-accent-padding)
+        );
+
+        padding-right: var(--markdown-notebook-group-padding-x);
+        padding-left: var(--markdown-notebook-accent-padding);
+        margin-right: calc(var(--markdown-notebook-group-padding-x) * -1);
+        margin-left: calc((var(--markdown-notebook-group-padding-x) + var(--markdown-notebook-group-rail)) * -1);
+        border-left-width: var(--markdown-notebook-accent-rail);
+    }
+
+    .MarkdownNotebook__text-group .MarkdownNotebook__blockquote-group:first-child,
+    .MarkdownNotebook__text-group .MarkdownNotebook__code-group:first-child {
+        margin-top: calc(var(--markdown-notebook-group-padding-y) * -1);
+    }
+
+    .MarkdownNotebook__text-group .MarkdownNotebook__blockquote-group:last-child,
+    .MarkdownNotebook__text-group .MarkdownNotebook__code-group:last-child {
+        margin-bottom: calc(var(--markdown-notebook-group-padding-y) * -1);
+    }
+
+    .MarkdownNotebook__component-shell {
+        margin-top: 0.25rem;
+        margin-bottom: 0.25rem;
+    }
+
+    h1.MarkdownNotebook__text-block--heading {
+        font-size: var(--markdown-notebook-h1-size);
+    }
+
+    h2.MarkdownNotebook__text-block--heading {
+        font-size: var(--markdown-notebook-h2-size);
+    }
+
+    h3.MarkdownNotebook__text-block--heading {
+        font-size: var(--markdown-notebook-h3-size);
+    }
+
+    // Controls center on a row's first line: a cell's toolbar, or a heading below its own top margin.
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__component-shell) {
+        --markdown-notebook-control-top: calc(0.625rem + 1px);
+    }
+
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__divider-block) {
+        --markdown-notebook-control-top: calc(0.625rem - 0.875rem);
+    }
+
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__text-row > h1) {
+        --markdown-notebook-heading-size: var(--markdown-notebook-h1-size);
+        --markdown-notebook-heading-margin: 1rem;
+    }
+
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__text-row > h2) {
+        --markdown-notebook-heading-size: var(--markdown-notebook-h2-size);
+        --markdown-notebook-heading-margin: 0.875rem;
+    }
+
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__text-row > h3) {
+        --markdown-notebook-heading-size: var(--markdown-notebook-h3-size);
+        --markdown-notebook-heading-margin: 0.75rem;
+    }
+
+    .MarkdownNotebook__row:has(> .MarkdownNotebook__text-row > :is(h1, h2, h3)) {
+        --markdown-notebook-control-top: calc(
+            var(--markdown-notebook-heading-margin) + 0.125rem + var(--markdown-notebook-heading-size) * 0.6 - 0.875rem
+        );
+
+        &:first-child {
+            --markdown-notebook-heading-margin: 0rem;
+        }
+    }
+
+    .MarkdownNotebook__drag-handle,
+    .MarkdownNotebook__block-comment-button {
+        top: var(--markdown-notebook-control-top);
+        width: var(--markdown-notebook-inline-control-width);
+        height: var(--markdown-notebook-inline-control-width);
+        color: var(--muted-foreground);
+        border-radius: var(--radius-sm);
+
+        svg {
+            width: 1rem;
+            height: 1rem;
+        }
+
+        &:hover {
+            color: var(--foreground);
+            background: var(--fill-hover);
+        }
+    }
+
+    .MarkdownNotebook__drag-handle {
+        left: calc(var(--markdown-notebook-row-inset-left) * -1);
+    }
+
+    .MarkdownNotebook__block-comment-button {
+        right: calc((var(--markdown-notebook-row-inset-right) + var(--markdown-notebook-content-offset)) * -1);
+        left: auto;
+    }
+
+    // An empty row shows its own + (or the open menu's X) in the handle's slot.
+    .MarkdownNotebook__row--inline-insert > .MarkdownNotebook__drag-handle,
+    .MarkdownNotebook__row--inline-insert > .MarkdownNotebook__block-comment-button {
+        display: none;
+    }
+
+    .MarkdownNotebook__text-group .MarkdownNotebook__line-insert-menu-hit-area {
+        left: calc(var(--markdown-notebook-row-inset-left) * -1);
+        width: var(--markdown-notebook-inline-control-width);
+    }
+
+    // Between rows, only the gutter takes the pointer. A zone across the whole row would sit over the first and last
+    // pixels of the text and steal the clicks that place the caret.
+    .MarkdownNotebook__insert-boundary-hover-zone {
+        inset: -0.375rem auto -0.375rem calc(var(--markdown-notebook-row-inset-left) * -1);
+        z-index: var(--z-raised);
+        width: var(--markdown-notebook-content-offset);
+    }
+
+    // The + and the handle share a slot, so a row hover shows only the handle and the gap between rows only the +.
+    .MarkdownNotebook__insert-boundary-button {
+        left: calc(var(--markdown-notebook-row-inset-left) * -1);
+        z-index: calc(var(--z-raised) + 1);
+        pointer-events: none;
+        opacity: 0;
+    }
+
+    .MarkdownNotebook__insert-boundary:hover .MarkdownNotebook__insert-boundary-button,
+    .MarkdownNotebook__insert-boundary-button:focus-visible {
+        pointer-events: auto;
+        opacity: 1;
+    }
+
+    // Starts where the blocks do, so it meets the + without running under it.
+    .MarkdownNotebook__insert-boundary:has(
+        > .MarkdownNotebook__insert-boundary-button:is(:hover, :focus-visible)
+    )::after {
+        position: absolute;
+        top: calc(50% - 1px);
+        right: calc(var(--markdown-notebook-row-inset-right) * -1);
+        left: calc(var(--markdown-notebook-content-offset) - var(--markdown-notebook-row-inset-left));
+        z-index: var(--z-raised);
+        height: 2px;
+        pointer-events: none;
+        content: '';
+        background: var(--primary);
+        border-radius: 999px;
+    }
+
+    .MarkdownNotebook__drop-indicator {
+        right: calc(var(--markdown-notebook-row-inset-right) * -1);
+        left: calc(var(--markdown-notebook-content-offset) - var(--markdown-notebook-row-inset-left));
+    }
+
+    // A thread card beside a block starts past that block's comment button.
+    &.MarkdownNotebook--comments-margin .MarkdownNotebook__row--margin-comment .MarkdownNotebook__component-shell {
+        left: calc(100% + 2.25rem);
+        width: calc(var(--markdown-notebook-comment-gutter) - 2.75rem);
+    }
+}

@@ -1,4 +1,5 @@
 import './MarkdownNotebook.scss'
+import './QuillMarkdownNotebook.scss'
 
 import clsx from 'clsx'
 import posthog from 'posthog-js'
@@ -26,6 +27,7 @@ import { flushSync } from 'react-dom'
 import { IconComment, IconDrag } from '@posthog/icons'
 
 import { findMountedCodeEditorWithin } from 'lib/monaco/mountedCodeEditors'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { downloadFile, uuid } from 'lib/utils/dom'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -725,6 +727,7 @@ function MarkdownNotebookEditor({
     onDebugOpenChange,
     'data-attr': dataAttr = 'markdown-notebook',
 }: MarkdownNotebookProps): JSX.Element {
+    const quillSurface = useQuillSurface()
     const isAIPromptSubmitDisabled = isAskAIDisabled || !!askAIDisabledReason
     const mergedRegistry = useMemo(
         () => mergeMarkdownNotebookRegistries(getMarkdownNotebookDefaultRegistry(), registry),
@@ -7107,6 +7110,8 @@ function MarkdownNotebookEditor({
             insertMenu.query.length > 0 &&
             getFilteredInsertCommands(insertCommands, insertMenu.query).length === 0
 
+        const showInlineInsertMenuButton = mode === 'edit' && !isAIWritingNode && shouldShowInlineInsertMenuButton
+
         const isDraggableRow = mode === 'edit' && !isTitleRow && !isDiscussionCommentNode(node) && !isAIWritingNode
 
         return (
@@ -7115,6 +7120,7 @@ function MarkdownNotebookEditor({
                 className={clsx(
                     'MarkdownNotebook__row',
                     isInsertMenuOpen && 'MarkdownNotebook__row--insert-menu-open',
+                    showInlineInsertMenuButton && 'MarkdownNotebook__row--inline-insert',
                     isAIPromptOpen && 'MarkdownNotebook__row--ai-prompt',
                     isAIWritingNode && 'MarkdownNotebook__row--ai-writing',
                     isDiscussionCommentNode(node) && 'MarkdownNotebook__row--margin-comment',
@@ -7286,7 +7292,7 @@ function MarkdownNotebookEditor({
                         setActiveRowIndex(index)
                         setActiveBoundaryIndex(null)
                     },
-                    showInlineInsertMenuButton: mode === 'edit' && !isAIWritingNode && shouldShowInlineInsertMenuButton,
+                    showInlineInsertMenuButton,
                     isInlineInsertMenuButtonVisible: activeRowIndex === index || isToolInsertMenuOpen || isAIPromptOpen,
                     isInsertMenuOpen,
                     insertMenuMode,
@@ -7441,6 +7447,7 @@ function MarkdownNotebookEditor({
                 isDebugOpen && 'MarkdownNotebook--debug-open',
                 mode === 'edit' && 'MarkdownNotebook--edit',
                 jupyterMode && 'MarkdownNotebook--jupyter',
+                quillSurface && !jupyterMode && 'MarkdownNotebook--quill-blocks',
                 hasDiscussionComments &&
                     (fitsCommentGutter ? 'MarkdownNotebook--comments-margin' : 'MarkdownNotebook--comments-inline'),
                 className

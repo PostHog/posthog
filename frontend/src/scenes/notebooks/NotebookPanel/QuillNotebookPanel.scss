@@ -17,31 +17,32 @@
         padding: 0;
     }
 
-    .MarkdownNotebook {
-        --markdown-notebook-gutter-reserve: 0.5rem;
-    }
+    // The panel is already a card, so text loses the scene's raised sheet and lines up with the cells' left edge.
+    .MarkdownNotebook.MarkdownNotebook--quill-blocks {
+        --markdown-notebook-gutter-reserve: 0.25rem;
+        --markdown-notebook-group-padding-x: 0rem;
+        --markdown-notebook-group-padding-y: 0.25rem;
+        --markdown-notebook-group-rail: 0px;
+        --markdown-notebook-group-border: 0px;
+        --markdown-notebook-accent-rail: 3px;
+        --markdown-notebook-accent-padding: 0.75rem;
 
-    // In the scene, text sits on a raised sheet beside the cells. The panel is already a card, so the sheet goes
-    // flat and keeps only the left room its hover controls hang in.
-    .MarkdownNotebook .MarkdownNotebook__text-group,
-    .MarkdownNotebook .MarkdownNotebook__text-group:focus-within {
-        padding: 0.75rem 0.5rem;
-        background: transparent;
-        border-color: transparent;
-        box-shadow: none;
-    }
+        // The scene's heading scale is set for a page. At the panel's width it wraps a short title onto three lines.
+        --markdown-notebook-h1-size: 1.375rem;
+        --markdown-notebook-h2-size: 1.125rem;
+        --markdown-notebook-h3-size: 1rem;
 
-    // The scene's heading scale is set for a page. At the panel's width it wraps a short title onto three lines.
-    h1.MarkdownNotebook__text-block--heading {
-        font-size: 1.375rem;
-        letter-spacing: -0.01em;
-    }
+        .MarkdownNotebook__canvas {
+            padding-top: 0.5rem;
+        }
 
-    h2.MarkdownNotebook__text-block--heading {
-        font-size: 1.125rem;
-    }
+        .MarkdownNotebook__text-group {
+            background: transparent;
+            box-shadow: none;
+        }
 
-    h3.MarkdownNotebook__text-block--heading {
-        font-size: 1rem;
+        h1.MarkdownNotebook__text-block--heading {
+            letter-spacing: -0.01em;
+        }
     }
 }

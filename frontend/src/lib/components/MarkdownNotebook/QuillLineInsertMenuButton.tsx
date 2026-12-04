@@ -7,7 +7,7 @@ export function QuillLineInsertMenuButton(props: LineInsertMenuButtonProps): JSX
     const { tooltip, ariaLabel, tabIndex } = getLineInsertMenuButtonLabels(props)
     return (
         <Button
-            size="icon-sm"
+            size="icon"
             className="MarkdownNotebook__line-insert-menu-button"
             tooltip={tooltip}
             onClick={props.onClick}
