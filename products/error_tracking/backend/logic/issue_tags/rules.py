@@ -17,7 +17,7 @@ from products.error_tracking.backend.logic.ids import parse_uuid
 from products.error_tracking.backend.logic.issue_tags.enabled import _VISIBILITY_FIELDS, _rule_visibility
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.gate import require_issue_tags
-from products.error_tracking.backend.logic.issue_tags.registry import MAX_JEV_RULES_PER_TEAM
+from products.error_tracking.backend.logic.issue_tags.registry import JEV_STATE_PROPERTIES, MAX_JEV_RULES_PER_TEAM
 from products.error_tracking.backend.logic.rules import (
     MAX_SEVERITY_RULE_BYTECODE_OPS,
     ErrorTrackingInvalidBytecodeError,
@@ -37,9 +37,6 @@ MAX_ISSUE_TAG_RULE_FILTERS_BYTES = 32 * 1024
 MAX_ISSUE_TAG_RULE_QUESTION_LENGTH = 500
 
 RESTRICTED_PROPERTY_MESSAGE = "Tag rules cannot use a property that you do not have access to."
-RESTRICTED_DECISION_MODEL_MESSAGE = "The decision model reads event properties that you do not have access to."
-DECISION_MODEL_RULE_FILTERS_MESSAGE = "A decision model rule takes a question and no filters."
-PROPERTY_RULE_QUESTION_MESSAGE = "A property rule takes filters and no question."
 
 Kind = ErrorTrackingIssueTagRule.Kind
 
@@ -118,7 +115,7 @@ def create_issue_tag_rule(
     *,
     label: str,
     description: str,
-    kind: ErrorTrackingIssueTagRule.Kind = Kind.PROPERTY,
+    kind: ErrorTrackingIssueTagRule.Kind,
     filters: dict | None = None,
     question: str | None = None,
     order_key: int = 0,
@@ -127,21 +124,18 @@ def create_issue_tag_rule(
     """Create a rule. A property rule takes `filters` and no `question`. A decision model rule takes `question` and
     no `filters`, and the team must be able to use the decision model."""
     require_issue_tags(team_id)
+    _reject_fields_of_another_kind(kind, filters=filters, question=question)
     if kind == Kind.DECISION_MODEL:
-        if filters is not None:
-            raise IssueTagRuleFiltersError(DECISION_MODEL_RULE_FILTERS_MESSAGE)
         question = _normalized_question(question or "")
         _require_decision_model_rules(team_id)
-        compiled = _CompiledRuleFilters(filters={"type": "AND", "values": []}, bytecode=[])
+        compiled = _decision_model_rule_filters(team_id)
     else:
-        if question is not None:
-            raise IssueTagRuleQuestionError(PROPERTY_RULE_QUESTION_MESSAGE)
         if filters is None:
             raise IssueTagRuleFiltersError("A property rule needs at least one event property filter.")
         compiled = _normalize_and_compile(team_id, filters)
     if not _rule_visibility(team_id, user).shows(ErrorTrackingIssueTagRule(kind=kind, filters=compiled.filters)):
         if kind == Kind.DECISION_MODEL:
-            raise IssueTagRuleQuestionError(RESTRICTED_DECISION_MODEL_MESSAGE)
+            raise IssueTagRuleQuestionError("The decision model reads event properties that you do not have access to.")
         raise IssueTagRuleFiltersError(RESTRICTED_PROPERTY_MESSAGE)
     canonical_team_id = resolve_effective_team_id(team_id)
     rules = ErrorTrackingIssueTagRule.objects.for_team(canonical_team_id, canonical=True)
@@ -207,17 +201,11 @@ def update_issue_tag_rule(
         rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
         if rule is None or not visibility.shows(rule):
             return None
-        if rule.kind == Kind.DECISION_MODEL:
-            # Only a property rule runs its filters. On another kind, this edit would delete the rule's tags and
-            # store filters that never run.
-            if filters is not None:
-                raise IssueTagRuleFiltersError(DECISION_MODEL_RULE_FILTERS_MESSAGE)
-            if question is not None and question != rule.question:
-                rule.version += 1
-                rule.question = question
-        elif question is not None:
-            raise IssueTagRuleQuestionError(PROPERTY_RULE_QUESTION_MESSAGE)
-        elif filters is not None:
+        _reject_fields_of_another_kind(rule.kind, filters=filters, question=question)
+        if question is not None and question != rule.question:
+            rule.version += 1
+            rule.question = question
+        if filters is not None:
             compiled = _normalize_and_compile(team_id, filters)
             if compiled.filters != rule.filters:
                 rule.version += 1
@@ -276,6 +264,31 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
         if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
+
+
+def _reject_fields_of_another_kind(kind: str, *, filters: dict | None, question: str | None) -> None:
+    if kind == Kind.PROPERTY:
+        if question is not None:
+            raise IssueTagRuleQuestionError("A property rule takes filters and no question.")
+    elif filters is not None:
+        # Only a property rule runs its filters. On another kind, a filters edit would delete the rule's tags and
+        # store filters that never run.
+        raise IssueTagRuleFiltersError("A decision model rule takes a question and no filters.")
+
+
+def _decision_model_rule_filters(team_id: int) -> _CompiledRuleFilters:
+    """The filters and bytecode that a decision model rule stores. Its question decides its tag, so nothing runs them.
+
+    A release without rule kinds reads every rule as a property rule. Its access check hides a tag from a member who
+    may not read a property that the filters read. Its daily sweep skips a rule that reads `$exception_list`. Its
+    rule tagger runs the bytecode on the first event of each new issue. So these filters read every property that
+    the decision model reads, and they need `$exception_list` to be both set and not set, which no event matches.
+    """
+    reads_each_property = [
+        {"key": name, "type": "event", "operator": "is_set", "value": "is_set"} for name in sorted(JEV_STATE_PROPERTIES)
+    ]
+    never_matches = {"key": "$exception_list", "type": "event", "operator": "is_not_set", "value": "is_not_set"}
+    return _normalize_and_compile(team_id, {"type": "AND", "values": [*reads_each_property, never_matches]})
 
 
 def _require_decision_model_rules(team_id: int) -> None:

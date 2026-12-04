@@ -1,4 +1,6 @@
+from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -11,18 +13,24 @@ from parameterized import parameterized
 from rest_framework import serializers, status
 
 from posthog.constants import AvailableFeature
+from posthog.models import User
 
 from products.access_control.backend.facade.api import upsert_property_access_control
 from products.access_control.backend.facade.contracts import PropertyAccessLevel, UpsertPropertyAccessControlInput
 from products.error_tracking.backend.logic import team_flags
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
-from products.error_tracking.backend.logic.issue_tags.registry import MAX_JEV_RULES_PER_TEAM
+from products.error_tracking.backend.logic.issue_tags.registry import JEV_STATE_PROPERTIES, MAX_JEV_RULES_PER_TEAM
 from products.error_tracking.backend.logic.issue_tags.rules import (
     MAX_ISSUE_TAG_RULE_FILTERS_BYTES,
     MAX_ISSUE_TAG_RULE_QUESTION_LENGTH,
     MAX_ISSUE_TAG_RULES_PER_TEAM,
+    IssueTagRuleQuestionError,
+    create_issue_tag_rule,
+    update_issue_tag_rule,
 )
-from products.error_tracking.backend.logic.issue_tags.runner import run_issue_taggers
+from products.error_tracking.backend.logic.issue_tags.runner import TaggerRun, run_issue_taggers
+from products.error_tracking.backend.logic.issue_tags.sweep import TeamTagRuleSweep, sweep_team_tag_rules
+from products.error_tracking.backend.logic.issue_tags.taggers.rule import rule_globals
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag, ErrorTrackingIssueTagRule
 from products.error_tracking.backend.presentation.views.issue_tag_rules import (
     ErrorTrackingIssueTagRuleCreateRequestSerializer,
@@ -32,6 +40,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.ml_inference.backend.facade.contracts import DecisionQuestion, DecisionResult, NoulAnswer
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
+from common.hogvm.python.execute import execute_bytecode
 from common.hogvm.python.utils import MAX_REGEX_PATTERN_LENGTH
 
 Source = ErrorTrackingIssueTag.Source
@@ -68,6 +77,16 @@ GATEWAY_TIMEOUT: dict[str, object] = {
         }
     ]
 }
+# Every property that the decision model reads.
+GATEWAY_TIMEOUT_ON_CHECKOUT: dict[str, object] = {
+    **GATEWAY_TIMEOUT,
+    "$exception_level": "error",
+    "$current_url": "https://shop.example.com/checkout",
+    "$lib": "web",
+}
+OVER_THE_LIMIT_QUESTION = "x" * (MAX_ISSUE_TAG_RULE_QUESTION_LENGTH + 1)
+PROPERTY = ErrorTrackingIssueTagRule.Kind.PROPERTY
+DECISION_MODEL = ErrorTrackingIssueTagRule.Kind.DECISION_MODEL
 
 
 def _status_and_code(response: Any) -> tuple[int, str | None]:
@@ -88,6 +107,45 @@ class TestIssueTagRuleRequestSerializers(SimpleTestCase):
 
         assert not serializer.is_valid()
         assert serializer.errors["color"][0].code == "invalid_choice"
+
+    @parameterized.expand(
+        [
+            (f"{name}_{case}", serializer_class, question, code)
+            for name, serializer_class in (
+                ("create", ErrorTrackingIssueTagRuleCreateRequestSerializer),
+                ("update", ErrorTrackingIssueTagRuleUpdateRequestSerializer),
+            )
+            for case, question, code in (
+                ("blank", "   ", "blank"),
+                ("over_the_limit", OVER_THE_LIMIT_QUESTION, "max_length"),
+            )
+        ]
+    )
+    def test_a_question_that_is_blank_or_over_the_limit_is_rejected(
+        self, _name: str, serializer_class: type[serializers.Serializer], question: str, code: str
+    ) -> None:
+        serializer = serializer_class(data={"question": question})
+
+        assert not serializer.is_valid()
+        assert serializer.errors["question"][0].code == code
+
+
+@patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
+class TestIssueTagRuleQuestionLimit(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "create",
+                lambda: create_issue_tag_rule(
+                    1, User(), label="Gateway", description="", kind=DECISION_MODEL, question=OVER_THE_LIMIT_QUESTION
+                ),
+            ),
+            ("update", lambda: update_issue_tag_rule(1, str(uuid4()), User(), question=OVER_THE_LIMIT_QUESTION)),
+        ]
+    )
+    def test_a_caller_past_the_serializer_cannot_store_a_question_over_the_limit(self, _name: str, write: Any) -> None:
+        with self.assertRaises(IssueTagRuleQuestionError):
+            write()
 
 
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
@@ -155,12 +213,6 @@ class TestIssueTagRuleAPI(APIBaseTest):
         [
             ("decision_model_with_filters", {**GATEWAY_RULE, "filters": ENTERPRISE_PLAN}, "filters"),
             ("decision_model_without_a_question", {"kind": "decision_model"}, "question"),
-            ("decision_model_with_a_blank_question", {"kind": "decision_model", "question": "   "}, "question"),
-            (
-                "decision_model_with_a_question_over_the_limit",
-                {"kind": "decision_model", "question": "x" * (MAX_ISSUE_TAG_RULE_QUESTION_LENGTH + 1)},
-                "question",
-            ),
             ("property_with_a_question", {"filters": ENTERPRISE_PLAN, "question": GATEWAY_QUESTION}, "question"),
             ("property_without_filters", {"kind": "property"}, "filters"),
         ]
@@ -176,54 +228,27 @@ class TestIssueTagRuleAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "available",
-                True,
-                True,
-                "available",
-                (201, None),
-                (204, None),
-                {("Renamed", STOCK_QUESTION, 2), ("Stock", STOCK_QUESTION, 1)},
-            ),
+            ("available", True, True, "available", None),
             (
                 "ai_data_processing_not_approved",
                 True,
                 False,
                 "ai_data_processing_not_approved",
-                (400, "ai_data_processing_not_approved"),
-                (400, "ai_data_processing_not_approved"),
-                {("Renamed", GATEWAY_QUESTION, 1)},
+                "ai_data_processing_not_approved",
             ),
-            (
-                "flag_off",
-                False,
-                True,
-                "unavailable",
-                (400, "decision_model_rules_unavailable"),
-                (400, "decision_model_rules_unavailable"),
-                {("Renamed", GATEWAY_QUESTION, 1)},
-            ),
+            ("flag_off", False, True, "unavailable", "decision_model_rules_unavailable"),
             # The flag is checked before the approval.
             (
                 "flag_off_and_ai_data_processing_not_approved",
                 False,
                 False,
                 "unavailable",
-                (400, "decision_model_rules_unavailable"),
-                (400, "decision_model_rules_unavailable"),
-                {("Renamed", GATEWAY_QUESTION, 1)},
+                "decision_model_rules_unavailable",
             ),
         ]
     )
     def test_a_question_needs_the_decision_model_flag_and_ai_data_processing_approval(
-        self,
-        _name: str,
-        flag_on: bool,
-        approved: bool,
-        availability: str,
-        created: tuple[int, str | None],
-        question_edited: tuple[int, str | None],
-        stored: set[tuple[str, str, int]],
+        self, _name: str, flag_on: bool, approved: bool, availability: str, refused_with: str | None
     ) -> None:
         existing = self._stored_question_rule()
         self.organization.is_ai_data_processing_approved = approved
@@ -245,10 +270,17 @@ class TestIssueTagRuleAPI(APIBaseTest):
             availability,
             [str(existing.id)],
         )
-        assert (_status_and_code(create), _status_and_code(edit_question)) == (created, question_edited)
+        refused = (400, refused_with)
+        assert (_status_and_code(create), _status_and_code(edit_question)) == (
+            (refused, refused) if refused_with else ((201, None), (204, None))
+        )
         assert edit_label.status_code == status.HTTP_204_NO_CONTENT
         rules = ErrorTrackingIssueTagRule.objects.for_team(self.team.id)
-        assert set(rules.values_list("label", "question", "version")) == stored
+        assert set(rules.values_list("label", "question", "version")) == (
+            {("Renamed", GATEWAY_QUESTION, 1)}
+            if refused_with
+            else {("Renamed", STOCK_QUESTION, 2), ("Stock", STOCK_QUESTION, 1)}
+        )
 
     @parameterized.expand(
         [
@@ -375,30 +407,22 @@ class TestIssueTagRuleAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("label", "decision_model", {"label": "Renamed"}, 204, None, 1, GATEWAY_QUESTION),
-            ("same_question", "decision_model", {"question": GATEWAY_QUESTION}, 204, None, 1, GATEWAY_QUESTION),
-            ("new_question", "decision_model", {"question": STOCK_QUESTION}, 204, None, 2, STOCK_QUESTION),
-            ("filters", "decision_model", {"filters": CHECKOUT_PAGE}, 400, "filters", 1, GATEWAY_QUESTION),
-            ("question_for_a_property_rule", "property", {"question": STOCK_QUESTION}, 400, "question", 1, ""),
+            ("label", "decision_model", {"label": "Renamed"}, None, 1, GATEWAY_QUESTION),
+            ("same_question", "decision_model", {"question": GATEWAY_QUESTION}, None, 1, GATEWAY_QUESTION),
+            ("new_question", "decision_model", {"question": STOCK_QUESTION}, None, 2, STOCK_QUESTION),
+            ("question_for_a_property_rule", "property", {"question": STOCK_QUESTION}, "question", 1, ""),
         ]
     )
     def test_an_edit_keeps_the_key_and_the_tags_and_only_a_new_question_starts_a_version(
-        self,
-        _name: str,
-        kind: str,
-        payload: dict[str, Any],
-        expected_status: int,
-        attr: str | None,
-        version: int,
-        question: str,
+        self, _name: str, kind: str, payload: dict[str, Any], refused_attr: str | None, version: int, question: str
     ) -> None:
         rule = self._create_question_rule() if kind == "decision_model" else self._create()
         tag = self._tag(rule, ErrorTrackingIssue.objects.create(team=self.team))
 
         response = self.client.patch(self._url(rule["id"]), data=payload, format="json")
 
-        assert response.status_code == expected_status
-        assert attr is None or response.json()["attr"] == attr
+        assert response.status_code == (400 if refused_attr else 204)
+        assert refused_attr is None or response.json()["attr"] == refused_attr
         updated = self.client.get(self._url(rule["id"])).json()
         assert (updated["key"], updated["filters"], updated["version"], updated["question"]) == (
             rule["key"],
@@ -593,33 +617,54 @@ class TestIssueTagRuleAPI(APIBaseTest):
         assert (created.status_code, created.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, "question")
         assert ErrorTrackingIssueTagRule.objects.for_team(self.team.id).count() == 1
 
+    def test_code_that_reads_a_question_rule_as_a_property_rule_tags_nothing(self) -> None:
+        self._create_question_rule()
+        rules = ErrorTrackingIssueTagRule.objects.for_team(self.team.id)
+        # A release without rule kinds reads every rule row as a property rule.
+        rules.update(kind=PROPERTY)
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+
+        tagged = run_issue_taggers(self.team.id, issue.id, lambda team: GATEWAY_TIMEOUT_ON_CHECKOUT)
+        swept = sweep_team_tag_rules(
+            self.team.id, start=datetime(2026, 5, 1, tzinfo=UTC), end=datetime(2026, 5, 2, tzinfo=UTC), dry_run=True
+        )
+
+        rule = rules.get()
+        assert [
+            execute_bytecode(rule.bytecode, rule_globals(event)).result
+            for event in (GATEWAY_TIMEOUT_ON_CHECKOUT, GATEWAY_TIMEOUT, {})
+        ] == [False, False, False]
+        assert tagged == (TaggerRun(source=Source.RULE),)
+        assert (rule.disabled_data, ErrorTrackingIssueTag.objects.for_team(self.team.id).count()) == (None, 0)
+        assert isinstance(swept, TeamTagRuleSweep)
+        assert (swept.rules, swept.rules_skipped) == ((), 1)
+
+    @parameterized.expand([(name,) for name in sorted(JEV_STATE_PROPERTIES)])
+    def test_code_that_reads_a_question_rule_as_a_property_rule_hides_it_from_a_restricted_member(
+        self, property_name: str
+    ) -> None:
+        self._create_question_rule()
+        # A release without rule kinds reads every rule row as a property rule.
+        ErrorTrackingIssueTagRule.objects.for_team(self.team.id).update(kind=PROPERTY)
+        self._restrict_for_the_user((property_name, PropertyDefinition.Type.EVENT))
+
+        assert self.client.get(self._url()).json()["results"] == []
+
     @parameterized.expand(
-        [
-            *[
-                (method, target)
-                for method in ("get", "patch", "delete")
-                for target in ("another_project", "malformed_id")
-            ],
-            ("patch", "question_rule_of_another_project"),
-        ]
+        [(method, target) for method in ("get", "patch", "delete") for target in ("another_project", "malformed_id")]
     )
     def test_a_rule_outside_the_project_is_not_found(self, method: str, target: str) -> None:
         other_team = self.create_team_with_organization(organization=self.organization)
-        if target == "question_rule_of_another_project":
-            other_rule = self._stored_question_rule(other_team)
-            payload = {"question": STOCK_QUESTION}
-        else:
-            other_rule = ErrorTrackingIssueTagRule.objects.for_team(other_team.id).create(
-                team=other_team, label="Theirs", filters=ENTERPRISE_PLAN, bytecode=[], order_key=0
-            )
-            payload = {"label": "Mine"}
-        rule_id = "not-a-uuid" if target == "malformed_id" else str(other_rule.id)
+        other_rule = self._stored_question_rule(other_team)
+        rule_id = str(other_rule.id) if target == "another_project" else "not-a-uuid"
 
-        response = getattr(self.client, method)(self._url(rule_id), data=payload, format="json")
+        response = getattr(self.client, method)(
+            self._url(rule_id), data={"label": "Mine", "question": STOCK_QUESTION}, format="json"
+        )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         stored = ErrorTrackingIssueTagRule.objects.unscoped().get(id=other_rule.id)
-        assert (stored.label, stored.question) == (other_rule.label, other_rule.question)
+        assert (stored.label, stored.question) == ("Gateway", GATEWAY_QUESTION)
 
     @parameterized.expand(
         [

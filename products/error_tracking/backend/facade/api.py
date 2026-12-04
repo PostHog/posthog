@@ -626,7 +626,9 @@ def _to_issue_tag_rule(rule: ErrorTrackingIssueTagRule) -> contracts.ErrorTracki
         color=contracts.IssueTagColor(rule.color) if rule.color else None,
         kind=contracts.IssueTagRuleKind(rule.kind),
         question=rule.question,
-        filters=rule.filters,
+        # A decision model rule stores filters that only a release without rule kinds reads, and none of them is
+        # the rule's own.
+        filters=rule.filters if rule.kind == ErrorTrackingIssueTagRule.Kind.PROPERTY else {"type": "AND", "values": []},
         version=rule.version,
         order_key=rule.order_key,
         disabled_data=rule.disabled_data,
@@ -656,7 +658,7 @@ def create_issue_tag_rule(
     *,
     label: str,
     description: str,
-    kind: contracts.IssueTagRuleKind = contracts.IssueTagRuleKind.PROPERTY,
+    kind: contracts.IssueTagRuleKind,
     filters: dict | None = None,
     question: str | None = None,
     order_key: int = 0,

@@ -102,7 +102,6 @@ class ErrorTrackingIssueTagRuleSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=contracts.IssueTagRuleKind.choices, read_only=True, help_text=KIND_HELP_TEXT)
     question = serializers.CharField(
         read_only=True,
-        allow_blank=True,
         help_text="The yes/no question that a `decision_model` rule asks the decision model about each new issue. "
         "Empty for a `property` rule.",
     )

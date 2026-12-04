@@ -586,10 +586,10 @@ tools:
             removes a tag, and never applies a tag that a person removed. Filters can use event properties only. A
             `decision_model` rule takes a yes/no `question` and no filters. The decision model is an AI model that reads
             the first exception of each new issue, and the issue gets the tag when its answer to the question is yes. It
-            does not check existing issues. It reads the error type and message, the stack trace, the error level, the
-            page URL without query parameters, the SDK, and whether the error was handled. It does not read custom
-            properties or the person, so use a `property` rule to tag by those. Ask what caused the error, for example a
-            failed network request or an overloaded database. A question about how an error affects a person tags few
+            does not check existing issues. The decision model reads the error type and message, the stack trace, the
+            error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not
+            read custom properties or the person. To tag by those, use a `property` rule. Ask what caused the error.
+            The decision model is rarely confident about how an error affects a person, so those questions tag few
             issues. Every matching rule applies its own tag. The call fails with "Issue tags are off for this project."
             when the project does not have issue tags. A `decision_model` rule also fails when the project cannot use
             decision model rules, or when the organization has not approved AI data processing. A project can have at
@@ -646,9 +646,8 @@ tools:
             issues that already have the tag keep it. When they read different properties, the rule gets a new `key` and
             loses its existing tags, so list the rules again to get the new key. A `decision_model` rule takes a
             `question` and no `filters`. A new question applies to new issues. Issues that already have the tag keep it,
-            and the rule keeps its `key`. Ask what caused the error. The decision model reads the error type and
-            message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the
-            error was handled. It does not read custom properties or the person.
+            and the rule keeps its `key`. The `question` parameter says what the decision model reads and which
+            questions work.
         feature_flag: error-tracking-issue-tags
     query-error-tracking-issue:
         operation: error_tracking_query_issue_create
