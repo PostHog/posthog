@@ -556,6 +556,24 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert flag.evaluation_runtime == "server"
         assert flag.name == "new"
 
+    def test_oversized_and_mixed_case_references(self) -> None:
+        dependency = self._flag("dependency", "SERVER")
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": "dependent", "evaluation_runtime": "server", "filters": _depends_on(dependency.id)},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+        oversized = _depends_on(dependency.id)
+        oversized["groups"][0]["properties"][0]["key"] = "9" * 4301
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": "oversized", "filters": oversized},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
     @parameterized.expand([("older_version", 1), ("version_the_other_write_saved", 2)])
     def test_stale_write_checks_dependencies_against_the_row_it_saves(self, _name: str, request_version: int) -> None:
         from types import SimpleNamespace

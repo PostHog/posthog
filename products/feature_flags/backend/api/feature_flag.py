@@ -783,7 +783,8 @@ _RUNTIME_DESCRIPTIONS = {
 
 
 def _runtime(flag_runtime: str | None) -> str:
-    return flag_runtime or "all"
+    # The flags service reads the stored runtime case-insensitively.
+    return (flag_runtime or "all").lower()
 
 
 def _describe_runtime(flag_runtime: str | None) -> str:
@@ -2167,6 +2168,14 @@ class FeatureFlagSerializer(
         absent: set[int] = set()
         own = set(own_ids)
         stored_documents_read: set[int] = set()
+        if include_stored and own:
+            # Reading the stored filters first lets the first pass lock the dependencies in id order with the flag itself.
+            # The locked rows are read again below, so a concurrent change is still caught.
+            documents.extend(
+                filters
+                for filters in manager.filter(id__in=own, team__project_id=project_id).values_list("filters", flat=True)
+                if isinstance(filters, Mapping)
+            )
         for _ in range(_MAX_LOCK_PASSES):
             wanted = own | {dependency for filters in documents for dependency in flag_dependency_ids(filters)}
             if with_dependents:
@@ -2270,15 +2279,15 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
-        # A stale write is checked in update(), after its unchanged stale fields are dropped.
-        if not self._is_stale_version_write():
-            self._validate_dependency_runtimes(attrs)
         self._requested_bucketing = {
             field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
         }
         # update() runs this check again on the row it locks, which another writer may have changed since.
         self._reject_unreadable_bucketing_change(attrs, cast(FeatureFlag | None, self.instance))
         self._reject_answer_change_under_restricted_dependents(attrs, cast(FeatureFlag | None, self.instance))
+        # A stale write is checked in update(), after its unchanged stale fields are dropped.
+        if not self._is_stale_version_write():
+            self._validate_dependency_runtimes(attrs)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in

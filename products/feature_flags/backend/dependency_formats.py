@@ -46,7 +46,8 @@ def parse_flag_reference(reference: object) -> int | None:
         return None
     if isinstance(reference, int):
         return reference
-    if isinstance(reference, str) and re.fullmatch(r"\+?[0-9]+", reference):
+    # An id longer than 18 digits fits no flag, and a longer string would make int() raise.
+    if isinstance(reference, str) and re.fullmatch(r"\+?[0-9]{1,18}", reference):
         return int(reference)
     return None
 

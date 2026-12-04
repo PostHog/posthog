@@ -2310,6 +2310,33 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
         copied_dependency_keys = [prop["key"] for prop in copied_a.filters["groups"][0]["properties"]]
         self.assertEqual(copied_dependency_keys, [str(target_b.id), str(copied_c.id)])
 
+    def test_dependency_requirements_refuse_a_dependency_the_copy_would_create_with_an_unusable_runtime(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="client-only-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="server-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["can_copy_dependencies"])
+
     def test_dependency_requirements_refuse_a_reused_target_whose_runtime_the_copy_cannot_use(self):
         source_dependency = FeatureFlag.objects.create(
             team=self.team_1,

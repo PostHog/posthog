@@ -10036,12 +10036,14 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
 
         with patch("posthoganalytics.feature_enabled", return_value=True):
             serializer = self._validated_patch_serializer(dependency, body)
-            self._create_flag(
+            dependent = self._create_flag(
                 [
                     {"properties": [self._flag_condition(dependency)], "rollout_percentage": 100},
                     {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
                 ]
             )
+            # Created after validation, so the runtime check runs against a dependent that already evaluates on the server.
+            FeatureFlag.objects.filter(pk=dependent.pk).update(evaluation_runtime="server")
             with self.assertRaises(ValidationError) as caught:
                 serializer.save()
 

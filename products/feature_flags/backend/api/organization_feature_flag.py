@@ -1,4 +1,3 @@
-import re
 import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
@@ -56,8 +55,10 @@ from products.cohorts.backend.models.util import get_all_cohort_dependencies, so
 from products.feature_flags.backend.api.feature_flag import (
     FlagLifecycleWriteRequest,
     _describe_runtime,
+    _runtime,
     _runtime_supports_dependency,
 )
+from products.feature_flags.backend.dependency_formats import parse_flag_reference
 from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payloads,
     get_decrypted_flag_payloads_protected,
@@ -922,7 +923,7 @@ class OrganizationFeatureFlagView(
 
             can_create_feature_flags = self._user_can_create_feature_flags(cast(User, self.request.user), target_team)
             target_reused_dependency_keys: set[str] = set()
-            dependency_copy_requirements_by_id: dict[int, _DependencyCopyDecision] = {}
+            dependency_copy_requirements_by_id: dict[tuple[int, str], _DependencyCopyDecision] = {}
             for root_dependency_flag_id in root_dependency_flag_ids:
                 decision = self._collect_dependency_copy_requirements(
                     root_dependency_flag_id,
@@ -988,10 +989,11 @@ class OrganizationFeatureFlagView(
         target_flags_by_key: dict[str, FeatureFlag],
         restricted_target_dependency_keys: set[str],
         can_create_feature_flags: bool,
-        dependency_copy_requirements_by_id: dict[int, _DependencyCopyDecision],
+        dependency_copy_requirements_by_id: dict[tuple[int, str], _DependencyCopyDecision],
         warnings: list[str],
     ) -> _DependencyCopyDecision:
-        cached_result = dependency_copy_requirements_by_id.get(dependency_flag_id)
+        cache_key = (dependency_flag_id, _runtime(dependent_runtime))
+        cached_result = dependency_copy_requirements_by_id.get(cache_key)
         if cached_result is not None:
             return cached_result
         source_dependency = dependency_flags_by_id.get(dependency_flag_id)
@@ -1000,7 +1002,7 @@ class OrganizationFeatureFlagView(
 
         if not source_dependency.active:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 f"Cannot automatically copy dependency flag '{source_dependency.key}' because it is disabled in the source project.",
@@ -1010,7 +1012,7 @@ class OrganizationFeatureFlagView(
         if target_flag and target_flag.active:
             if not _runtime_supports_dependency(dependent_runtime, target_flag.evaluation_runtime):
                 return self._deny_dependency_copy(
-                    dependency_flag_id,
+                    cache_key,
                     dependency_copy_requirements_by_id,
                     warnings,
                     f"Dependency copying isn't available because flag '{source_dependency.key}' evaluates "
@@ -1018,28 +1020,38 @@ class OrganizationFeatureFlagView(
                     "on it evaluates elsewhere. Change that flag's runtime or copy without dependencies.",
                 )
             decision = _DependencyCopyDecision(True, set(), {source_dependency.key})
-            dependency_copy_requirements_by_id[dependency_flag_id] = decision
+            dependency_copy_requirements_by_id[cache_key] = decision
             return decision
         if target_flag and not target_flag.active:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 f"Dependency copying isn't available because flag '{source_dependency.key}' is disabled in the target project. Copy this flag without dependencies to leave that target flag unchanged.",
             )
         if source_dependency.key in restricted_target_dependency_keys:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 RESTRICTED_TARGET_DEPENDENCY_WARNING,
             )
         if not can_create_feature_flags:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 TARGET_DEPENDENCY_CREATE_PERMISSION_WARNING,
+            )
+
+        if not _runtime_supports_dependency(dependent_runtime, source_dependency.evaluation_runtime):
+            return self._deny_dependency_copy(
+                cache_key,
+                dependency_copy_requirements_by_id,
+                warnings,
+                f"Dependency copying isn't available because flag '{source_dependency.key}' evaluates "
+                f"{_describe_runtime(source_dependency.evaluation_runtime)}, and a flag that depends on it evaluates "
+                "elsewhere. Change that flag's runtime or copy without dependencies.",
             )
 
         dependency_keys_to_copy = set()
@@ -1066,17 +1078,17 @@ class OrganizationFeatureFlagView(
             dependency_keys_to_reuse.update(child_decision.keys_to_reuse)
 
         if not can_copy_dependency:
-            return self._deny_dependency_copy(dependency_flag_id, dependency_copy_requirements_by_id, warnings)
+            return self._deny_dependency_copy(cache_key, dependency_copy_requirements_by_id, warnings)
 
         dependency_keys_to_copy.add(source_dependency.key)
         decision = _DependencyCopyDecision(True, dependency_keys_to_copy, dependency_keys_to_reuse)
-        dependency_copy_requirements_by_id[dependency_flag_id] = decision
+        dependency_copy_requirements_by_id[cache_key] = decision
         return decision
 
     def _deny_dependency_copy(
         self,
-        flag_id: int,
-        cache: dict[int, _DependencyCopyDecision],
+        flag_id: tuple[int, str],
+        cache: dict[tuple[int, str], _DependencyCopyDecision],
         warnings: list[str],
         warning: str | None = None,
     ) -> _DependencyCopyDecision:
@@ -1171,9 +1183,7 @@ class OrganizationFeatureFlagView(
         return None
 
     def _parse_flag_dependency_id_reference(self, dependency_reference: str) -> int | None:
-        if not re.fullmatch(r"\d+", dependency_reference):
-            return None
-        return int(dependency_reference)
+        return parse_flag_reference(dependency_reference)
 
     def _get_direct_flag_dependencies(self, flag: FeatureFlag) -> dict[str, FeatureFlag]:
         return self._get_source_dependency_flags_by_reference(
