@@ -1683,6 +1683,32 @@ def validate_stored_cohort_references(flag: FeatureFlag) -> None:
         _validate_cohort_reference(prop.get("value"), flag.team.project_id)
 
 
+REPLICATE_TO_HELP = (
+    "IDs of the projects this flag replicates to. Each one must receive flags from this project. "
+    "The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages "
+    "stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. "
+    "Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag."
+)
+REPLICATED_PARTS_HELP = (
+    "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. "
+    "A part left out arrives only when the sync creates a replica, and after that each project keeps its own. "
+    "A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts "
+    "replicating, and to the parts it keeps in sync after that."
+)
+TAKE_OVER_EXISTING_FLAGS_HELP = (
+    "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its "
+    "on/off state, and only its conditions identical to this flag's keep their rollout."
+)
+CONDITION_IDS_HELP = (
+    "Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each "
+    "project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new "
+    "condition. Without them, a save may change only one condition at a time."
+)
+# When a save replicates, validate() keeps these in validated_data so that a change request stores them, and its
+# replay checks and applies them again. create() and update() remove them because they aren't flag fields.
+REPLICATION_REQUEST_FIELDS = ("replicate_to", "replicated_parts", "take_over_existing_flags")
+
+
 class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
     key = serializers.CharField(required=False, help_text="Feature flag key.")
     name = serializers.CharField(
@@ -1732,6 +1758,17 @@ class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
         "(user ID, the default) or 'device_id'. Using 'device_id' is incompatible with ensure_experience_continuity=True.",
     )
 
+    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
+    replicated_parts = serializers.ListField(
+        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
+        required=False,
+        help_text=REPLICATED_PARTS_HELP,
+    )
+    take_over_existing_flags = serializers.BooleanField(required=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP)
+    condition_ids = serializers.ListField(
+        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
+    )
+
 
 ROLLBACK_REASON_FIELDS = frozenset({"ask_rollback_reason", "rollback_reason", "rollback_reason_note"})
 
@@ -1764,29 +1801,6 @@ class FeatureFlagRollbackReasonSerializer(serializers.Serializer):
         if attrs.get("rollback_reason_note") and not attrs.get("rollback_reason"):
             raise serializers.ValidationError({"rollback_reason_note": "Send a rollback_reason with the note."})
         return attrs
-
-
-REPLICATE_TO_HELP = (
-    "IDs of the projects this flag replicates to. Each one must receive flags from this project. "
-    "The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages "
-    "stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. "
-    "Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag."
-)
-REPLICATED_PARTS_HELP = (
-    "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. "
-    "A part left out arrives only when the sync creates a replica, and after that each project keeps its own. "
-    "A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts "
-    "replicating, and to the parts it keeps in sync after that."
-)
-TAKE_OVER_EXISTING_FLAGS_HELP = (
-    "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its "
-    "on/off state, and only its conditions identical to this flag's keep their rollout."
-)
-CONDITION_IDS_HELP = (
-    "Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each "
-    "project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new "
-    "condition. Without them, a save may change only one condition at a time."
-)
 
 
 class FeatureFlagPartialUpdateRequestSchemaSerializer(FeatureFlagRollbackReasonSerializer):
@@ -2047,6 +2061,11 @@ class FeatureFlagReplicationPreviewSerializer(serializers.Serializer):
     )
 
 
+def _pop_replication_request(validated_data: dict) -> None:
+    for field in REPLICATION_REQUEST_FIELDS:
+        validated_data.pop(field, None)
+
+
 def reachable_project_ids(
     req: request.Request | None, organization_id: object, project_ids: Iterable[int]
 ) -> frozenset[int] | None:
@@ -2132,7 +2151,7 @@ class FeatureFlagSerializer(
         help_text=REPLICATED_PARTS_HELP,
     )
     take_over_existing_flags = serializers.BooleanField(
-        required=False, write_only=True, default=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP
+        required=False, write_only=True, help_text=TAKE_OVER_EXISTING_FLAGS_HELP
     )
     condition_ids = serializers.ListField(
         child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
@@ -2357,14 +2376,15 @@ class FeatureFlagSerializer(
     def _plan_replication(self, attrs: dict) -> None:
         """Check the save against the replication rules, before anything is written."""
         self._replication_plan: SourceSavePlan | None = None
-        replicate_to = attrs.pop("replicate_to", None)
-        replicated_parts = attrs.pop("replicated_parts", None)
-        take_over = attrs.pop("take_over_existing_flags", False)
+        replicate_to = attrs.get("replicate_to")
+        replicated_parts = attrs.get("replicated_parts")
+        take_over = attrs.get("take_over_existing_flags", False)
         sent_condition_ids = attrs.pop("condition_ids", None)
         instance = self.instance
         # Only a flag that replicates has condition IDs, so other saves skip the replication reads.
         replicates = instance is not None and instance.condition_ids is not None
         if self._v2_write or self.context.get("replication_sync") or (replicate_to is None and not replicates):
+            _pop_replication_request(attrs)
             return
         if "get_filters" in attrs:
             filters = attrs["get_filters"]
@@ -3604,6 +3624,7 @@ class FeatureFlagSerializer(
 
     @approval_gate(["feature_flag.enable", "feature_flag.update"])
     def create(self, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
+        _pop_replication_request(validated_data)
         request = self.context["request"]
         validated_data["created_by"] = request.user
         validated_data["last_modified_by"] = request.user
@@ -3687,6 +3708,7 @@ class FeatureFlagSerializer(
 
     @approval_gate(list(FLAG_WRITE_APPROVAL_ACTIONS))
     def update(self, instance: FeatureFlag, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
+        _pop_replication_request(validated_data)
         request = self.context["request"]
         # Service-layer callers may carry no body, and an endpoint that declares no request schema
         # can hand us a non-dict one (e.g. a JSON array posted to /experiments/:id/launch/).
