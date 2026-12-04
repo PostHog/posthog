@@ -135,6 +135,15 @@
     ;; that is set. Same unsandboxed execution, one step more direct.
     (subpath (string-append (param "PROJECT") "/.husky"))
     (subpath (string-append (param "MAINREPO") "/.husky"))
+    ;; The env files bin/start, hogli and flox activation load outside the sandbox.
+    ;; They export every name in them (BASH_ENV runs a file in each later bash), and
+    ;; .env.local holds the POSTHOG_DEV_SANDBOX=0 opt-out that turns this sandbox off.
+    (literal (string-append (param "PROJECT") "/.env.local"))
+    (literal (string-append (param "MAINREPO") "/.env.local"))
+    (literal (string-append (param "PROJECT") "/.env.development"))
+    (literal (string-append (param "MAINREPO") "/.env.development"))
+    (literal (string-append (param "PROJECT") "/.env.services"))
+    (literal (string-append (param "MAINREPO") "/.env.services"))
     (subpath (string-append (param "PROJECT") "/.git/hooks"))     ; git hooks run unsandboxed
     (subpath (string-append (param "MAINREPO") "/.git/hooks"))    ; worktree main-repo hooks
     ;; Repo-local git config, which reaches the same escape as the hook denies above

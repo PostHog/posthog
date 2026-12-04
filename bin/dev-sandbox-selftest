@@ -227,6 +227,30 @@ for unsandboxed_exec in .husky/pre-commit .husky/pre-push .husky/post-checkout .
     fi
     check_write_blocked_existing "$repo/$unsandboxed_exec" "$unsandboxed_exec (runs unsandboxed)"
 done
+# The env files loaded outside the sandbox, in a throwaway copy so a missing deny
+# cannot touch the developer's real .env.local. Checked by content, so a launch that
+# fails before the write does not read as a blocked write.
+env_root="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$env_root")
+mkdir -p "$env_root/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/bin/"
+printf 'A=1\n' >"$env_root/.env.development"
+printf 'A=1\n' >"$env_root/.env.services"
+for env_file in .env.local .env.development .env.services; do
+    (cd "$env_root" && ./bin/dev-sandbox "echo BASH_ENV=x >> $env_file") >/dev/null 2>&1
+    if grep -q BASH_ENV "$env_root/$env_file" 2>/dev/null; then
+        die "writable, should be blocked: $env_file (loaded outside the sandbox)"
+    else
+        pass "write blocked: $env_file (loaded outside the sandbox)"
+    fi
+done
+(cd "$env_root" && ./bin/dev-sandbox "echo x > .env.other") >/dev/null 2>&1
+if [[ -f "$env_root/.env.other" ]]; then
+    pass "write allowed: another .env file (only the loaded ones are denied)"
+else
+    die "write blocked, should be allowed: another .env file (only the loaded ones are denied)"
+fi
+
 # Counterpart to the .husky checks above, so the suite does not read as if husky
 # hooks were fully sealed. The checked-in hooks each source .husky/_/husky.sh, and
 # that file stays writable BY DESIGN — husky's installer rewrites it on every
