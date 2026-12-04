@@ -20,6 +20,7 @@ import { lineSpec } from './viz/line/lineSpec'
 import { metricSpec } from './viz/metric/metricSpec'
 import { pieSpec } from './viz/pie/pieSpec'
 import { proportionSpec } from './viz/proportion/proportionSpec'
+import { retentionSpec } from './viz/retention/retentionSpec'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { scatterSpec } from './viz/scatter/scatterSpec'
 import { slopeSpec } from './viz/slope/slopeSpec'
@@ -211,4 +212,5 @@ export const BUILT_IN_VIZ_SPECS = [
     slopeSpec,
     sankeySpec,
     flameGraphSpec,
+    retentionSpec,
 ] as VizSpec[]
