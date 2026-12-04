@@ -6806,7 +6806,7 @@
         "feature_flag": "error-tracking-issue-tags"
     },
     "error-tracking-tag-rules-list": {
-        "description": "List the tag rules of the current project, with the label, color, kind, key, version and disabled state of each. A `property` rule has event property `filters`. A `decision_model` rule has a yes/no `question` that the decision model, an AI model, answers about the first exception of each new issue. `decision_model_rules` says whether the project can create `decision_model` rules. Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue. The call fails with \"Issue tags are off for this project.\" when the project does not have issue tags.",
+        "description": "List the tag rules of the current project, with the label, color, kind, key, version and disabled state of each. A `property` rule has event property `filters`. A `decision_model` rule has a yes/no `question` that the decision model, an AI model, answers about the first exception of each new issue. `decision_model_rule_availability` says whether the project can create `decision_model` rules. Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue. The call fails with \"Issue tags are off for this project.\" when the project does not have issue tags.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "List error tracking tag rules",

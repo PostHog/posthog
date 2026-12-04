@@ -3255,7 +3255,7 @@ export interface ErrorTrackingIssueTagRuleListResponseApi {
      * * `available` - Available
      * * `ai_data_processing_not_approved` - AI data processing not approved
      * * `unavailable` - Unavailable */
-    decision_model_rules: DecisionModelRuleAvailabilityEnumApi
+    decision_model_rule_availability: DecisionModelRuleAvailabilityEnumApi
 }
 
 export interface ErrorTrackingIssueTagRuleCreateRequestApi {
