@@ -14,12 +14,18 @@ import {
     FieldLabel,
     Input,
     Label,
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
     Text,
-    ToggleGroup,
-    ToggleGroupItem,
 } from '@posthog/quill'
 
+import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
+
 import type { WorkloadJobSettingsApi, WorkloadProviderApi } from '~/generated/core/api.schemas'
+import { AvailableFeature } from '~/types'
 
 import { WorkloadConditionRows } from './WorkloadConditionRows'
 import { WorkloadProviderIcon } from './WorkloadProviderIcon'
@@ -36,6 +42,8 @@ export function QuillWorkloadTrustPolicyModal({
     isSubmitting,
     onSubmit,
     providers,
+    isCustomIssuer,
+    issuerHelp,
     showConditions,
     scopeSearchTerm,
     onScopeSearchTermChange,
@@ -50,6 +58,8 @@ export function QuillWorkloadTrustPolicyModal({
     isSubmitting: boolean
     onSubmit: () => void
     providers: WorkloadProviderApi[]
+    isCustomIssuer: boolean
+    issuerHelp: string
     showConditions: boolean
     scopeSearchTerm: string
     onScopeSearchTermChange: (searchTerm: string) => void
@@ -91,43 +101,78 @@ export function QuillWorkloadTrustPolicyModal({
                                 formKey="editingPolicy"
                                 className="flex flex-col gap-4"
                             >
-                                <KeaField name="issuer" noStyle>
+                                <KeaField name="provider" noStyle>
                                     {({ value, onChange, error }) => (
                                         <Field data-invalid={error ? true : undefined}>
                                             <Label>Provider</Label>
-                                            <ToggleGroup
-                                                variant="outline"
-                                                aria-label="Provider"
-                                                className="w-full flex-wrap"
-                                                value={value ? [value] : []}
-                                                onValueChange={(next: string[]) => {
-                                                    if (next[0]) {
-                                                        onChange(next[0])
+                                            <Select
+                                                items={providers.map((provider) => ({
+                                                    value: provider.key,
+                                                    label: provider.name,
+                                                }))}
+                                                value={value || null}
+                                                disabled={!isNew}
+                                                onValueChange={(next: string | null) => {
+                                                    if (next) {
+                                                        onChange(next)
                                                     }
                                                 }}
                                             >
-                                                {providers.map((provider) => (
-                                                    <ToggleGroupItem
-                                                        key={provider.issuer}
-                                                        value={provider.issuer}
-                                                        className="flex-1"
-                                                        data-attr={`workload-trust-policy-provider-${provider.key}`}
-                                                    >
-                                                        <WorkloadProviderIcon providerKey={provider.key} />
-                                                        {provider.name}
-                                                    </ToggleGroupItem>
-                                                ))}
-                                            </ToggleGroup>
+                                                <SelectTrigger
+                                                    className="w-full"
+                                                    aria-label="Provider"
+                                                    data-attr="workload-trust-policy-provider"
+                                                >
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    {providers.map((provider) => (
+                                                        <SelectItem
+                                                            key={provider.key}
+                                                            value={provider.key}
+                                                            data-attr={`workload-trust-policy-provider-${provider.key}`}
+                                                        >
+                                                            <WorkloadProviderIcon providerKey={provider.key} />
+                                                            {provider.name}
+                                                        </SelectItem>
+                                                    ))}
+                                                </SelectContent>
+                                            </Select>
+                                            {!isNew && (
+                                                <FieldDescription>A policy's provider can't change.</FieldDescription>
+                                            )}
                                             {error && <FieldError>{error}</FieldError>}
                                         </Field>
                                     )}
                                 </KeaField>
+                                {isCustomIssuer ? (
+                                    <PayGateMini feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}>
+                                        <KeaField name="issuer" noStyle>
+                                            {({ id, value, onChange, error }) => (
+                                                <Field data-invalid={error ? true : undefined}>
+                                                    <FieldLabel htmlFor={id}>Issuer URL</FieldLabel>
+                                                    <Input
+                                                        id={id}
+                                                        value={value ?? ''}
+                                                        onChange={(event) => onChange(event.target.value)}
+                                                        placeholder="https://auth.example.com"
+                                                        data-attr="workload-trust-policy-issuer"
+                                                    />
+                                                    <FieldDescription>{issuerHelp}</FieldDescription>
+                                                    {error && <FieldError>{error}</FieldError>}
+                                                </Field>
+                                            )}
+                                        </KeaField>
+                                    </PayGateMini>
+                                ) : null}
                                 <WorkloadSubjectFields />
                                 {showConditions ? (
                                     <KeaField name="conditions" noStyle>
                                         {({ error }) => (
                                             <Field data-invalid={error ? true : undefined}>
-                                                <Label>Which runs can get a token</Label>
+                                                <Label>
+                                                    {isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}
+                                                </Label>
                                                 <FieldDescription>
                                                     A token matches only when it meets every condition.
                                                 </FieldDescription>

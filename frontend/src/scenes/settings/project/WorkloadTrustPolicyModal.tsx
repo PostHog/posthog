@@ -1,12 +1,15 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 
-import { LemonButton, LemonInput, LemonModal, LemonSegmentedButton } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonModal, LemonSelect } from '@posthog/lemon-ui'
 
+import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
 import { ScopeAccessRow } from 'lib/components/ScopeAccessRow/ScopeAccessRow'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { riskyScopeWarning } from 'lib/scopes'
+
+import { AvailableFeature } from '~/types'
 
 import { QuillWorkloadTrustPolicyModal } from './QuillWorkloadTrustPolicyModal'
 import { WorkloadConditionRows } from './WorkloadConditionRows'
@@ -25,6 +28,9 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
         scopeLevels,
         scopeSearchTerm,
         editingProvider,
+        isCustomIssuer,
+        issuerHelp,
+        providerOptions,
         showingSetup,
     } = useValues(workloadTrustPoliciesLogic)
     const { setEditingPolicyId, submitEditingPolicy, setScopeLevel, setScopeSearchTerm } =
@@ -32,6 +38,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const isNew = editingPolicyId === 'new'
+    const showConditions = !!editingProvider?.condition_claims.length || !!editingProvider?.free_condition_claims
     const close = (): void => setEditingPolicyId(null)
     const renderScopeRow = ({ key, label, disabledActions }: (typeof scopeRows)[number]): JSX.Element => (
         <ScopeAccessRow
@@ -64,8 +71,10 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                 hasUnsavedInput={editingPolicyChanged}
                 isSubmitting={isEditingPolicySubmitting}
                 onSubmit={submitEditingPolicy}
-                providers={providers?.supported ?? []}
-                showConditions={!!editingProvider?.condition_claims.length}
+                providers={providerOptions}
+                isCustomIssuer={isCustomIssuer}
+                issuerHelp={issuerHelp}
+                showConditions={showConditions}
                 scopeSearchTerm={scopeSearchTerm}
                 onScopeSearchTermChange={setScopeSearchTerm}
                 scopeRows={scopeRows.map(renderScopeRow)}
@@ -118,22 +127,34 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                 }
             >
                 <div className="deprecated-space-y-4">
-                    <LemonField name="issuer" label="Provider">
-                        <LemonSegmentedButton
+                    <LemonField name="provider" label="Provider">
+                        <LemonSelect
                             fullWidth
-                            options={(providers?.supported ?? []).map((provider) => ({
-                                value: provider.issuer,
+                            disabledReason={isNew ? undefined : "A policy's provider can't change"}
+                            options={providerOptions.map((provider) => ({
+                                value: provider.key,
                                 label: provider.name,
                                 icon: <WorkloadProviderIcon providerKey={provider.key} />,
                                 'data-attr': `workload-trust-policy-provider-${provider.key}`,
                             }))}
+                            data-attr="workload-trust-policy-provider"
                         />
                     </LemonField>
+                    {isCustomIssuer ? (
+                        <PayGateMini feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}>
+                            <LemonField name="issuer" label="Issuer URL" help={issuerHelp}>
+                                <LemonInput
+                                    placeholder="https://auth.example.com"
+                                    data-attr="workload-trust-policy-issuer"
+                                />
+                            </LemonField>
+                        </PayGateMini>
+                    ) : null}
                     <WorkloadSubjectFields />
-                    {editingProvider?.condition_claims.length ? (
+                    {showConditions ? (
                         <LemonField
                             name="conditions"
-                            label="Which runs can get a token"
+                            label={isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}
                             help="A token matches only when it meets every condition."
                         >
                             {() => <WorkloadConditionRows />}

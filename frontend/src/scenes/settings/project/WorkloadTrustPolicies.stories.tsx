@@ -5,9 +5,11 @@ import { waitFor, within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { userLogic } from 'scenes/userLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
+import { AvailableFeature } from '~/types'
 
 import { WorkloadTrustPolicies } from './WorkloadTrustPolicies'
 
@@ -165,6 +167,38 @@ const providers = {
             setup_snippet: 'permissions:\n  id-token: write\n  contents: read\n',
         },
     ],
+    custom_issuer: {
+        key: 'custom_oidc',
+        name: 'Custom OIDC issuer',
+        issuer: '',
+        docs_url: 'https://posthog.com/docs/api/oidc',
+        subject_claim: {
+            name: 'sub',
+            label: 'Subject',
+            help_text:
+                "The token's sub claim, which your issuer sets to the same value on every token for this workload.",
+            placeholder: 'app:billing-sync',
+        },
+        subject_name_claim: {
+            name: 'sub',
+            label: 'Subject',
+            help_text:
+                "The token's sub claim, which your issuer sets to the same value on every token for this workload.",
+            placeholder: 'app:billing-sync',
+        },
+        condition_claims: [],
+        required_condition_claims: [],
+        account_condition_claims: [],
+        subject_lookup_conditions: {},
+        condition_presets: [],
+        condition_companions: [],
+        required_presets: [],
+        default_presets: [],
+        can_resolve_subject: false,
+        setup_snippet: '',
+        free_condition_claims: true,
+        max_token_lifetime_seconds: 3600,
+    },
     job_settings: {
         host: 'https://us.posthog.com',
         project_id: 997,
@@ -198,6 +232,13 @@ function TrustedWorkloads(): JSX.Element {
         userLogic.actions.loadUserSuccess({
             ...MOCK_DEFAULT_USER,
             sensitive_session_expires_at: '2099-01-01T00:00:00Z',
+            organization: {
+                ...MOCK_DEFAULT_USER.organization!,
+                available_product_features: [
+                    ...(MOCK_DEFAULT_USER.organization?.available_product_features ?? []),
+                    { key: AvailableFeature.CUSTOM_OIDC_ISSUERS, name: 'Custom OIDC issuers' },
+                ],
+            },
         })
     })
     useStorybookMocks({
@@ -226,7 +267,7 @@ function TrustedWorkloads(): JSX.Element {
                 found_via: 'your GitHub integration',
             },
             '/api/projects/:team_id/workload_trust_policies/': {
-                count: 2,
+                count: 3,
                 next: null,
                 previous: null,
                 results: [
@@ -259,6 +300,21 @@ function TrustedWorkloads(): JSX.Element {
                         created_by: createdBy,
                         created_at: '2026-10-02T10:00:00Z',
                         updated_at: '2026-10-02T10:00:00Z',
+                    },
+                    {
+                        id: 'billing-sync',
+                        name: 'Billing sync',
+                        issuer: 'https://auth.example.com',
+                        provider: 'custom_oidc',
+                        subject_name: 'app:billing-sync',
+                        subject: 'app:billing-sync',
+                        conditions: { 'https://example.com/claims/env': 'production' },
+                        claim_labels: { subject: 'Subject', subject_name: 'Subject', conditions: {} },
+                        scopes: ['annotation:write'],
+                        enabled: true,
+                        created_by: createdBy,
+                        created_at: '2026-10-04T10:00:00Z',
+                        updated_at: '2026-10-04T10:00:00Z',
                     },
                 ],
             },
@@ -303,5 +359,37 @@ export const AfterAddingShowsTheJobSnippet: Story = {
             await userEvent.click(submit)
         }
         await body.findByText('Set up the workload')
+    },
+}
+
+export const AddingACustomIssuer: Story = {
+    render: () => <TrustedWorkloads />,
+    parameters: { featureFlags: [FEATURE_FLAGS.WORKLOAD_CUSTOM_OIDC_ISSUERS] },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const addButton = await waitFor(() => {
+            const button = canvas.getByText('Add trusted workload').closest('button')
+            if (!button || button.getAttribute('aria-disabled') === 'true') {
+                throw new Error('Waiting for the trusted workloads to load')
+            }
+            return button
+        })
+        await userEvent.click(addButton)
+        const body = within(canvasElement.ownerDocument.body)
+        const byDataAttr = (dataAttr: string): Promise<HTMLElement> =>
+            waitFor(() => {
+                const element = canvasElement.ownerDocument.querySelector<HTMLElement>(`[data-attr="${dataAttr}"]`)
+                if (!element) {
+                    throw new Error(`Waiting for ${dataAttr}`)
+                }
+                return element
+            })
+        await userEvent.click(await byDataAttr('workload-trust-policy-provider'))
+        await userEvent.click(await byDataAttr('workload-trust-policy-provider-custom_oidc'))
+        await userEvent.type(await body.findByPlaceholderText('https://auth.example.com'), 'https://auth.example.com')
+        await userEvent.type(await body.findByPlaceholderText('app:billing-sync'), 'app:billing-sync')
+        await userEvent.click(await body.findByText('Add condition'))
+        await userEvent.type(await body.findByPlaceholderText('Claim name'), 'https://example.com/claims/env')
+        await userEvent.type(await body.findByPlaceholderText('Value'), 'production')
     },
 }

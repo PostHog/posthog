@@ -8,6 +8,7 @@ supported once it has an entry in `SUPPORTED_WORKLOAD_PROVIDERS`.
 from __future__ import annotations
 
 import string
+import dataclasses
 
 from django.conf import settings
 from django.db import models
@@ -63,6 +64,14 @@ class WorkloadProviderKey(models.TextChoices):
     GITHUB_ACTIONS = "github_actions", "GitHub Actions"
     GITLAB = "gitlab", "GitLab"
     DEPOT_CI = "depot_ci", "Depot CI"
+    CUSTOM_OIDC = "custom_oidc", "Custom OIDC issuer"
+
+
+# The registry pins every JWKS URL, so a provider's key set may be larger than one a client registers.
+REGISTRY_JWKS_MAX_KEYS = 32
+# Claims the exchange verifies itself, or that differ on every token, so a policy condition on them never
+# holds.
+RESERVED_CONDITION_CLAIMS = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat", "jti"})
 
 
 @frozen
@@ -104,6 +113,12 @@ class WorkloadProvider:
     condition_companions: tuple[ConditionCompanions, ...] = ()
     # The CI config that gives a job an OIDC token, with SNIPPET_HOST where the PostHog host goes.
     setup_snippet: str = ""
+    # A policy may require any claim of the token, named by the admin, instead of only `condition_claims`.
+    free_condition_claims: bool = False
+    # The longest a token may live from `iat` to `exp`, or None when the provider's own tokens are trusted to
+    # be short-lived.
+    max_token_lifetime_seconds: int | None = None
+    jwks_max_keys: int = REGISTRY_JWKS_MAX_KEYS
 
     @property
     def required_presets(self) -> tuple[str, ...]:
@@ -486,9 +501,42 @@ DEPOT_CI = WorkloadProvider(
     setup_snippet=_ACTIONS_JOB_SNIPPET,
 )
 
+_CUSTOM_SUBJECT_CLAIM = WorkloadClaim(
+    name="sub",
+    label="Subject",
+    help_text="The token's sub claim, which your issuer sets to the same value on every token for this workload.",
+    placeholder="app:billing-sync",
+)
+
+# The template for a policy that trusts an admin's own issuer. PostHog knows nothing about that issuer's
+# claims, so the subject is the standard sub claim, which OIDC makes unique and stable within one issuer, and
+# a condition can name any claim. `custom_oidc_provider` fills in the issuer and the JWKS URL per policy.
+CUSTOM_OIDC = WorkloadProvider(
+    key=WorkloadProviderKey.CUSTOM_OIDC,
+    name="Custom OIDC issuer",
+    issuer="",
+    jwks_url="",
+    subject_claim=_CUSTOM_SUBJECT_CLAIM,
+    subject_name_claim=_CUSTOM_SUBJECT_CLAIM,
+    condition_claims=(),
+    recorded_claims=(WorkloadClaim(name="sub", label="Subject"),),
+    actor_label_template="{sub}",
+    run_url_template=None,
+    docs_url="https://posthog.com/docs/api/oidc",
+    free_condition_claims=True,
+    # A leaked token from an issuer PostHog knows nothing about must not keep minting PostHog tokens for long.
+    max_token_lifetime_seconds=3600,
+    jwks_max_keys=10,
+)
+
+
+def custom_oidc_provider(issuer: str, jwks_url: str) -> WorkloadProvider:
+    return dataclasses.replace(CUSTOM_OIDC, issuer=issuer, jwks_url=jwks_url)
+
+
 # Can't be supported with this design:
 # - Bitbucket Pipelines fixes the token's audience per workspace, so a token can't name this PostHog instance.
-# - Self-managed GitLab makes each instance its own issuer, and only the issuers listed here are trusted.
+# - Self-managed GitLab makes each instance its own issuer. A custom OIDC issuer policy can trust one.
 # - GitHub Enterprise Cloud with a customized issuer sends https://token.actions.githubusercontent.com/<enterprise>,
 #   an issuer per enterprise.
 SUPPORTED_WORKLOAD_PROVIDERS: tuple[WorkloadProvider, ...] = (GITHUB_ACTIONS, GITLAB, DEPOT_CI)
@@ -512,8 +560,13 @@ def get_workload_provider_by_issuer(issuer: str) -> WorkloadProvider | None:
     return None
 
 
+def get_workload_provider_templates() -> tuple[WorkloadProvider, ...]:
+    """Every provider a policy can name: the registry, then the custom issuer template without an issuer."""
+    return (*get_supported_workload_providers(), CUSTOM_OIDC)
+
+
 def get_workload_provider_by_key(key: str) -> WorkloadProvider | None:
-    for provider in get_supported_workload_providers():
+    for provider in get_workload_provider_templates():
         if provider.key == key:
             return provider
     return None

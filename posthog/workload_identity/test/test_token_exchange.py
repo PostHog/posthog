@@ -593,3 +593,147 @@ class TestWorkloadTokenExchange(APIBaseTest):
         assert workload_body["api_token"] == self.team.api_token
         assert not secret_fields & set(workload_body)
         assert secret_fields <= set(pat_body)
+
+
+_CUSTOM_ISSUER = "https://idp.acme.example.com/workloads"
+_CUSTOM_JWKS_URI = "https://idp.acme.example.com/workloads/keys"
+
+
+def _discovery_document(issuer: str = _CUSTOM_ISSUER) -> dict[str, Any]:
+    return {"issuer": issuer, "jwks_uri": _CUSTOM_JWKS_URI}
+
+
+def _custom_token(**overrides: Any) -> str:
+    now = int(time.time())
+    claims = {
+        "iss": _CUSTOM_ISSUER,
+        "aud": _SITE_URL,
+        "iat": now,
+        "exp": now + 300,
+        "sub": "app:billing-sync",
+        "https://acme.example.com/env": "production",
+        **overrides,
+    }
+    return jwt.encode(claims, _PROVIDER_KEY_PEM, algorithm="RS256", headers={"kid": _PROVIDER_KEY_ID})
+
+
+@override_settings(SITE_URL=_SITE_URL, OIDC_RSA_PRIVATE_KEY=_POSTHOG_KEY_PEM)
+class TestCustomIssuerTokenExchange(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        jwks_patcher = patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(_jwks(), None))
+        jwks_patcher.start()
+        self.addCleanup(jwks_patcher.stop)
+        discovery_patcher = patch(
+            "posthog.workload_identity.custom_issuer.fetch_json_document", return_value=(_discovery_document(), None)
+        )
+        self.discovery = discovery_patcher.start()
+        self.addCleanup(discovery_patcher.stop)
+        self.organization.available_product_features = [{"key": "custom_oidc_issuers", "name": "Custom OIDC issuers"}]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        self.policy = self._create_policy()
+
+    def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
+        target = team or self.team
+        fields: dict[str, Any] = {
+            "name": "Billing sync",
+            "provider": "custom_oidc",
+            "issuer": _CUSTOM_ISSUER,
+            "subject_name": "app:billing-sync",
+            "subject": "app:billing-sync",
+            "conditions": {"https://acme.example.com/env": "production"},
+            "scopes": ["annotation:write"],
+            **overrides,
+        }
+        return WorkloadTrustPolicy.objects.for_team(target.id).create(team=target, **fields)
+
+    def _exchange(self, subject_token: str) -> Any:
+        self.client.logout()
+        return self.client.post(
+            "/oauth/token/",
+            {
+                "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
+                "subject_token": subject_token,
+                "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                "resource": f"{_SITE_URL}/api/projects/{self.team.id}",
+            },
+        )
+
+    def test_a_trusted_custom_issuer_gets_a_token_that_names_its_subject(self) -> None:
+        response = self._exchange(_custom_token())
+        token = response.json()["access_token"]
+        self.client.logout()
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/annotations/",
+            {"content": "Synced", "date_marker": "2026-01-01T00:00:00Z", "scope": "project"},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["scope"] == "annotation:write"
+        assert self.discovery.call_args.args[0] == f"{_CUSTOM_ISSUER}/.well-known/openid-configuration"
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        entry = ActivityLog.objects.filter(scope="Annotation", item_id=str(created.json()["id"])).get()
+        assert entry.client == "workload:app:billing-sync"
+        assert entry.detail is not None
+        trigger_payload = entry.detail["trigger"]["payload"]
+        assert (trigger_payload["provider_name"], trigger_payload["actor_label"]) == (
+            "Custom OIDC issuer",
+            "app:billing-sync",
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "no_policy_names_the_issuer",
+                {"issuer": "https://idp.other.example.com"},
+                {},
+                "workload_issuer_not_allowed",
+            ),
+            ("policy_disabled", {"enabled": False}, {}, "workload_issuer_not_allowed"),
+            ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
+            ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
+            ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
+            ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
+            (
+                "lives_longer_than_an_hour",
+                {},
+                {"iat": int(time.time()), "exp": int(time.time()) + 3601},
+                "workload_token_invalid",
+            ),
+        ]
+    )
+    def test_exchange_refuses(
+        self, _name: str, setup: dict[str, Any], claim_overrides: dict[str, Any], error_code: str
+    ) -> None:
+        if "plan" in setup:
+            self.organization.available_product_features = setup["plan"]
+            self.organization.save()
+        elif setup.get("team") == "other":
+            self.policy.delete()
+            other_team = Team.objects.create(organization=self.organization, name="Other project")
+            self._create_policy(team=other_team)
+        elif setup:
+            WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(**setup)
+
+        response = self._exchange(_custom_token(**claim_overrides))
+
+        assert response.status_code >= 400
+        assert response.json()["error_code"] == error_code, response.json()
+        if error_code == "workload_issuer_not_allowed":
+            self.discovery.assert_not_called()
+
+    def test_a_discovery_document_for_another_issuer_is_refused(self) -> None:
+        self.discovery.return_value = (_discovery_document("https://idp.other.example.com"), None)
+
+        response = self._exchange(_custom_token())
+
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.json()
+        assert response.json()["error_code"] == "workload_provider_unavailable"
+        assert "must set issuer to" in response.json()["error_description"]

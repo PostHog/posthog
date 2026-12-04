@@ -93,9 +93,9 @@ def workload_trust_policy_active_cache_key(policy_id: str) -> str:
 # Callable so a new provider in the registry needs no migration.
 def workload_provider_choices() -> dict[str, str]:
     # The registry imports integration models, which import this module through `posthog.models`.
-    from posthog.workload_identity.providers import get_supported_workload_providers  # noqa: PLC0415
+    from posthog.workload_identity.providers import get_workload_provider_templates  # noqa: PLC0415
 
-    return {provider.key: provider.name for provider in get_supported_workload_providers()}
+    return {provider.key: provider.name for provider in get_workload_provider_templates()}
 
 
 PROVIDER_MAX_LENGTH = 64
@@ -107,8 +107,9 @@ class WorkloadTrustPolicy(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     provider, and PyPI and npm trusted publishing.
 
     The shape follows the common OIDC model: issuer, subject, claim conditions. A policy always pins the
-    subject by its immutable claim and by its name. Every key in `conditions` is a claim the token must
-    carry with exactly that value, and an empty map adds no conditions.
+    subject by its immutable claim and by its name. A custom OIDC issuer has no separate name claim, so its
+    policies store the `sub` value in both. Every key in `conditions` is a claim the token must carry with
+    exactly that value, and an empty map adds no conditions.
     """
 
     activity_logging_on_delete = True
