@@ -143,6 +143,7 @@ class TestJevTagger(SimpleTestCase):
             issue_id=str(context.issue.id),
             key="blocks_checkout",
             probability=probability,
+            write_only=True,
         )
         assert logger.info.call_args_list == ([] if applied else [below_threshold])
 

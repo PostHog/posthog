@@ -31,6 +31,7 @@ MAX_ISSUE_TAG_RULES_PER_TEAM = 100
 MAX_ISSUE_TAG_RULE_FILTERS_BYTES = 32 * 1024
 
 RESTRICTED_PROPERTY_MESSAGE = "Tag rules cannot use a property that you do not have access to."
+QUESTION_RULE_FILTERS_MESSAGE = "This tag rule asks a question, so it has no filters to edit."
 
 
 class IssueTagRuleFiltersError(Exception):
@@ -139,6 +140,10 @@ def update_issue_tag_rule(
         if rule is None or not visibility.shows(rule):
             return None
         if filters is not None:
+            # Only a property rule runs its filters. On another kind, this edit would delete the rule's tags and
+            # store filters that never run.
+            if rule.kind != ErrorTrackingIssueTagRule.Kind.PROPERTY:
+                raise IssueTagRuleFiltersError(QUESTION_RULE_FILTERS_MESSAGE)
             compiled = _normalize_and_compile(team_id, filters)
             if compiled.filters != rule.filters:
                 rule.version += 1

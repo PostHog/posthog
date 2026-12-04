@@ -78,12 +78,15 @@ class JevTagger:
             if answer.probability < configs[definition.key].yes_at:
                 # No row stores an answer below the threshold, so this log is the only record of how often the model
                 # was unsure. The question and the request state stay out of it, because both hold customer text.
+                # write_only keeps the line out of the project's own log entries, where it would tell a member the
+                # answer of a tag that they may not see.
                 logger.info(
                     "error_tracking_jev_tagger_below_threshold",
                     team_id=context.issue.team_id,
                     issue_id=str(context.issue.id),
                     key=definition.key,
                     probability=answer.probability,
+                    write_only=True,
                 )
                 continue
             answers[definition.key] = TagAnswer(
