@@ -32,4 +32,4 @@ Uses only `vocabulary`. In particular not `config`: settings arrive as `WorkerRe
 
 ## Known violations and the plan
 
-`worker_registry.rs` imports `Config` (baseline; see `config.md`).
+None.

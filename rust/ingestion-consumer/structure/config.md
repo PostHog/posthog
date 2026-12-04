@@ -21,7 +21,7 @@ status: proposed
 
 ## Purpose
 
-`Config` is the list of environment variables. Its methods validate combinations of settings and build what the other units take: the batcher state machine, governor settings, the request budget, partition budget, charge limit, the rdkafka client config.
+`Config` is the list of environment variables. Its methods validate combinations of settings and build what the other units take: the batcher state machine, governor settings, the request budget, partition budget, charge limit, the rdkafka client config, the worker registry's settings.
 
 ## Belongs here / does not belong here
 
@@ -33,4 +33,4 @@ It names the settings types of `batcher-machine`, `batcher-queues`, `settlement`
 
 ## Known violations and the plan
 
-`worker_registry.rs` imports `Config` for `impl From<&Config> for WorkerRegistryConfig` (baseline: upward, and the cycle it closes). The impl moves here; then the entry goes.
+None.

@@ -3,11 +3,6 @@
 # Not listed: committer.rs -> rebalance/ (settlement uses consumer). The check does not see it, so an entry
 # would be reported as stale-allow (settlement.md).
 
-# workers reads Config for one From impl (config.md). Goes when the impl moves to config.rs.
-[[upward]]
-from = "rust/ingestion-consumer/src/worker_registry.rs"
-to = "rust/ingestion-consumer/src/config.rs"
-
 # The state machine's files import RevokeId from the facade file (batcher-machine.md).
 # Go when RevokeId moves to src/types.rs (vocabulary).
 [[upward]]
@@ -18,7 +13,6 @@ to = "rust/ingestion-consumer/src/batcher/mod.rs"
 from = "rust/ingestion-consumer/src/batcher/state_machine.rs"
 to = "rust/ingestion-consumer/src/batcher/mod.rs"
 
-# The two unit edges above (three file pairs) tie four units into one loop: config -> batcher-machine -> batcher-api -> workers -> config.
-# After the first fix the loop is batcher-api, batcher-machine (change `units`); after the second it is gone.
+# batcher-api uses batcher-machine by design, so the two imports above close a loop. Goes with them.
 [[cycle]]
-units = "batcher-api batcher-machine config workers"
+units = "batcher-api batcher-machine"
