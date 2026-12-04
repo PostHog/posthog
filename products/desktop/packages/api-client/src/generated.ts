@@ -10648,6 +10648,7 @@ export namespace Schemas {
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
      * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10683,7 +10684,8 @@ export namespace Schemas {
         | "flag_shared"
         | "stale_experiment"
         | "exposure_rows_left_out"
-        | "pre_exposure_difference";
+        | "pre_exposure_difference"
+        | "rule_changed_since_launch";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10753,6 +10755,7 @@ export namespace Schemas {
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
      * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10786,7 +10789,8 @@ export namespace Schemas {
         | "events_billing_limit"
         | "feature_flags_billing_limit"
         | "exposure_rows_left_out"
-        | "pre_exposure_difference";
+        | "pre_exposure_difference"
+        | "rule_changed_since_launch";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10825,6 +10829,7 @@ export namespace Schemas {
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
          * * `pre_exposure_difference` - Pre Exposure Difference
+         * * `rule_changed_since_launch` - Rule Changed Since Launch
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10898,6 +10903,7 @@ export namespace Schemas {
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
          * * `pre_exposure_difference` - Pre Exposure Difference
+         * * `rule_changed_since_launch` - Rule Changed Since Launch
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -11321,6 +11327,7 @@ export namespace Schemas {
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
          * * `pre_exposure_difference` - Pre Exposure Difference
+         * * `rule_changed_since_launch` - Rule Changed Since Launch
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
