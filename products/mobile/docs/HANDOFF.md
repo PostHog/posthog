@@ -289,6 +289,7 @@ Suggested prompts send the confirmed text as an `ask` request. Edited PR request
 The run works in the background: when it needs a decision, it stops and writes a note to the report.
 A request that fails to create a task keeps the sheet open with the server's reason. If the task was created but
 its run could not start, the app opens that task for recovery in chat.
+Leaving the report closes the action sheet.
 Demo mode reads `src/demo/reportActions.ts` and adds a line to the report's activity instead of starting a run.
 
 Tracking: `mobile_report_action_pressed` with `action: ai_action` and `kind`, then
