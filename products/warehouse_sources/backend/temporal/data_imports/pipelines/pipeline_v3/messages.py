@@ -11,8 +11,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 
 SyncTypeLiteral = Literal["full_refresh", "incremental", "append", "cdc"]
 
-IDENTITY_PROJECTION = "identity"
-SCD2_PROJECTION = "scd2"
+Projection = Literal["identity", "scd2"]
+
+IDENTITY_PROJECTION: Projection = "identity"
+SCD2_PROJECTION: Projection = "scd2"
 # The schema's `sync_type_config` keys the `scd2` projection reads. The extractor writes them.
 SCD2_VALID_FROM_COLUMN_KEY = "scd2_valid_from_column"
 ROW_ORDER_COLUMNS_KEY = "row_order_columns"
@@ -92,7 +94,7 @@ class ExportSignalMessage:
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
     # A message queued before projections existed writes the table only.
-    projections: list[str] = field(default_factory=lambda: [IDENTITY_PROJECTION])
+    projections: list[Projection] = field(default_factory=lambda: [IDENTITY_PROJECTION])
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

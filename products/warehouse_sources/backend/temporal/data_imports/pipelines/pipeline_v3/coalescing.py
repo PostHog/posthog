@@ -16,6 +16,7 @@ from posthog.dataclasses import frozen
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     IDENTITY_PROJECTION,
     ExportSignalMessage,
+    Projection,
 )
 
 if TYPE_CHECKING:
@@ -57,7 +58,7 @@ class LoadShape:
     # A run's replace scope is applied by its first batch, so batches with different scopes, which
     # are batches of different runs, never share a write.
     replace_scope_manifest: str | None = None
-    projections: tuple[str, ...] = (IDENTITY_PROJECTION,)
+    projections: tuple[Projection, ...] = (IDENTITY_PROJECTION,)
 
 
 @frozen
