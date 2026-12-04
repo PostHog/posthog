@@ -41,6 +41,10 @@ function optionActions(
     })
 }
 
+/**
+ * The chart's own menu entries: a "Chart type" submenu that switches the kind of chart, and the options the current
+ * kind declares in its schema. Switching kind keeps the query and drops options the new kind does not have.
+ */
 function clickChoiceAction(
     clickActions: ChartClickAction[],
     defaultClick: string | undefined,
@@ -74,10 +78,6 @@ function sectionRank(viz: VizSpec): number {
     return viz.section ? VIZ_SECTIONS.indexOf(viz.section) : VIZ_SECTIONS.length
 }
 
-/**
- * The chart's own menu entries: a "Chart type" submenu that switches the kind of chart, and the options the current
- * kind declares in its schema. Switching kind keeps the query and drops options the new kind does not have.
- */
 export function chartMenuActions(
     vizTypes: VizSpec[],
     context: PanelMenuContext<ChartConfig>,

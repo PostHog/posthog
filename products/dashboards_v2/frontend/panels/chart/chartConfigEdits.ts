@@ -17,7 +17,6 @@ export function changeVizType(
     source: ChartEditSource,
     setConfig: (config: ChartConfig) => void
 ): void {
-    // The kind already shown can be picked again, and a switch would drop its options.
     if (type === config.viz.type) {
         return
     }

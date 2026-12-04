@@ -20,7 +20,6 @@ function liftedScale(tile: DOMRect, room: DOMRect): number {
     return Math.min(MOST_GROWTH, room.width / tile.width, room.height / tile.height)
 }
 
-/** The copy squeezed onto its cell in the grid. */
 function poseInGrid(cell: HTMLElement, room: HTMLElement): Pose {
     const home = cell.getBoundingClientRect()
     const middle = room.getBoundingClientRect()
@@ -68,15 +67,15 @@ export function TileEditorPreview({
         observer.observe(room)
         const inGrid = poseInGrid(cell, room)
         // The copy is laid out bigger than its cell, so its content never matches the cell's. It fades out over the cell.
-        const landed = { ...inGrid, opacity: '0' }
-        copy.style.transform = open ? '' : landed.transform
-        copy.style.opacity = open ? '' : landed.opacity
+        const end = open ? LIFTED : { ...inGrid, opacity: '0' }
+        copy.style.transform = end.transform
+        copy.style.opacity = end.opacity
         // Not `visibility`, which the tile's header animates, so its title would linger behind the copy.
         cell.style.opacity = open ? '0' : ''
         const flights = window.matchMedia('(prefers-reduced-motion: reduce)').matches
             ? []
             : [
-                  copy.animate([lastPose.current ?? inGrid, open ? LIFTED : landed], FLIGHT),
+                  copy.animate([lastPose.current ?? inGrid, end], FLIGHT),
                   ...(open ? [] : [cell.animate([{ opacity: 0 }, { opacity: 1 }], FLIGHT)]),
               ]
         return () => {
