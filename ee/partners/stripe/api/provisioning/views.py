@@ -44,7 +44,7 @@ from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_access_token, generate_random_oauth_refresh_token
 from posthog.utils import get_instance_region
 
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS, DEEP_LINK_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS, DEEP_LINK_CACHE_KEYS
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
@@ -1045,7 +1045,7 @@ class DeepLinksView(StripeResourceAPIView):
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.STRIPE_DEEP_LINK,
-            f"{DEEP_LINK_CACHE_PREFIX}{token}",
+            DEEP_LINK_CACHE_KEYS.for_token(token),
             {
                 "user_id": access_token.user_id,
                 "application_id": str(access_token.application_id),

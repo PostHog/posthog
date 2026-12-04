@@ -42,7 +42,7 @@ from ee.api.agentic_provisioning.accounts import (
 )
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
-    AUTH_CODE_CACHE_PREFIX,
+    AUTH_CODE_CACHE_KEYS,
     PENDING_AUTH_CACHE_PREFIX,
     SAFE_STATE_RE,
     provisioning_cache,
@@ -64,7 +64,7 @@ def _claim_pending_auth_code(
     code = mint_pending_auth_code(pending, user_id=user_id, org_id=org_id, team_id=team_id)
     if provisioning_cache.delete(pending_key):
         return code
-    provisioning_cache.delete(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+    provisioning_cache.delete(AUTH_CODE_CACHE_KEYS.for_token(code))
     return None
 
 

@@ -35,7 +35,6 @@ from posthog.models.user import User
 from ee.api.agentic_provisioning.analytics import capture_deep_link_event, capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
     DEEP_LINK_CACHE_KEYS,
-    DEEP_LINK_CACHE_PREFIX,
     DEEP_LINK_DISALLOWED_PATH_CHARS,
     DEEP_LINK_MAX_PATH_LENGTH,
     DEEP_LINK_TTL_SECONDS,
@@ -119,7 +118,7 @@ class DeepLinksView(BearerResourceAPIView):
             )
 
         token = secrets.token_urlsafe(32)
-        cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
+        cache_key = DEEP_LINK_CACHE_KEYS.for_token(token)
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.AGENTIC_DEEP_LINK,

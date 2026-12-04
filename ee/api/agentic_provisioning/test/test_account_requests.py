@@ -20,7 +20,7 @@ from posthog.test.authentication_checks import covers_authentication
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.authentication import ProvisioningAuthentication
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_KEYS, PENDING_AUTH_CACHE_PREFIX
 from ee.api.agentic_provisioning.serializers import AccountRequestSerializer
 from ee.api.agentic_provisioning.test.base import TEST_PARTNER_JWKS_URI, ProvisioningTestBase, provisioning_config
 
@@ -90,8 +90,9 @@ class TestAccountRequests(ProvisioningTestBase):
     def test_new_user_auth_code_cached_with_issued_at(self):
         res = self._post_account_request(self._account_request_payload())
         code = res.json()["oauth"]["code"]
-        code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+        code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(code))
         assert code_data is not None
+        assert cache.get(AUTH_CODE_CACHE_KEYS.legacy_key(code)) is None
         # Without issued_at the code exchange fails closed once the app is ever session-revoked,
         # which would block every new user. See _exchange_authorization_code's revoke guard.
         assert "issued_at" in code_data
