@@ -20,6 +20,10 @@ rules:
       owners: team-platform-features
     - match: '/caching/'
       owners: team-analytics-platform
+    - match:
+          - '/caching/signed_provisioning_records.py'
+          - '/caching/test/test_signed_provisioning_records.py'
+      owners: team-growth
     - match: ['/cli_notices.py', '/test/test_cli_notices.py']
       owners: team-growth
     - match: '/clickhouse/hcl/'

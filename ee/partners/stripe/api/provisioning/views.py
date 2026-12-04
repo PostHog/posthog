@@ -34,6 +34,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
@@ -309,7 +310,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = provisioning_cache.get(cache_key)
+        code_data = get_signed_record(provisioning_cache, ProvisioningRecordType.STRIPE_AUTH_CODE, cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
@@ -1039,7 +1040,9 @@ class DeepLinksView(StripeResourceAPIView):
             raise SpecError("invalid_token", "This access token no longer belongs to a live connection.", status=401)
 
         token = secrets.token_urlsafe(32)
-        provisioning_cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.STRIPE_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,

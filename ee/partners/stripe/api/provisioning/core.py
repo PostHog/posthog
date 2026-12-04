@@ -22,6 +22,7 @@ import structlog
 
 from posthog.accessible_teams import AccessibleTeams
 from posthog.api.authentication import password_reset_token_generator
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
@@ -196,7 +197,9 @@ def mint_auth_code(
     Stripe is a fixed, partner-less identity.
     """
     code = secrets.token_urlsafe(32)
-    provisioning_cache.set(
+    set_signed_record(
+        provisioning_cache,
+        ProvisioningRecordType.STRIPE_AUTH_CODE,
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
             "issued_at": timezone.now().isoformat(),

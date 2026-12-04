@@ -8,6 +8,7 @@ from django.core.cache import cache
 
 from parameterized import parameterized
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Project, Team
 from posthog.models.oauth import OAuthApplication
@@ -16,7 +17,7 @@ from posthog.models.organization_provisioning import OrganizationProvisioning, g
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX, provisioning_cache
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
@@ -54,7 +55,13 @@ class AuthorizeTestBase(ProvisioningTestBase):
             "region": "US",
             **extra,
         }
-        cache.set(f"{PENDING_AUTH_CACHE_PREFIX}{state}", data, timeout=600)
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_PENDING_CONSENT,
+            f"{PENDING_AUTH_CACHE_PREFIX}{state}",
+            data,
+            timeout=600,
+        )
 
     def _pending(self, state: str) -> dict:
         return self.client.get(f"/api/agentic/authorize/pending/?state={state}").json()
@@ -330,6 +337,22 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         assert code_data["team_id"] == self.team2.id
         assert code_data["org_id"] == str(self.org2.id)
         assert not OrganizationProvisioning.objects.exists()
+
+    @parameterized.expand(
+        [
+            ("authorize", lambda test: test.client.get("/api/agentic/authorize?state=state_rewritten")["Location"]),
+            ("pending", lambda test: test._pending("state_rewritten")["error"]),
+            ("confirm", lambda test: test._confirm("state_rewritten", test.team2.id).json()["error"]),
+        ]
+    )
+    def test_consent_state_rewritten_in_the_cache_reads_as_expired(
+        self, _name: str, outcome: Callable[["TestAgenticAuthorizeConfirm"], str]
+    ) -> None:
+        self._set_pending_auth("state_rewritten", "someone-else@example.com")
+        key = f"{PENDING_AUTH_CACHE_PREFIX}state_rewritten"
+        provisioning_cache.set(key, {**provisioning_cache.get(key), "email": self.user.email}, timeout=600)
+
+        assert "expired_or_invalid_state" in outcome(self)
 
     @parameterized.expand(
         [

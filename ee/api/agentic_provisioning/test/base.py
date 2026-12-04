@@ -29,6 +29,7 @@ from posthog.api.oauth.client_assertion import (
     CLIENT_ASSERTION_TYPE_JWT_BEARER,
     expected_assertion_audiences,
 )
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.constants import AvailableFeature
 from posthog.models.oauth import CIMDVerificationToken, normalize_cimd_url
 from posthog.models.organization import OrganizationMembership
@@ -312,7 +313,9 @@ class ProvisioningTestBase(APIBaseTest):
         partner = partner or self.partner
         verifier, challenge = self._pkce_pair()
         code = secrets.token_urlsafe(16)
-        provisioning_cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_AUTH_CODE,
             f"{AUTH_CODE_CACHE_PREFIX}{code}",
             {
                 "issued_at": timezone.now().isoformat(),

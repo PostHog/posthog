@@ -2,17 +2,17 @@ from urllib.parse import parse_qs, urlparse
 
 from unittest.mock import patch
 
-from django.core.cache import cache
 from django.db import router
 from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
-from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX, provisioning_cache
 from ee.api.agentic_provisioning.test.base import ProvisioningTestBase, UnreachableCache
 
 
@@ -171,7 +171,9 @@ class TestAgenticLogin(ProvisioningTestBase):
 
     def _create_deep_link_token(self) -> str:
         token = "test_deep_link_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(),
             timeout=600,
@@ -299,7 +301,9 @@ class TestAgenticLogin(ProvisioningTestBase):
 
     def test_without_team_id_redirects_to_root(self):
         token = "test_no_team_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(team_id=None),
             timeout=600,
@@ -310,7 +314,9 @@ class TestAgenticLogin(ProvisioningTestBase):
 
     def test_expired_token_redirects_with_error(self):
         token = "test_expired_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(),
             timeout=0,
@@ -319,9 +325,21 @@ class TestAgenticLogin(ProvisioningTestBase):
         assert res.status_code == 302
         assert res["Location"] == "/?error=expired_or_invalid_token"
 
+    def test_link_whose_cached_record_was_rewritten_logs_nobody_in(self):
+        token = self._create_deep_link_token()
+        key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
+        provisioning_cache.set(key, {**provisioning_cache.get(key), "path": "/settings/user"}, timeout=600)
+
+        res = self.client.get(f"/agentic/login?token={token}")
+
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
+
     def test_deleted_user_redirects_with_error(self):
         token = "test_deleted_user_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(user_id=999999),
             timeout=600,
@@ -397,7 +415,9 @@ class TestAgenticLogin(ProvisioningTestBase):
     def test_user_who_needs_normal_login_keeps_the_destination_fragment(self):
         require_normal_login(self.user, self.organization, NormalLoginRequirement.TOTP)
         token = "test_fragment_path_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(path=f"/project/{self.team.id}/replay#id=abc123"),
             timeout=600,
@@ -411,7 +431,9 @@ class TestAgenticLogin(ProvisioningTestBase):
     def test_path_token_redirects_to_path(self):
         token = "test_path_token"
         target = f"/project/{self.team.id}/replay/abc123-DEF"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(path=target),
             timeout=600,
@@ -422,7 +444,9 @@ class TestAgenticLogin(ProvisioningTestBase):
 
     def test_unsafe_path_in_cache_falls_back_to_project(self):
         token = "test_unsafe_path_token"
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(path="//evil.com"),
             timeout=600,
