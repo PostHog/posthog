@@ -249,7 +249,6 @@ function allowlistAdmits(
     )
 }
 
-/** The tools an `mcp_allowed_tools` list holds: the names it lists, and each combined tool whose wrappers it all lists. */
 export function getHeldTools(allowedTools: readonly string[], definitions?: ToolDefinitions): Set<string> {
     const toolDefinitions = definitions ? { ...getToolDefinitions(), ...definitions } : getToolDefinitions()
     const allowed = new Set(allowedTools)
@@ -262,10 +261,7 @@ export function getHeldTools(allowedTools: readonly string[], definitions?: Tool
     return held
 }
 
-/**
- * A wrapper hidden by `hidden_when_flag_on` makes way for a combined tool that combines it under that flag.
- * When every such tool is filtered out for this caller, hiding the wrapper would take its query kind away instead.
- */
+/** Hiding a wrapper for a combined tool the caller cannot see would take its query kind away. */
 function hiddenOnlyForMissingReplacement(
     name: string,
     definition: ToolDefinition,
