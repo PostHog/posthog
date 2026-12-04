@@ -49,6 +49,26 @@ const FUNCTION_ARG_COUNTS = new Map<unknown, [min: number, max: number]>([
     ['ifNull', [2, 2]],
 ])
 
+// Any other allowed function can hand back its argument, such as `trim` of a list.
+const PLAIN_RESULT_FUNCTIONS = new Set<unknown>([
+    'match',
+    'like',
+    'ilike',
+    'position',
+    'replaceAll',
+    'startsWith',
+    'lower',
+    'upper',
+    'toString',
+    'toInt',
+    'toFloat',
+    'round',
+    'floor',
+    'empty',
+    'notEmpty',
+    'isNull',
+])
+
 const MAX_PROGRAM_LENGTH = 512
 const MAX_STRING_LENGTH = 1000
 const MAX_STACK_DEPTH = 32
@@ -174,7 +194,12 @@ function decode(bytecode: unknown[]): Instruction[] | null {
             instruction = {
                 parts: [CALL_GLOBAL, operand, argCount],
                 pops: argCount,
-                push: operand === 'splitByString' ? () => 'list' : operand === 'ifNull' ? listOrScalar : scalar,
+                push:
+                    operand === 'splitByString'
+                        ? () => 'list'
+                        : PLAIN_RESULT_FUNCTIONS.has(operand)
+                          ? scalar
+                          : listOrScalar,
             }
         } else if (op === GET_LOCAL) {
             if (!isCount(operand)) {

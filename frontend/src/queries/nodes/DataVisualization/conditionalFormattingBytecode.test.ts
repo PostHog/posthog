@@ -165,6 +165,12 @@ const REJECTED_PROGRAMS: [string, unknown][] = [
     ['a list inside a list', ['_H', 1, 33, 1, 43, 1, 43, 1, 38]],
     ['a list built from a copied list', ['_H', 1, 33, 1, 43, 1, 36, 0, 36, 0, 43, 2, 38, 35]],
     ['a list holding the cell value', ['_H', 1, 32, 'value', 1, 1, 43, 1, 38]],
+    ['a list passed through trim into a list', ['_H', 1, 33, 1, 43, 1, 2, 'trim', 1, 36, 0, 36, 0, 43, 2, 38]],
+    [
+        'a split passed through trim into a list',
+        ['_H', 1, 32, 'a', 32, 'b', 2, 'splitByString', 2, 2, 'trim', 1, 36, 0, 36, 0, 43, 2, 38],
+    ],
+    ['the cell value passed through ifNull into a list', ['_H', 1, 29, 32, 'value', 1, 1, 2, 'ifNull', 2, 43, 1, 38]],
     ['a property by name', ['_H', 1, 32, 'value', 1, 1, 32, 'constructor', 45, 38]],
     ['a function not on the list', ['_H', 1, 32, 'value', 1, 1, 2, 'print', 1, 38]],
     ['import', ['_H', 1, 32, 'x', 2, 'import', 1, 38]],
