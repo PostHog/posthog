@@ -10,8 +10,10 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDR
 from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
 
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.utils import close_db_connections
 
+from ..logic import facts_limits
 from ..logic.pull_requests import settle_pull_request
 
 logger = structlog.get_logger(__name__)
@@ -47,9 +49,10 @@ def pull_request_workflow_id(repository: str, pull_request_number: int) -> str:
 @activity.defn
 @close_db_connections
 async def settle_pull_request_activity(inputs: SettlePullRequestInputs) -> bool:
-    return await database_sync_to_async(settle_pull_request, thread_sensitive=False)(
-        inputs.team_id, inputs.repository, inputs.pull_request_number, timed_out=inputs.timed_out
-    )
+    async with Heartbeater():
+        return await database_sync_to_async(settle_pull_request, thread_sensitive=False)(
+            inputs.team_id, inputs.repository, inputs.pull_request_number, timed_out=inputs.timed_out
+        )
 
 
 @workflow.defn(name="knowledge-writer-pull-request")
@@ -81,7 +84,8 @@ class WriterPullRequestWorkflow:
                     pull_request_number=inputs.pull_request_number,
                     timed_out=timed_out,
                 ),
-                start_to_close_timeout=timedelta(minutes=2),
+                start_to_close_timeout=timedelta(minutes=facts_limits.SETTLE_ACTIVITY_TIMEOUT_MINUTES),
+                heartbeat_timeout=timedelta(minutes=1),
                 retry_policy=SETTLE_RETRY_POLICY,
             )
         except ActivityError as error:

@@ -949,13 +949,21 @@ class DockerSandbox(AgentServerLaunchMixin):
         blobless: bool = False,
         gitlab_token: str | None = None,
         baked_repo_clone: bool = False,
+        commit_sha: str | None = None,
     ) -> ExecutionResult:
         mount_map = parse_sandbox_repo_mount_map()
         if repository.lower() in mount_map:
             logger.info(f"Repository {repository} is bind-mounted from host, skipping clone")
             return ExecutionResult(stdout="", stderr="", exit_code=0, error=None)
         return super().clone_repository(
-            repository, github_token, shallow, branch, blobless, gitlab_token, baked_repo_clone
+            repository,
+            github_token,
+            shallow,
+            branch,
+            blobless,
+            gitlab_token,
+            baked_repo_clone,
+            commit_sha=commit_sha,
         )
 
     def setup_repository(self, repository: str) -> ExecutionResult:

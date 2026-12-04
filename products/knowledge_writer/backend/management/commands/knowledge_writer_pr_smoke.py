@@ -4,6 +4,7 @@ import time
 import base64
 import asyncio
 import secrets
+import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -152,6 +153,40 @@ class Command(BaseCommand):
             help="Send a merged pull request through the merge check as a webhook would, then free it for the next run",
         )
         parser.add_argument("--agent-timeout-minutes", type=int, default=240)
+        parser.add_argument(
+            "--facts-branch",
+            default=None,
+            help="Base branch on KNOWLEDGE_WRITER_FACTS_REPOSITORY (defaults to KNOWLEDGE_WRITER_FACTS_BRANCH or main)",
+        )
+
+    def _prepare_smoke_context(
+        self,
+        options: dict[str, Any],
+        *,
+        repository: str,
+        team: Team,
+        merge_source: SourcePullRequest | None,
+        needs_agent: bool,
+    ) -> tuple[GitHubIntegration, WriterSettings]:
+        missing = missing_prerequisites(team, repository, options["author"], needs_agent=needs_agent)
+        if merge_source:
+            missing += missing_merge_check_prerequisites(merge_source)
+        github = None if missing else connected_github(team.id, repository, options["installation_id"])
+        if not missing and github is None:
+            missing.append(
+                MissingPrerequisite(
+                    name=f"GitHub integration for {repository.split('/', 1)[0]}",
+                    fix="install the dev GitHub App on the scratch fork and pass its --installation-id",
+                )
+            )
+        for prerequisite in missing:
+            self.stderr.write(f"MISSING {prerequisite.name}: {prerequisite.fix}")
+        writer = writer_settings()
+        if writer is not None and options.get("facts_branch"):
+            writer = dataclasses.replace(writer, facts_branch=str(options["facts_branch"]).strip())
+        if missing or writer is None or github is None:
+            raise CommandError(f"{len(missing)} prerequisite(s) missing")
+        return github, writer
 
     def handle(self, *args, **options) -> None:
         if not settings.DEBUG:
@@ -167,26 +202,17 @@ class Command(BaseCommand):
         if source_url and merge_source_url:
             raise CommandError("Pass --with-agent or --from-merge, not both")
         merge_source = parsed_source_pull_request(merge_source_url) if merge_source_url else None
-        author_login: str = options["author"]
-        missing = missing_prerequisites(team, repository, author_login, needs_agent=bool(source_url or merge_source))
-        if merge_source:
-            missing += missing_merge_check_prerequisites(merge_source)
-        github = None if missing else connected_github(team.id, repository, options["installation_id"])
-        if not missing and github is None:
-            missing.append(
-                MissingPrerequisite(
-                    name=f"GitHub integration for {repository.split('/', 1)[0]}",
-                    fix="install the dev GitHub App on the scratch fork and pass its --installation-id",
-                )
-            )
-        for prerequisite in missing:
-            self.stderr.write(f"MISSING {prerequisite.name}: {prerequisite.fix}")
-        writer = writer_settings()
-        if missing or writer is None or github is None:
-            raise CommandError(f"{len(missing)} prerequisite(s) missing")
+        github, writer = self._prepare_smoke_context(
+            options,
+            repository=repository,
+            team=team,
+            merge_source=merge_source,
+            needs_agent=bool(source_url or merge_source),
+        )
         if merge_source:
             self.handle_from_merge(github, writer, team, merge_source, options["agent_timeout_minutes"])
             return
+        author_login: str = options["author"]
         section: str = options["section"]
         smoke_id = secrets.token_hex(4)
         branches: list[str] = []
@@ -639,12 +665,26 @@ def run_scratch_request(
     branches: list[str],
     announce: Callable[[str], object],
 ) -> WriterPullRequest:
-    request = smoke_request(section, unreachable_source(writer.user_id), smoke_id, author_login)
+    request = smoke_request(
+        section,
+        unreachable_source(writer.user_id),
+        smoke_id,
+        author_login,
+        facts_branch=writer.facts_branch,
+    )
     routing = route_request(request, team_id=team.id, github=source_repository_github(team.id))
     base_sha = docs_branch_head(github, writer.docs_repository)
     if base_sha is None:
         raise CommandError(f"Could not read the default branch head of {writer.docs_repository}")
-    task_id = start_writer(request, routing, team=team, writer=writer, base_sha=base_sha, start_workflow=False)
+    task_id = start_writer(
+        request,
+        routing,
+        team=team,
+        writer=writer,
+        base_sha=base_sha,
+        start_workflow=False,
+        facts_branch=writer.facts_branch,
+    )
     head_branch = tasks_facade.read_task_state_entry(task_id, team.id, HEAD_BRANCH_STATE_KEY)
     if not isinstance(head_branch, str):
         raise CommandError(f"Task {task_id} was issued no docs branch")
@@ -702,17 +742,31 @@ def unreachable_source(requested_by_user_id: int) -> DocsCommandRequest:
     )
 
 
-def smoke_verdict(section: str, source: DocsCommandRequest, smoke_suffix: str, author_login: str) -> AdapterVerdict:
+def smoke_verdict(
+    section: str,
+    source: DocsCommandRequest,
+    smoke_suffix: str,
+    author_login: str,
+    *,
+    facts_branch: str | None = None,
+) -> AdapterVerdict:
     return AdapterVerdict(
         source=CommandTagAdapter.source,
         subject_id=pull_request_dedupe_id(source.repository, source.pull_request_number),
         needs_docs=True,
         reason="requested",
-        request=smoke_request(section, source, smoke_suffix, author_login),
+        request=smoke_request(section, source, smoke_suffix, author_login, facts_branch=facts_branch),
     )
 
 
-def smoke_request(section: str, source: DocsCommandRequest, smoke_suffix: str, author_login: str) -> DocsRequest:
+def smoke_request(
+    section: str,
+    source: DocsCommandRequest,
+    smoke_suffix: str,
+    author_login: str,
+    *,
+    facts_branch: str | None = None,
+) -> DocsRequest:
     source_url = source_pull_request_url(source)
     return DocsRequest(
         source=CommandTagAdapter.source,
@@ -725,6 +779,7 @@ def smoke_request(section: str, source: DocsCommandRequest, smoke_suffix: str, a
         requested_by=source.requested_by,
         requested_by_user_id=source.requested_by_user_id,
         source_author_login=author_login,
+        facts_branch=facts_branch,
     )
 
 
@@ -748,7 +803,10 @@ def run_agent_request(
     async_to_sync(initialize_self_capture_api_token)()
     deadline = time.monotonic() + timeout_minutes * 60
     try:
-        outcome = intake.submit(smoke_verdict(section, source, smoke_id, author_login), team_id=team.id)
+        outcome = intake.submit(
+            smoke_verdict(section, source, smoke_id, author_login, facts_branch=writer.facts_branch),
+            team_id=team.id,
+        )
     except intake.WriterLaunchDeferred as error:
         raise CommandError("open writer pull requests could not be listed, retry") from error
     if outcome.status == "shadow":

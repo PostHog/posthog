@@ -12,9 +12,11 @@ from posthog.models.team import Team
 
 from products.tasks.backend.facade import api as tasks_facade
 
+from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
+from . import facts_limits
 from .caps import (
     OPEN_PULL_REQUEST_CAP,
     WriterCapReached,
@@ -22,7 +24,7 @@ from .caps import (
     daily_run_cap_reached,
     in_flight_writer_run_count,
 )
-from .grounding import read_source_diff
+from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diff
 from .launch import rules_file_paths, start_writer
 from .pull_requests import (
     GITHUB_READ_ERRORS,
@@ -38,6 +40,7 @@ from .records import (
     LEGACY_HELD_REQUESTS_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     DocsRequest,
+    SourceChange,
     source_change_of,
     stored_request,
     task_request,
@@ -96,6 +99,27 @@ def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, *, team_id: 
     return launch_request(verdict.request, writer, team_id=team_id)
 
 
+def read_facts_source_diff(github: GitHubReader | None, source: SourceChange) -> str | None:
+    if github is None or source.repository is None or source.commit_sha is None:
+        return None
+    try:
+        landed = LandedChange(
+            repository=source.repository,
+            after=source.commit_sha,
+            pull_request_number=UNREAD_PULL_REQUEST_NUMBER,
+        )
+        diff_by_path = read_diff_by_path(github, landed, max_diff_bytes=facts_limits.MAX_PRECHECK_DIFF_BYTES)
+    except Exception:
+        logger.warning("knowledge_writer_facts_source_diff_failed", commit_sha=source.commit_sha, exc_info=True)
+        return None
+    chunks: list[str] = []
+    for rel_path, patch_text in diff_by_path.items():
+        body = patch_text if patch_text.endswith("\n") else f"{patch_text}\n"
+        norm_rel = rel_path.lstrip("/")
+        chunks.append(body if body.startswith("diff --git ") else f"diff --git a/{norm_rel} b/{norm_rel}\n{body}")
+    return "".join(chunks) or None
+
+
 def launch_request(
     request: DocsRequest, writer: WriterSettings, *, team_id: int, replacing_task_id: UUID | None = None
 ) -> IntakeOutcome:
@@ -126,6 +150,10 @@ def launch_request(
         return IntakeOutcome(status="capped")
     listed_open_count = len(open_pull_requests)
     source_change = source_change_of(request)
+    src_gh = source_github(team_id, source_change, writer.docs_repository)
+    facts_source_diff = (
+        read_facts_source_diff(src_gh, source_change) if request.product_slug and request.facts_base_sha else None
+    )
     try:
         task_id = start_writer(
             request,
@@ -133,9 +161,13 @@ def launch_request(
             team=team,
             writer=writer,
             base_sha=base_sha,
-            source_diff=read_source_diff(source_github(team_id, source_change, writer.docs_repository), source_change),
+            source_diff=read_source_diff(src_gh, source_change),
+            facts_source_diff=facts_source_diff,
             rules_text_by_path=rules_text_by_path,
             before_task_create=lambda: admit_launch(writer, listed_open_count, request, replacing_task_id),
+            product_slug=request.product_slug,
+            facts_base_sha=request.facts_base_sha,
+            facts_branch=request.facts_branch,
         )
     except WriterCapReached:
         alert_cap_reached("open_pull_request", team_id=team_id, dedupe_id=request.dedupe_id)

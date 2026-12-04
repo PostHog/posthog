@@ -1,56 +1,98 @@
-import re
+"""Docs and companion pull request publication, draft telemetry, and settlement orchestration."""
+
+from __future__ import annotations
+
 import uuid
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 from uuid import UUID
 
-from django.conf import settings
-
-import requests
 import structlog
 from pydantic import ValidationError
 
-from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
-from posthog.integrations import IntegrationManager
-from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
+from posthog.models.integration import GitHubIntegration
 from posthog.models.team import Team
 from posthog.ph_client import ph_scoped_capture
 
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
+from ...facts_cli.schema import FactsError
+from .. import settings as kw_settings
 from ..facade.contracts import DocsRequest
-from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
-from ..settings import WriterSettings, docs_source_for, writer_settings
-from .docs_pages import (
-    DOCS_SOURCE_EXTENSIONS,
-    CompanionCheck,
-    PatchMismatch,
-    ancestor_directories,
-    changed_file_entry,
-    changed_file_status,
-    companion_check,
-    decoded_text,
-    extra_pages,
-    is_companion_path,
-    is_editable_base_mode,
+from ..feature_flags import open_pull_requests_flag_state
+from ..settings import WriterSettings
+from .docs_pages import CompanionCheck, decoded_text, extra_pages
+from .facts_guard import FactsChangeRefused
+from .facts_publish import publish_two_repo_change
+from .facts_settle import settle_derived_register_if_staged
+from .github_prs import (
+    AUTHOR_FLAG_UNREADABLE,
+    AUTHOR_NOT_OPTED_IN,
+    COMPANION_PR_END,
+    COMPANION_PR_START,
+    GITHUB_READ_ERRORS,
+    LINK_BACK_END,
+    LINK_BACK_START,
+    NO_HUMAN_AUTHOR,
+    OPEN_PULL_REQUESTS_OFF,
+    REVIEW_REQUEST_FAILED,
+    REVIEW_REQUEST_REJECTED,
+    AuthorReview,
+    DraftAttempt,
+    DraftFlags,
+    DraftOutcome,
+    GitHubStepFailed,
+    OpenPullRequestsUnavailable,
+    WriterPullRequestFailed,
+    already_open_pull_request,
+    author_opt_in_state,
+    changed_files_for,
+    docs_folders_for,
+    docs_github,
+    draft_content,
+    drafted_files,
+    fenced_block,
+    flag_sections,
+    github_app_login,
+    github_step_failed,
+    head_texts,
+    is_absent_or_directory,
+    is_page_source_or_companion,
+    is_review_requested_from,
+    is_transient_review_failure,
+    is_transient_status,
+    link_back_block,
+    listed_companion_flags,
+    listed_line,
+    open_or_adopt_repo_pr,
+    publication_check,
+    pull_request_body,
+    record_pull_request_failure,
+    refuse_publication,
+    reported_step_failure,
+    request_author_review,
+    routed_page_keys,
+    source_github,
+    source_repository_github,
+    store_draft_content,
 )
-from .grounding import MAX_GROUNDED_LINES, GroundingResult, ground_draft
+from .grounding import ground_draft
 from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
+from .product_scope import facts_repository_from_env
 from .records import (
     BASE_SHA_STATE_KEY,
-    DOCS_CONTENT_ROOT_STATE_KEY,
     DRAFT_CONTENT_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
+    PRODUCT_SLUG_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
-    ROUTED_PAGE_KEYS_STATE_KEY,
     SOURCE_CHANGE_STATE_KEY,
     DraftContent,
     SourceChange,
@@ -60,27 +102,82 @@ from .records import (
     stored_request,
     stored_source_change,
 )
-from .routing import SOURCE_REPOSITORY
-from .server_commit import DIRECTORY_MODE, BaseEntry, BaseTree, DocsCommitFailed, base_tree, build_commit, publish_ref
-from .writer_change import (
-    WriterChange,
-    WriterChangeRefused,
-    docs_folders_of,
-    parse_writer_change,
-    writer_change_artifact,
-)
+from .server_commit import DocsCommitFailed, base_tree, build_commit, publish_ref
+from .writer_change import WriterChange, WriterChangeRefused, parse_writer_change, writer_change_artifact
+
+__all__ = [
+    "AUTHOR_FLAG_UNREADABLE",
+    "AUTHOR_NOT_OPTED_IN",
+    "AuthorReview",
+    "COMPANION_PR_END",
+    "COMPANION_PR_START",
+    "CloseReason",
+    "CompanionCheck",
+    "DRAFT_EVENT",
+    "DraftAttempt",
+    "DraftFlags",
+    "DraftOutcome",
+    "GITHUB_READ_ERRORS",
+    "GitHubStepFailed",
+    "LINK_BACK_END",
+    "LINK_BACK_START",
+    "NO_HUMAN_AUTHOR",
+    "OPEN_PULL_REQUESTS_OFF",
+    "OUTCOME_EVENT",
+    "OpenPullRequestsUnavailable",
+    "PublishedPullRequest",
+    "REVIEW_REQUEST_FAILED",
+    "REVIEW_REQUEST_REJECTED",
+    "WriterPullRequestFailed",
+    "already_open_pull_request",
+    "author_opt_in_state",
+    "capture_draft",
+    "capture_writer_event",
+    "changed_files_for",
+    "decoded_text",
+    "docs_folders_for",
+    "docs_github",
+    "draft_content",
+    "drafted_files",
+    "fail_draft",
+    "fenced_block",
+    "flag_sections",
+    "github_app_login",
+    "github_step_failed",
+    "head_texts",
+    "is_absent_or_directory",
+    "is_page_source_or_companion",
+    "is_review_requested_from",
+    "is_transient_review_failure",
+    "is_transient_status",
+    "link_back_block",
+    "listed_companion_flags",
+    "listed_line",
+    "open_or_adopt_repo_pr",
+    "open_pull_request",
+    "open_pull_request_for_run",
+    "open_writer_pull_requests",
+    "publication_check",
+    "publish_change",
+    "pull_request_body",
+    "read_writer_change",
+    "record_pull_request_failure",
+    "refuse_draft",
+    "refuse_publication",
+    "reported_step_failure",
+    "request_author_review",
+    "routed_page_keys",
+    "send_writer_event",
+    "settle_derived_register_if_staged",
+    "settle_publication",
+    "settle_pull_request",
+    "source_github",
+    "source_repository_github",
+    "store_draft_content",
+]
 
 logger = structlog.get_logger(__name__)
 
-GITHUB_READ_ERRORS = (
-    requests.RequestException,
-    GitHubIntegrationError,
-    GitHubRateLimitError,
-    GitHubEgressBudgetExhausted,
-)
-
-LINK_BACK_START = "<!-- knowledge-writer-sources -->"
-LINK_BACK_END = "<!-- /knowledge-writer-sources -->"
 PULL_REQUESTS_PER_PAGE = 100
 MAX_PULL_REQUEST_PAGES = 20
 DRAFT_EVENT = "knowledge_writer draft"
@@ -88,127 +185,15 @@ OUTCOME_EVENT = "knowledge_writer outcome"
 REVIEWS_PER_PAGE = 100
 MAX_REVIEW_PAGES = 10
 SECONDS_PER_HOUR = 3600
-DRAFT_FILE_PATCH_CHARACTERS = 4_000
-DRAFT_PATCH_BUDGET_CHARACTERS = 60_000
-MAX_DRAFTED_FILES = 200
-MAX_DRAFTED_ENFORCERS = 50
-OPEN_PULL_REQUESTS_OFF = "open_pull_requests_off"
-AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
-AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
-NO_HUMAN_AUTHOR = "no_human_author"
-REVIEW_REQUEST_FAILED = "review_request_failed"
-REVIEW_REQUEST_REJECTED = "review_request_rejected"
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-DraftOutcome = Literal["refused", "logged", "opened", "failed"]
 CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale"]
-MAX_LISTED_UNSUPPORTED_LINES = 50
-MAX_LISTED_LINE_CHARACTERS = 300
-MAX_LISTED_COMPANION_FLAGS = 50
-
-
-def link_back_block(source_urls: list[str]) -> str:
-    lines = [f"- {source_url}" for source_url in source_urls]
-    return "\n".join([LINK_BACK_START, *lines, LINK_BACK_END])
 
 
 @dataclass(frozen=True)
-class DraftFlags:
-    grounding: GroundingResult
-    extra_pages: tuple[str, ...]
-    companion_flags: tuple[str, ...]
-    rules_flags: tuple[str, ...] = ()
-    unrun_enforcers: tuple[str, ...] = ()
-
-    @property
-    def is_ready_for_review(self) -> bool:
-        return (
-            self.grounding.ran
-            and not self.grounding.unsupported_lines
-            and not self.extra_pages
-            and not self.companion_flags
-            and not self.rules_flags
-            and not self.unrun_enforcers
-        )
-
-
-def pull_request_body(request: DocsRequest, flags: DraftFlags) -> str:
-    requester = f" for {request.requested_by}" if request.requested_by else ""
-    return "\n\n".join(
-        [f"The knowledge writer opened this{requester}.", *flag_sections(flags), link_back_block([request.source_url])]
-    )
-
-
-def listed_companion_flags(flags: DraftFlags) -> tuple[str, ...]:
-    return (*flags.rules_flags, *flags.companion_flags[:MAX_LISTED_COMPANION_FLAGS])
-
-
-def flag_sections(flags: DraftFlags) -> list[str]:
-    if flags.is_ready_for_review:
-        return []
-    sections = ["This is a draft. Check what is listed below before you mark it ready for review."]
-    if not flags.grounding.ran:
-        sections.append("Grounding did not run, so no added line was checked against the source change.")
-    unsupported_lines = flags.grounding.unsupported_lines
-    if unsupported_lines:
-        listed_lines = tuple(listed_line(line) for line in unsupported_lines[:MAX_LISTED_UNSUPPORTED_LINES])
-        unlisted_count = len(unsupported_lines) - len(listed_lines)
-        sections.append("These added lines have no supporting quote in the source change:")
-        sections.append(fenced_block(listed_lines))
-        if unlisted_count:
-            sections.append(f"{unlisted_count} more unsupported lines are not listed.")
-    if flags.extra_pages:
-        sections.append("These existing pages changed but were not routed to this request:")
-        sections.append("\n".join(f"- {page_path}" for page_path in flags.extra_pages))
-    if flags.rules_flags or flags.companion_flags:
-        listed_flags = tuple(listed_line(flag) for flag in listed_companion_flags(flags))
-        unlisted_count = len(flags.rules_flags) + len(flags.companion_flags) - len(listed_flags)
-        sections.append("Check these edits outside the docs pages:")
-        sections.append(fenced_block(listed_flags))
-        if unlisted_count:
-            sections.append(f"{unlisted_count} more edits outside the docs pages are not listed.")
-    if flags.unrun_enforcers:
-        sections.append(
-            "The repository's own checks could not run in the writer's sandbox. "
-            "Run them on the changed files before you merge:"
-        )
-        sections.append(fenced_block(tuple(listed_line(enforcer) for enforcer in flags.unrun_enforcers)))
-    return sections
-
-
-def listed_line(line: str) -> str:
-    if len(line) <= MAX_LISTED_LINE_CHARACTERS:
-        return line
-    return f"{line[:MAX_LISTED_LINE_CHARACTERS]}..."
-
-
-def fenced_block(lines: tuple[str, ...]) -> str:
-    longest_backtick_run = max((len(run) for line in lines for run in re.findall(r"`+", line)), default=0)
-    fence = "`" * max(3, longest_backtick_run + 1)
-    return "\n".join([f"{fence}text", *lines, fence])
-
-
-def docs_github(team_id: int, docs_owner: str, *, priority: Priority) -> GitHubIntegration | None:
-    for integration in IntegrationManager.github.oauth.list(team_id):
-        if str(integration.config.get("account", {}).get("name", "")).lower() == docs_owner.lower():
-            return GitHubIntegration(integration, source="knowledge_writer", priority=priority)
-    return None
-
-
-def source_repository_github(team_id: int) -> GitHubIntegration | None:
-    return docs_github(team_id, SOURCE_REPOSITORY.split("/", 1)[0], priority=Priority.NORMAL)
-
-
-def source_github(team_id: int, source: SourceChange, docs_repository: str) -> GitHubIntegration | None:
-    if source.repository is None:
-        return None
-    return docs_github(team_id, source.repository.split("/", 1)[0], priority=Priority.NORMAL) or docs_github(
-        team_id, docs_repository.split("/", 1)[0], priority=Priority.NORMAL
-    )
-
-
-def github_app_login() -> str | None:
-    slug = settings.GITHUB_APP_SLUG
-    return f"{slug}[bot]".lower() if slug else None
+class PublishedPullRequest:
+    repository: str
+    number: int
+    companion_pull_requests: tuple[tuple[str, int], ...] = ()
 
 
 def writer_pull_request(listed: dict, docs_repository: str, app_login: str | None) -> WriterPullRequest | None:
@@ -218,19 +203,30 @@ def writer_pull_request(listed: dict, docs_repository: str, app_login: str | Non
     author_login = str((listed.get("user") or {}).get("login", "")).lower()
     if app_login is None or author_login != app_login:
         return None
-    if head_repository != docs_repository.lower():
-        return None
-    if LINK_BACK_START not in body:
+    if head_repository != docs_repository.lower() or LINK_BACK_START not in body:
         return None
     return WriterPullRequest(number=listed["number"], url=listed["html_url"], head_branch=head["ref"])
 
 
-class OpenPullRequestsUnavailable(Exception):
-    pass
-
-
-def is_transient_status(status_code: int) -> bool:
-    return status_code >= 500 or status_code == 429
+def _fetch_open_pull_requests_page(github: GitHubIntegration, docs_repository: str, page: int) -> list[dict] | None:
+    try:
+        response = github.api_request(
+            "GET",
+            f"/repos/{docs_repository}/pulls",
+            endpoint="/repos/{owner}/{repo}/pulls",
+            params={"state": "open", "per_page": PULL_REQUESTS_PER_PAGE, "page": page},
+        )
+    except GITHUB_READ_ERRORS as error:
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
+        raise OpenPullRequestsUnavailable(type(error).__name__) from error
+    if is_transient_status(response.status_code):
+        logger.warning("knowledge_writer_open_pull_requests_deferred", status_code=response.status_code)
+        raise OpenPullRequestsUnavailable(f"status {response.status_code}")
+    if response.status_code != 200:
+        logger.warning("knowledge_writer_open_pull_requests_failed", status_code=response.status_code)
+        return None
+    listed = response.json()
+    return listed if isinstance(listed, list) else None
 
 
 def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest] | None:
@@ -240,29 +236,11 @@ def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest]
     app_login = github_app_login()
     found: list[WriterPullRequest] = []
     for page in range(1, MAX_PULL_REQUEST_PAGES + 1):
-        try:
-            response = github.api_request(
-                "GET",
-                f"/repos/{writer.docs_repository}/pulls",
-                endpoint="/repos/{owner}/{repo}/pulls",
-                params={"state": "open", "per_page": PULL_REQUESTS_PER_PAGE, "page": page},
-            )
-        except GITHUB_READ_ERRORS as error:
-            logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
-            raise OpenPullRequestsUnavailable(type(error).__name__) from error
-        if is_transient_status(response.status_code):
-            logger.warning("knowledge_writer_open_pull_requests_deferred", status_code=response.status_code)
-            raise OpenPullRequestsUnavailable(f"status {response.status_code}")
-        if response.status_code != 200:
-            logger.warning("knowledge_writer_open_pull_requests_failed", status_code=response.status_code)
+        listed_page = _fetch_open_pull_requests_page(github, writer.docs_repository, page)
+        if listed_page is None:
             return None
-        listed_page = response.json()
         found.extend(
-            pull_request
-            for pull_request in (
-                writer_pull_request(listed, writer.docs_repository, app_login) for listed in listed_page
-            )
-            if pull_request is not None
+            pr for listed in listed_page if (pr := writer_pull_request(listed, writer.docs_repository, app_login))
         )
         if len(listed_page) < PULL_REQUESTS_PER_PAGE:
             return found
@@ -270,31 +248,40 @@ def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest]
     return None
 
 
-class WriterPullRequestFailed(Exception):
-    pass
-
-
-@dataclass(frozen=True)
-class GitHubStepFailed:
-    step: str
-    status_code: int | None
-
-
-def github_step_failed(step: str, response: dict) -> GitHubStepFailed:
-    status_code = response.get("status_code")
-    return GitHubStepFailed(step=step, status_code=status_code if isinstance(status_code, int) else None)
-
-
-@dataclass(frozen=True)
-class PublishedPullRequest:
-    repository: str
-    number: int
+def _publish_derived_run(
+    run: TaskRunDTO,
+    *,
+    team_id: int,
+    writer: WriterSettings,
+    facts_repo: str,
+    is_final_attempt: bool,
+) -> PublishedPullRequest | None:
+    two_repo = publish_two_repo_change(
+        run,
+        team_id=team_id,
+        writer=writer,
+        facts_repository=facts_repo,
+        is_final_attempt=is_final_attempt,
+        capture_draft_fn=capture_draft,
+    )
+    if two_repo.stage == "published" and two_repo.docs_pull_request is not None:
+        companions = (
+            ((facts_repo, two_repo.facts_pull_request.number),) if two_repo.facts_pull_request is not None else ()
+        )
+        return PublishedPullRequest(
+            repository=writer.docs_repository,
+            number=two_repo.docs_pull_request.number,
+            companion_pull_requests=companions,
+        )
+    if two_repo.stage == "published" and two_repo.facts_pull_request is not None:
+        return PublishedPullRequest(repository=facts_repo, number=two_repo.facts_pull_request.number)
+    return None
 
 
 def open_pull_request_for_run(
     task_run_id: UUID, *, team_id: int, is_final_attempt: bool = True
 ) -> PublishedPullRequest | None:
-    writer = writer_settings()
+    writer = kw_settings.writer_settings()
     if writer is None or writer.team_id != team_id:
         log_skipped_publication(task_run_id, team_id, "unconfigured")
         return None
@@ -306,6 +293,16 @@ def open_pull_request_for_run(
     if isinstance(published, dict):
         return finish_published_pull_request(
             run, team_id, writer, pull_request_json.validate_python(published), is_final_attempt=is_final_attempt
+        )
+    product_slug = tasks_facade.read_task_state_entry(run.task_id, team_id, PRODUCT_SLUG_STATE_KEY)
+    facts_repo = writer.facts_repository or facts_repository_from_env()
+    if isinstance(product_slug, str) and product_slug and facts_repo:
+        return _publish_derived_run(
+            run,
+            team_id=team_id,
+            writer=writer,
+            facts_repo=facts_repo,
+            is_final_attempt=is_final_attempt,
         )
     return publish_change(run, team_id, writer, is_final_attempt=is_final_attempt)
 
@@ -325,17 +322,6 @@ def settle_publication(task_run_id: UUID, *, team_id: int, has_failed: bool, fai
         record_pull_request_failure(run.task_id, team_id, "publish_failed")
         return
     fail_draft(draft, "publish_failed", failure=failure)
-
-
-@dataclass(frozen=True)
-class DraftAttempt:
-    request: DocsRequest
-    task_id: UUID
-    task_run_id: UUID
-    team_id: int
-    changed_files: list[dict] = field(default_factory=list)
-    flags: DraftFlags | None = None
-    stored_content: DraftContent | None = None
 
 
 def settled_draft(run: TaskRunDTO, team_id: int) -> DraftAttempt | None:
@@ -360,9 +346,7 @@ def stored_draft_content(run: TaskRunDTO, team_id: int) -> DraftContent | None:
         )
     except ValidationError:
         return None
-    if content.task_run_id != str(run.id):
-        return None
-    return content
+    return content if content.task_run_id == str(run.id) else None
 
 
 def finish_published_pull_request(
@@ -419,24 +403,22 @@ def request_review_and_capture_opened(
     store_pull_request(draft.task_id, draft.team_id, replace(pull_request, is_review_pending=False))
 
 
-def publish_change(
-    run: TaskRunDTO, team_id: int, writer: WriterSettings, *, is_final_attempt: bool
-) -> PublishedPullRequest | None:
-    task_id, task_run_id = run.task_id, run.id
-    request = stored_request(tasks_facade.read_task_state_entry(task_id, team_id, REQUEST_STATE_KEY))
-    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
-    docs_owner = writer.docs_repository.split("/", 1)[0]
-    github = docs_github(team_id, docs_owner, priority=Priority.CRITICAL)
-    if github is None:
-        logger.warning("knowledge_writer_no_docs_github_integration", team_id=team_id, task_run_id=str(task_run_id))
-        fail_draft(draft, "no_github_integration")
-        return None
-    source_change = stored_source_change(tasks_facade.read_task_state_entry(task_id, team_id, SOURCE_CHANGE_STATE_KEY))
-    base_sha = tasks_facade.read_task_state_entry(task_id, team_id, BASE_SHA_STATE_KEY)
-    head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
-    if not isinstance(base_sha, str) or not isinstance(head_branch, str):
-        refuse_draft(draft, "base_not_recorded")
-        return None
+@frozen
+class _PreparedSingleRepoDraft:
+    change: WriterChange
+    draft: DraftAttempt
+    flags: DraftFlags
+
+
+def _prepare_single_repo_draft(
+    run: TaskRunDTO,
+    team_id: int,
+    writer: WriterSettings,
+    github: GitHubIntegration,
+    source_change: SourceChange,
+    base_sha: str,
+    draft: DraftAttempt,
+) -> _PreparedSingleRepoDraft | None:
     try:
         change = read_writer_change(run, team_id)
     except WriterChangeRefused as refused:
@@ -457,10 +439,8 @@ def publish_change(
     if changed_files is None:
         refuse_draft(draft, "unsafe_base_entry")
         return None
-    draft = DraftAttempt(
-        request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id, changed_files=changed_files
-    )
-    docs_folders = docs_folders_for(writer, task_id, team_id)
+    draft = replace(draft, changed_files=changed_files)
+    docs_folders = docs_folders_for(writer, run.task_id, team_id)
     publication = publication_check(changed_files, docs_folders, writer.docs_repository, tree.texts, head_texts(change))
     if publication.refusal is not None:
         refuse_draft(draft, publication.refusal)
@@ -469,32 +449,74 @@ def publish_change(
         grounding=ground_draft(
             source_github(team_id, source_change, writer.docs_repository), source_change, changed_files
         ),
-        extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(task_id, team_id)),
+        extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(run.task_id, team_id)),
         companion_flags=publication.flags,
         rules_flags=publication.rules_flags,
         unrun_enforcers=change.unrun_enforcers,
     )
-    draft = replace(draft, flags=flags)
-    store_draft_content(draft)
+    return _PreparedSingleRepoDraft(change=change, draft=replace(draft, flags=flags), flags=flags)
+
+
+def _admit_single_repo_gates(
+    draft: DraftAttempt,
+    *,
+    team_id: int,
+    author_login: str | None,
+    is_final_attempt: bool,
+) -> bool:
     is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
     if is_opening_pull_requests is None:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests flag")
     if not is_opening_pull_requests:
         capture_draft(draft, outcome="logged")
-        record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
-        return None
-    is_author_opted_in = author_opt_in_state(source_change.author_login)
+        record_pull_request_failure(draft.task_id, team_id, OPEN_PULL_REQUESTS_OFF)
+        return False
+    is_author_opted_in = author_opt_in_state(author_login)
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(
-            task_id, team_id, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE
+            draft.task_id, team_id, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE
         )
-        return None
+        return False
     if github_app_login() is None:
         fail_draft(draft, "no_github_app_slug")
+        return False
+    return True
+
+
+def publish_change(
+    run: TaskRunDTO, team_id: int, writer: WriterSettings, *, is_final_attempt: bool
+) -> PublishedPullRequest | None:
+    task_id, task_run_id = run.task_id, run.id
+    request = stored_request(tasks_facade.read_task_state_entry(task_id, team_id, REQUEST_STATE_KEY))
+    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
+    github = docs_github(team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.CRITICAL)
+    if github is None:
+        logger.warning("knowledge_writer_no_docs_github_integration", team_id=team_id, task_run_id=str(task_run_id))
+        fail_draft(draft, "no_github_integration")
         return None
+    source_change = stored_source_change(tasks_facade.read_task_state_entry(task_id, team_id, SOURCE_CHANGE_STATE_KEY))
+    base_sha = tasks_facade.read_task_state_entry(task_id, team_id, BASE_SHA_STATE_KEY)
+    head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
+    if not isinstance(base_sha, str) or not isinstance(head_branch, str):
+        refuse_draft(draft, "base_not_recorded")
+        return None
+
+    prepared = _prepare_single_repo_draft(run, team_id, writer, github, source_change, base_sha, draft)
+    if prepared is None:
+        return None
+    change, draft, flags = prepared.change, prepared.draft, prepared.flags
+    store_draft_content(draft)
+    if not _admit_single_repo_gates(
+        draft,
+        team_id=team_id,
+        author_login=source_change.author_login,
+        is_final_attempt=is_final_attempt,
+    ):
+        return None
+
     commit = build_commit(
         github,
         writer.docs_repository,
@@ -521,63 +543,6 @@ def publish_change(
     return PublishedPullRequest(repository=writer.docs_repository, number=pull_request.number)
 
 
-def author_opt_in_state(author_login: str | None) -> bool | None:
-    if author_login is None or author_login.lower() == github_app_login():
-        return False
-    return open_pull_requests_author_flag_state(author_login)
-
-
-@dataclass(frozen=True)
-class AuthorReview:
-    requested_login: str | None
-    skip_reason: str | None = None
-    status_code: int | None = None
-
-
-def request_author_review(
-    github: GitHubIntegration, docs_repository: str, pull_request_number: int, author_login: str | None
-) -> AuthorReview:
-    if author_login is None or author_login.lower() == github_app_login():
-        return AuthorReview(requested_login=None, skip_reason=NO_HUMAN_AUTHOR)
-    try:
-        requested = github.request_pull_request_reviews(docs_repository, pull_request_number, [author_login])
-    except Exception:
-        logger.warning("knowledge_writer_review_request_raised", pull_request_number=pull_request_number, exc_info=True)
-        requested = {"success": False}
-    if not requested.get("success") and is_review_requested_from(
-        github, docs_repository, pull_request_number, author_login
-    ):
-        return AuthorReview(requested_login=author_login)
-    if not requested.get("success"):
-        status_code = requested.get("status_code")
-        return AuthorReview(
-            requested_login=None,
-            skip_reason=REVIEW_REQUEST_FAILED,
-            status_code=status_code if isinstance(status_code, int) else None,
-        )
-    requested_logins = {str(login).lower() for login in requested.get("requested_reviewers") or []}
-    if author_login.lower() not in requested_logins:
-        return AuthorReview(requested_login=None, skip_reason=REVIEW_REQUEST_REJECTED)
-    return AuthorReview(requested_login=author_login)
-
-
-def is_transient_review_failure(review: AuthorReview) -> bool:
-    if review.skip_reason != REVIEW_REQUEST_FAILED:
-        return False
-    return review.status_code is None or is_transient_status(review.status_code)
-
-
-def is_review_requested_from(
-    github: GitHubIntegration, docs_repository: str, pull_request_number: int, author_login: str
-) -> bool:
-    try:
-        listed = github.get_pull_request(docs_repository, pull_request_number)
-    except GITHUB_READ_ERRORS:
-        return False
-    requested_logins = {str(login).lower() for login in listed.get("requested_reviewers") or []}
-    return bool(listed.get("success")) and author_login.lower() in requested_logins
-
-
 def read_writer_change(run: TaskRunDTO, team_id: int) -> WriterChange | None:
     artifact = writer_change_artifact(run.artifacts)
     if artifact is None:
@@ -588,36 +553,6 @@ def read_writer_change(run: TaskRunDTO, team_id: int) -> WriterChange | None:
     if content is None:
         raise DocsCommitFailed(f"knowledge writer could not read its change artifact: {error}")
     return parse_writer_change(content)
-
-
-def changed_files_for(change: WriterChange, tree: BaseTree) -> list[dict] | None:
-    ancestors = {directory for path in change.paths for directory in ancestor_directories(path) if directory}
-    if any(not is_absent_or_directory(tree.entries.get(directory)) for directory in ancestors):
-        return None
-    head_by_path = head_texts(change)
-    changed_files: list[dict] = []
-    for path in sorted(change.paths):
-        base_entry = tree.entries.get(path)
-        if not is_editable_base_mode(None if base_entry is None else base_entry.mode):
-            return None
-        if base_entry is None and path in change.deleted:
-            return None
-        base_text = tree.texts.get(path) if base_entry is not None else ""
-        head_text = head_by_path.get(path) if path in change.written else ""
-        status = changed_file_status(is_in_base=base_entry is not None, is_deleted=path in change.deleted)
-        try:
-            changed_files.append(changed_file_entry(path, status, base_text, head_text, change.patches.get(path)))
-        except PatchMismatch as mismatch:
-            raise WriterChangeRefused("patch_mismatch") from mismatch
-    return changed_files
-
-
-def is_absent_or_directory(entry: BaseEntry | None) -> bool:
-    return entry is None or entry.mode == DIRECTORY_MODE
-
-
-def head_texts(change: WriterChange) -> dict[str, str | None]:
-    return {path: decoded_text(content) for path, content in change.written.items()}
 
 
 def refuse_draft(draft: DraftAttempt, refusal: str) -> None:
@@ -663,34 +598,6 @@ def capture_draft(
     )
 
 
-def draft_content(draft: DraftAttempt) -> DraftContent:
-    if draft.stored_content is not None:
-        return draft.stored_content
-    flags = draft.flags
-    return DraftContent(
-        task_run_id=str(draft.task_run_id),
-        files=drafted_files(draft.changed_files[:MAX_DRAFTED_FILES]),
-        changed_file_count=len(draft.changed_files),
-        are_files_truncated=len(draft.changed_files) > MAX_DRAFTED_FILES,
-        extra_pages=list(flags.extra_pages) if flags is not None else None,
-        unsupported_lines=[listed_line(line) for line in flags.grounding.unsupported_lines[:MAX_GROUNDED_LINES]]
-        if flags is not None
-        else None,
-        grounding_ran=flags.grounding.ran if flags is not None else None,
-        companion_flags=[listed_line(flag) for flag in listed_companion_flags(flags)] if flags is not None else None,
-        unrun_enforcers=[listed_line(enforcer) for enforcer in flags.unrun_enforcers[:MAX_DRAFTED_ENFORCERS]]
-        if flags is not None
-        else None,
-    )
-
-
-def store_draft_content(draft: DraftAttempt) -> None:
-    stored = draft_content_json.dump_python(draft_content(draft), mode="json")
-    tasks_facade.update_task_state_entry(
-        draft.task_id, draft.team_id, DRAFT_CONTENT_STATE_KEY, replace_entry_with(stored)
-    )
-
-
 def capture_writer_event(event: str, *, team_id: int, event_key: str, failure_log: str, properties: dict) -> None:
     try:
         send_writer_event(event, team_id=team_id, event_key=event_key, properties=properties, raise_on_error=False)
@@ -708,123 +615,17 @@ def send_writer_event(event: str, *, team_id: int, event_key: str, properties: d
         )
 
 
-def drafted_files(changed_files: list[dict]) -> list[dict]:
-    drafted: list[dict] = []
-    remaining_patch_characters = DRAFT_PATCH_BUDGET_CHARACTERS
-    for changed_file in changed_files:
-        patch = changed_file.get("patch")
-        kept_patch = (
-            patch[: min(DRAFT_FILE_PATCH_CHARACTERS, remaining_patch_characters)] if isinstance(patch, str) else ""
-        )
-        remaining_patch_characters -= len(kept_patch)
-        drafted.append(
-            {
-                "filename": changed_file.get("filename"),
-                "status": changed_file.get("status"),
-                "patch": kept_patch,
-                "is_patch_truncated": isinstance(patch, str) and len(kept_patch) < len(patch),
-            }
-        )
-    return drafted
-
-
-def docs_folders_for(writer: WriterSettings, task_id: UUID, team_id: int) -> tuple[str, ...]:
-    return docs_folders_of(writer, tasks_facade.read_task_state_entry(task_id, team_id, DOCS_CONTENT_ROOT_STATE_KEY))
-
-
-def publication_check(
-    changed_files: list[dict],
-    docs_folders: tuple[str, ...],
-    docs_repository: str,
-    base_texts: Mapping[str, str | None],
-    head_texts: Mapping[str, str | None],
-) -> CompanionCheck:
-    docs_url_path = urlparse(docs_source_for(docs_repository).docs_url_prefix).path
-    companion = companion_check(changed_files, docs_folders, docs_url_path, base_texts, head_texts)
-    if companion.refusal is not None:
-        return companion
-    if not all(is_page_source_or_companion(changed_file["filename"]) for changed_file in changed_files):
-        return CompanionCheck(refusal="non_page_file", flags=())
-    if any(head_text is None for head_text in head_texts.values()):
-        return CompanionCheck(refusal="non_text_file", flags=())
-    return companion
-
-
-def is_page_source_or_companion(path: str) -> bool:
-    return path.endswith(DOCS_SOURCE_EXTENSIONS) or is_companion_path(path)
-
-
-def routed_page_keys(task_id: UUID, team_id: int) -> frozenset[str]:
-    stored = tasks_facade.read_task_state_entry(task_id, team_id, ROUTED_PAGE_KEYS_STATE_KEY)
-    if not isinstance(stored, list):
-        return frozenset()
-    return frozenset(page_key for page_key in stored if isinstance(page_key, str))
-
-
-def reported_step_failure(step_failed: GitHubStepFailed, team_id: int, task_run_id: UUID) -> WriterPullRequestFailed:
-    logger.warning(
-        "knowledge_writer_pull_request_step_failed",
-        task_run_id=str(task_run_id),
-        team_id=team_id,
-        step=step_failed.step,
-        status_code=step_failed.status_code,
-    )
-    failure = WriterPullRequestFailed(
-        f"knowledge writer docs pull request failed: {step_failed.step} {step_failed.status_code}"
-    )
-    capture_exception(
-        failure,
-        {
-            "team_id": team_id,
-            "task_run_id": str(task_run_id),
-            "step": step_failed.step,
-            "status_code": step_failed.status_code,
-        },
-    )
-    return failure
-
-
-def refuse_publication(task_id: UUID, team_id: int, task_run_id: UUID, reason: str) -> None:
-    capture_exception(
-        WriterPullRequestFailed("knowledge writer refused to publish a docs branch"),
-        {"team_id": team_id, "task_run_id": str(task_run_id), "reason": reason},
-    )
-    record_pull_request_failure(task_id, team_id, reason)
-
-
-def record_pull_request_failure(task_id: UUID, team_id: int, reason: str) -> None:
-    logger.warning("knowledge_writer_pull_request_failed", task_id=str(task_id), team_id=team_id, reason=reason)
-    tasks_facade.update_task_state_entry(task_id, team_id, PULL_REQUEST_FAILURE_STATE_KEY, replace_entry_with(reason))
-
-
 def open_pull_request(
     github: GitHubIntegration, docs_repository: str, request: DocsRequest, head_branch: str, flags: DraftFlags
 ) -> WriterPullRequest | GitHubStepFailed:
-    created = github.create_pull_request(
-        docs_repository.split("/", 1)[1],
+    return open_or_adopt_repo_pr(
+        github,
+        docs_repository,
         title=f"docs: update for {request.source_url}"[:255],
         body=pull_request_body(request, flags),
         head_branch=head_branch,
         draft=not flags.is_ready_for_review,
     )
-    if created.get("success"):
-        return WriterPullRequest(number=created["pr_number"], url=created["pr_url"], head_branch=head_branch)
-    already_open = already_open_pull_request(github, docs_repository, head_branch, created)
-    if already_open is None:
-        return github_step_failed("create_pull_request", created)
-    logger.info("knowledge_writer_pull_request_adopted", pull_request_number=already_open.number)
-    return already_open
-
-
-def already_open_pull_request(
-    github: GitHubIntegration, docs_repository: str, head_branch: str, created: dict
-) -> WriterPullRequest | None:
-    if created.get("status_code") != 422:
-        return None
-    listed = github.get_open_pull_request_for_head(docs_repository, head_branch)
-    if listed is None or not isinstance(listed.get("url"), str):
-        return None
-    return WriterPullRequest(number=listed["number"], url=listed["url"], head_branch=head_branch)
 
 
 def settle_pull_request(team_id: int, repository: str, pull_request_number: int, *, timed_out: bool) -> bool:
@@ -842,6 +643,27 @@ def settle_pull_request(team_id: int, repository: str, pull_request_number: int,
         return False
     close_reason = pull_request_close_reason(github, repository, closed)
     capture_outcome(team_id, repository, closed, close_reason=close_reason, approval_times=approval_times)
+    merge_commit_sha = str(closed.get("merge_commit_sha") or "") or None
+    try:
+        settle_derived_register_if_staged(
+            team_id,
+            repository,
+            pull_request_number,
+            merged=close_reason == "merged",
+            merge_commit_sha=merge_commit_sha,
+        )
+    except (FactsChangeRefused, FactsError) as err:
+        logger.warning(
+            "knowledge_writer_derived_pr_settle_aborted",
+            team_id=team_id,
+            repository=repository,
+            pull_request_number=pull_request_number,
+            error=str(err),
+        )
+        capture_exception(
+            err,
+            {"team_id": team_id, "repository": repository, "pull_request_number": pull_request_number},
+        )
     if close_reason != "merged":
         delete_writer_branch(github, team_id, repository, closed)
     return True

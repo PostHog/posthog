@@ -21,7 +21,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 from pydantic.dataclasses import dataclass
 
 from posthog.enums import LabeledStrEnum
@@ -1288,6 +1288,8 @@ class SandboxRepositoryCloneSpec:
     branch: str | None = None
 
 
+_sandbox_clone_specs_adapter = TypeAdapter(tuple[SandboxRepositoryCloneSpec, ...])
+
 SandboxStateEntryValue = bool | dict[str, str] | list[dict[str, str | bool | None]]
 
 
@@ -1305,16 +1307,9 @@ class SandboxRunExecutionState:
         if self.internal_sandbox_env:
             entries["internal_sandbox_env"] = dict(self.internal_sandbox_env)
         if self.repository_clone_specs:
-            entries["repository_clone_specs"] = [
-                {
-                    "repository": spec.repository,
-                    "shallow": spec.shallow,
-                    "blobless": spec.blobless,
-                    "commit_sha": spec.commit_sha,
-                    "branch": spec.branch,
-                }
-                for spec in self.repository_clone_specs
-            ]
+            entries["repository_clone_specs"] = _sandbox_clone_specs_adapter.dump_python(
+                self.repository_clone_specs, mode="json"
+            )
         if self.overlap_clone_boot_enabled is not None:
             entries["overlap_clone_boot_enabled"] = self.overlap_clone_boot_enabled
         return entries

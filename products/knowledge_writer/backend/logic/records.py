@@ -1,4 +1,5 @@
 from dataclasses import replace
+from typing import Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -21,6 +22,7 @@ PRODUCT_SLUG_STATE_KEY = "knowledge_writer_product_slug"
 FACTS_BASE_SHA_STATE_KEY = "knowledge_writer_facts_base_sha"
 FACTS_BASE_BRANCH_STATE_KEY = "knowledge_writer_facts_base_branch"
 FACTS_HEAD_BRANCH_STATE_KEY = "knowledge_writer_facts_head_branch"
+FACTS_RUN_ID_STATE_KEY = "knowledge_writer_facts_run_id"
 PUBLISH_STAGE_STATE_KEY = "knowledge_writer_publish_stage"
 FACTS_PULL_REQUEST_STATE_KEY = "knowledge_writer_facts_pull_request"
 STAGED_FACTS_CHANGE_STATE_KEY = "knowledge_writer_staged_facts_change"
@@ -70,6 +72,12 @@ class StagedFactsChangePointer:
     facts_pull_request_number: int | None = None
     facts_head_branch: str | None = None
     settled: bool = False
+    verified_sha256: str = ""
+    facts_base_sha: str | None = None
+    source_repository: str | None = None
+    source_commit_sha: str | None = None
+    settlement_status: Literal["pending", "merged", "closed", "aborted"] = "pending"
+    settle_error: str | None = None
 
 
 request_json = TypeAdapter(DocsRequest)
