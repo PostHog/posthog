@@ -3,6 +3,11 @@ import { useActions, useValues } from 'kea'
 import { IconPlusSmall, IconTrash } from '@posthog/icons'
 import {
     Button,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyTitle,
     Skeleton,
     Table,
     TableBody,
@@ -133,17 +138,31 @@ function BoardRows({
     if (boardsLoadFailed) {
         return (
             <TableEmpty colSpan={4}>
-                <div className="flex flex-col items-center gap-2">
-                    Could not load dashboards
-                    <Button size="sm" variant="outline" onClick={loadBoards}>
-                        Try again
-                    </Button>
-                </div>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>Could not load dashboards</EmptyTitle>
+                        <EmptyDescription>Something went wrong fetching your dashboards.</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button size="sm" variant="outline" onClick={loadBoards}>
+                            Try again
+                        </Button>
+                    </EmptyContent>
+                </Empty>
             </TableEmpty>
         )
     }
     if (boards.length === 0) {
-        return <TableEmpty colSpan={4}>No dashboards yet</TableEmpty>
+        return (
+            <TableEmpty colSpan={4}>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>No dashboards yet</EmptyTitle>
+                        <EmptyDescription>Create a dashboard to see it here.</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            </TableEmpty>
+        )
     }
     return (
         <TableBody>
