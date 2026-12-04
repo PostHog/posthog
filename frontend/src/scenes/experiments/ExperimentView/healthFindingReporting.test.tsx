@@ -281,6 +281,60 @@ describe('health finding reporting', () => {
         }
     )
 
+    it('reports each answer to "Did we get this right?", a switched answer and the note to a thumbs down, per finding', async () => {
+        renderHealth(UNEVEN_EXPOSURES)
+        await pickFromList('The experiment is paused')
+        captureSpy.mockClear()
+
+        await userEvent.click(screen.getByLabelText('No, this is wrong'))
+        await userEvent.type(
+            screen.getByPlaceholderText('What did we get wrong? (optional)'),
+            ' The flag is on {Enter}'
+        )
+        await userEvent.click(screen.getByLabelText('Yes, this is right'))
+        await pickFromList('Users are not split across variants as configured')
+        await userEvent.click(screen.getByLabelText('Yes, this is right'))
+
+        const finding = (code: string, subcode: string | null): Record<string, unknown> => ({
+            experiment_id: EXPERIMENT_ID,
+            finding_code: code,
+            finding_subcode: subcode,
+            finding_severity: 'warning',
+            finding_reason: null,
+            health_ui: 'panel',
+        })
+        expect(
+            captureSpy.mock.calls
+                .filter(([event]) =>
+                    ['experiment health finding rated', 'experiment health finding note sent'].includes(String(event))
+                )
+                .map(([event, properties]) => [event, properties])
+        ).toEqual([
+            [
+                'experiment health finding rated',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    rating: 'down',
+                }),
+            ],
+            [
+                'experiment health finding note sent',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    note: 'The flag is on',
+                }),
+            ],
+            [
+                'experiment health finding rated',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    rating: 'up',
+                }),
+            ],
+            ['experiment health finding rated', expect.objectContaining({ ...finding('srm', null), rating: 'up' })],
+        ])
+    })
+
     it.each([
         {
             container: 'wide',
@@ -367,5 +421,40 @@ describe('health finding reporting', () => {
         expect(findingEvents()).toEqual([
             ['experiment health finding acted on', 'zero_exposures', 'edit_exposure_criteria'],
         ])
+    })
+
+    it("names the server's zero-exposure cause in the closed card and reports it with its subcode", async () => {
+        renderHealth(
+            {
+                ...NO_EXPOSURES,
+                health_findings: [
+                    {
+                        ...exposureFinding(
+                            'zero_exposures',
+                            'No users exposed: the feature flag has no recorded calls',
+                            ['show_setup_code']
+                        ),
+                        subcode: 'flag_not_called',
+                    },
+                ],
+            },
+            Exposures
+        )
+        const zeroExposureEvents = (): (string | null | undefined)[][] =>
+            captureSpy.mock.calls
+                .filter(([, properties]) => properties?.finding_code === 'zero_exposures')
+                .map(([event, properties]) => [event, properties.finding_subcode, properties.action_kind])
+
+        expect(screen.getByText('Flag not called')).toBeInTheDocument()
+        expect(zeroExposureEvents()).toEqual([['experiment health finding shown', 'flag_not_called', undefined]])
+        captureSpy.mockClear()
+
+        await userEvent.click(screen.getByText('Exposures'))
+        await userEvent.click(screen.getByText('Show setup code'))
+        expect(zeroExposureEvents()).toEqual([
+            ['experiment health finding opened', 'flag_not_called', undefined],
+            ['experiment health finding acted on', 'flag_not_called', 'show_setup_code'],
+        ])
+        expect(experimentSceneLogic({ experimentId: EXPERIMENT_ID }).values.activeTabKey).toEqual('code')
     })
 })

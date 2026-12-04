@@ -27,6 +27,7 @@ import type {
     DataCatalogMetricsRunCreateParams,
     DataCatalogRelationshipProposalApi,
     DataCatalogRelationshipProposalsListParams,
+    DataCatalogUsageSuggestedMetricsRetrieveParams,
     MetricAvailabilityApi,
     MetricUsageApi,
     PaginatedDataCatalogCertificationListApi,
@@ -35,6 +36,7 @@ import type {
     PatchedDataCatalogMetricApi,
     PendingReviewCountsApi,
     RelationshipRejectApi,
+    SuggestedMetricsPageApi,
     UsageSnapshotApi,
     UsageSnapshotSummaryApi,
 } from './api.schemas'
@@ -688,5 +690,39 @@ export const dataCatalogUsageRecomputeCreate = async (
     return apiMutator<UsageSnapshotSummaryApi>(getDataCatalogUsageRecomputeCreateUrl(projectId), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getDataCatalogUsageSuggestedMetricsRetrieveUrl = (
+    projectId: string,
+    params?: DataCatalogUsageSuggestedMetricsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/data_catalog/usage/suggested_metrics/?${stringifiedParams}`
+        : `/api/projects/${projectId}/data_catalog/usage/suggested_metrics/`
+}
+
+/**
+ * One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+ * ranked, without the rows that the reader may not see.
+ */
+export const dataCatalogUsageSuggestedMetricsRetrieve = async (
+    projectId: string,
+    params?: DataCatalogUsageSuggestedMetricsRetrieveParams,
+    options?: RequestInit
+): Promise<SuggestedMetricsPageApi> => {
+    return apiMutator<SuggestedMetricsPageApi>(getDataCatalogUsageSuggestedMetricsRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }

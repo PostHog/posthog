@@ -61,6 +61,8 @@ export interface HogFunctionFilters {
     data_warehouse?: HogFunctionFilterDataWarehouse[]
     properties?: Record<string, any>[] // Global property filters that apply to all events
     filter_test_accounts?: boolean
+    /** Log transformations only: matched against each log record in place of bytecode. */
+    filter_group?: Record<string, any>
     bytecode?: HogBytecode
     /** Set by Django when compilation failed. The bytecode is null beside it, unless the save kept the last working one. */
     bytecode_error?: string
@@ -671,6 +673,7 @@ export type HogFlowInvocationContext = {
         sandboxEmail?: SandboxEmailOutcome
         sandboxEmailRetries?: number
         sandboxEmailUncertainSends?: number
+        frequencyCapHoldLine?: { key: string; member: string }
     }
     // Set by the subscription matcher consumer when an incoming event matched the
     // workflow's event-based conversion goals. shouldExitEarly reads and clears it.
@@ -723,6 +726,7 @@ export type HogFunctionInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'

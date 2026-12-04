@@ -42,7 +42,7 @@ from products.autoresearch.backend.models import (
     AutoresearchTrainingRun,
 )
 from products.autoresearch.backend.query import QueryCost
-from products.autoresearch.backend.training import artifacts
+from products.autoresearch.backend.training import artifacts, evidence
 from products.autoresearch.backend.training.recipe_validation import RecipeValidationError, validate_model_class
 from products.autoresearch.backend.training.shadow_set import (
     ARCHIVED_REASON_METRIC_KEY,
@@ -384,6 +384,9 @@ def complete_training_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> dict[str, Any]:
     """Finalize a run: pick the best iteration, decide champion vs challenger, persist the model."""
     # The TaskRun safety net calls this from a worker thread, where no request has set a
@@ -406,6 +409,9 @@ def complete_training_run(
             reader_summary=reader_summary,
             headline=headline,
             next_steps=next_steps,
+            verdict=verdict,
+            verdict_reason=verdict_reason,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
 
 
@@ -425,6 +431,20 @@ def _verified_report_notebook(training_run: AutoresearchTrainingRun, short_id: s
         return ""
     logger.warning("autoresearch_report_notebook_not_found", training_run_id=str(training_run.pk))
     return ""
+
+
+def _research_evidence(
+    training_run: AutoresearchTrainingRun, *, champion: AutoresearchModel | None, today: date
+) -> dict[str, Any] | None:
+    """The run's research evidence for its summary, or None when it cannot be computed.
+    The model result matters more than the evidence, so a failure never fails completion."""
+    try:
+        # A savepoint, so a failed read does not abort the completion's transaction.
+        with transaction.atomic():
+            return evidence.compute_research_evidence(training_run, champion=champion, today=today).to_summary()
+    except Exception:
+        logger.exception("autoresearch_research_evidence_failed", training_run_id=str(training_run.pk))
+        return None
 
 
 def _activate_pipeline(pipeline: AutoresearchPipeline) -> None:
@@ -629,6 +649,9 @@ def _finalize_under_lock(
     reader_summary: str | None,
     headline: str | None,
     next_steps: list[str] | None,
+    verdict: str | None,
+    verdict_reason: str | None,
+    verdict_next_run_in_days: int | None,
 ) -> dict[str, Any]:
     # Re-fetch under lock and re-check status inside the transaction. Both callers (the
     # complete API action and the TaskRun post_save safety net) guard on status outside
@@ -759,6 +782,12 @@ def _finalize_under_lock(
     training_run.reader_summary = reader_summary
     training_run.headline = headline
     training_run.next_steps = next_steps
+    # A reason or an interval means nothing without the verdict it explains.
+    if verdict not in AutoresearchTrainingRun.Verdict.values:
+        verdict, verdict_reason, verdict_next_run_in_days = None, None, None
+    training_run.verdict = verdict
+    training_run.verdict_reason = verdict_reason
+    training_run.verdict_next_run_in_days = verdict_next_run_in_days
     training_run.save(
         update_fields=[
             "status",
@@ -768,9 +797,16 @@ def _finalize_under_lock(
             "reader_summary",
             "headline",
             "next_steps",
+            "verdict",
+            "verdict_reason",
+            "verdict_next_run_in_days",
             "completed_at",
         ]
     )
+    research_evidence = _research_evidence(training_run, champion=model if promoted else current, today=now.date())
+    if research_evidence is not None:
+        training_run.summary = {**training_run.summary, evidence.SUMMARY_KEY: research_evidence}
+        training_run.save(update_fields=["summary"])
 
     status_before = pipeline.status
     if promoted:

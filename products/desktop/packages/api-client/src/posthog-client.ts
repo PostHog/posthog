@@ -5301,6 +5301,15 @@ export class PostHogAPIClient {
     };
   }
 
+  async getTaskRunLog(taskId: string, runId: string): Promise<string> {
+    const teamId = await this.getTeamId();
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
+    const url = new URL(`${this.api.baseUrl}${path}`);
+    url.searchParams.set("scope", "run");
+    const response = await this.api.fetcher.fetch({ method: "get", url, path });
+    return await response.text();
+  }
+
   async getTaskRunSessionLogsResult(
     taskId: string,
     runId: string,
@@ -5872,6 +5881,7 @@ export class PostHogAPIClient {
     if (params?.ordering) {
       url.searchParams.set("ordering", params.ordering);
     }
+    if (params?.sort) url.searchParams.set("sort", params.sort);
     if (params?.search) url.searchParams.set("search", params.search);
     if (params?.unread !== undefined)
       url.searchParams.set("unread", String(params.unread));

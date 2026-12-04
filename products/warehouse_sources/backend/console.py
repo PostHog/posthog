@@ -259,7 +259,7 @@ class SchemaPage:
         return Page(
             blocks=(
                 Notice(
-                    text=f"Schema {schema.name} ({schema.id}) of a {schema.source_type} source, team "
+                    text=f"Schema {schema.name} ({schema.id}) of a {schema.source_type} source, project "
                     f"{schema.team_name} ({schema.team_id}).",
                     link_text="All schemas of this source",
                     href=_tool_url(source=str(schema.source_id)),
@@ -271,7 +271,7 @@ class SchemaPage:
                         "schedule and can race it. Pause the schedule before repartition or trigger sync work, "
                         "then unpause it when you finish."
                     ),
-                    link_text="Open the team",
+                    link_text="Open the project",
                     href=_team_url(schema.team_id),
                 ),
                 cls.partitioning(schema),
@@ -314,9 +314,9 @@ class SourcePage:
         return Page(
             blocks=(
                 Notice(
-                    text=f"{source.source_type} source {source.prefix or ''} ({source.id}), team {source.team_name} "
+                    text=f"{source.source_type} source {source.prefix or ''} ({source.id}), project {source.team_name} "
                     f"({source.team_id}).",
-                    link_text="Open the team",
+                    link_text="Open the project",
                     href=_team_url(source.team_id),
                 ),
                 Table(
@@ -510,7 +510,7 @@ class WarehouseSourcesTool(ConsoleTool):
         # Danger confirms name the whole target, because schema names repeat across sources and teams.
         target = (
             f"schema {schema.name} ({schema.id}) of the {schema.source_type} source {schema.source_id}, "
-            f"team {schema.team_name} ({schema.team_id})"
+            f"project {schema.team_name} ({schema.team_id})"
         )
         columns_note = (
             f" Columns: {', '.join(schema.available_columns)}."
@@ -609,7 +609,7 @@ for old in ("repartition", "trigger-sync", "pause-schedule", "unpause-schedule",
 
 
 FILTER_PARAMS = ("days", "source_type", "error", "team")
-SCHEMA_COLUMNS = ("Schema", "Team", "Source type", "Stopped at (UTC)", "Latest error")
+SCHEMA_COLUMNS = ("Schema", "Project", "Source type", "Stopped at (UTC)", "Latest error")
 
 
 class AutoDisabledFilterForm(forms.Form):
@@ -626,7 +626,7 @@ class AutoDisabledFilterForm(forms.Form):
         label="Source type", required=False, help_text="The exact source type, for example Postgres or Stripe."
     )
     error = forms.CharField(label="Error contains", required=False, help_text="Matches any letter case.")
-    team = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team = forms.IntegerField(label="Project ID", required=False, min_value=1)
 
     def selection(self) -> AutoDisabledSchemaFilter:
         data = self.cleaned_data
@@ -738,7 +738,7 @@ class ReenableToolPage:
             Stats(
                 items=(
                     Stat(label="Auto-disabled schemas", value=str(summary.total)),
-                    Stat(label="Teams", value=str(summary.team_count)),
+                    Stat(label="Projects", value=str(summary.team_count)),
                     Stat(label="Sources", value=str(summary.source_count)),
                 )
             ),

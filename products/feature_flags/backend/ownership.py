@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Final, Optional, cast
 
 from django.db.models import Case, CharField, Count, Exists, Model, OuterRef, QuerySet, Value, When
@@ -80,7 +81,9 @@ def flag_owner_label(kind: str) -> str:
 def flag_owner_kind(flag: "FeatureFlag") -> str | None:
     """Return the product that owns this flag, or None when nothing owns it.
 
-    A flag may be owned by at most one product. `assert_flag_available_for` keeps it that way.
+    `assert_flag_available_for` keeps a flag to one owning product. A flag adopted in a race, or
+    before that check existed, can have two, and this returns only the first in `_OWNING_ACCESSORS`
+    order.
     """
     for accessor, kind, manager in _OWNING_ACCESSORS:
         related = getattr(flag, accessor)
@@ -179,6 +182,22 @@ def _owning_conditions(model: type[Model]) -> list[tuple[str, Exists]]:
     return conditions
 
 
+def flag_owner_kind_among(flag: "FeatureFlag", kinds: Collection[str]) -> str | None:
+    """Return the first of `kinds` that owns this flag, in `_OWNING_ACCESSORS` order, or None.
+
+    Use this when one of `kinds` matters even if another product owns the flag too, which
+    `flag_owner_kind` can hide. It checks only the relations of `kinds`, in one query.
+    """
+    whens = [When(condition, then=Value(kind)) for kind, condition in _owning_conditions(type(flag)) if kind in kinds]
+    return (
+        type(flag)
+        .objects_including_soft_deleted.filter(pk=flag.pk, team_id=flag.team_id)
+        .annotate(owner_kind=Case(*whens, default=Value(None, output_field=CharField())))
+        .values_list("owner_kind", flat=True)
+        .first()
+    )
+
+
 def owner_kind_counts(flags: "QuerySet[FeatureFlag]") -> dict[Optional[str], int]:
     """Count the flags in a queryset by the product that owns each one.
 
@@ -186,10 +205,17 @@ def owner_kind_counts(flags: "QuerySet[FeatureFlag]") -> dict[Optional[str], int
     the populations worth counting are too large to classify row by row. A flag no product owns
     counts under None, exactly as that function reports it.
     """
-    whens = [When(condition, then=Value(kind)) for kind, condition in _owning_conditions(flags.model)]
-    rows = (
-        flags.annotate(owner_kind=Case(*whens, default=Value(None, output_field=CharField())))
-        .values("owner_kind")
-        .annotate(total=Count("id"))
-    )
+    rows = flags.annotate(owner_kind=_owner_kind(flags.model)).values("owner_kind").annotate(total=Count("id"))
     return {row["owner_kind"]: row["total"] for row in rows}
+
+
+def owned_flag_ids(flags: "QuerySet[FeatureFlag]") -> frozenset[int]:
+    """The ids of the flags in a queryset that a product owns, with the classification of `flag_owner_kind`, as one
+    query."""
+    owned = flags.annotate(owner_kind=_owner_kind(flags.model)).filter(owner_kind__isnull=False)
+    return frozenset(owned.values_list("id", flat=True))
+
+
+def _owner_kind(model: type[Model]) -> Case:
+    whens = [When(condition, then=Value(kind)) for kind, condition in _owning_conditions(model)]
+    return Case(*whens, default=Value(None, output_field=CharField()))

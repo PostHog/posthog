@@ -10,6 +10,7 @@ import {
     formatSafeRequestTarget,
     hasTimeoutCause,
     isTimeoutError,
+    MCPToolResultError,
     parseRetryAfterSeconds,
     PostHogApiError,
     PostHogPermissionError,
@@ -108,6 +109,42 @@ const LONG_RUNNING_API_PATH =
 
 function apiRequestTimeoutMs(url: string): number {
     return LONG_RUNNING_API_PATH.test(url.split('?')[0]!) ? LONG_RUNNING_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS
+}
+
+const RELEASE_READ_PATH = /^\/api\/(?:projects|environments)\/[^/]+\/error_tracking\/releases(?:\/([^/]+))?\/?$/
+const RELEASE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
+
+async function readReleaseResponse(response: Response, isList: boolean): Promise<string> {
+    const reader = response.body?.getReader()
+    if (!reader) {
+        return ''
+    }
+
+    const decoder = new TextDecoder()
+    let bytes = 0
+    let text = ''
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) {
+                return text + decoder.decode()
+            }
+            bytes += value.byteLength
+            if (bytes > RELEASE_RESPONSE_MAX_BYTES) {
+                void reader.cancel().catch(() => undefined)
+                throw new MCPToolResultError(
+                    isList
+                        ? 'The release page is too large. Try a smaller limit, or retrieve a release by ID.'
+                        : 'This release is too large to return through MCP.',
+                    'memory_limit',
+                    'release_response_too_large'
+                )
+            }
+            text += decoder.decode(value, { stream: true })
+        }
+    } finally {
+        reader.releaseLock()
+    }
 }
 
 // Default overall timeout for an SSE stream (wall-clock cap from connect to close).
@@ -724,6 +761,7 @@ export class ApiClient {
         let rateLimitRetries = 0
         let transportRetries = 0
         const timeoutMs = timeoutOverrideMs ?? apiRequestTimeoutMs(url)
+        const releaseRead = method === 'GET' ? RELEASE_READ_PATH.exec(new URL(url).pathname) : null
 
         for (;;) {
             if (options?.signal?.aborted) {
@@ -753,9 +791,11 @@ export class ApiClient {
                 response = await this.fetch(url, { ...options, signal })
                 // Read the body inside the same guard as the connection: a stream cut
                 // short throws here, and that failure is transport, not a bad response.
-                bodyText = await response.text()
+                bodyText = releaseRead
+                    ? await readReleaseResponse(response, releaseRead[1] === undefined)
+                    : await response.text()
             } catch (error) {
-                if (error instanceof PostHogApiError) {
+                if (error instanceof PostHogApiError || error instanceof MCPToolResultError) {
                     return { success: false, error }
                 }
                 const canRetry =
@@ -920,8 +960,18 @@ export class ApiClient {
 
     projects(): Endpoint {
         return {
-            get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
-                return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            get: async ({
+                projectId,
+                timeoutMs,
+            }: {
+                projectId: string
+                timeoutMs?: number
+            }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
+                return this.fetchJson<Schemas.ProjectBackwardCompat>(
+                    `${this.baseUrl}/api/projects/${projectId}/`,
+                    undefined,
+                    { timeoutMs }
+                )
             },
 
             propertyDefinitions: async ({

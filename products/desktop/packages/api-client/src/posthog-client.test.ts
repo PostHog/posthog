@@ -1979,6 +1979,35 @@ describe("PostHogAPIClient", () => {
     );
   });
 
+  it("reads only the run's own log through the log entries endpoint", async () => {
+    const fetch = vi.fn(async ({ url }: { url: URL }) =>
+      url.pathname ===
+        "/api/projects/123/tasks/task-123/runs/run-123/log_entries/" &&
+      url.searchParams.get("scope") === "run"
+        ? new Response('{"line":1}\n')
+        : new Response("", { status: 404 }),
+    );
+    const client = new PostHogAPIClient(
+      "http://localhost:8000",
+      async () => "token",
+      async () => "token",
+      123,
+    );
+
+    (
+      client as unknown as {
+        api: { baseUrl: string; fetcher: { fetch: typeof fetch } };
+      }
+    ).api = {
+      baseUrl: "http://localhost:8000",
+      fetcher: { fetch },
+    };
+
+    await expect(client.getTaskRunLog("task-123", "run-123")).resolves.toBe(
+      '{"line":1}\n',
+    );
+  });
+
   it("presigns a task run artifact for preview", async () => {
     const fetch = vi.fn().mockResolvedValue({
       ok: true,
@@ -2324,6 +2353,7 @@ describe("PostHogAPIClient", () => {
 
       await expect(
         client.getSignalReports({
+          sort: "recommended",
           actionability: "immediately_actionable,requires_human_input",
           count_only: true,
         }),
@@ -2331,7 +2361,7 @@ describe("PostHogAPIClient", () => {
 
       const request = fetch.mock.calls[0]?.[0] as { url: URL };
       expect(request.url.toString()).toBe(
-        "http://localhost:8000/api/projects/123/signals/reports/?actionability=immediately_actionable%2Crequires_human_input&count_only=true",
+        "http://localhost:8000/api/projects/123/signals/reports/?sort=recommended&actionability=immediately_actionable%2Crequires_human_input&count_only=true",
       );
     });
   });

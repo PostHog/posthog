@@ -35,6 +35,7 @@ from products.workflows.backend.facade.workflows import SUPPORTED_ACTION_TYPES, 
 from products.workflows.backend.presentation.views.hog_flow_fields import (
     HogFlowActionTypeField,
     HogFlowConditionFiltersSerializer,
+    HogFlowFiltersSerializer,
     HogFlowMaskingSerializer,
     HogFlowVariableSerializer,
 )
@@ -87,7 +88,7 @@ class HogFlowTemplateActionSerializer(serializers.Serializer):
     )
     created_at = serializers.IntegerField(required=False)
     updated_at = serializers.IntegerField(required=False)
-    filters = HogFunctionFiltersSerializer(required=False, default=None, allow_null=True)
+    filters = HogFlowFiltersSerializer(required=False, default=None, allow_null=True)
     type = HogFlowActionTypeField(
         choices=SUPPORTED_ACTION_TYPES,
         help_text="One of: " + " | ".join(SUPPORTED_ACTION_TYPES) + ".",

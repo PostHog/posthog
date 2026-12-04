@@ -12,13 +12,15 @@ import type {
     DataCatalogMetricNameConflictApi,
     DataCatalogMetricNameConflictExistingApi,
 } from './generated/api.schemas'
-import type { NewMetricPrefill } from './proposedRows'
+import type { NewMetricPrefill } from './suggestedMetrics'
 
 export const DATA_CATALOG_DOCS_URL = 'https://posthog.com/docs/semantic-layer'
 
 export const METRIC_NAME_REGEX = /^[A-Za-z][A-Za-z0-9_]*$/
 
 export const HOGQL_METRIC_DEFINITION_KIND = 'HogQLQuery'
+
+export const CATALOG_LAYOUT = 'restructured'
 
 /** Values typed in the new metric modal, carried into the SQL editor's "Save as metric" dialog. */
 export interface MetricFormPrefill {

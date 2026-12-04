@@ -1,5 +1,5 @@
 /**
- * Editing and deleting a data quality check from the Models overview.
+ * Editing and deleting a data quality check from the data catalog.
  */
 import { expect } from '@playwright/test'
 
@@ -8,7 +8,7 @@ import { test } from '../utils/workspace-test-base'
 const CHECK_NAME = 'orders_has_rows'
 const SUBJECT_NAME = 'orders_e2e'
 
-test('edits and deletes a check from Models', async ({ page, playwrightSetup }) => {
+test('edits and deletes a check from the data catalog', async ({ page, playwrightSetup }) => {
     const workspace = await playwrightSetup.createWorkspace({ skip_onboarding: true, no_demo_data: true })
     const auth = {
         headers: {
@@ -39,9 +39,9 @@ test('edits and deletes a check from Models', async ({ page, playwrightSetup }) 
     const check = await created.json()
 
     await playwrightSetup.loginAndNavigateToTeam(page, workspace)
-    await page.goto('/models?tab=data-quality')
+    await page.goto('/data-catalog?tab=data-quality')
 
-    await page.getByLabel(`Expand checks for ${SUBJECT_NAME}`).click({ timeout: 30000 })
+    await page.getByLabel(`Show checks for ${SUBJECT_NAME}`).click({ timeout: 30000 })
     await expect(page.getByText(CHECK_NAME)).toBeVisible()
 
     await page.getByLabel(`Actions for check ${CHECK_NAME}`).click()
@@ -49,8 +49,9 @@ test('edits and deletes a check from Models', async ({ page, playwrightSetup }) 
         (response) =>
             response.url().includes('/query/HogQLMetadata/') && response.request().method() === 'POST' && response.ok()
     )
-    await page.getByRole('menuitem', { name: 'Edit' }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     await metadataResponse
+    await page.getByTestId('data-quality-check-advanced-options').click()
     await page.getByLabel('Description').fill('Every order keeps a positive id')
     const saveButton = page.getByTestId('data-quality-check-save')
     await expect(saveButton).toBeEnabled()
@@ -66,7 +67,7 @@ test('edits and deletes a check from Models', async ({ page, playwrightSetup }) 
     expect(editedCheck.last_run_at).toEqual(check.last_run_at)
 
     await page.getByLabel(`Actions for check ${CHECK_NAME}`).click()
-    await page.getByRole('menuitem', { name: 'Delete' }).click()
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     await page.getByRole('button', { name: 'Delete' }).click()
 
     await expect(page.getByText(CHECK_NAME)).toHaveCount(0)

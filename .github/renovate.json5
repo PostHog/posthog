@@ -3,15 +3,21 @@
   extends: [
     'config:best-practices',
     ':dependencyDashboardApproval',
+    // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
+    ':semanticCommitTypeAll(chore)',
   ],
-  // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app can leave about three hours between two runs, and Renovate's documentation
-  // asks for a window of at least three to four hours
-  schedule: ['* 10-13 * * 3'],
+  // The hosted Renovate app stops a run at a time limit. A run reworks every open PR whose window is open
+  // before it opens the next group, so groups that share a window can reach the limit before the last one opens.
+  // The weekly groups below have 12-hour UTC windows on Tuesdays and Thursdays. Twelve hours span several runs,
+  // so a failed run gets another attempt.
+  // Mend publishes the limit and the interval between runs for each plan: https://docs.renovatebot.com/mend-hosted/overview/
+  schedule: ['* * * * 2,4'],
+  reviewers: ['team:team-devex'],
+  labels: ['dependencies'],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
-  // The schedule bounds the volume, and the default of 2 PRs an hour cannot open every group inside the window
+  // The schedule already limits how many PRs open, so this turns off the default limit of 2 an hour
   prHourlyLimit: 0,
   // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
   // A PR approved on the dashboard also counts toward the limit
@@ -26,6 +32,15 @@
     'nodenv',
     'nvm',
   ],
+  // Renovate reads `.github/workflows` by default. This adds the workflows that Depot CI runs
+  'github-actions': {
+    managerFilePatterns: ['/^\\.depot/workflows/.+\\.ya?ml$/'],
+  },
+  // Renovate regenerates `.github/workflows/actions.lock` with this release of `gh-actions-lock`.
+  // Keep in sync with the release that `.github/workflows/ci-lint-workflows.yml` verifies with
+  constraints: {
+    ghActionsLock: 'v0.4.0',
+  },
   dependencyDashboard: {
     title: 'Renovate: Dependency Status',
     labels: [
@@ -98,6 +113,32 @@
       matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
       datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
     },
+    // The next two managers use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
+    {
+      customType: 'regex',
+      description: 'Update the golang images in the same PR as the Go version that the workflows pin',
+      managerFilePatterns: ['/(^|/)Dockerfile[^/]*$/'],
+      matchStrings: ['golang:(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-[a-z0-9.]+)?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'],
+      depNameTemplate: 'go',
+      packageNameTemplate: 'golang',
+      datasourceTemplate: 'docker',
+    },
+    {
+      customType: 'regex',
+      description: 'Update the uv images and installs in the same PR as the uv version that the workflows pin',
+      managerFilePatterns: [
+        '/(^|/)Dockerfile[^/]*$/',
+        '/^products/tasks/backend/logic/services/modal_sandbox\\.py$/',
+        '/^nodejs/tests/scenarios/cloud/host-bootstrap\\.sh$/',
+      ],
+      matchStrings: [
+        'ghcr\\.io/astral-sh/uv:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?',
+        'UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'astral-sh/uv',
+      packageNameTemplate: 'ghcr.io/astral-sh/uv',
+      datasourceTemplate: 'docker',
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -114,11 +155,14 @@
       matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       dependencyDashboardApproval: false,
+      prBodyNotes: [
+        'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
+      ],
     },
     // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
-    // Go modules have no package manager cooldown, so this is their only one
+    // Go modules and GitHub releases have no package manager cooldown, so this is their only one
     {
-      matchDatasources: ['npm', 'pypi', 'crate', 'go'],
+      matchDatasources: ['npm', 'pypi', 'crate', 'go', 'github-tags', 'github-releases'],
       matchUpdateTypes: ['major', 'minor', 'patch'],
       minimumReleaseAge: '7 days',
     },
@@ -162,6 +206,14 @@
       ],
       minimumReleaseAge: null,
     },
+    // When the current range already allows the new release, Renovate runs `npm install <name>@<version>`.
+    // That command makes the package a direct dependency, and npm rejects a direct dependency that has an override.
+    // With `bump`, Renovate edits the range in `package.json` and runs a plain `npm install`
+    {
+      matchManagers: ['npm'],
+      matchDepTypes: ['overrides'],
+      rangeStrategy: 'bump',
+    },
     // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
     // stays the same when the number of releases changes. These rules override the preset monorepo groups,
     // which would otherwise open one PR per upstream repository
@@ -169,21 +221,81 @@
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'npm non-major',
+      schedule: ['* 0-11 * * 2'],
+    },
+    // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
+    // The lane check passes a PR that mixes lanes only with this label
+    {
+      matchManagers: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
+      addLabels: ['cross-lane-change'],
+    },
+    // A dependency update in the mobile app can change the native build, which needs a release request,
+    // so the mobile team opens the PR from the dashboard when it can ship a release
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/mobile/**'],
+      groupName: 'mobile non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/mobile/**'],
+      additionalReviewers: ['team:team-mobile-app'],
+    },
+    // The desktop app has its own release. It links the agent workspace by path,
+    // so the two update in one PR
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      groupName: 'desktop non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      additionalReviewers: ['team:team-surfaces', 'team:team-agent-infrastructure'],
+    },
+    // These actions run a committed `dist/index.js` that bundles their dependencies, and Renovate cannot rebuild it.
+    // A person opens the PR from the dashboard and commits the rebuilt bundle to it
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['.github/actions/**', '.depot/actions/**'],
+      groupName: 'bundled actions non-major',
+      dependencyDashboardApproval: true,
     },
     {
       matchManagers: ['pep621'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'python non-major',
+      schedule: ['* 12-23 * * 4'],
     },
     {
       matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'cargo non-major',
+      schedule: ['* 0-11 * * 4'],
+    },
+    // The CLI has its own release. The hog worker pins its crates to the versions in `cli/Cargo.lock`,
+    // so the two update in one PR
+    {
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      groupName: 'cli non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      additionalReviewers: ['team:team-growth'],
     },
     {
       matchManagers: ['gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
+      // Shares the window of the CI group, because one run has time for both
+      schedule: ['* 12-23 * * 2'],
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
     // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
@@ -328,6 +440,9 @@
         // 12.43 changes `AnimatePresence` ordering
         'framer-motion',
         'motion',
+        // `canvas_builder` pins both to match its `framer-motion`, so they move when it moves
+        'motion-dom',
+        'motion-utils',
         // 0.4 does not fetch emoji data under jsdom, which fails the `EmojiPickerPanel` tests
         'frimousse',
         // 7.4 and 7.5 change match scores, which reorders settings search results
@@ -539,7 +654,8 @@
     {
       matchDepNames: ['chrome-headless-shell'],
       matchUpdateTypes: ['minor', 'patch'],
-      schedule: ['every 2 weeks on Monday'],
+      // The first and third Monday of each month
+      schedule: ['* * 1-7,15-21 * 1'],
       commitMessageExtra: '(chrome-headless-shell)',
       labels: ['dependencies', 'recording-rasterizer'],
     },
@@ -549,12 +665,63 @@
       matchManagers: ['github-actions'],
       groupName: 'github-actions',
     },
-    // Renovate cannot regenerate `.github/workflows/actions.lock`, so an action bump in a locked workflow fails Lint workflows.
-    // Action bumps are manual. Image digests in `container:` and `services:` still update
+    // Actions and tool versions in workflow files open on the schedule, in one PR.
+    // A digest update moves a pin to the commit that its tag points to now. The release age rule does not cover it,
+    // so it waits for approval
     {
       matchManagers: ['github-actions'],
-      matchDepTypes: ['action'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'ci non-major',
+      dependencyDashboardApproval: false,
+      schedule: ['* 12-23 * * 2'],
+    },
+    // Each of these workflow pins is held. The comment above each name gives the reason.
+    // To lift a hold, delete the name
+    {
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchDepNames: [
+        // Must match `@biomejs/biome` in the desktop and agent `package.json` files
+        '@biomejs/biome',
+        // A new release can change a mobile release build
+        'eas-cli',
+        // Must match the bun that flox ships, which Renovate cannot update
+        'bun',
+        // Must match `requires-python` in `pyproject.toml`
+        'python',
+        // Must match `rust-version` in the crates and `hog/worker/rust-toolchain.toml`
+        'rust',
+      ],
       enabled: false,
+    },
+    {
+      matchManagers: ['github-actions', 'custom.regex'],
+      matchDepNames: ['go'],
+      // A Go minor release is a new language version. Change the minor version here to take one.
+      // A range fails, because npm semver reads the `-bookworm` in an image tag as a prerelease
+      allowedVersions: '/^1\\.26\\./',
+    },
+    // The sandbox agent builder stays on its own Go minor version
+    {
+      matchFileNames: ['products/tasks/backend/sandbox/images/Dockerfile.sandbox-base'],
+      matchDepNames: ['go'],
+      allowedVersions: '/^1\\.27\\./',
+    },
+    // An image gets a digest only where its Dockerfile already pins one
+    {
+      matchManagers: ['custom.regex'],
+      pinDigests: false,
+    },
+    // The workflow, image and uv install copies of Go and uv move in one PR.
+    // Renovate gets no release dates for the images, so the release age rule does not cover them, and the PR waits for approval.
+    // Approve it once the workflow pins are in it, which happens after their 7-day release age.
+    // It touches Python and Node files, so it needs the label that lets a PR mix merge queue lanes
+    {
+      matchManagers: ['github-actions', 'custom.regex'],
+      matchDepNames: ['go', 'astral-sh/uv'],
+      groupName: 'toolchain',
+      dependencyDashboardApproval: true,
+      addLabels: ['cross-lane-change'],
     },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
     // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release

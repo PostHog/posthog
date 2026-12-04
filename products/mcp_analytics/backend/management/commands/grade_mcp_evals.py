@@ -1,9 +1,10 @@
 """Grade a saved ``run_mcp_evals`` report against the scenarios it ran, without running the agents again.
 
-The same trials can be graded again by other graders to compare them. ``jev`` sends the request,
+The same trials can be graded again by other graders to compare them. ``judge`` calls its model
+through the AI gateway, which ``run_mcp_evals`` says how to reach. ``jev`` sends the request,
 the success criteria and the agent's answer to a System One model. On TypeSafe, which is approved
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
-projects.
+projects. The scenario text is data too, so ``jev`` refuses scenarios drafted from recorded usage.
 """
 
 import json
@@ -11,7 +12,6 @@ import asyncio
 from pathlib import Path
 from typing import cast
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from pydantic import TypeAdapter, ValidationError
@@ -25,7 +25,9 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     TrialGrade,
     format_grade_summary,
     grade_trial,
+    scenarios_digest,
 )
+from products.mcp_analytics.backend.agent_evals.model_client import add_allow_recorded_prompts
 from products.mcp_analytics.backend.agent_evals.model_graders import (
     DEFAULT_GRADERS,
     DEFAULT_JUDGE_MODEL,
@@ -50,6 +52,7 @@ class Command(BaseCommand):
         )
         parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
         parser.add_argument("--concurrency", type=int, default=4)
+        add_allow_recorded_prompts(parser)
 
     def handle(self, *args: object, **options: object) -> None:
         concurrency = cast(int, options["concurrency"])
@@ -65,6 +68,8 @@ class Command(BaseCommand):
 
         try:
             run = TypeAdapter(AgentRunReport).validate_json(report_path.read_bytes())
+        except OSError as unreadable:
+            raise CommandError(f"cannot read {report_path}: {unreadable.strerror}") from None
         except ValidationError as invalid:
             raise CommandError(f"{report_path} is not a run_mcp_evals report: {invalid}") from invalid
         scenarios = {scenario.id: scenario for scenario in run.scenarios}
@@ -72,8 +77,12 @@ class Command(BaseCommand):
         if missing:
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
 
+        _keep_recorded_text_from_jev(names, run)
+
         judge_model = cast(str, options["judge_model"])
-        grader_settings = GraderSettings(anthropic_api_key=settings.ANTHROPIC_API_KEY or "", judge_model=judge_model)
+        grader_settings = GraderSettings(
+            judge_model=judge_model, allow_recorded_prompts=cast(bool, options["allow_recorded_prompts"])
+        )
         graders: dict[str, Grader] = {}
         for name in names:
             try:
@@ -83,12 +92,22 @@ class Command(BaseCommand):
         if not graders:
             raise CommandError("no grader can run")
 
-        models = {"expected_tools": "deterministic", "judge": judge_model, "jev": JEV_LATEST}
+        models = {
+            "expected_tools": "deterministic",
+            "tool_errors": "deterministic",
+            "judge": judge_model,
+            "jev": JEV_LATEST,
+        }
         report = GradedReport(
             server_origin=run.server_origin,
             model=run.model,
             effort=run.effort,
+            trials_per_scenario=run.trials_per_scenario,
+            max_turns=run.max_turns,
+            max_tokens=run.max_tokens,
             started_at=run.started_at,
+            tool_names=run.tool_names,
+            scenarios_digest=scenarios_digest(run.scenarios),
             grader_models={name: models[name] for name in graders},
             grades=asyncio.run(_grade_all(run.trials, scenarios, graders, concurrency)),
         )
@@ -107,3 +126,12 @@ async def _grade_all(
             return await grade_trial(scenarios[trial.scenario_id], trial, graders)
 
     return tuple(await asyncio.gather(*(bounded(trial) for trial in trials)))
+
+
+def _keep_recorded_text_from_jev(names: list[str], run: AgentRunReport) -> None:
+    recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
+    if "jev" in names and recorded:
+        raise CommandError(
+            f"jev cannot grade {', '.join(recorded)}: scenarios drafted from recorded usage can quote "
+            "a customer, and TypeSafe may receive no customer data"
+        )

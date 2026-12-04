@@ -282,8 +282,13 @@
         transition: opacity 100ms ease-out;
     }
 
+    /*
+     * A menu or popover opened from the toolbar portals out of the row, so the pointer leaving
+     * for it ends the row's hover. An open popup keeps the toolbar shown, so its trigger stays put.
+     */
     .quill-thread-item:hover .quill-thread-item__actions,
-    .quill-thread-item:focus-within .quill-thread-item__actions {
+    .quill-thread-item:focus-within .quill-thread-item__actions,
+    .quill-thread-item__actions:has([data-popup-open]) {
         pointer-events: auto;
         opacity: 1;
     }

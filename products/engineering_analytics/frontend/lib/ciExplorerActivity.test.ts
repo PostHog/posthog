@@ -60,4 +60,23 @@ describe('ciExplorerActivity', () => {
             { headSha: 'bbbbbbb2', runs: 1, failed: 0, latest: false, mergeQueue: true },
         ])
     })
+
+    it('marks a push whose runs are all still queued as the current commit', () => {
+        const runs = [
+            run({ id: 1 }),
+            run({
+                id: 2,
+                head_sha: 'ccccccc3',
+                status: 'queued',
+                conclusion: null,
+                run_started_at: null,
+                updated_at: '2026-06-01T11:00:00Z',
+            }),
+        ]
+
+        expect(commitRows(runs)).toMatchObject([
+            { headSha: 'aaaaaaa1', latest: false },
+            { headSha: 'ccccccc3', latest: true, elapsedSeconds: null },
+        ])
+    })
 })

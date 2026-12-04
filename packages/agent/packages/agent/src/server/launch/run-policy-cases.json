@@ -12,7 +12,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": true,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -26,7 +27,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": true,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -40,7 +42,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -54,7 +57,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -68,7 +72,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -82,7 +87,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -96,7 +102,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -110,7 +117,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -124,7 +132,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -138,7 +147,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -152,7 +162,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -166,7 +177,8 @@
         "report_activity_tool": true,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -180,7 +192,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": true,
         "thread_link": true,
-        "default_client_provenance": "posthog_web"
+        "default_client_provenance": "posthog_web",
+        "tool_only": false
       }
     },
     {
@@ -194,7 +207,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -208,7 +222,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     },
     {
@@ -222,7 +237,8 @@
         "report_activity_tool": false,
         "expects_system_prompt": false,
         "thread_link": false,
-        "default_client_provenance": null
+        "default_client_provenance": null,
+        "tool_only": false
       }
     }
   ]

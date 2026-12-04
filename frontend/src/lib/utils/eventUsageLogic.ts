@@ -2,14 +2,17 @@ import { MakeLogicType, actions, connect, kea, listeners, path } from 'kea'
 import posthog from 'posthog-js'
 
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
-import type { IntegrationConnectSurface, IntegrationLinkExistingCounts } from 'lib/integrations/utils'
+import type {
+    IntegrationConnectSurface,
+    IntegrationLinkExistingCounts,
+    IntegrationStateMismatchDetails,
+} from 'lib/integrations/utils'
 import { TimeToSeeDataPayload } from 'lib/internalMetrics'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { objectClean } from 'lib/utils/objects'
 import { retryImport } from 'lib/utils/retryImport'
 import { BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
-import type { ExposureSource } from 'scenes/experiments/exposureContract'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
 
@@ -66,6 +69,7 @@ import {
 } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import type { ExposureSource } from 'products/experiments/frontend/exposureContract'
 import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
@@ -1219,6 +1223,13 @@ export interface eventUsageLogicActions {
         kind: string
         missingScopes: string[]
     }
+    reportIntegrationStateMismatch: (
+        kind: string,
+        details: IntegrationStateMismatchDetails
+    ) => {
+        details: IntegrationStateMismatchDetails
+        kind: string
+    }
     reportInviteMembersButtonClicked: () => {
         value: true
     }
@@ -1494,6 +1505,10 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
         ) => ({ surface, discoveryId, installationId, responseAgeMs }),
         reportIntegrationConnectRejected: (kind: string, error: string) => ({ kind, error }),
         reportIntegrationScopeShortfallShown: (kind: string, missingScopes: string[]) => ({ kind, missingScopes }),
+        reportIntegrationStateMismatch: (kind: string, details: IntegrationStateMismatchDetails) => ({
+            kind,
+            details,
+        }),
         // insights
         reportDataTableColumnsUpdated: (context_type: string) => ({ context_type }),
         // insight filters
@@ -1897,6 +1912,16 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
                 integration_kind: kind,
                 missing_scopes: missingScopes,
                 missing_scope_count: missingScopes.length,
+            })
+        },
+        // The OAuth callback could not match its state token to a cookie, so the connect stopped with
+        // `posthog_state_expired`. `other_flow_cookie_present` tells an expired or dropped cookie apart
+        // from one where a parallel connect was in progress.
+        reportIntegrationStateMismatch: ({ kind, details }) => {
+            posthog.capture('integration_state_mismatch', {
+                integration_kind: kind,
+                has_token: details.hasToken,
+                other_flow_cookie_present: details.otherFlowCookiePresent,
             })
         },
         reportTimeToSeeData: async ({ payload }) => {

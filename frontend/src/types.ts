@@ -51,6 +51,7 @@ import type {
     TeamFeatureFlagPolicyConfigApi,
     TeamRealtimeCohortsApi,
     TeamWorkflowsConfigApi,
+    UserTypeEnumApi,
 } from '~/generated/core/api.schemas'
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
@@ -111,6 +112,7 @@ import type {
     SyncFrequencyBoundsApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
+import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
@@ -377,6 +379,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: UserTypeEnumApi
     uuid: string
     distinct_id: string
     first_name: string
@@ -705,15 +708,6 @@ export interface OrganizationMemberType extends BaseMemberType {
     is_2fa_enabled: boolean
 }
 
-export interface OrganizationMemberScopedApiKeysResponse {
-    has_keys: boolean
-    has_keys_active_last_week: boolean
-    keys: {
-        name: string
-        last_used_at: string | null
-    }[]
-}
-
 /**
  * This interface is only used in the frontend for fusing organization member data.
  */
@@ -797,7 +791,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
@@ -4321,7 +4315,9 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     version: number | null
     last_modified_by: UserBasicType | null
     experiment_set: number[] | null
-    experiment_set_metadata: { id: number; name: string; is_running: boolean }[] | null
+    experiment_set_metadata:
+        | { id: number; name: string; is_running: boolean; feature_flag_rule_id?: string | null }[]
+        | null
     features: MinimalEarlyAccessFeatureType[] | null
     surveys: Survey[] | null
     /** Archived flags are hidden from the flag list by default and must be disabled. */
@@ -4718,6 +4714,8 @@ export interface EventDefinition {
     media_preview_urls?: string[]
     /** Name of a single property on this event to display alongside it in PostHog UI surfaces. */
     primary_property?: string | null
+    /** Only set when the request asked for `include=query_usage`. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface EventDefinitionMetrics {
@@ -4794,6 +4792,10 @@ export interface PropertyDefinition {
     virtual?: boolean
     // Provenance when a person property is populated from a data warehouse source. Read-only.
     warehouse_origin?: WarehousePropertyOrigin | null
+    /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
+    query_usage?: QueryUsageApi | null
+    /** Up to three recent values, only set on the list when the request asked for `include=example_values`. */
+    example_values?: string[] | null
 }
 
 export interface WarehousePropertyOrigin {
@@ -4893,6 +4895,8 @@ export interface Experiment {
     description?: string
     feature_flag_key: string
     feature_flag?: FeatureFlagBasicType
+    /** The experiment rule this experiment runs on, when its flag has rules. Set on create only. */
+    feature_flag_rule_id?: string | null
     /**
      * Draft flag config for an unsaved experiment, in the flag's own input shape. Client-only:
      * `toExperimentWritePayload` extracts it into the `feature_flag` write field and strips it.
@@ -4913,6 +4917,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
@@ -5097,6 +5102,8 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
+    /** Set when the consent page shows the setup step: the server found the person eligible (`posthog/api/oauth/connect_setup_step.py`) and their organization is in the `test` arm of `oauth-connect-setup-step`. */
+    oauth_connect_setup_step?: boolean
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -5243,7 +5250,11 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {
@@ -5442,6 +5453,7 @@ export const INTEGRATION_KINDS = [
     'google-pubsub',
     'google-cloud-service-account',
     'google-cloud-storage',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-calendar',
@@ -5483,6 +5495,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -6001,6 +6014,7 @@ export enum ActivityScope {
     SIGNAL_SOURCE_CONFIG = 'SignalSourceConfig',
     SIGNAL_TEAM_CONFIG = 'SignalTeamConfig',
     STAMPHOG_REPO_CONFIG = 'StamphogRepoConfig',
+    STAMPHOG_PROJECT_SETTINGS = 'StamphogProjectSettings',
     REVIEW_REPOSITORY = 'ReviewRepository',
     REVIEW_PROJECT_SETTINGS = 'ReviewProjectSettings',
     REVIEW_INSTALLATION_CLAIM = 'ReviewInstallationClaim',
@@ -7211,6 +7225,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'
@@ -7282,6 +7297,8 @@ export interface CyclotronJobFiltersType {
     actions?: CyclotronJobFilterActions[]
     properties?: CyclotronJobFilterPropertyFilter[]
     filter_test_accounts?: boolean
+    /** Log transformations only: wrapped as `{type, values: [innerGroup]}`. */
+    filter_group?: UniversalFiltersGroup
     bytecode?: any[]
     bytecode_error?: string
 }
@@ -7337,6 +7354,8 @@ export type HogFunctionType = {
     /** Config staged for review by an agent, not live until published. Null when nothing is staged. */
     draft?: HogFunctionDraftType | null
     draft_updated_at?: string | null
+    /** Incremented every time the live config changes. */
+    version?: number
 }
 
 export type HogFunctionDraftType = Partial<

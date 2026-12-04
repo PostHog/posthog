@@ -13,15 +13,16 @@ from posthog.models import Team, User
 from products.access_control.backend.facade.testing import create_access_control
 from products.customer_analytics.backend.facade.contracts import KeyMetric
 from products.dashboards.backend.facade.api import DashboardInsights, DashboardInsightTile
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.contracts import HighlightFindings, HighlightSource
 from products.product_analytics.backend.facade.contracts import InsightSeries, SavedInsightDefinition
-from products.today.backend.facade import contracts
-from products.today.backend.facade.contracts import HighlightFindings, HighlightSource, PulsePin
+from products.today.backend.facade.contracts import PulsePin
 from products.today.backend.logic import pinned, pulse_pins
 from products.today.backend.logic.today_highlights import routine
 from products.today.backend.temporal.inputs import PinnedNumber, ResolvePinsInputs
 
 TODAY = date(2026, 10, 13)
-METRICS = TypeAdapter(list[contracts.HighlightMetric])
+METRICS = TypeAdapter(list[highlight_contracts.HighlightMetric])
 POINTS = [(TODAY - timedelta(days=d), 2.0 if d <= 7 else 1.0) for d in range(14, 0, -1)]
 
 

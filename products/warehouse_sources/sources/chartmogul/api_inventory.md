@@ -18,19 +18,22 @@ only the activities endpoint documents a genuine server-side date filter on a fi
 
 ## Endpoints
 
-| Schema                 | Path                                          | Data key              | Primary key              | Partition key | Incremental                  |
-| ---------------------- | --------------------------------------------- | --------------------- | ------------------------ | ------------- | ---------------------------- |
-| customers              | `/v1/customers`                               | `entries`             | `uuid`                   | —             | full refresh (no timestamp)  |
-| customer_subscriptions | `/v1/customers/{customer_uuid}/subscriptions` | `entries`             | `customer_uuid` + `uuid` | —             | full refresh (no filter)     |
-| plans                  | `/v1/plans`                                   | `plans`               | `uuid`                   | —             | full refresh                 |
-| plan_groups            | `/v1/plan_groups`                             | `plan_groups`         | `uuid`                   | —             | full refresh                 |
-| invoices               | `/v1/invoices`                                | `invoices`            | `uuid`                   | `date`        | full refresh                 |
-| activities             | `/v1/activities`                              | `entries`             | `uuid`                   | `date`        | `start-date` server filter   |
-| subscription_events    | `/v1/subscription_events`                     | `subscription_events` | `id`                     | `created_at`  | full refresh (no range)      |
-| opportunities          | `/v1/opportunities`                           | `entries`             | `uuid`                   | `created_at`  | full refresh (no range)      |
-| metrics                | `/v1/metrics/all`                             | `entries`             | `date`                   | `date`        | full refresh (recalculated)  |
-| metrics_mrr            | `/v1/metrics/mrr`                             | `entries`             | `date`                   | `date`        | full refresh (recalculated)  |
-| data_sources           | `/v1/data_sources`                            | `data_sources`        | `uuid`                   | `created_at`  | full refresh (not paginated) |
+| Schema                 | Path                                          | Data key              | Primary key                | Partition key | Incremental                  |
+| ---------------------- | --------------------------------------------- | --------------------- | -------------------------- | ------------- | ---------------------------- |
+| customers              | `/v1/customers`                               | `entries`             | `uuid`                     | —             | full refresh (no timestamp)  |
+| customer_subscriptions | `/v1/customers/{customer_uuid}/subscriptions` | `entries`             | `customer_uuid` + `uuid`   | —             | full refresh (no filter)     |
+| plans                  | `/v1/plans`                                   | `plans`               | `uuid`                     | —             | full refresh                 |
+| plan_groups            | `/v1/plan_groups`                             | `plan_groups`         | `uuid`                     | —             | full refresh                 |
+| plan_group_plans       | `/v1/plan_groups/{plan_group_uuid}/plans`     | `plans`               | `plan_group_uuid` + `uuid` | —             | full refresh (no filter)     |
+| contacts               | `/v1/contacts`                                | `entries`             | `uuid`                     | —             | full refresh (no timestamp)  |
+| tasks                  | `/v1/tasks`                                   | `entries`             | `task_uuid`                | `created_at`  | full refresh (no range)      |
+| invoices               | `/v1/invoices`                                | `invoices`            | `uuid`                     | `date`        | full refresh                 |
+| activities             | `/v1/activities`                              | `entries`             | `uuid`                     | `date`        | `start-date` server filter   |
+| subscription_events    | `/v1/subscription_events`                     | `subscription_events` | `id`                       | `created_at`  | full refresh (no range)      |
+| opportunities          | `/v1/opportunities`                           | `entries`             | `uuid`                     | `created_at`  | full refresh (no range)      |
+| metrics                | `/v1/metrics/all`                             | `entries`             | `date`                     | `date`        | full refresh (recalculated)  |
+| metrics_mrr            | `/v1/metrics/mrr`                             | `entries`             | `date`                     | `date`        | full refresh (recalculated)  |
+| data_sources           | `/v1/data_sources`                            | `data_sources`        | `uuid`                     | `created_at`  | full refresh (not paginated) |
 
 Notes:
 
@@ -43,6 +46,14 @@ Notes:
   child accepts only `cursor` and `per_page`, with no filters, so it is full refresh. Every date on the
   object is hyphenated (`start-date`, `end-date`), unlike every partition key this source uses, so
   the table is left unpartitioned.
+- **plan_group_plans** fans out over the plan_groups listing. Each plan row gets the parent's `uuid`
+  as `plan_group_uuid`, because a plan can belong to more than one group, so the pair is the primary
+  key. The child accepts only `cursor` and `per_page`, so it is full refresh.
+- **Contacts** carry no creation or update timestamp, and the list filters only by customer, email or
+  source, so it is full refresh and unpartitioned.
+- **Tasks** filter by date only on `due_date_on_or_after` / `_on_or_before`, and a due date can move in
+  either direction, so it cannot serve as an incremental cursor. Its id is `task_uuid`, and
+  `created_at` is the partition key.
 - **Activities** is the only endpoint with a documented server-side `start-date` / `end-date` filter,
   and is documented to return rows in ascending chronological order, so it is synced incrementally on
   the `date` field with `sort_mode="asc"`.
@@ -63,6 +74,11 @@ Notes:
 - **data_sources** returns the full list in a single response (no cursor), so it is fetched once.
 
 ## Endpoints deliberately not synced
+
+- `/v1/customers/{customer_uuid}/attributes` (custom attributes and tags) returns the same `tags`,
+  `stripe` and `custom` objects that every `/v1/customers` list entry already carries under
+  `attributes`. A table for it would make one request per customer for data the `customers` table
+  already holds.
 
 - `/v1/metrics/arr`, `/arpa`, `/asp`, `/ltv`, `/customer-count`, `/churn-rate`, `/mrr-churn-rate`
   each return entries of `{date, <one metric>, percentage-change}`. `/v1/metrics/all` already carries

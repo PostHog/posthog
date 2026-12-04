@@ -1,7 +1,7 @@
 import re
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import time_machine
@@ -58,7 +58,12 @@ from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
-from products.replay_vision.backend.tests.helpers import create_experiment, seed_scanner_spend, snapshot_for
+from products.replay_vision.backend.tests.helpers import (
+    create_experiment,
+    make_scanner,
+    seed_scanner_spend,
+    snapshot_for,
+)
 from products.replay_vision.backend.variant_analysis import VariantAnalysisDifference, VariantAnalysisLine
 
 from ee.hogai.tool import ApprovalResumePayload, MaxTool
@@ -70,7 +75,7 @@ _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
 _REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
-_BATCH_EXISTS_PATH = "products.replay_vision.backend.max_tools.SessionReplayEvents.batch_exists"
+_BATCH_EXISTS_PATH = "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.batch_exists"
 
 
 @pytest.fixture(autouse=True)
@@ -616,7 +621,7 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         with patch("products.replay_vision.backend.max_tools.record_scanner_limit_reached") as record:
             content, artifact = await self._tool()._arun_impl(session_ids=["s1", "s2"], scanner_id=str(scanner.id))
 
-        assert {r["scan_outcome"] for r in artifact["results"]} == {"skipped_scanner_limit"}
+        assert {r["scan_outcome"] for r in cast(Any, artifact["results"])} == {"skipped_scanner_limit"}
         assert "2 were skipped: this scanner reached its own credit limit." in content
         assert "billing period resets" in content
         record.assert_called_once_with("max_tool")
@@ -639,7 +644,7 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["s1"], scanner_id=str(scanner.id))
 
-        assert [r["scan_outcome"] for r in artifact["results"]] == ["started"]
+        assert [r["scan_outcome"] for r in cast(Any, artifact["results"])] == ["started"]
         assert "credit limit" not in content
         record.assert_not_called()
 
@@ -703,7 +708,7 @@ class TestCompareReplayVisionVariantsTool(BaseTest):
         )
         _, artifact = await self._tool()._arun_impl(scanner_id=str(scanner.id))
 
-        assert artifact == {"error": "wrong_scanner_type"}
+        assert artifact == {"error": "no_experiment_scope"}
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -842,7 +847,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
         with (
             self._only_found("found"),
-            patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
+            patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
 
@@ -1029,7 +1034,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=child, origin="inline")
         await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
         content, _ = await GetReplayVisionScanResultsTool(team=child, user=self.user, config=config)._arun_impl(
-            scan_id=artifact["scan_id"]
+            scan_id=cast(str, artifact["scan_id"])
         )
 
         assert artifact["scan_id"] == str(scanner.id)
@@ -1375,7 +1380,7 @@ class TestUpdateReplayVisionScannerTool(BaseTest):
             "estimated_at": timezone.now(),
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -1602,7 +1607,7 @@ class TestReplayVisionLifecycleTools(BaseTest):
             "model": ScannerModel.GEMINI_3_8_FLASH,
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

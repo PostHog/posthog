@@ -58,6 +58,8 @@ class TestDeletionRequestConsole(BaseTest):
             "end_time": now - timedelta(minutes=1),
             "status": RequestStatus.DRAFT,
         }
+        if fields.get("status") == RequestStatus.PENDING:
+            defaults["count"] = 5
         return DataDeletionRequest.objects.create(**{**defaults, **fields})
 
     def _url(self, obj: DataDeletionRequest, panel: str = "", operation: str = "") -> str:
@@ -103,7 +105,7 @@ class TestDeletionRequestConsole(BaseTest):
             "Duplicate as a new draft",
         ):
             assert title in content
-        assert f"/admin/console/teams/{self.team.pk}/" in content
+        assert f"/admin/console/projects/{self.team.pk}/" in content
         assert f"By {self.user.email}" in content
         assert "Show all" in content
         for panel in console.panels_for("deletion-request"):
@@ -276,6 +278,19 @@ class TestDeletionRequestConsole(BaseTest):
         assert response.status_code == 200
         assert "Could not count the events already queued for deletion" in response.content.decode()
 
+    def test_approve_refuses_a_request_without_a_count(self) -> None:
+        obj = self._request(status=RequestStatus.PENDING, count=None)
+
+        response = self.client.post(
+            self._url(obj, "workflow", "approve"),
+            {"execution_mode": "deferred", "criteria_revision": "", "reason": "Ticket 123"},
+        )
+
+        assert "no count of matching events" in response.content.decode()
+        assert "confirm_token" not in (response.context or {})
+        obj.refresh_from_db()
+        assert (obj.status, obj.approved) == (RequestStatus.PENDING, False)
+
     def test_an_approval_confirmed_for_one_request_cannot_approve_another(self) -> None:
         previewed = self._request(status=RequestStatus.PENDING)
         other = self._request(status=RequestStatus.PENDING)
@@ -374,11 +389,19 @@ class TestDeletionRequestConsole(BaseTest):
         }
         assert f"Skipped 1 request that changed since you reviewed them: {edited.pk}" in confirmed.content.decode()
 
-    @parameterized.expand([("unsupported_mode", ExecutionMode.DEFERRED, ""), ("revision_not_a_string", None, 5)])
+    @parameterized.expand(
+        [
+            ("unsupported_mode", ExecutionMode.DEFERRED, "", 5),
+            ("revision_not_a_string", None, 5, 5),
+            ("no_count", None, "", None),
+        ]
+    )
     def test_bulk_approve_refuses_what_it_cannot_run(
-        self, _name: str, mode: ExecutionMode | None, revision: object
+        self, _name: str, mode: ExecutionMode | None, revision: object, count: int | None
     ) -> None:
-        obj = self._request(request_type=RequestType.PROPERTY_REMOVAL, properties=["$ip"], status=RequestStatus.PENDING)
+        obj = self._request(
+            request_type=RequestType.PROPERTY_REMOVAL, properties=["$ip"], status=RequestStatus.PENDING, count=count
+        )
 
         response = self._bulk_approve([obj], mode or ExecutionMode.IMMEDIATE, json.dumps({str(obj.pk): revision}))
 
