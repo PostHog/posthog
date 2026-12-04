@@ -144,6 +144,13 @@ const emailQueueToSendMs = new Histogram({
     buckets: [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
 
+const emailAcceptToSesMs = new Histogram({
+    name: 'cdp_email_accept_to_ses_ms',
+    help: 'Milliseconds from the invocation acceptedAt timestamp (stamped when the transactional API builds the send; scheduled time for a scheduled send; queue due time for a workflow send) until AWS SES returns a message ID. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
+    labelNames: ['source', 'priority_class', 'with_files', 'mode'],
+    buckets: [5, 10, 20, 35, 50, 75, 100, 150, 250, 500, 1_000, 2_500, 5_000, 10_000],
+})
+
 type EmailQueueWait = { source: 'transactional_api' | 'workflow'; startedAt: DateTime; teamCapped: boolean }
 
 // A transactional API send waits from the caller's 202: `acceptedAt` when the API stamped it, which counts time on the
@@ -1813,23 +1820,34 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
+        const priorityClass = getEmailQueuePriorityClass(result.invocation.hogFunction.metadata)
         if (queueWait) {
             emailQueueToSendMs
                 .labels({
                     source: queueWait.source,
-                    priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                    priority_class: priorityClass,
                     team_capped: queueWait.teamCapped ? 'true' : 'false',
                     with_files: withFiles,
                 })
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
+        const oneAttempt = Boolean(deadline) || this.sesOneAttemptTeams(result.invocation.teamId)
         const outcome = await this.sesTransport.send(
-            deadline
-                ? { email: sendEmailParams, files, deadline }
-                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
+            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams, oneAttempt }
         )
-        return messageIdOrSendError(outcome, from.email)
+        const messageId = messageIdOrSendError(outcome, from.email)
+        if (queueWait) {
+            emailAcceptToSesMs
+                .labels({
+                    source: queueWait.source,
+                    priority_class: priorityClass,
+                    with_files: withFiles,
+                    mode: oneAttempt ? 'one_attempt' : 'pooled',
+                })
+                .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+        }
+        return messageId
     }
 
     private generateUnsubscribeHeaders(

@@ -88,6 +88,7 @@ import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { RecipientTokensService } from './recipient-tokens.service'
+import { SesTransport } from './ses-transport'
 
 async function metricValue(name: string, labels: Record<string, string>, metricName = name): Promise<number> {
     const metric = await register.getSingleMetric(name)!.get()
@@ -979,6 +980,175 @@ describe('EmailService', () => {
                     const waitMs = (await metricValue(name, labels, `${name}_sum`)) - sumBefore
                     expect(waitMs).toBeGreaterThanOrEqual(minWaitMs)
                     expect(waitMs).toBeLessThan(maxWaitMs)
+                }
+            )
+        })
+
+        describe('accept-to-SES latency', () => {
+            const name = 'cdp_email_accept_to_ses_ms'
+
+            const acceptToSesBucket = async (labels: Record<string, string>, le: number): Promise<number> => {
+                const metric = await register.getSingleMetric(name)?.get()
+                const values: {
+                    labels: Partial<Record<string, string | number>>
+                    value: number
+                    metricName?: string
+                }[] = metric?.values ?? []
+                const sample = values.find(
+                    (value) =>
+                        value.metricName === `${name}_bucket` &&
+                        value.labels.le === le &&
+                        Object.entries(labels).every(([key, labelValue]) => value.labels[key] === labelValue)
+                )
+                return sample?.value ?? 0
+            }
+
+            it.each([
+                [
+                    'transactional_api',
+                    'fast',
+                    'pooled',
+                    '',
+                    10,
+                    20,
+                    20,
+                    35,
+                    (nowMs: number): void => {
+                        invocation.state.globals.event.event = '$transactional_email'
+                        invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                        invocation.state.acceptedAt = DateTime.fromMillis(nowMs - 10, { zone: 'utc' }).toISO()!
+                    },
+                ],
+                [
+                    'transactional_api',
+                    'fast',
+                    'one_attempt',
+                    'match_team',
+                    15,
+                    30,
+                    35,
+                    50,
+                    (nowMs: number): void => {
+                        invocation.state.globals.event.event = '$transactional_email'
+                        invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                        invocation.state.acceptedAt = DateTime.fromMillis(nowMs - 15, { zone: 'utc' }).toISO()!
+                    },
+                ],
+                [
+                    'workflow',
+                    'bulk',
+                    'pooled',
+                    '',
+                    5,
+                    10,
+                    10,
+                    20,
+                    (nowMs: number): void => {
+                        invocation.queueDueAt = DateTime.fromMillis(nowMs - 5, { zone: 'utc' })
+                    },
+                ],
+            ] as const)(
+                'observes sub-100ms %s %s (%s) accept-to-SES latency in the right bucket',
+                async (
+                    source,
+                    priorityClass,
+                    mode,
+                    oneAttemptTeams,
+                    queueMs,
+                    sesMs,
+                    lowerBucket,
+                    matchingBucket,
+                    setUp
+                ) => {
+                    const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+                    pinDate(nowMs)
+                    const originalSend = SesTransport.prototype.send
+                    const sendSpy = jest.spyOn(SesTransport.prototype, 'send').mockImplementationOnce(async function (
+                        this: SesTransport,
+                        send
+                    ) {
+                        const outcome = await originalSend.call(this, send)
+                        jest.setSystemTime(nowMs + sesMs)
+                        return outcome
+                    })
+                    try {
+                        invocation.queue = 'email'
+                        invocation.queueCreatedAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })
+                        invocation.queueDueAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })
+                        setUp(nowMs)
+
+                        const labels = {
+                            source,
+                            priority_class: priorityClass,
+                            with_files: 'false',
+                            mode,
+                        }
+                        const countBefore = await metricValue(name, labels, `${name}_count`)
+                        const sumBefore = await metricValue(name, labels, `${name}_sum`)
+                        const lowerBefore = await acceptToSesBucket(labels, lowerBucket)
+                        const matchBefore = await acceptToSesBucket(labels, matchingBucket)
+
+                        const activeService = createService({
+                            sesOneAttemptTeams: oneAttemptTeams === 'match_team' ? `${invocation.teamId}` : '',
+                        })
+                        const result = await activeService.executeSendEmail(invocation)
+
+                        expect(result.error).toBeUndefined()
+                        expect(await metricValue(name, labels, `${name}_count`)).toBe(countBefore + 1)
+                        expect(await metricValue(name, labels, `${name}_sum`)).toBe(sumBefore + queueMs + sesMs)
+                        expect(await acceptToSesBucket(labels, lowerBucket)).toBe(lowerBefore)
+                        expect(await acceptToSesBucket(labels, matchingBucket)).toBe(matchBefore + 1)
+                    } finally {
+                        sendSpy.mockRestore()
+                        jest.useRealTimers()
+                    }
+                }
+            )
+
+            it.each([
+                [
+                    'SES refuses the send',
+                    false,
+                    { status: 400, type: 'MessageRejected', message: 'Rejected' } as FakeSesFault,
+                    1,
+                ],
+                [
+                    'SES throttles the send',
+                    false,
+                    { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' } as FakeSesFault,
+                    1,
+                ],
+                ['the send is a test send', true, null, 0],
+            ])(
+                'does not observe cdp_email_accept_to_ses_ms when %s',
+                async (_desc, isTest, fault, expectedQueueToSendDelta) => {
+                    invocation.queue = 'email'
+                    invocation.state.globals.event.event = '$transactional_email'
+                    invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                    invocation.state.acceptedAt = DateTime.utc().minus({ milliseconds: 40 }).toISO()!
+                    if (fault) {
+                        ses.failWith(fault)
+                    }
+
+                    const queueLabels = {
+                        source: 'transactional_api',
+                        priority_class: 'fast',
+                        team_capped: 'false',
+                        with_files: 'false',
+                    }
+                    const acceptBefore = await metricTotal(name, {}, `${name}_count`)
+                    const queueBefore = await metricValue(
+                        'cdp_email_queue_to_send_ms',
+                        queueLabels,
+                        'cdp_email_queue_to_send_ms_count'
+                    )
+
+                    await service.executeSendEmail(invocation, isTest)
+
+                    expect(await metricTotal(name, {}, `${name}_count`)).toBe(acceptBefore)
+                    expect(
+                        await metricValue('cdp_email_queue_to_send_ms', queueLabels, 'cdp_email_queue_to_send_ms_count')
+                    ).toBe(queueBefore + expectedQueueToSendDelta)
                 }
             )
         })
@@ -2825,9 +2995,19 @@ describe('EmailService', () => {
                         await metricTotal('cdp_ses_send_duration_ms', {}, 'cdp_ses_send_duration_ms_count'),
                         await metricTotal('cdp_email_queue_to_send_ms', {}, 'cdp_email_queue_to_send_ms_count'),
                     ]
+                    const acceptCount = (withFiles: string): Promise<number> =>
+                        metricTotal(
+                            'cdp_email_accept_to_ses_ms',
+                            withFiles === 'true'
+                                ? { with_files: withFiles, mode: 'one_attempt' }
+                                : { with_files: withFiles },
+                            'cdp_email_accept_to_ses_ms_count'
+                        )
                     const countedBefore = await latencyCounts(counted)
                     const untouchedBefore = await latencyCounts(untouched)
                     const allSeriesBefore = await allSeries()
+                    const acceptCountedBefore = await acceptCount(counted)
+                    const acceptUntouchedBefore = await acceptCount(untouched)
 
                     const result = await sender().executeSendEmail(invocation)
 
@@ -2837,6 +3017,8 @@ describe('EmailService', () => {
                     expect(await latencyCounts(counted)).toEqual(countedBefore.map((count) => count + 1))
                     expect(await latencyCounts(untouched)).toEqual(untouchedBefore)
                     expect(await allSeries()).toEqual(allSeriesBefore.map((count) => count + 1))
+                    expect(await acceptCount(counted)).toBe(acceptCountedBefore + (sesResult === 'success' ? 1 : 0))
+                    expect(await acceptCount(untouched)).toBe(acceptUntouchedBefore)
                 }
             )
 

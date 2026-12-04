@@ -114,6 +114,7 @@ from products.messaging.backend.facade.transactional_email import (
     send_transactional_email,
     sender_address_error,
     sync_transactional_workflow,
+    transactional_email_django_overhead,
     transactional_email_stage,
 )
 from products.messaging.backend.presentation.views.code_send_fields import (
@@ -1300,13 +1301,14 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
 
     def dispatch(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         started_at = time.monotonic()
-        try:
-            return cast(Any, super()).dispatch(request, *args, **kwargs)
-        finally:
-            # A body that fails validation never reaches the action, so its validation time is recorded here.
-            self._end_request_validation()
-            if self._is_transactional_email_send():
-                observe_transactional_email_stage("total", time.monotonic() - started_at)
+        with transactional_email_django_overhead():
+            try:
+                return cast(Any, super()).dispatch(request, *args, **kwargs)
+            finally:
+                # A body that fails validation never reaches the action, so its validation time is recorded here.
+                self._end_request_validation()
+                if self._is_transactional_email_send():
+                    observe_transactional_email_stage("total", time.monotonic() - started_at)
 
     def perform_authentication(self, request: Any) -> None:
         with self._send_stage("auth"):

@@ -1,5 +1,5 @@
 import addressparser from 'nodemailer/lib/addressparser'
-import { Counter } from 'prom-client'
+import { Counter, Histogram } from 'prom-client'
 
 import { MinimalAppMetric } from '~/cdp/types'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -189,6 +189,13 @@ const reportsToRecipient = (rec: SesEventRecord, entries: string[]): boolean => 
 const sesDeliveriesNotToRecipientCounter = new Counter({
     name: 'email_tracking_deliveries_not_to_recipient_total',
     help: 'SES Delivery records left out of email_delivered because they reached only cc or bcc recipients',
+})
+
+const sesDeliveryProcessingTimeMs = new Histogram({
+    name: 'cdp_email_ses_processing_time_ms',
+    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, for attributed non-test primary-recipient deliveries on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
+    labelNames: ['source'],
+    buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
 
 // SES reports one Delivery per receiving server, so a send with cc or bcc set gets several, while email_sent counts
@@ -721,6 +728,16 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     }
                 } else if ('delivery' in rec && rec.delivery) {
                     timestamp = rec.delivery.timestamp
+                    const processingTimeMillis = rec.delivery.processingTimeMillis
+                    if (
+                        typeof processingTimeMillis === 'number' &&
+                        Number.isFinite(processingTimeMillis) &&
+                        processingTimeMillis >= 0
+                    ) {
+                        sesDeliveryProcessingTimeMs
+                            .labels({ source: isTransactionalMail(rec.mail) ? 'transactional_api' : 'workflow' })
+                            .observe(processingTimeMillis)
+                    }
                 } else if ('bounce' in rec && rec.bounce) {
                     timestamp = rec.bounce.timestamp
                     // Whether the address will ever accept mail again. A hard bounce is also written

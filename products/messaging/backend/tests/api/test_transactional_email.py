@@ -92,6 +92,13 @@ def _stage_counts() -> dict[str, float]:
     }
 
 
+def _django_overhead(route: str) -> tuple[float, float]:
+    return (
+        REGISTRY.get_sample_value("messaging_transactional_email_django_overhead_seconds_count", {"route": route}) or 0,
+        REGISTRY.get_sample_value("messaging_transactional_email_django_overhead_seconds_sum", {"route": route}) or 0,
+    )
+
+
 WELCOME_DELIVERED = {
     "subject": "Welcome, Jane",
     "html": "<p>Hi Jane</p>",
@@ -260,6 +267,38 @@ class TestTransactionalEmail(APIBaseTest):
             "distinct_id": expected_distinct_id,
             "variables": {"link": "https://example.com/reset", "nickname": None},
         }
+
+    def test_observes_django_overhead_excluding_cdp_call_time(self, mock_post, _flag, capture):
+        now = 100.0
+
+        def post_with_cdp_latency(*_args: Any, **_kwargs: Any) -> MagicMock:
+            nonlocal now
+            now += 0.250
+            return MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
+
+        def capture_with_django_latency(**kwargs: Any) -> None:
+            nonlocal now
+            if kwargs.get("event") == "transactional email api send":
+                now += 0.015
+
+        mock_post.side_effect = post_with_cdp_latency
+        capture.side_effect = capture_with_django_latency
+        client = self._psak_client(["hog_flow:write"])
+        single_before = _django_overhead("single")
+        batch_before = _django_overhead("batch")
+
+        with patch("time.monotonic", side_effect=lambda: now):
+            response = client.post(self.send_email_url, self._code_send(), format="json")
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        single_after = _django_overhead("single")
+        assert single_after[0] == single_before[0] + 1
+        assert single_after[1] - single_before[1] == pytest.approx(0.015, abs=1e-6)
+        assert _django_overhead("batch") == batch_before
+
+        rejected_response = client.post(self.send_email_url, {"to": "not-an-email"}, format="json")
+        assert rejected_response.status_code == status.HTTP_400_BAD_REQUEST
+        assert _django_overhead("single") == single_after
 
     @parameterized.expand([("send_email",), ("send_email_nested",)])
     def test_template_send_ignores_category(self, mock_post, _flag, _capture, route):

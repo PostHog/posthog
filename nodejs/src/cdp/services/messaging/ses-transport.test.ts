@@ -57,10 +57,14 @@ const { metadata, bytes } = attachmentFile({ filename: 'report.pdf', contentType
 const files = [{ file: metadata, bytes }]
 const withFiles = { email, files, deadline: new AbortController().signal }
 
-async function metricValue(name: string, labels: Record<string, string>): Promise<number> {
+async function metricValue(name: string, labels: Record<string, string>, metricName = name): Promise<number> {
     const metric = await register.getSingleMetric(name)!.get()
-    const sample = metric.values.find((value) =>
-        Object.entries(labels).every(([key, labelValue]) => value.labels[key] === labelValue)
+    const values: { labels: Partial<Record<string, string | number>>; value: number; metricName?: string }[] =
+        metric.values
+    const sample = values.find(
+        (value) =>
+            (value.metricName ?? name) === metricName &&
+            Object.entries(labels).every(([key, labelValue]) => value.labels[key] === labelValue)
     )
     return sample?.value ?? 0
 }
@@ -557,5 +561,25 @@ describe('SesTransport', () => {
                 })
             }
         )
+    })
+
+    describe('send duration client mode label', () => {
+        it.each([
+            ['plain one-attempt send', { email, oneAttempt: true }, 'false', 'one_attempt'],
+            ['plain pooled send', { email, oneAttempt: false }, 'false', 'pooled'],
+            ['attachment send', withFiles, 'true', 'one_attempt'],
+        ] as const)('labels cdp_ses_send_duration_ms for a %s', async (_name, send, withFilesLabel, mode) => {
+            const { endpoint } = await sesPeer('http', (_request, response) => answerAccepted(response, 'm-mode'))
+            transport = sesTransportFor({ endpoint })
+            const labels = { result: 'success', with_files: withFilesLabel, mode }
+            const before = await metricValue('cdp_ses_send_duration_ms', labels, 'cdp_ses_send_duration_ms_count')
+
+            const outcome = await transport.send(send)
+
+            expect(outcome).toEqual({ kind: 'accepted', messageId: 'm-mode' })
+            expect(await metricValue('cdp_ses_send_duration_ms', labels, 'cdp_ses_send_duration_ms_count')).toBe(
+                before + 1
+            )
+        })
     })
 })

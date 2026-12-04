@@ -2,6 +2,7 @@ import re
 import json
 from typing import Any
 
+import pytest
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
@@ -119,6 +120,13 @@ def _flag_stage_samples() -> float:
     )
 
 
+def _django_overhead(route: str) -> tuple[float, float]:
+    return (
+        REGISTRY.get_sample_value("messaging_transactional_email_django_overhead_seconds_count", {"route": route}) or 0,
+        REGISTRY.get_sample_value("messaging_transactional_email_django_overhead_seconds_sum", {"route": route}) or 0,
+    )
+
+
 def _forwarded(call: Any) -> dict[str, Any]:
     return call.kwargs["json"] if call.kwargs.get("json") is not None else json.loads(call.kwargs["data"])
 
@@ -227,6 +235,33 @@ class TestTransactionalEmailBatch(APIBaseTest):
             for row_status, reason in (("failed", "sender_not_verified"), ("queued", ""))
         ]
         assert len({row["message_id"] for row in rows}) == len(logged_recipients)
+
+    def test_observes_batch_django_overhead_separately_from_single(self, mock_post, _flag, capture):
+        now = 200.0
+
+        def post_with_cdp_latency(*_args: Any, **_kwargs: Any) -> requests.Response:
+            nonlocal now
+            now += 0.300
+            return self._queued_answer(2)
+
+        def capture_with_django_latency(**kwargs: Any) -> None:
+            nonlocal now
+            if kwargs.get("event") == "transactional email api send":
+                now += 0.010
+
+        mock_post.side_effect = post_with_cdp_latency
+        capture.side_effect = capture_with_django_latency
+        single_before = _django_overhead("single")
+        batch_before = _django_overhead("batch")
+
+        with patch("time.monotonic", side_effect=lambda: now):
+            response = self._batch("template")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        batch_after = _django_overhead("batch")
+        assert batch_after[0] == batch_before[0] + 1
+        assert batch_after[1] - batch_before[1] == pytest.approx(0.020, abs=1e-6)
+        assert _django_overhead("single") == single_before
 
     @parameterized.expand([("template",), ("code",)])
     def test_each_recipient_is_forwarded_as_a_single_send_to_it_would_be(self, mock_post, _flag, capture, form):

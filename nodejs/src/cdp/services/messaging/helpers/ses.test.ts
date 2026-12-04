@@ -740,6 +740,87 @@ describe('SesWebhookHandler', () => {
         })
     })
 
+    describe('SES delivery processing time metric', () => {
+        const processingTimeMetric = async (
+            source: 'transactional_api' | 'workflow'
+        ): Promise<{ count: number; sum: number }> => {
+            const metric = await register.getSingleMetric('cdp_email_ses_processing_time_ms')?.get()
+            const values: { labels: Partial<Record<string, string | number>>; value: number; metricName?: string }[] =
+                metric?.values ?? []
+            const find = (metricName: string): number =>
+                values.find((v) => v.metricName === metricName && v.labels.source === source)?.value ?? 0
+            return {
+                count: find('cdp_email_ses_processing_time_ms_count'),
+                sum: find('cdp_email_ses_processing_time_ms_sum'),
+            }
+        }
+
+        it.each([
+            ['transactional delivery', { ...baseMail.tags, ph_email_status: ['true'] }, 185, 'transactional_api'],
+            ['workflow delivery', baseMail.tags, 420, 'workflow'],
+            ['zero-millisecond delivery', { ...baseMail.tags, ph_email_status: ['true'] }, 0, 'transactional_api'],
+        ] as const)(
+            'observes cdp_email_ses_processing_time_ms for a %s',
+            async (_desc, tags, processingTimeMillis, source) => {
+                const before = await processingTimeMetric(source)
+                const result = await handler.handleWebhook({
+                    body: [
+                        {
+                            eventType: 'Delivery',
+                            mail: { ...baseMail, tags },
+                            delivery: { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis },
+                        },
+                    ],
+                    headers: {},
+                })
+
+                expect(result.status).toBe(200)
+                const after = await processingTimeMetric(source)
+                expect(after.count).toBe(before.count + 1)
+                expect(after.sum).toBe(before.sum + processingTimeMillis)
+            }
+        )
+
+        it.each([
+            ['processingTimeMillis is absent', baseMail, { timestamp: '2025-10-03T12:03:00Z' }],
+            [
+                'processingTimeMillis is negative',
+                baseMail,
+                { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis: -5 },
+            ],
+            [
+                'the send is a test send',
+                {
+                    ...baseMail,
+                    headers: [{ name: TRACKING_CODE_HEADER, value: signer.generate(baseInvocation, true) }],
+                    tags: { ...baseMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis: 150 },
+            ],
+            [
+                'the delivery reached only a cc recipient',
+                {
+                    ...baseMail,
+                    commonHeaders: { to: ['to@example.com'], cc: ['cc@example.com'] },
+                    tags: { ...baseMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 150 },
+            ],
+        ])('does not observe cdp_email_ses_processing_time_ms when %s', async (_desc, mail, delivery) => {
+            const transactionalBefore = await processingTimeMetric('transactional_api')
+            const workflowBefore = await processingTimeMetric('workflow')
+
+            const result = await handler.handleWebhook({
+                body: [{ eventType: 'Delivery', mail, delivery }],
+                headers: {},
+            })
+
+            expect(result.status).toBe(200)
+            expect(await processingTimeMetric('transactional_api')).toEqual(transactionalBefore)
+            expect(await processingTimeMetric('workflow')).toEqual(workflowBefore)
+        })
+    })
+
     it('parses a raw Bounce event and surfaces permanent bounces for suppression', async () => {
         const body = [
             {
