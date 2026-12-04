@@ -997,7 +997,7 @@ export const scoutDetailLogic = kea<scoutDetailLogicType>([
             actions.loadScoutReports()
         },
         windowProbeCursor: (cursor: string | null) => {
-            if (cursor !== null) {
+            if (cursor !== null && !values.runsBeforeWindow) {
                 actions.checkRunsBeforeWindow()
             }
         },
