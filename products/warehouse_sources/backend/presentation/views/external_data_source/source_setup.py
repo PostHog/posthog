@@ -64,6 +64,11 @@ from products.warehouse_sources.backend.facade.models import (
     sync_frequency_to_sync_frequency_interval,
     sync_old_schemas_with_new_schemas,
 )
+from products.warehouse_sources.backend.facade.revenue_analytics_columns import (
+    is_revenue_analytics_enabled_for_source,
+    missing_required_columns_for_selection,
+    revenue_analytics_required_columns_for_schema,
+)
 from products.warehouse_sources.backend.facade.source_inputs import (
     SourceCredentialsMissingError,
     SourceInputsStore,
@@ -2241,6 +2246,30 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             else:
                 sync_type_config = {"schema_metadata": schema_metadata}
 
+            ra_required = (
+                revenue_analytics_required_columns_for_schema(
+                    source_type,
+                    schema_name,
+                    revenue_analytics_enabled=is_revenue_analytics_enabled_for_source(source_type, None),
+                )
+                if isinstance(schema_name, str)
+                else ()
+            )
+            if enabled_columns is not None and ra_required:
+                known_columns = [str(column[0]) for column in introspected_columns] if introspected_columns else None
+                missing_ra = missing_required_columns_for_selection(ra_required, enabled_columns, known_columns)
+                if missing_ra:
+                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
+                    return Response(
+                        status=status.HTTP_400_BAD_REQUEST,
+                        data={
+                            "message": (
+                                f"Cannot exclude columns required by Revenue analytics for schema '{schema_name}': "
+                                f"{', '.join(missing_ra)}. Disable Revenue analytics on this source after creation to exclude them."
+                            )
+                        },
+                    )
+
             if masked_columns:
                 masking_error = masked_columns_error(
                     masked_columns,
@@ -2252,6 +2281,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     or detected_primary_keys
                     or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1],
                     incremental_fields=[incremental_field],
+                    protected_columns=ra_required,
                 )
                 if masking_error:
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
