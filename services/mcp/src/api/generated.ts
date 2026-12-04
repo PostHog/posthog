@@ -53608,6 +53608,7 @@ export namespace Schemas {
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
      * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch
      */
     export type ExperimentHealthFindingCodeEnum = typeof ExperimentHealthFindingCodeEnum[keyof typeof ExperimentHealthFindingCodeEnum];
 
@@ -53647,6 +53648,7 @@ export namespace Schemas {
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
       PreExposureDifference: 'pre_exposure_difference',
+      RuleChangedSinceLaunch: 'rule_changed_since_launch',
     } as const;
 
     /**
@@ -53728,6 +53730,7 @@ export namespace Schemas {
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
      * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch
      */
     export type ExperimentHealthCheckKeyEnum = typeof ExperimentHealthCheckKeyEnum[keyof typeof ExperimentHealthCheckKeyEnum];
 
@@ -53765,6 +53768,7 @@ export namespace Schemas {
       FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
       PreExposureDifference: 'pre_exposure_difference',
+      RuleChangedSinceLaunch: 'rule_changed_since_launch',
     } as const;
 
     /**
@@ -53808,7 +53812,8 @@ export namespace Schemas {
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
        * * `exposure_rows_left_out` - Exposure Rows Left Out
-       * * `pre_exposure_difference` - Pre Exposure Difference */
+       * * `pre_exposure_difference` - Pre Exposure Difference
+       * * `rule_changed_since_launch` - Rule Changed Since Launch */
       code: ExperimentHealthFindingCodeEnum;
       /**
          * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -53872,7 +53877,8 @@ export namespace Schemas {
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
        * * `exposure_rows_left_out` - Exposure Rows Left Out
-       * * `pre_exposure_difference` - Pre Exposure Difference */
+       * * `pre_exposure_difference` - Pre Exposure Difference
+       * * `rule_changed_since_launch` - Rule Changed Since Launch */
       check: ExperimentHealthCheckKeyEnum;
     }
 
@@ -54317,7 +54323,8 @@ export namespace Schemas {
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
        * * `exposure_rows_left_out` - Exposure Rows Left Out
-       * * `pre_exposure_difference` - Pre Exposure Difference */
+       * * `pre_exposure_difference` - Pre Exposure Difference
+       * * `rule_changed_since_launch` - Rule Changed Since Launch */
       key: ExperimentHealthCheckKeyEnum;
       /** The problem the check looks for, for example 'Metrics not set up'. */
       name: string;
