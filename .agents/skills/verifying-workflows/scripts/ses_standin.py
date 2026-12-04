@@ -1,24 +1,9 @@
 #!/usr/bin/env python3
-"""Local stand-in for the two SES v2 calls the PostHog test sender needs.
+"""Local stand-in for the SES v2 `SendEmail` and `GetTenant` calls the PostHog test sender makes.
 
-The Node sandbox email worker sends through SES `SendEmail`, and dev points `SES_ENDPOINT`
-at http://127.0.0.1:4566, where nothing listens. This server answers that call and relays
-each message to maildev over SMTP, so a test-sender email lands in the local mail catcher.
-
-The worker also refuses to send unless a Celery task has read the sender's SES tenant as
-`ENABLED` in the last five minutes. That task calls `GetTenant`; with
-`AWS_ENDPOINT_URL_SESV2` pointing here, this server answers it with an enabled tenant, and
-counts only a read of the configured `--tenant` as the sync that launch and doctor wait for.
-
-`POST /_standin/mode` switches between the modes, and only with this run's token in
-`X-Standin-Token`, which `control launch` passes in `VERIFY_WORKFLOWS_STANDIN_TOKEN`.
-The SES calls count only when signed with this run's access key id, which `control launch`
-gives the stack in `SES_ACCESS_KEY_ID`, so another local process cannot add evidence.
-`drop` mode accepts the call and returns a message id, as SES does, but relays nothing.
-That is the failure a verification run must catch: the submission succeeds and the mail
-never arrives.
-
-Every accepted call is appended to `<evidence-dir>/ses-standin.jsonl`, up to `MAX_ACCEPTED`.
+It relays each accepted message to maildev, or in `drop` mode accepts it and relays nothing,
+and logs every acceptance to `<evidence-dir>/ses-standin.jsonl`. `control launch` starts it
+with this run's token and SES key id; SKILL.md describes its checks and limits.
 """
 
 from __future__ import annotations
@@ -47,6 +32,7 @@ MAX_BODY_BYTES = 10 * 1024 * 1024
 REQUEST_TIMEOUT_S = 30
 MAX_CONCURRENT_REQUESTS = 16
 MAX_ACCEPTED = 1000
+MAILDEV_SMTP = ("127.0.0.1", 1025)
 
 
 @dataclass(frozen=True)
@@ -62,13 +48,9 @@ class Accepted:
 
 
 class StandIn:
-    def __init__(
-        self, smtp_host: str, smtp_port: int, evidence_dir: Path, mode: str, tenant: str, token: str, key_id: str
-    ) -> None:
-        self.smtp_host = smtp_host
-        self.smtp_port = smtp_port
+    def __init__(self, evidence_dir: Path, tenant: str, token: str, key_id: str) -> None:
         self.log_path = evidence_dir / "ses-standin.jsonl"
-        self.mode = mode
+        self.mode = "relay"
         self.tenant = tenant
         self.token = token
         self.key_id = key_id
@@ -115,7 +97,7 @@ class StandIn:
         if "Html" in body:
             message.add_alternative(body["Html"]["Data"], subtype="html")
         recipients = [address for _, address in getaddresses(to)]
-        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as smtp:
+        with smtplib.SMTP(*MAILDEV_SMTP, timeout=10) as smtp:
             smtp.send_message(message, from_addr=getaddresses([from_address])[0][1], to_addrs=recipients)
 
 
@@ -142,15 +124,11 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
             finally:
                 standin.slots.release()
 
-        def _signed_by_this_run(self) -> bool:
-            authorization = self.headers.get("Authorization", "")
-            return f"Credential={standin.key_id}/" in authorization
-
         def _post(self) -> None:
             if self.path == "/_standin/mode":
                 allowed = hmac.compare_digest(self.headers.get("X-Standin-Token", ""), standin.token)
             else:
-                allowed = self._signed_by_this_run()
+                allowed = f"Credential={standin.key_id}/" in self.headers.get("Authorization", "")
             if not allowed:
                 self._reply(403, {"message": "this stand-in serves only this run's stack"}, "AccessDeniedException")
                 return
@@ -181,9 +159,7 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 self._reply(404, {"message": f"No such operation: POST {self.path}"}, "UnknownOperationException")
                 return
             if standin.accepted >= MAX_ACCEPTED:
-                self._reply(
-                    429, {"message": f"the stand-in keeps at most {MAX_ACCEPTED} sends"}, "LimitExceededException"
-                )
+                self._reply(429, {"message": f"at most {MAX_ACCEPTED} sends per run"}, "LimitExceededException")
                 return
             try:
                 record = standin.send(json.loads(body))
@@ -215,19 +191,16 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=4566)
-    parser.add_argument("--smtp-host", default="127.0.0.1")
-    parser.add_argument("--smtp-port", type=int, default=1025)
     parser.add_argument("--evidence-dir", type=Path, required=True)
-    parser.add_argument("--mode", choices=MODES, default="relay")
     parser.add_argument("--tenant", required=True)
     args = parser.parse_args()
     token = os.environ.get("VERIFY_WORKFLOWS_STANDIN_TOKEN", "")
     key_id = os.environ.get("SES_ACCESS_KEY_ID", "")
     if not token or not key_id.startswith("VERIFYWORKFLOWS"):
         parser.error("start the stand-in through `control launch`, which sets its token and the run's SES key id")
-    standin = StandIn(args.smtp_host, args.smtp_port, args.evidence_dir, args.mode, args.tenant, token, key_id)
+    standin = StandIn(args.evidence_dir, args.tenant, token, key_id)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(standin))
-    sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode {args.mode}\n")
+    sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode relay\n")
     server.serve_forever()
 
 

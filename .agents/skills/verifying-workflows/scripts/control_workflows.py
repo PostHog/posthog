@@ -3,7 +3,6 @@
 """Drive the local Workflows stack for verification: launch, doctor, seed, send, check, cleanup.
 
 Run it through `scripts/control`, which puts it in the repository's Flox environment.
-`control --help` and `control <command> --help` are the reference for every flag.
 """
 
 from __future__ import annotations
@@ -70,14 +69,18 @@ SANDBOX_ENV = {
 LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
 DATABASE_SCHEMES = {"postgres", "postgresql", "clickhouse"}
 DATABASE_HOST_ENV = re.compile(r"PGHOST|PGHOSTADDR|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
-DATABASE_LOCATION_ENV = re.compile(
-    r"PGHOST|PGHOSTADDR|\w*(POSTGRES|CLICKHOUSE)\w*HOST|\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL|\w*DSN"
-)
 DATABASE_URL_ENV = re.compile(r"\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL")
+DATABASE_LOCATION_ENV = re.compile(rf"{DATABASE_HOST_ENV.pattern}|{DATABASE_URL_ENV.pattern}|\w*DSN")
 KEYWORD_DSN_HOST = re.compile(r"(?:^|\s)(?:host|hostaddr)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
 LIBPQ_SERVICE_ENV = ("PGSERVICE", "PGSERVICEFILE")
 LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
 INVOCATION_TIMEOUT_S = 120
+HEALTH = {
+    "django": f"{DJANGO}/_health",
+    "cdp-api": f"{CDP_API}/_health",
+    "email-sandbox-worker": f"{SANDBOX_WORKER}/_health",
+    "maildev": f"{MAILDEV}/email",
+}
 HTTP = requests.Session()
 HTTP.trust_env = False
 
@@ -135,9 +138,11 @@ def write_evidence(name: str, payload: Any, directory: Path | None = None) -> Pa
     return path
 
 
-def http(method: str, url: str, body: Any = None, token: str | None = None, timeout: float = 30) -> tuple[int, Any]:
+def http(
+    method: str, url: str, body: Any = None, token: str | None = None, timeout: float = 30, **headers: str
+) -> tuple[int, Any]:
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"Content-Type": "application/json"}
+    headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
@@ -159,10 +164,6 @@ def http_raw(url: str, timeout: float = 30) -> tuple[int, bytes]:
     return response.status_code, response.content
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.strip()
-
-
 def checkout_fingerprint() -> dict[str, str]:
     digest = hashlib.sha256(
         subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=REPO_ROOT, capture_output=True, check=True).stdout
@@ -175,7 +176,8 @@ def checkout_fingerprint() -> dict[str, str]:
         digest.update(name)
         if path.is_file():
             digest.update(path.read_bytes())
-    return {"head": git("rev-parse", "HEAD"), "changes": digest.hexdigest()}
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    return {"head": head.stdout.strip(), "changes": digest.hexdigest()}
 
 
 @contextmanager
@@ -209,8 +211,7 @@ def require_own_stack(directory: Path) -> None:
 
 
 def listening(port: int) -> bool:
-    out = subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout
-    return bool(out.strip())
+    return bool(subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout.strip())
 
 
 def maildev_container(run_id: str) -> str:
@@ -280,23 +281,15 @@ def database_hosts(name: str, value: str) -> list[str]:
 
 
 def env_file_entries(path: Path) -> list[tuple[str, str]]:
-    if not path.exists():
-        return []
-    entries = []
-    for line in path.read_text().splitlines():
-        name, separator, value = line.strip().partition("=")
-        name = name.strip()
-        if separator and name and not name.startswith("#"):
-            entries.append((name, value))
-    return entries
+    lines = [line.strip().partition("=") for line in path.read_text().splitlines()] if path.exists() else []
+    return [(name.strip(), value) for name, equals, value in lines if equals and name.strip() and name[0] != "#"]
 
 
 def resolve_launch_env(
     base: dict[str, str],
 ) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str, str]], list[str]]:
     resolved = {name: (value, "the environment") for name, value in base.items()}
-    overrides = []
-    unchecked = []
+    overrides, unchecked = [], []
     for file_name in LAUNCH_ENV_FILES:
         for name, value in env_file_entries(REPO_ROOT / file_name):
             if "op://" in value:
@@ -395,7 +388,6 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
 
 def tenant_read_age() -> int | None:
-    """Seconds since the Celery tenant sync last called GetTenant on the stand-in, or None."""
     status, body = http("GET", f"{SES_STANDIN}/_standin/health", timeout=5)
     return body.get("tenant_read_age_s") if status == 200 else None
 
@@ -415,24 +407,9 @@ def answers(name: str, url: str) -> tuple[bool, int]:
     return status == 200, status
 
 
-def unit_log_tails(lines: int = 3) -> list[str]:
-    logs = REPO_ROOT / ".posthog" / ".generated" / "logs"
-    tails = []
-    for log in sorted(logs.glob("*.log")) if logs.exists() else []:
-        last = log.read_text(errors="replace").splitlines()[-lines:]
-        tails.append(f"{log}:\n    " + "\n    ".join(last))
-    return tails
-
-
 def wait_ready(timeout: int) -> int:
     deadline = time.monotonic() + timeout
-    probes = {
-        "django": f"{DJANGO}/_health",
-        "cdp-api": f"{CDP_API}/_health",
-        "email-sandbox-worker": f"{SANDBOX_WORKER}/_health",
-        "ses-standin": f"{SES_STANDIN}/_standin/health",
-        "maildev": f"{MAILDEV}/email",
-    }
+    probes = {**HEALTH, "ses-standin": f"{SES_STANDIN}/_standin/health"}
     announced: set[str] = set()
     down = list(probes)
     synced = False
@@ -450,8 +427,8 @@ def wait_ready(timeout: int) -> int:
     pending = down + ([] if synced else ["tenant-sync"])
     if pending:
         print(f"not ready after {timeout}s: {', '.join(pending)}. The last lines of each unit's log:")
-        for tail in unit_log_tails():
-            print(f"  {tail}")
+        for log in sorted((REPO_ROOT / ".posthog" / ".generated" / "logs").glob("*.log")):
+            print(f"  {log}:\n    " + "\n    ".join(log.read_text(errors="replace").splitlines()[-3:]))
         return 1
     print("stack ready")
     return 0
@@ -465,12 +442,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     def check(name: str, ok: bool, detail: str) -> None:
         checks.append({"check": name, "ok": ok, "detail": detail})
 
-    for name, url in (
-        ("django", f"{DJANGO}/_health"),
-        ("cdp-api", f"{CDP_API}/_health"),
-        ("email-sandbox-worker", f"{SANDBOX_WORKER}/_health"),
-        ("maildev", f"{MAILDEV}/email"),
-    ):
+    for name, url in HEALTH.items():
         ok, status = answers(name, url)
         check(
             name, ok, f"GET {url} -> {status}" + ("" if ok or status not in (200, 503) else ", not from this service")
@@ -496,15 +468,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     launched = state.get("checkout", {})
     current = checkout_fingerprint()
     fresh = same_checkout and launched == current
-    check(
-        "freshness",
-        fresh,
-        "checkout unchanged since launch"
-        if fresh
-        else f"checkout changed since launch ({launched.get('head', '?')[:12]} -> {current['head'][:12]}): "
-        "Django and Node reload on file changes, but restart (`control cleanup`, `control launch`) "
-        "before you trust a run after a dependency, migration or env change",
-    )
+    changed = f"checkout changed since launch ({launched.get('head', '?')[:12]} -> {current['head'][:12]})"
+    check("freshness", fresh, "checkout unchanged since launch" if fresh else f"{changed}: see Doctor in SKILL.md")
 
     if state.get("team_id") and not own:
         check("test-sender", False, "not checked: the stack is not this run's, so the run's API key stays unsent")
@@ -802,9 +767,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     if args.subject is not None and not args.subject.strip():
         raise ControlError("--subject is empty: pass the subject of the send to check")
     send = None if args.subject is not None else select_send(args, state.get("sends", []))
-    subject = send["subject"] if send else args.subject
-    message_id = send.get("message_id") if send else None
-    since = send.get("sent_at") if send else None
+    sent = send or {}
+    subject = sent.get("subject", args.subject)
+    message_id, since = sent.get("message_id"), sent.get("sent_at")
     until = (
         (datetime.fromisoformat(since) + timedelta(seconds=INVOCATION_TIMEOUT_S + 10)).isoformat() if since else None
     )
@@ -818,27 +783,19 @@ def cmd_check(args: argparse.Namespace) -> int:
             break
         time.sleep(2)
 
-    if send:
-        label = str(send["send"])
-    elif accepted:
-        label = f"ses-{accepted[0]['message_id']}"
-    else:
-        label = f"subject-{stamp()}"
-    if accepted and delivered:
-        verdict, code = "DELIVERED", 0
-    elif accepted:
-        verdict, code = "SUBMITTED_NOT_DELIVERED", 1
-    else:
-        verdict, code = "NOT_SUBMITTED", 2
+    label = str(sent["send"]) if send else f"ses-{accepted[0]['message_id']}" if accepted else f"subject-{stamp()}"
+    verdict, code = (
+        ("DELIVERED", 0) if delivered else ("SUBMITTED_NOT_DELIVERED", 1) if accepted else ("NOT_SUBMITTED", 2)
+    )
     result = {
         "verdict": verdict,
-        "send": send.get("send") if send else None,
+        "send": sent.get("send"),
         "subject": subject,
         "submission": {
-            "api_status": send["status"] if send else None,
-            "step_status": send.get("step_status") if send else None,
-            "step_reason": send.get("step_reason") if send else None,
-            "ses_message_id": send.get("message_id") if send else None,
+            "api_status": sent.get("status"),
+            "step_status": sent.get("step_status"),
+            "step_reason": sent.get("step_reason"),
+            "ses_message_id": message_id,
         },
         "ses_accepted": [
             {key: record[key] for key in ("message_id", "mode", "relayed", "received_at", "to")} for record in accepted
@@ -870,23 +827,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     return code
 
 
-def standin_mode(mode: str, token: str) -> tuple[int, Any]:
-    try:
-        response = HTTP.post(
-            f"{SES_STANDIN}/_standin/mode",
-            json={"mode": mode},
-            headers={"X-Standin-Token": token},
-            timeout=30,
-            allow_redirects=False,
-        )
-    except requests.RequestException as connection_error:
-        return 0, {"error": str(connection_error)}
-    try:
-        return response.status_code, response.json()
-    except ValueError:
-        return response.status_code, response.text[:2000]
-
-
 def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
     user = f"User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r})"
     keys = f"PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, user__email={state['user_email']!r})"
@@ -911,7 +851,8 @@ def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
 
 def cmd_delivery(args: argparse.Namespace) -> int:
     mode = {"break": "drop", "restore": "relay"}[args.action]
-    status, body = standin_mode(mode, load_state().get("standin_token", ""))
+    token = load_state().get("standin_token", "")
+    status, body = http("POST", f"{SES_STANDIN}/_standin/mode", {"mode": mode}, **{"X-Standin-Token": token})
     write_evidence(f"delivery-{args.action}-{stamp()}.json", {"status": status, "body": body})
     print(f"SES stand-in mode: {body.get('mode') if isinstance(body, dict) else body} (HTTP {status})")
     return 0 if status == 200 else 1
@@ -936,9 +877,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             )
             archived = status == 200 and isinstance(body, dict) and body.get("status") == "archived"
             print(f"archive request: HTTP {status}, workflow {'archived' if archived else 'not archived'}")
-            if archived:
-                state["workflow_archived"] = True
-            else:
+            state["workflow_archived"] = archived
+            if not archived:
                 failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
     keep_running = own and bool(failures)
     if not keep_running and state.get("user_id") and not state.get("api_keys_revoked"):
@@ -965,9 +905,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     save_state(state)
     evidence = directory / "evidence"
     files = sorted(path.name for path in evidence.iterdir()) if evidence.exists() else []
-    print(f"evidence kept in {evidence}: {len(files)} files")
-    for name in files:
-        print(f"  {name}")
+    print(f"evidence kept in {evidence}: {len(files)} files" + "".join(f"\n  {name}" for name in files))
     for failure in failures:
         print(f"FAIL {failure}: fix it and run `control cleanup` again")
     if not files:
@@ -989,15 +927,13 @@ def main() -> None:
     check = sub.add_parser("check", help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent.")
     selector = check.add_mutually_exclusive_group()
     selector.add_argument("--send", type=int, help="Number of the `control send` to check; the last one by default.")
-    selector.add_argument(
-        "--subject", help="Check a send made outside this CLI, such as from the UI, by its subject, unique in this run."
-    )
+    selector.add_argument("--subject", help="Check a send made outside this CLI, such as from the UI, by subject.")
     check.add_argument("--wait", type=int, default=30, help="Seconds to wait for the mail to arrive.")
     check.set_defaults(func=cmd_check)
     delivery = sub.add_parser("delivery", help="Break or restore delivery behind a successful SES submission.")
     delivery.add_argument("action", choices=("break", "restore"))
     delivery.set_defaults(func=cmd_delivery)
-    sub.add_parser("cleanup", help="Archive the workflow, stop the stack, keep the evidence.").set_defaults(
+    sub.add_parser("cleanup", help="Archive the workflow, revoke the key, stop the stack.").set_defaults(
         func=cmd_cleanup
     )
     args = parser.parse_args()
