@@ -17,8 +17,10 @@ from posthog.models import User
 from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest, ChangeRequestState
+from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.api.scheduled_change import ScheduledChangeSerializer
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
@@ -798,6 +800,69 @@ class TestScheduledChange(APIBaseTest):
         assert scheduled_change.scheduled_at == original_scheduled_at, (
             f"scheduled_at changed to {scheduled_change.scheduled_at} (status={response.status_code})"
         )
+
+
+class TestScheduledChangeHiddenCohorts(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("create_hidden", "create", True, status.HTTP_400_BAD_REQUEST),
+            ("create_viewable", "create", False, status.HTTP_201_CREATED),
+            ("replace_payload_hidden", "replace_payload", True, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_member_schedules_a_condition_on_a_cohort(self, _name, action, hidden, expected_status):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        # The schedule's creator and the cohort's creator keep access, so other members create both.
+        other = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+        cohort = Cohort.objects.create(team=self.team, name="Private cohort", created_by=other)
+        if hidden:
+            create_access_control(
+                team_id=self.team.id,
+                resource="cohort",
+                resource_id=str(cohort.pk),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        cohort_payload = {
+            "operation": "add_release_condition",
+            "value": {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}]},
+        }
+        url = f"/api/projects/{self.team.id}/scheduled_changes/"
+        scheduled_at = timezone.now() + timedelta(days=1)
+
+        if action == "create":
+            response = self.client.post(
+                url,
+                {
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": scheduled_at.isoformat(),
+                    "payload": cohort_payload,
+                },
+                format="json",
+            )
+        else:
+            schedule = ScheduledChange.objects.create(
+                team=self.team,
+                record_id=str(flag.id),
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": True},
+                scheduled_at=scheduled_at,
+                created_by=other,
+            )
+            response = self.client.patch(f"{url}{schedule.id}/", {"payload": cohort_payload}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["code"] == "cohort_access_denied"
+        stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
+        assert (cohort_payload in stored_payloads) == (expected_status != status.HTTP_400_BAD_REQUEST)
 
 
 class TestScheduledChangeRestrictedProperties(APIBaseTest):
