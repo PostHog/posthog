@@ -15,6 +15,8 @@ rules:
       owners: platform-ux
     - match: '/test/dashboards/'
       owners: team-dashboards-and-charts
+    - match: '/test/test_event_definition_golang_unit.py'
+      owners: team-analytics
     - match: ['/element.py', '/event.py', '/event_definition.py']
       owners: team-analytics
     - match: ['/livestream.py', '/test/test_livestream.py']
