@@ -8,25 +8,34 @@ import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
 import { timeOf } from '../../data/timeSeriesFrames'
 import type { NoOptions } from '../../vizTypes'
-import { retentionGridFromFrames } from './retentionGrid'
+import { limitRetentionGrid, retentionGridFromFrames } from './retentionGrid'
 
 const PERCENT = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 const NUMBER = new Intl.NumberFormat()
+// Enough cells to fill a large tile; past this the table's layout stalls the dashboard.
+const MAX_CELLS = 5_000
 
-function cohortLabel(start: unknown, timezone: string | undefined): string {
+function cohortLabel(start: unknown, timezone: string | undefined, interval: string | null): string {
     const time = timeOf(String(start))
     if (!Number.isFinite(time)) {
         return String(start ?? '')
     }
-    // Cohorts start at midnight in the project's timezone, so they are read there to keep their date.
-    return (timezone ? dayjs.utc(time).tz(timezone) : dayjs(time)).format('MMM D, YYYY')
+    // Cohorts start on the project's clock, so they are read in its timezone to keep their date and hour.
+    return (timezone ? dayjs.utc(time).tz(timezone) : dayjs(time)).format(
+        interval === 'hour' ? 'MMM D, h A' : 'MMM D, YYYY'
+    )
 }
 
 /** The classic retention table: a row per cohort, a column per period, each cell shaded by its share of the cohort. */
 export function RetentionViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
     const { timezone } = useContext(PanelHostContext)
-    const { periods, groups } = useMemo(() => retentionGridFromFrames(frames), [frames])
+    const { grid, hiddenCohorts } = useMemo(
+        () => limitRetentionGrid(retentionGridFromFrames(frames), MAX_CELLS),
+        [frames]
+    )
+    const { periods, groups, interval } = grid
     const showGroupNames = groups.length > 1 || groups.some((group) => group.name !== null)
+    const shownCohorts = groups.reduce((count, group) => count + group.cohorts.length, 0)
     return (
         <div className="RetentionViz">
             <table className="RetentionViz__table">
@@ -53,7 +62,9 @@ export function RetentionViz({ frames }: { frames: DataFrame[]; options: NoOptio
                             )}
                             {group.cohorts.map((cohort, row) => (
                                 <tr key={row}>
-                                    <th className="RetentionViz__cohort">{cohortLabel(cohort.start, timezone)}</th>
+                                    <th className="RetentionViz__cohort">
+                                        {cohortLabel(cohort.start, timezone, interval)}
+                                    </th>
                                     <td className="RetentionViz__size">
                                         {cohort.size === null ? '' : NUMBER.format(cohort.size)}
                                     </td>
@@ -79,6 +90,12 @@ export function RetentionViz({ frames }: { frames: DataFrame[]; options: NoOptio
                     ))}
                 </tbody>
             </table>
+            {hiddenCohorts > 0 && (
+                <p className="RetentionViz__note">
+                    Showing the first {NUMBER.format(shownCohorts)} of {NUMBER.format(shownCohorts + hiddenCohorts)}{' '}
+                    cohorts.
+                </p>
+            )}
         </div>
     )
 }

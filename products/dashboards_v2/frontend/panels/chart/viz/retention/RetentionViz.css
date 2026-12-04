@@ -68,3 +68,10 @@
 .RetentionViz__cell--strong {
     color: var(--color-white);
 }
+
+.RetentionViz__note {
+    padding: 0.25rem 0.5rem;
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+}

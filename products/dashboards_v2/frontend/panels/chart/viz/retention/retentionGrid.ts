@@ -18,6 +18,8 @@ export type RetentionGrid = {
     /** The column headers, from the frame with the most periods. */
     periods: string[]
     groups: RetentionGroup[]
+    /** The cohort period, such as `hour` or `week`, when the frames name one. */
+    interval: string | null
 }
 
 function countOf(value: unknown): number | null {
@@ -34,6 +36,7 @@ function shareOf(count: number | null, size: number | null): number | null {
 
 export function retentionGridFromFrames(frames: DataFrame[]): RetentionGrid {
     let periods: string[] = []
+    const interval = frames.find((frame) => frame.meta?.interval)?.meta?.interval ?? null
     const groups = frames.flatMap((frame): RetentionGroup[] => {
         const cohortField = frame.fields.find((field) => field.type === 'time')
         const periodFields = frame.fields.filter((field) => field.type === 'number')
@@ -50,7 +53,26 @@ export function retentionGridFromFrames(frames: DataFrame[]): RetentionGrid {
         })
         return [{ name: frame.name ?? null, cohorts }]
     })
-    return { periods, groups }
+    return { periods, groups, interval }
+}
+
+/** Keeps the first cohorts, in table order, until their cells reach `maxCells`. Always keeps one, so the table is never empty. */
+export function limitRetentionGrid(
+    grid: RetentionGrid,
+    maxCells: number
+): { grid: RetentionGrid; hiddenCohorts: number } {
+    let rowsLeft = Math.max(1, Math.floor(maxCells / Math.max(1, grid.periods.length)))
+    let hiddenCohorts = 0
+    const groups: RetentionGroup[] = []
+    for (const group of grid.groups) {
+        const kept = group.cohorts.slice(0, rowsLeft)
+        hiddenCohorts += group.cohorts.length - kept.length
+        rowsLeft -= kept.length
+        if (kept.length > 0) {
+            groups.push({ ...group, cohorts: kept })
+        }
+    }
+    return { grid: { ...grid, groups }, hiddenCohorts }
 }
 
 export function hasNoCohorts(frames: DataFrame[]): boolean {
