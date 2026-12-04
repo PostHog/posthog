@@ -23,7 +23,7 @@ Nothing else may hold ports 8000, 6738, 6760 or 4566: stop another stack with `h
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, or when any variable holds a Postgres or ClickHouse URL, or names a Postgres or ClickHouse host such as `PGHOST` or `CLICKHOUSE_HOST`, outside the local dev stack, since the run's email-sandbox worker takes every job in its queue.
+`launch` does four things. It refuses to start when the ports are taken, or when a database setting points outside the local dev stack: any Postgres or ClickHouse URL, including a `host` in its query string, a keyword DSN, or a host variable such as `PGHOST` or `CLICKHOUSE_HOST`. It reads them from the environment and from `.env.local`, `.env.development` and `.env.services`, as `bin/start` does, and it refuses a 1Password reference in a database location setting, which it cannot read, since the run's email-sandbox worker takes every job in its queue.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows debug_tools` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron; `debug_tools` brings maildev.
 2. Adds two units: `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without these two the test sender skips or fails.

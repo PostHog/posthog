@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 import requests
@@ -66,6 +66,12 @@ SANDBOX_ENV = {
 LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
 DATABASE_SCHEMES = {"postgres", "postgresql", "clickhouse"}
 DATABASE_HOST_ENV = re.compile(r"PGHOST|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
+DATABASE_LOCATION_ENV = re.compile(
+    r"PGHOST|\w*(POSTGRES|CLICKHOUSE)\w*HOST|\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL|\w*DSN"
+)
+KEYWORD_DSN_HOST = re.compile(r"(?:^|\s)(?:host|hostaddr)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
+KEYWORD_DSN = re.compile(r"(?:^|\s)(?:dbname|user|port|password)\s*=")
+LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
 INVOCATION_TIMEOUT_S = 120
 HTTP = requests.Session()
 HTTP.trust_env = False
@@ -211,26 +217,77 @@ def extra_procs() -> dict[str, Any]:
     }
 
 
-def database_host(name: str, value: str) -> str | None:
-    url = urlsplit(value) if "://" in value else None
-    if url and url.scheme.split("+")[0] in DATABASE_SCHEMES:
-        return url.hostname or "localhost"
-    if not url and DATABASE_HOST_ENV.fullmatch(name):
-        return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
-    return None
+def split_hosts(hosts: str) -> list[str]:
+    found = []
+    for part in hosts.split(","):
+        part = part.strip().strip("'")
+        if part.startswith("["):
+            part = part[1 : part.find("]")]
+        elif part.count(":") == 1:
+            part = part.rsplit(":", 1)[0]
+        found.append("localhost" if not part or part.startswith("/") else part)
+    return found
 
 
-def shared_databases() -> list[str]:
-    shared = []
-    for name, value in sorted(os.environ.items()):
-        host = database_host(name, value) if value else None
-        if host is not None and host not in LOCAL_DATABASE_HOSTS:
-            shared.append(f"{name} points at {host}")
+def database_hosts(name: str, value: str) -> list[str]:
+    value = value.strip().strip("\"'")
+    if "://" in value:
+        url = urlsplit(value)
+        if url.scheme.split("+")[0] not in DATABASE_SCHEMES:
+            return []
+        hosts = split_hosts(url.netloc.rpartition("@")[2])
+        for key, query_value in parse_qsl(url.query, keep_blank_values=True):
+            if key in ("host", "hostaddr"):
+                hosts += split_hosts(query_value)
+        return hosts
+    keyword_hosts = KEYWORD_DSN_HOST.findall(value)
+    if keyword_hosts and KEYWORD_DSN.search(value):
+        return [host for match in keyword_hosts for host in split_hosts(match)]
+    if DATABASE_HOST_ENV.fullmatch(name):
+        return split_hosts(value)
+    return []
+
+
+def env_file_entries(path: Path) -> list[tuple[str, str]]:
+    if not path.exists():
+        return []
+    entries = []
+    for line in path.read_text().splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name and not name.startswith("#"):
+            entries.append((name, value))
+    return entries
+
+
+def launch_settings(base: dict[str, str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    resolved = {name: (value, "the environment") for name, value in base.items()}
+    overrides = []
+    unchecked = []
+    for file_name in LAUNCH_ENV_FILES:
+        for name, value in env_file_entries(REPO_ROOT / file_name):
+            if "op://" in value:
+                if DATABASE_LOCATION_ENV.fullmatch(name):
+                    unchecked.append(f"{name} in {file_name} is a 1Password reference this check cannot read")
+                continue
+            if not resolved.get(name, ("", ""))[0]:
+                resolved[name] = (value, file_name)
+            elif file_name == ".env.local":
+                overrides.append((name, value, file_name))
+    settings = [(name, value, source) for name, (value, source) in resolved.items()]
+    return sorted(settings + overrides), unchecked
+
+
+def shared_databases(base: dict[str, str]) -> list[str]:
+    settings, shared = launch_settings(base)
+    for name, value, source in settings:
+        remote = [host for host in database_hosts(name, value) if host not in LOCAL_DATABASE_HOSTS]
+        if remote:
+            shared.append(f"{name} from {source} points at {', '.join(remote)}")
     return shared
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
-    shared = shared_databases()
+    shared = shared_databases({**os.environ, **SANDBOX_ENV})
     if shared:
         raise ControlError(
             f"{'; '.join(shared)}. The run's email-sandbox worker consumes every job in its queue, so launch only "
