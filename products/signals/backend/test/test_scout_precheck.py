@@ -23,6 +23,7 @@ from posthog.models.scoping import team_scope
 
 from products.customer_analytics.backend.facade.testing import create_account
 from products.experiments.backend.facade.testing import create_experiment
+from products.feature_flags.backend.facade.testing import create_flag_observation_window_for_test
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
 from products.signals.backend.anomaly_scores.queue import SCORE_EVENT
@@ -696,6 +697,8 @@ class TestSystemTableSkillDefaults(ClickhouseTestMixin, NonAtomicBaseTest):
             ("replay_vision_old_observation", "signals-scout-replay-vision", "observation_31d", "skip"),
             ("replay_vision_enabled_scanner", "signals-scout-replay-vision", "enabled_scanner", "run"),
             ("replay_vision_observations_only", "signals-scout-replay-vision", "observation_29d", "run"),
+            ("flag_rollback_open_window", "signals-scout-flag-rollback", "open_window", "skip"),
+            ("flag_rollback_suspicious_window", "signals-scout-flag-rollback", "suspicious_window", "run"),
         ]
     )
     def test_system_table_defaults_skip_only_on_absence(self, _name, skill, seed, outcome) -> None:
@@ -738,6 +741,11 @@ class TestSystemTableSkillDefaults(ClickhouseTestMixin, NonAtomicBaseTest):
                 timestamp=NOW - timedelta(days=29 if seed == "observation_29d" else 31),
             )
             flush_persons_and_events()
+        elif seed in ("open_window", "suspicious_window"):
+            flag = apps.get_model("feature_flags", "FeatureFlag").objects.create(team=self.team, key="f")
+            create_flag_observation_window_for_test(
+                team_id=self.team.pk, feature_flag_id=flag.pk, flag_key=flag.key, suspicious=seed == "suspicious_window"
+            )
 
         with (
             patch(ROLLOUT_PERCENT, return_value=100),
