@@ -137,7 +137,7 @@ def _store(team_id: int, plan: TickPlan) -> None:
             state=FlagWindowState.CLOSED, close_reason=closed.reason, closed_at=closed.closed_at
         )
     previous_ids = [window.previous_activity_log_id for window in plan.opened if window.previous_activity_log_id]
-    ids = {
+    window_id_by_edit = {
         str(activity_log_id): window_id
         for activity_log_id, window_id in FlagObservationWindow.objects.for_team(team_id)
         .filter(activity_log_id__in=previous_ids)
@@ -152,12 +152,12 @@ def _store(team_id: int, plan: TickPlan) -> None:
             edited_at=window.edited_at,
             config_before=_dump(window.config_before),
             config_after=_dump(window.config_after),
-            previous_window_id=ids.get(window.previous_activity_log_id or ""),
+            previous_window_id=window_id_by_edit.get(window.previous_activity_log_id or ""),
             state=FlagWindowState.CLOSED if close else FlagWindowState.OPEN,
             close_reason=close.reason if close else None,
             closed_at=close.closed_at if close else None,
         )
-        ids[window.activity_log_id] = row.id
+        window_id_by_edit[window.activity_log_id] = row.id
 
 
 def _tracked(row: FlagObservationWindow) -> TrackedWindow:
