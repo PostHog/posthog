@@ -128,7 +128,7 @@ export function GetStartedCard({
         projectId: initial.project_id,
         conversationId: initial.conversation_id,
         issuedAt: Date.parse(initial.issued_at),
-        checksAtMount: initialCheck.state === 'checking',
+        initialCheck,
         onFirstEvent,
         onStop,
     })
@@ -305,7 +305,7 @@ function useFirstEventWatch({
     projectId,
     conversationId,
     issuedAt,
-    checksAtMount,
+    initialCheck,
     onFirstEvent,
     onStop,
 }: {
@@ -313,7 +313,7 @@ function useFirstEventWatch({
     projectId: number
     conversationId: string | null
     issuedAt: number
-    checksAtMount: boolean
+    initialCheck: CheckState
     onFirstEvent: (afterWaiting: boolean) => void
     onStop: (reason: CheckStopReason) => void
 }): () => void {
@@ -333,8 +333,10 @@ function useFirstEventWatch({
             projectId
         )
         watchRef.current = watch
-        if (checksAtMount) {
+        if (initialCheck.state === 'checking') {
             watch.start(issuedAt)
+        } else if (initialCheck.state === 'stopped' && initialCheck.reason === 'time_limit') {
+            watch.startAfterWindow()
         }
         const onVisibilityChange = (): void => watch.visibilityChanged()
         document.addEventListener('visibilitychange', onVisibilityChange)
@@ -343,7 +345,7 @@ function useFirstEventWatch({
             watch.dispose()
             watchRef.current = null
         }
-    }, [app, projectId, conversationId, issuedAt, checksAtMount, onFirstEvent, onStop])
+    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
 
     return useCallback(() => watchRef.current?.checkAgain(), [])
 }

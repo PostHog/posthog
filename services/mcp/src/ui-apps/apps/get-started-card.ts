@@ -42,7 +42,8 @@ export function cardActions(card: Pick<GetStartedCardData, 'shell_access' | 'git
         : ['copy_hog_prompt', ...github, 'copy_snippet']
 }
 
-// The window runs from when the server built the card, so a card that a reopened chat shows again stays quiet.
+// The window runs from when the server built the card, so a card that a reopened chat shows again does not check every
+// minute.
 export function checksFirstEvent(card: Pick<GetStartedCardData, 'has_events' | 'issued_at'>, now: number): boolean {
     return !card.has_events && now < Date.parse(card.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS
 }
@@ -92,13 +93,16 @@ type WatchState =
     | { state: 'checking'; failures: number; deadline: number; nextCheckAt: number; hiddenSince: number | null }
 
 // Checks one call at a time, so a slow answer never overlaps the next check.
-// People leave the tab to do the setup, and the card calls the server only while its tab is visible. So hidden time does
-// not use up the check window, and a card that used up its window checks once more each time its tab is shown again.
+// People leave the chat to do the setup, and the card calls the server only while its tab is visible. So hidden time
+// does not use up the check window, and the card checks at once when its tab is shown again.
+// A host can load the card again each time the user comes back to the chat, and a card that waited a full minute after
+// each load might never check. So a card that loads a minute or more after the server built it checks at once.
+// After the window, the card checks only when it loads or its tab is shown again, so it can still turn green without a
+// click when the user comes back.
 export class FirstEventWatch {
     private status: WatchState = { state: 'idle' }
     private timer: ReturnType<typeof setTimeout> | undefined
     private calling = false
-    private lastCallAt = -Infinity
     private sawNoEvents = false
     private disposed = false
 
@@ -108,11 +112,21 @@ export class FirstEventWatch {
     ) {}
 
     start(issuedAt: number): void {
-        this.beginChecks(issuedAt + FIRST_EVENT_CHECK_LIMIT_MS, FIRST_EVENT_CHECK_INTERVAL_MS)
+        const now = Date.now()
+        const firstCheckAt = now - issuedAt < FIRST_EVENT_CHECK_INTERVAL_MS ? now + FIRST_EVENT_CHECK_INTERVAL_MS : now
+        this.beginChecks(issuedAt + FIRST_EVENT_CHECK_LIMIT_MS, firstCheckAt)
+    }
+
+    startAfterWindow(): void {
+        this.status = { state: 'stopped', reason: 'time_limit' }
+        if (!this.host.isHidden()) {
+            void this.check()
+        }
     }
 
     checkAgain(): void {
-        this.beginChecks(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, 0)
+        const now = Date.now()
+        this.beginChecks(now + FIRST_EVENT_CHECK_LIMIT_MS, now)
     }
 
     visibilityChanged(): void {
@@ -120,8 +134,8 @@ export class FirstEventWatch {
         const status = this.status
         if (this.host.isHidden()) {
             clearTimeout(this.timer)
-            // The window can run out before the next check runs. The card stops now, because a stopped card checks once
-            // when its tab is shown again, and the waiting check would stop it without a call.
+            // The window can run out while the next check waits. The card stops now, because a stopped card checks when
+            // its tab is shown again, and a card still checking past its window would stop without a call.
             if (status.state === 'checking' && now >= status.deadline) {
                 this.stop('time_limit')
             } else if (status.state === 'checking' && status.hiddenSince === null) {
@@ -129,20 +143,11 @@ export class FirstEventWatch {
             }
             return
         }
-        if (status.state === 'checking') {
-            if (status.hiddenSince !== null) {
-                status.deadline += now - status.hiddenSince
-                status.hiddenSince = null
-            }
-            this.schedule()
-            return
+        if (status.state === 'checking' && status.hiddenSince !== null) {
+            status.deadline += now - status.hiddenSince
+            status.hiddenSince = null
         }
-        // Switching tabs back and forth adds no more than one call a minute.
-        if (
-            status.state === 'stopped' &&
-            status.reason === 'time_limit' &&
-            now - this.lastCallAt >= FIRST_EVENT_CHECK_INTERVAL_MS
-        ) {
+        if (status.state === 'checking' || (status.state === 'stopped' && status.reason === 'time_limit')) {
             void this.check()
         }
     }
@@ -152,14 +157,13 @@ export class FirstEventWatch {
         clearTimeout(this.timer)
     }
 
-    private beginChecks(deadline: number, firstDelayMs: number): void {
-        const now = Date.now()
+    private beginChecks(deadline: number, nextCheckAt: number): void {
         this.status = {
             state: 'checking',
             failures: 0,
             deadline,
-            nextCheckAt: now + firstDelayMs,
-            hiddenSince: this.host.isHidden() ? now : null,
+            nextCheckAt,
+            hiddenSince: this.host.isHidden() ? Date.now() : null,
         }
         this.schedule()
     }
@@ -170,7 +174,12 @@ export class FirstEventWatch {
         if (status.state !== 'checking' || this.calling || this.host.isHidden()) {
             return
         }
-        this.timer = setTimeout(() => void this.check(), Math.max(0, status.nextCheckAt - Date.now()))
+        const wait = status.nextCheckAt - Date.now()
+        if (wait > 0) {
+            this.timer = setTimeout(() => void this.check(), wait)
+        } else {
+            void this.check()
+        }
     }
 
     private async check(): Promise<void> {
@@ -182,7 +191,6 @@ export class FirstEventWatch {
             return
         }
         this.calling = true
-        this.lastCallAt = Date.now()
         let answer: CheckAnswer
         try {
             answer = await this.host.check()
