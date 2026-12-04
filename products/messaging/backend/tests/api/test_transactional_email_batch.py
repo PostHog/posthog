@@ -16,6 +16,8 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from posthog import rate_limit
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import ProjectSecretAPIKey
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
@@ -190,6 +192,41 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     def _archive(self, hog_flow_id: Any) -> None:
         HogFlow.objects.filter(team=self.team, id=hog_flow_id).update(status="archived")
+
+    @parameterized.expand(
+        [
+            ("known_key", "password-reset", ["user0@example.com", "user1@example.com"], None),
+            ("known_key_whose_first_send_kafka_refuses", "password-reset", ["user1@example.com"], "user0@example.com"),
+            ("new_key", "welcome", [], None),
+        ]
+    )
+    def test_a_code_batch_from_an_unverified_domain_shows_in_the_log_only_under_a_workflow_that_exists(
+        self, mock_post, _flag, _capture, _name, key, logged_recipients, refused_by_kafka
+    ):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        rows: list[dict[str, Any]] = []
+        recipients = [*self._recipients(2), {"to": "{{person.email}}@example.com", "idempotency_key": "key-2"}]
+
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
+            if topic != KAFKA_EMAIL_STATUS:
+                return
+            message = [json.loads(row) for row in value.splitlines()]
+            if message[0]["recipient"] == refused_by_kafka:
+                raise BufferError("Local: Queue full")
+            rows.extend(message)
+
+        with patch.object(KafkaProducerForTests, "produce", take_rows):
+            response = self._batch("code", recipients, template_key=key, **{"from": "security@example.org"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "sender_not_verified"
+        mock_post.assert_not_called()
+        assert sorted((row["recipient"], row["status"], row["reason"], row["function_id"]) for row in rows) == [
+            (recipient, row_status, reason, str(self.hog_flow_id))
+            for recipient in logged_recipients
+            for row_status, reason in (("failed", "sender_not_verified"), ("queued", ""))
+        ]
+        assert len({row["message_id"] for row in rows}) == len(logged_recipients)
 
     @parameterized.expand([("template",), ("code",)])
     def test_each_recipient_is_forwarded_as_a_single_send_to_it_would_be(self, mock_post, _flag, capture, form):
