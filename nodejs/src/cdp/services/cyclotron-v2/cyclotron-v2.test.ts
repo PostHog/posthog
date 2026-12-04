@@ -856,11 +856,16 @@ describe('Cyclotron V2', () => {
                 { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
                 {
                     name: 'an unknown statement outcome',
-                    error: () =>
-                        assertPool.query("DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40003'; END $$").then(
-                            () => undefined,
-                            (error: unknown) => error
-                        ),
+                    error: async () => {
+                        const error = await assertPool
+                            .query("DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40003'; END $$")
+                            .then(
+                                () => undefined,
+                                (error: unknown) => error
+                            )
+                        expect(error).toMatchObject({ code: '40003', severity: 'ERROR' })
+                        return error
+                    },
                     definite: false,
                 },
                 {
