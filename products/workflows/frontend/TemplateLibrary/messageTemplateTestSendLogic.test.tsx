@@ -425,15 +425,20 @@ describe('messageTemplateTestSendLogic', () => {
             expect(testStep.config.message_category_type).toBeUndefined()
         })
 
-        it('shows the server refusal when another tab protected the template', async () => {
+        it('shows the server refusal of a retry after another tab protected the template', async () => {
+            invocationResponse = () => [200, { status: 'success', logs: [], execResult: { status: 'skipped' } }]
+            releaseSetup()
+            await clickSend()
+            expect(await screen.findByText(/Not sent\./)).toBeInTheDocument()
+
             invocationResponse = () => [
                 400,
                 { type: 'validation_error', attr: 'message_template_id', detail: TEST_SENDER_SENSITIVE_REASON },
             ]
-            releaseSetup()
-            await clickSend()
+            fireEvent.click(screen.getByText('Send test email', { selector: 'button *' }))
 
             await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith(TEST_SENDER_SENSITIVE_REASON))
+            expect(screen.queryByText(/Not sent\./)).not.toBeInTheDocument()
             expect(savedLogic.values.isModalOpen).toBe(true)
         })
 

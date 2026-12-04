@@ -362,6 +362,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
             }
         },
         sendTestEmailFailure: ({ error }) => {
+            actions.clearTestSendResult()
             lemonToast.error(values.sentWithTestSender ? error : 'Failed to send test email')
         },
     })),
