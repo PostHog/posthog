@@ -305,6 +305,23 @@ class TestBuildDatabaseRootNode(TestCase):
         assert entry_points == {"persons", "events", "posthog.persons", "posthog.events", "elsewhere"}
         lookup.assert_called_once_with(slot)
 
+    def test_foreign_key_join_entry_points_skip_a_target_whose_definition_fails(self) -> None:
+        def broken_definition() -> list[Any]:
+            raise KeyError("clickhouse")
+
+        target = TableNode(name="target")
+        slot = LazyTableSlot(LazyTableGroup(loader=broken_definition), 0, ())
+        target.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"target": target})
+        database._deferred_foreign_key_tables = [(slot, DataWarehouseTable(name="target"))]
+
+        entry_points = _foreign_key_join_entry_points(
+            database, [DataWarehouseJoin(source_table_name="persons", joining_table_name="target")]
+        )
+
+        assert entry_points == set()
+
     def test_lazy_table_group_loads_once_for_concurrent_readers(self):
         release = threading.Event()
         loads: list[int] = []

@@ -4308,7 +4308,8 @@ def _foreign_key_join_entry_points(database: Database, joins: Sequence[DataWareh
             continue
         try:
             resolved_joins.append((join, database.get_table(join.joining_table_name)))
-        except QueryError:
+        except Exception:
+            # The join pass already reported a target whose definition fails to load; it can't arm anything.
             continue
     if not resolved_joins:
         return set()
