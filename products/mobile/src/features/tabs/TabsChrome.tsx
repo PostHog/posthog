@@ -98,6 +98,7 @@ export function TabsChrome(): ReactElement {
             <NavMenu
                 visible={menuOpen}
                 projectName={viewer.projectName}
+                organizationName={viewer.organizationName}
                 status={status}
                 onOpenStatus={() => {
                     closeMenu()

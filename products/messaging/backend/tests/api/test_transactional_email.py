@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 from uuid import UUID, uuid4
 
@@ -25,6 +25,8 @@ from structlog.testing import capture_logs
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
@@ -582,6 +584,132 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("template_send_to_a_disabled_workflow", "template", "disable", "transactional_email_paused", True),
+            ("code_send_to_a_disabled_workflow", "code", "disable", "transactional_email_paused", True),
+            ("code_send_from_an_unverified_domain", "code", "unverified_from", "sender_not_verified", True),
+            ("template_send_to_a_deleted_workflow", "template", "delete", "transactional_email_paused", False),
+            (
+                "code_send_from_an_unverified_domain_under_a_key_an_earlier_code_send_registered",
+                "known_code_key",
+                "unverified_from",
+                "sender_not_verified",
+                True,
+            ),
+            (
+                "code_send_from_an_unverified_domain_under_a_new_key",
+                "new_key",
+                "unverified_from",
+                "sender_not_verified",
+                False,
+            ),
+            (
+                "code_send_from_an_unverified_domain_under_a_push_templates_key",
+                "code",
+                "unverified_from_push_key",
+                "sender_not_verified",
+                False,
+            ),
+        ]
+    )
+    def test_a_refused_send_shows_in_the_log_only_under_a_workflow_that_exists(
+        self, mock_post, _flag, _capture, _name, form, refusal, expected_code, logged
+    ):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        if refusal == "disable":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).update(status="draft")
+        elif refusal == "delete":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
+        elif refusal == "unverified_from_push_key":
+            MessageTemplate.objects.filter(id=self.template.id).update(type="push")
+        if form == "known_code_key":
+            TransactionalEmailKey.objects.for_team(self.team.id, canonical=True).create(
+                team=self.team, key="welcome", hog_flow_id=self.hog_flow_id
+            )
+        fields = {"from": "security@example.org"} if refusal.startswith("unverified_from") else {}
+        if form == "template":
+            client, url, body = self.client, self.url, self.body
+        else:
+            key = "password-reset" if form == "code" else "welcome"
+            client = self._psak_client(["hog_flow:write"])
+            url, body = self.send_email_url, self._code_send(template_key=key, **fields)
+        messages: list[tuple[bytes | None, list[dict[str, Any]]]] = []
+        refused_at = datetime(2026, 1, 3, 10, 0, 0, 123000, tzinfo=UTC)
+
+        with (
+            patch.object(
+                KafkaProducerForTests,
+                "produce",
+                lambda _producer, topic, value, key=None, **_kwargs: (
+                    messages.append((key, [json.loads(row) for row in value.splitlines()]))
+                    if topic == KAFKA_EMAIL_STATUS
+                    else None
+                ),
+            ),
+            time_machine.travel(refused_at, tick=False),
+        ):
+            response = client.post(url, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == expected_code
+        mock_post.assert_not_called()
+        if not logged:
+            assert messages == []
+            return
+        message_id = messages[0][1][0]["message_id"]
+        assert int(message_id.replace("-", "")[:12], 16) == int(refused_at.timestamp() * 1000)
+        assert messages == [
+            (
+                message_id.encode(),
+                [
+                    {
+                        "team_id": self.team.id,
+                        "message_id": message_id,
+                        "status": status_name,
+                        "version": str(rank * 2**48 + int(refused_at.timestamp() * 1000)),
+                        "created_at": "2026-01-03 10:00:00.123000",
+                        "status_at": "2026-01-03 10:00:00.123000",
+                        "reason": reason,
+                        "recipient": "user@example.com",
+                        "function_id": str(self.hog_flow_id),
+                        "sending_domain": "",
+                    }
+                    for status_name, rank, reason in (("failed", 2, expected_code), ("queued", 0, ""))
+                ],
+            )
+        ]
+
+    @parameterized.expand([("kafka_refuses_the_rows",), ("workflow_lookup_fails",)])
+    def test_a_refused_send_answers_as_before_whatever_happens_to_its_log_rows(self, mock_post, _flag, _capture, fault):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        rows: list[dict[str, Any]] = []
+
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
+            if topic != KAFKA_EMAIL_STATUS:
+                return
+            if fault == "kafka_refuses_the_rows":
+                raise BufferError("Local: Queue full")
+            rows.extend(json.loads(row) for row in value.splitlines())
+
+        with (
+            patch.object(KafkaProducerForTests, "produce", take_rows),
+            patch(
+                "products.messaging.backend.services.transactional_email.get_workflow_summary",
+                side_effect=OperationalError("canceling statement due to statement timeout"),
+            )
+            if fault == "workflow_lookup_fails"
+            else nullcontext(),
+        ):
+            response = self._psak_client(["hog_flow:write"]).post(
+                self.send_email_url,
+                self._code_send(template_key="password-reset", **{"from": "security@example.org"}),
+                format="json",
+            )
+
+        assert (response.status_code, response.json()["code"]) == (400, "sender_not_verified")
+        assert rows == []
+
+    @parameterized.expand(
+        [
             ("timeout", requests.ReadTimeout(), "timeout", None),
             ("connect_timeout", requests.ConnectTimeout(), "timeout", None),
             ("connection_error", requests.ConnectionError(), "connection_error", None),
@@ -704,6 +832,124 @@ class TestTransactionalEmail(APIBaseTest):
         setup_url = f"{settings.SITE_URL}/project/{self.team.id}/workflows/channels/email/new"
         assert (setup_url in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
         assert ("PostHog test sender" in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
+
+    @parameterized.expand(
+        [
+            (
+                "suppressed",
+                422,
+                "recipient_suppressed",
+                None,
+                ("/project/{team}/transactional/suppression",),
+                "https://posthog.com/docs/workflows/email/suppression",
+                (),
+            ),
+            (
+                "unreachable",
+                422,
+                "recipient_unreachable",
+                None,
+                (),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                ("an address at another domain",),
+            ),
+            (
+                "workflow_refused_in_the_pipeline",
+                400,
+                "transactional_email_paused",
+                None,
+                ("/project/{team}/workflows/{flow}/workflow",),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                ("starts from the API trigger", "template transactional again"),
+            ),
+            (
+                "workflow_archived",
+                400,
+                "transactional_email_paused",
+                None,
+                ("/project/{team}/workflows/{flow}/workflow",),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                (),
+            ),
+            (
+                "workflow_deleted",
+                400,
+                "transactional_email_paused",
+                None,
+                (),
+                "https://posthog.com/docs/workflows/transactional/templates#use-an-existing-template",
+                (),
+            ),
+            (
+                "no_verified_sender",
+                400,
+                "sender_not_verified",
+                None,
+                ("/project/{team}/workflows/channels/email/new",),
+                "https://posthog.com/docs/workflows/domain",
+                (),
+            ),
+            (
+                "from_an_unverified_domain",
+                400,
+                "sender_not_verified",
+                "from",
+                ("/project/{team}/workflows/channels/email/new",),
+                "https://posthog.com/docs/workflows/domain",
+                (),
+            ),
+            (
+                "sandbox_recipient_not_member",
+                422,
+                "sandbox_recipient_not_member",
+                None,
+                ("/project/{team}/workflows/channels/email/new", "/project/{team}/settings/organization-members"),
+                "https://posthog.com/docs/workflows/email/test-sender",
+                (),
+            ),
+        ]
+    )
+    def test_a_refusal_says_why_and_where_to_fix_it(
+        self, mock_post, flag, _capture, case, expected_status, expected_code, expected_attr, pages, docs_url, steps
+    ):
+        pipeline_refusals = {
+            "suppressed": (422, "recipient_suppressed"),
+            "unreachable": (422, "recipient_unreachable"),
+            "workflow_refused_in_the_pipeline": (400, "not_sendable"),
+            "sandbox_recipient_not_member": (422, "sandbox_recipient_not_member"),
+        }
+        if case in pipeline_refusals:
+            pipeline_status, pipeline_code = pipeline_refusals[case]
+            mock_post.return_value = MagicMock(status_code=pipeline_status, json=lambda: {"error": pipeline_code})
+        if case == "workflow_archived":
+            archived = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{self.hog_flow_id}", {"status": "archived"}
+            )
+            assert archived.status_code == status.HTTP_200_OK, archived.json()
+        elif case == "workflow_deleted":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
+        elif case == "no_verified_sender":
+            self._without_a_verified_sender(unverified_sender=False)
+            flag.side_effect = lambda key, *args, **kwargs: key != SANDBOX_SENDER_FLAG
+        elif case == "sandbox_recipient_not_member":
+            self._without_a_verified_sender(unverified_sender=False)
+
+        if expected_code in ("sender_not_verified", "sandbox_recipient_not_member"):
+            fields = {"from": "security@example.org"} if expected_attr == "from" else {}
+            response = self._psak_client(["hog_flow:write"]).post(
+                self.send_email_url, self._code_send(**fields), format="json"
+            )
+        else:
+            response = self.client.post(self.url, self.body, format="json")
+
+        body = response.json()
+        assert (response.status_code, body["code"], body["attr"]) == (expected_status, expected_code, expected_attr)
+        assert body["why"]
+        for page in pages:
+            assert f"{settings.SITE_URL}{page.format(team=self.team.id, flow=self.hog_flow_id)}" in body["fix"]
+        for step in steps:
+            assert step in body["fix"]
+        assert body["docs_url"] == docs_url
 
     @parameterized.expand(
         [

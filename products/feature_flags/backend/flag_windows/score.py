@@ -129,7 +129,7 @@ class _Split:
 
 
 @frozen
-class _Excess:
+class HourExcess:
     # The error rate of the hour minus the mean rate of the same hour in earlier weeks.
     rate: float
     # The standard deviation of `rate`.
@@ -163,7 +163,7 @@ def score_window(
 
     exposure_since_edit = exposure[-1].since_edit if exposure else None
     shares = {bucket.start: exposure_share(bucket.in_bucket) for bucket in curve}
-    excess = _excess_by_hour(edit, hours, baseline, parameters.min_active)
+    excess = excess_by_hour(edit, hours, baseline, parameters.min_active)
 
     level_1: ProportionTestResult | None = None
     level_1_confirms = False
@@ -237,11 +237,11 @@ def _split_has_volume(split: _Split, parameters: ScoreParameters) -> bool:
     return _enough_volume(split.exposed.trials, split.exposed.successes + split.unexposed.successes, parameters)
 
 
-def _strength(hour_excess: _Excess, parameters: ScoreParameters) -> float:
+def _strength(hour_excess: HourExcess, parameters: ScoreParameters) -> float:
     return min(1.0, max(0.0, hour_excess.z) / parameters.full_strength_z)
 
 
-def _error_rises(excess: Mapping[datetime, _Excess], rise_z: float) -> dict[datetime, _Excess]:
+def _error_rises(excess: Mapping[datetime, HourExcess], rise_z: float) -> dict[datetime, HourExcess]:
     """A run of hours at least `rise_z` over the baseline, with no hour below `rise_z` between them, is one error rise.
     An hour without an excess can't show that the errors came down, so it doesn't end the run. The rise starts in the
     first hour of the run, so errors that rose before an exposure step stay before it, and it has the excess of the
@@ -320,7 +320,7 @@ def _level_2(edit: WatchedEdit, counts: SplitCounts | None, parameters: ScorePar
 
 
 def _level_4(
-    shares: Mapping[datetime, float], excess: Mapping[datetime, _Excess], min_share_step: float
+    shares: Mapping[datetime, float], excess: Mapping[datetime, HourExcess], min_share_step: float
 ) -> float | None:
     ratios = []
     for previous, current in pairwise(start for start in excess if start in shares):
@@ -335,14 +335,14 @@ def _level_4(
     return min(ratios) / max(ratios)
 
 
-def _excess_by_hour(
+def excess_by_hour(
     edit: WatchedEdit, hours: Mapping[datetime, HourErrors], baseline: Sequence[BaselineHour], min_active: int
-) -> dict[datetime, _Excess]:
+) -> dict[datetime, HourExcess]:
     """The excess error rate of each hour from the edit on, oldest first. An hour with fewer than `min_active` active
     people, or without two earlier weeks that have `min_active`, has no entry."""
     earlier = {hour.start: hour.weeks for hour in baseline}
     edit_hour = _utc_hour(edit.edited_at)
-    excess: dict[datetime, _Excess] = {}
+    excess: dict[datetime, HourExcess] = {}
     for start, counts in sorted(hours.items()):
         rates = [week.with_errors / week.active for week in earlier.get(start, ()) if week.active >= min_active]
         # In a small hour, such as one that just started, one error makes a rate of 1, and the binomial term of
@@ -354,7 +354,7 @@ def _excess_by_hour(
         excess_rate = rate - statistics.fmean(rates)
         spread = math.hypot(statistics.stdev(rates), math.sqrt(rate * (1 - rate) / counts.active))
         z = excess_rate / spread if spread else (math.inf if excess_rate > 0 else 0.0)
-        excess[start] = _Excess(rate=excess_rate, spread=spread, z=z)
+        excess[start] = HourExcess(rate=excess_rate, spread=spread, z=z)
     return excess
 
 

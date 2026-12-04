@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 
 @dataclass(frozen=True)
@@ -20,17 +20,19 @@ class WrikeEndpointConfig:
     paginated: bool = False
     # Set when the path takes a parameter resolved from another endpoint's rows.
     fanout: Optional[DependentEndpointConfig] = None
+    params: dict[str, Any] = field(default_factory=dict)
     page_size: int = 1000
-    incremental_fields: list[Any] = field(default_factory=list)
+    incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
 
 
 # Wrike's REST API (v4) does not expose a server-side cursor/timestamp filter we can reliably
 # map onto an incremental watermark without live verification: only a handful of endpoints accept
 # an `updatedDate` range and combining it with `nextPageToken` paging and the 1000-row page cap
-# has ordering edge cases we can't confirm without credentials. We therefore ship every endpoint
+# has ordering edge cases we can't confirm without credentials. We therefore ship these endpoints
 # as full refresh (matching Airbyte's Wrike connector); incremental sync can be layered on later
-# once the `updatedDate` filter is curl-verified against the live API.
+# once the `updatedDate` filter is curl-verified against the live API. `comments` is the exception:
+# its listing only answers in `createdDate` windows, so the same filter gives it an incremental mode.
 WRIKE_ENDPOINTS: dict[str, WrikeEndpointConfig] = {
     "tasks": WrikeEndpointConfig(
         name="tasks",
@@ -71,6 +73,36 @@ WRIKE_ENDPOINTS: dict[str, WrikeEndpointConfig] = {
     "groups": WrikeEndpointConfig(
         name="groups",
         path="/groups",
+    ),
+    "custom_item_types": WrikeEndpointConfig(
+        name="custom_item_types",
+        path="/custom_item_types",
+        # Tasks and folders keep the id of a custom item type after it is deleted.
+        params={"withDeleted": "true"},
+    ),
+    "job_roles": WrikeEndpointConfig(
+        name="job_roles",
+        path="/jobroles",
+    ),
+    "approvals": WrikeEndpointConfig(
+        name="approvals",
+        path="/approvals",
+        paginated=True,
+    ),
+    # Read in createdDate windows by `_iter_comments`, not by the generic path.
+    "comments": WrikeEndpointConfig(
+        name="comments",
+        path="/comments",
+        partition_key="createdDate",
+        incremental_fields=[
+            {
+                "label": "createdDate",
+                "type": IncrementalFieldType.DateTime,
+                "field": "createdDate",
+                "field_type": IncrementalFieldType.DateTime,
+            }
+        ],
+        default_incremental_field="createdDate",
     ),
     "project_dependencies": WrikeEndpointConfig(
         name="project_dependencies",
