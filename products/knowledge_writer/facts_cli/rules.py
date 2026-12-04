@@ -245,8 +245,14 @@ CONTESTABLE_RULES: frozenset[str] = frozenset(rule.id for rule in RULES.values()
 
 
 def refusal_token(rule_id: str) -> str:
-    raise NotImplementedError
+    rule = RULES[rule_id]
+    return f"{rule.level.value}:{rule.id}"
 
 
 def format_refusal(rule_id: str, detail: str = "") -> str:
-    raise NotImplementedError
+    rule = RULES[rule_id]
+    token = f"{rule.level.value}:{rule.id}"
+    prefix = f"{token} [{detail}]" if detail else token
+    if rule.resolution:
+        return f"{prefix}: {rule.statement} {rule.resolution}"
+    return f"{prefix}: {rule.statement}"
