@@ -62,7 +62,6 @@ from posthog.rate_limit import (
     RATE_LIMIT_EXCEEDED_COUNTER,
     get_route_from_path,
     is_rate_limit_enabled,
-    reserve_units,
     team_is_allowed_to_bypass_throttle,
 )
 from posthog.token_bucket import BucketUnavailable, Budget, consume
@@ -155,7 +154,7 @@ from products.messaging.backend.presentation.views.push_batch import (
     push_batch_too_large,
     unconfirmed_push_batch,
 )
-from products.messaging.backend.presentation.views.push_throttles import transactional_push_throttles
+from products.messaging.backend.presentation.views.push_throttles import TransactionalPushSendThrottle
 from products.messaging.backend.presentation.views.refusals import (
     ExplainedRefusal,
     RequestBodyCapMixin,
@@ -2027,7 +2026,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def get_throttles(self):
         if self.action in ("push", "push_batch"):
-            return transactional_push_throttles()
+            return [TransactionalPushSendThrottle(self.team_id)]
         return [TransactionalEmailSendThrottle(self.team_id)]
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
@@ -2144,7 +2143,10 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         except BatchTooLarge:
             raise push_batch_too_large() from None
         recipients = push_batch_recipients(request.validated_data)
-        reserve_units(transactional_push_throttles(), request, self, len(recipients) - 1)
+        # The request already spent one send.
+        throttle = TransactionalPushSendThrottle(self.team_id)
+        if len(recipients) > 1 and not throttle.allow_units(request, len(recipients) - 1):
+            raise exceptions.Throttled(wait=throttle.wait())
         template = self.get_object()
         if template.transactional_hog_flow_id:
             self._require_workflow_editor(template.transactional_hog_flow_id)
