@@ -10,13 +10,11 @@ from django.db import transaction
 
 from posthog.schema_enums import AlertState
 
-from products.alerts.backend.facade.destinations import choose_delivery_path
 from products.alerts.backend.models.alert import AlertConfiguration
-from products.alerts.backend.platform_source_cycle import DELIVERY_EVENT_IDS, platform_upsert_of
+from products.alerts.backend.platform_source_cycle import platform_upsert_of
 from products.alerts.backend.platform_subscribers import sync_subscriber_destinations
 from products.alerts_platform.backend.facade.api import take_ownership, upsert_configuration
-from products.alerts_platform.backend.facade.contracts import DeliveryPath, PlatformOwnershipHandover, SourceKind
-from products.alerts_platform.backend.facade.delivery import has_legacy_event_emitter
+from products.alerts_platform.backend.facade.contracts import PlatformOwnershipHandover
 from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
 
 PLATFORM_HANDOVER_STATE: Final[dict[str, PlatformAlertState]] = {
@@ -50,20 +48,6 @@ def insight_state_of_platform(
     if snoozed_until is not None and snoozed_until > at:
         return AlertState.SNOOZED
     return _INSIGHT_STATE_OF_PLATFORM[platform_state]
-
-
-def delivers_as_it_does_today(alert: AlertConfiguration) -> bool:
-    """Whether the platform can deliver the alert the way its destinations expect: natively, or
-    through its HogFunctions when the insight events those listen on are emitted."""
-    if has_legacy_event_emitter(SourceKind.INSIGHT):
-        return True
-    path = choose_delivery_path(
-        source=SourceKind.INSIGHT,
-        team_id=alert.team_id,
-        alert_id=str(alert.id),
-        allowed_event_ids=DELIVERY_EVENT_IDS,
-    )
-    return path == DeliveryPath.NATIVE
 
 
 def in_an_environment(alert: AlertConfiguration) -> bool:

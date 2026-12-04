@@ -120,7 +120,6 @@ from products.alerts.backend.facade.contracts import (
     MovedAlertCheck,
     MovedAlertCheckPage,
     MovedAlertHistoryUnavailable,
-    NewAlertThreshold,
     PlatformCannotOwn,
 )
 from products.alerts.backend.facade.destinations import (
@@ -146,10 +145,8 @@ from products.alerts.backend.facade.evaluation import DelayedEvaluationUnavailab
 from products.alerts.backend.facade.platform import (
     close_moved_alert_firings,
     create_native_alert,
-    creates_native_alert,
     delete_alert_destinations_and_copy,
     delete_native_insight_alert,
-    hand_over_new_alert,
     moved_alert_check_page,
     moved_alert_fired_checks,
     moved_alert_settings,
@@ -999,16 +996,13 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             data.pop("checks_total", None)
         return data
 
-    def _new_threshold(self, threshold_data, validated_data) -> Threshold:
-        return Threshold(
+    def add_threshold(self, threshold_data, validated_data):
+        threshold_instance = Threshold(
             **threshold_data,
             team_id=self.context["team_id"],
             created_by=self.context["request"].user,
             insight_id=validated_data["insight"].id,
         )
-
-    def add_threshold(self, threshold_data, validated_data):
-        threshold_instance = self._new_threshold(threshold_data, validated_data)
         threshold_instance.save()
         return threshold_instance
 
@@ -1017,8 +1011,6 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         validated_data["team_id"] = self.context["team_id"]
         validated_data["created_by"] = self.context["request"].user
         team = self.context["get_team"]()
-        # Before the locks below, so the flag read never runs while they are held.
-        native = creates_native_alert(team.id)
         if DetectorType.LLM.value in _detector_types(validated_data.get("detector_config")):
             insight = validated_data["insight"]
             if not lock_insight_for_evaluation(team_id=team.id, insight_id=insight.id):
@@ -1054,62 +1046,13 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                 enabled=validated_data.get("enabled", True) is True,
             ):
                 raise ValidationError({refusal.field: [refusal.message]})
-            if native:
-                return self._create_native(validated_data, subscribed_users, threshold_data)
-            new_threshold = (
-                NewAlertThreshold(
-                    configuration=threshold_data.get("configuration"),
-                    name=threshold_data.get("name", ""),
-                    created_by_id=self.context["request"].user.id,
-                )
-                if threshold_data
-                else None
-            )
-
-            instance: AlertConfiguration = super().create(validated_data)
-            if instance.schedule_start_time is not None:
-                instance.next_check_at = next_check_at_after_schedule_restriction_change(instance)
-                instance.save(update_fields=["next_check_at"])
-            if hand_over_new_alert(
-                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=new_threshold
-            ):
-                instance.refresh_from_db(fields=["owner", "owner_changed_at"])
-                if threshold_data:
-                    threshold = self._new_threshold(threshold_data, validated_data)
-                    threshold.id = instance.id
-                    threshold.created_at = instance.created_at
-                    instance.threshold = threshold
-            elif threshold_data:
-                instance.refresh_from_db(fields=["threshold"])
-
-        if instance.platform_owned:
-            # The hand-over above copied the alert before it had subscribers.
-            set_moved_alert_subscribers(
-                team_id=instance.team_id,
-                alert_id=instance.id,
-                user_ids=[user.id for user in subscribed_users],
-                actor_id=self.context["request"].user.id,
-                was_impersonated=is_impersonated(self.context["request"]),
-            )
-            _show_platform_subscribers([instance])
-        else:
-            for user in subscribed_users:
-                AlertSubscription.objects.create(
-                    user=user, alert_configuration=instance, created_by=self.context["request"].user
-                )
-            sync_alert_subscriber_destinations(team_id=instance.team_id, alert_id=instance.id)
-
-        instance.report_created(
-            self.context["request"].user,
-            analytics_props=get_request_analytics_properties(self.context["request"]),
-        )
-        return instance
+            return self._create_native(validated_data, subscribed_users, threshold_data)
 
     def _create_native(
         self, validated_data: dict, subscribed_users: list[User], threshold_data: dict | None
     ) -> AlertConfiguration:
-        """`create` for a team whose new alerts get no insight row, after the same checks. The platform
-        keeps the alert and its subscribers, and the response carries the platform's id."""
+        """The rest of `create`, after its checks. The new alert gets no insight row: the platform keeps
+        the alert and its subscribers, and the response carries the platform's id."""
         fields = dict(validated_data)
         _, fields["snoozed_until"] = _popped_snooze(fields)
         team_id = fields.pop("team_id")
