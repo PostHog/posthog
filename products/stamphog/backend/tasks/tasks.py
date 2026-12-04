@@ -61,6 +61,7 @@ from products.stamphog.backend.logic.broadcast_requests import (
 )
 from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
+from products.stamphog.backend.logic.follow_up import QUIET_FOLLOW_UPS_PER_PR, FollowUp, follow_up_after, person_decided
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
     delete_installation,
@@ -70,7 +71,7 @@ from products.stamphog.backend.logic.installations import (
 )
 from products.stamphog.backend.logic.merge_approval import approving_run_at_head
 from products.stamphog.backend.logic.rerun_evidence import evidence_fingerprint
-from products.stamphog.backend.logic.review_trigger import derive_review_trigger, is_silent_output
+from products.stamphog.backend.logic.review_trigger import FOLLOW_UP_OUTPUT_KEY, derive_review_trigger, is_silent_output
 from products.stamphog.backend.logic.reviewer import parse_reviewer_output
 from products.stamphog.backend.logic.routing.service import ROUTING_SAFETY_NET_SECONDS, RoutingBusy
 from products.stamphog.backend.logic.routing.triggers import (
@@ -119,6 +120,9 @@ RELEVANT_PR_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "r
 # stamphog approval at the old head must still be retracted — the review workflow that normally does it
 # is skipped. `reopened` doesn't move the head itself but is included defensively.
 _HEAD_CHANGING_ACTIONS = frozenset({"synchronize", "reopened"})
+# Actions that can leave a PR at a head that no run covers. A draft's pushes start no review, so
+# marking it ready counts too.
+_FOLLOW_UP_ACTIONS = frozenset({"synchronize", "reopened", "ready_for_review"})
 
 
 def _is_base_retarget(payload: dict[str, Any]) -> bool:
@@ -407,6 +411,36 @@ def _review_mode_skip_reason(
         if cache.get(_label_cooldown_key(repo_config, pr["number"])) is not None:
             return "label_cooldown"
     return None
+
+
+def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *, base_moved: bool) -> FollowUp | None:
+    """The follow-up review that this head gets because the PR's latest run answered a request, or None.
+
+    Any error returns None, so the caller's skip path still retracts the standing approval. A retry
+    could instead run out of attempts while the approval stays over commits that nobody reviewed.
+    """
+    pr_number: int = pr["number"]
+    head_sha = (pr.get("head") or {}).get("sha") or ""
+    try:
+        runs = list(
+            ReviewRun.objects.for_team(repo_config.team_id)
+            .using(router.db_for_write(ReviewRun))
+            .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
+            .exclude(status=ReviewRunStatus.SUPERSEDED)
+            .order_by("-created_at")[:QUIET_FOLLOW_UPS_PER_PR]
+        )
+        follow_up = follow_up_after(runs, head_sha=head_sha, base_moved=base_moved)
+        if follow_up is None:
+            return None
+        reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
+    except Exception:
+        logger.warning(
+            "stamphog_follow_up_check_failed", repo=repo_config.repository, pr_number=pr_number, exc_info=True
+        )
+        return None
+    if person_decided(reviews, (pr.get("user") or {}).get("login") or ""):
+        return None
+    return follow_up
 
 
 def _resolve_repo_config(installation_id: str, repo: str) -> StamphogRepoConfig | None:
@@ -1353,6 +1387,11 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
     # Inbox re-reviews bypass the per-repo review mode: the reviewer's opt-in is the gate, and the
     # bot author can't apply a LABEL-mode trigger label anyway. review_mode still governs human PRs.
     mode_skip_reason = None if carved_out else _review_mode_skip_reason(repo_config, action, payload, pr)
+    follow_up: FollowUp | None = None
+    if mode_skip_reason == "label_absent" and (action in _FOLLOW_UP_ACTIONS or base_retargeted):
+        follow_up = _follow_up_of_request(repo_config, pr, base_moved=base_retargeted)
+        if follow_up is not None:
+            mode_skip_reason = None
     if mode_skip_reason is not None:
         # Safety net before dropping the event: a LABEL-mode head change skipped for a missing trigger
         # label still invalidates any standing approval. Retract it before marking the delivery processed,
@@ -1523,8 +1562,11 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
                 output={
                     **({"inbox_review": inbox_review} if inbox_review is not None else {}),
                     **({"bot_admission": bot_admission} if bot_admission is not None else {}),
+                    **(follow_up.as_output() if follow_up is not None else {}),
                     **withheld_output,
-                    "review_trigger": derive_review_trigger(
+                    "review_trigger": ReviewTrigger.FOLLOW_UP.value
+                    if follow_up is not None
+                    else derive_review_trigger(
                         has_inbox_review=inbox_review is not None,
                         has_bot_admission=bot_admission is not None,
                         review_mode=repo_config.review_mode,
@@ -1638,9 +1680,10 @@ def _withheld_run_output(repo_config: StamphogRepoConfig, pr: dict[str, Any]) ->
     return {WITHHELD_RUN_OUTPUT_KEY: str(withheld.id)} if withheld is not None else {}
 
 
-_UNPUBLISHED_SILENT_RUN = Q(
-    output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.value}, verdict_posted_at__isnull=True
-)
+_UNPUBLISHED_SILENT_RUN = (
+    Q(output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.value})
+    | Q(output__contains={FOLLOW_UP_OUTPUT_KEY: {"silent": True}})
+) & Q(verdict_posted_at__isnull=True)
 
 EVIDENCE_RERUN_OUTPUT_KEY = "evidence_rerun_of"
 _EVIDENCE_RERUNS_PER_HEAD = 3
@@ -2368,7 +2411,8 @@ def _rereview_waiting_run(
         return
     silent = is_silent_output(previous_output)
     # A manager may have turned the switch off since this run started, and the silent trigger checks it too.
-    if silent and not repo_config.review_on_clean_external_review:
+    started_by_clean_review = previous_output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    if started_by_clean_review and not repo_config.review_on_clean_external_review:
         return
     # The head is unchanged, so the admission the waiting run was created with still holds. The new
     # run's engine reads the policy again, so a bot the policy no longer names is refused there.
@@ -2377,12 +2421,14 @@ def _rereview_waiting_run(
     if current.refusal is not None:
         return
     pr = current.pr
-    # A silent run was created without the review mode gate, so its re-run skips that gate too.
-    bypasses_mode = bool(previous_output.get("manual_review")) or admitted or silent
+    # A silent run and a follow-up were created without the review mode gate, so their re-runs skip that gate too.
+    bypasses_mode = (
+        bool(previous_output.get("manual_review")) or admitted or silent or FOLLOW_UP_OUTPUT_KEY in previous_output
+    )
     if repo_config.review_mode == ReviewMode.LABEL and not bypasses_mode and not _pr_has_trigger_label(repo_config, pr):
         return
     output: dict[str, Any] = {wake: True}
-    for key in ("manual_review", "review_trigger", "bot_admission"):
+    for key in ("manual_review", "review_trigger", "bot_admission", FOLLOW_UP_OUTPUT_KEY):
         if key in previous_output:
             output[key] = previous_output[key]
     queued = _queue_review_at_head(repo_config, pr, head_sha, output=output, revisit_wait=True)

@@ -1,0 +1,127 @@
+"""Decide whether a push continues an earlier request for a review.
+
+A request is a review that someone asked for: the trigger label, a manual request, or a silent review
+that approved. In label mode a push to a PR without the trigger label starts no review of its own. When
+the PR's latest run answered a request, the push gets a follow-up review instead, so the author does not
+have to ask again after every push.
+
+A follow-up is visible after a visible approval, a WAIT or a failure, the same as the run before it. After a
+refusal it is silent: the PR saw the refusal once, and a follow-up posts only an approval. A follow-up of a
+silent run stays silent.
+
+The request ends, and the push starts no review, when:
+
+- a refusal names the changed paths alone, or the run escalated, because only a person can lift those,
+- a deterministic gate denied the PR,
+- a person approved the PR or requested changes on it,
+- `QUIET_FOLLOW_UPS_PER_PR` silent follow-ups in a row did not approve.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from posthog.dataclasses import frozen
+
+from ..facade.enums import ReviewRunStatus, ReviewTrigger, ReviewVerdict
+from .broadcast_requests import standing_human_reviews
+from .review_trigger import FOLLOW_UP_OUTPUT_KEY
+from .reviewer import ReviewerVerdict, parse_reviewer_output
+
+if TYPE_CHECKING:
+    from ..models import ReviewRun
+
+# The stamped triggers of a run that answered a request.
+REQUEST_TRIGGERS = frozenset(
+    {ReviewTrigger.LABEL, ReviewTrigger.MANUAL, ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.FOLLOW_UP}
+)
+
+# Bounds what one PR can spend on silent reviews that nobody sees.
+QUIET_FOLLOW_UPS_PER_PR = 5
+
+_PATH_DENY_GATES = frozenset({"deny-list", "tier"})
+
+
+@frozen
+class FollowUp:
+    """A follow-up review of a pushed head, and the run whose request it continues."""
+
+    silent: bool
+    after_run_id: str
+
+    def as_output(self) -> dict[str, Any]:
+        return {FOLLOW_UP_OUTPUT_KEY: {"silent": self.silent, "after_run_id": self.after_run_id}}
+
+
+def deny_categories(parsed: ReviewerVerdict) -> list:
+    return (parsed.gate_result.get("classification") or {}).get("deny_categories") or []
+
+
+def only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
+    """True when the changed paths alone refused the PR, so a re-review of the same files refuses again.
+
+    A deny on migrations alone is excluded: a rerun of the `Migration risk` check at the same head can lift it.
+    A WAIT is excluded too: it waits on a pending check that can lift the deny, and re-reviews once that check reports.
+    """
+    if parsed.verdict not in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE):
+        return False
+    gates = [g for g in parsed.gate_result.get("gates") or [] if isinstance(g, dict)]
+    failed = {g.get("gate") for g in gates if not g.get("passed", True)}
+    return bool(failed) and failed <= _PATH_DENY_GATES and deny_categories(parsed) != ["migrations"]
+
+
+def _is_quiet_miss(run: ReviewRun) -> bool:
+    """A silent follow-up that reviewed the PR and did not approve it."""
+    return (
+        FOLLOW_UP_OUTPUT_KEY in (run.output or {})
+        and run.is_silent
+        and run.status in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
+        and run.verdict != ReviewVerdict.APPROVED
+    )
+
+
+def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
+    """The follow-up that a new ``head_sha`` gets, or None when no request continues.
+
+    ``runs`` are the PR's runs newest first, without superseded runs, and hold at least
+    ``QUIET_FOLLOW_UPS_PER_PR`` of them when the PR has that many. ``base_moved`` says a base retarget
+    changed the diff, so a run of the same head no longer covers it.
+    """
+    if not runs:
+        return None
+    latest = runs[0]
+    output = latest.output or {}
+    if output.get("review_trigger") not in REQUEST_TRIGGERS:
+        return None
+    if latest.head_sha == head_sha and not base_moved:
+        return None
+    after_run_id = str(latest.id)
+    if latest.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED):
+        # A run in flight, or one that failed, gave no verdict, so the request carries on as it was.
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id)
+    if latest.status == ReviewRunStatus.GATED:
+        return None
+    if latest.verdict in (ReviewVerdict.APPROVED, ReviewVerdict.WAIT):
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id)
+    if latest.verdict != ReviewVerdict.REFUSED:
+        return None
+    if only_a_human_can_approve(parse_reviewer_output(output.get("reviewer_raw", ""))):
+        return None
+    misses = 0
+    for run in runs:
+        if not _is_quiet_miss(run):
+            break
+        misses += 1
+    if misses >= QUIET_FOLLOW_UPS_PER_PR:
+        return None
+    return FollowUp(silent=True, after_run_id=after_run_id)
+
+
+def person_decided(reviews: list[dict[str, Any]], author_login: str) -> bool:
+    """Whether a person's standing review approves the PR or requests changes on it.
+
+    Either way a person took the PR over, so an approval from stamphog adds nothing.
+    """
+    states = standing_human_reviews(reviews, author_login).values()
+    return any(state in ("APPROVED", "CHANGES_REQUESTED") for state in states)

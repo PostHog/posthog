@@ -11,13 +11,20 @@ from typing import Any
 
 from ..facade.enums import ReviewMode, ReviewTrigger
 
+# A follow-up run records here whether it is silent and which run it follows.
+FOLLOW_UP_OUTPUT_KEY = "follow_up"
+
 
 def is_silent_output(output: dict[str, Any] | None) -> bool:
     """Whether a run with this output posts only an approval and keeps every other verdict off the PR.
 
-    Read from the stamped trigger, which every silent run carries from its creation.
+    Read from what the run carries from its creation: the stamped silent trigger, or a follow-up
+    marked silent.
     """
-    return (output or {}).get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    output = output or {}
+    if output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN:
+        return True
+    return (output.get(FOLLOW_UP_OUTPUT_KEY) or {}).get("silent") is True
 
 
 def derive_review_trigger(

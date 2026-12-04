@@ -56,6 +56,15 @@ A commit gets at most three of these reviews. After that, push a change to get a
 After a refusal on migrations alone, a request reviews the same commit again, at most three times, because a re-run of the `Migration risk` check can lift the refusal.
 A bot-authored PR is reviewed only when the repository names that bot under `bot_authors` in its policy, and then only when a pinned attestation vouches for every file in it.
 
+In label mode a request lasts across pushes (`backend/logic/follow_up.py`).
+When the PR's latest run answered a request, meaning the trigger label, a direct request or a silent approval, a push to the PR without the label gets a follow-up review, so nobody has to ask again after each push.
+Marking a draft ready and a base retarget count as a push too.
+After a visible approval, a `WAIT` or a failure the follow-up is visible.
+After a refusal it is silent: the PR saw the refusal once, and the follow-up posts only an approval.
+A follow-up of a silent run stays silent.
+The request ends, and a push gets no review, after a refusal that names the changed paths alone, an escalation, or a gate denial, once a person approved the PR or requested changes on it, and after five silent follow-ups in a row that did not approve.
+Asking again starts a new request.
+
 A repository can also let a clean PostHog Review run start a review, with the `review_on_clean_external_review` switch on the repo config API (off by default, `manager` level to change, reset when a placeholder row binds).
 The switch only makes sense in label mode, and only in a repository where PostHog Review runs automatic reviews when a PR opens or is marked ready.
 The API refuses it in `all` mode, because every PR gets a visible review there already, and a save that sets `review_mode` to `all` turns it off.
