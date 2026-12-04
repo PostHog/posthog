@@ -1,0 +1,941 @@
+"""Imports blocked contacts, unsubscribes, consent groups, sending domains, templates, campaigns and contacts from Brevo.
+
+Brevo has no read-only key, so the customer hands over one that can do anything in their account. The run keeps it
+only until it ends, and a new import asks for it again. Contacts become people only in the contacts step, matched by
+email. The other contact steps read only who opted out.
+
+Lists page by offset, oldest first, so a record added while a step runs lands at the end and a retried step continues
+from the offset it saved.
+"""
+
+from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import field
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any
+
+from django.db import transaction
+from django.utils.dateparse import parse_datetime
+
+from posthog.dataclasses import frozen
+from posthog.integrations import IntegrationManager, IntegrationRecord
+
+from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
+from products.messaging.backend.models.message_suppression import SuppressionSource
+from products.messaging.backend.models.provider_import_run import ImportProviderKey
+from products.messaging.backend.models.transactional_email_key import lock_team_keys
+from products.messaging.backend.provider_imports.base import (
+    DomainSetupCheck,
+    ImportContext,
+    ImportCredentials,
+    ImportCredentialsInvalid,
+    ImportCredentialsMissing,
+    ImportItem,
+    ImportPage,
+    ImportProvider,
+    ImportProviderUnavailable,
+    ImportSettingChoice,
+    ImportSettingSpec,
+    ImportStepSpec,
+    ImportTooLarge,
+    SavedPage,
+    StepCheckpoint,
+    UnknownImportStep,
+)
+from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text, property_name
+from products.messaging.backend.provider_imports.contacts import (
+    CONTACT_COUNT_LABELS,
+    MAX_CONTACT_MEMBERSHIPS,
+    TOO_MANY_CONTACTS_MESSAGE,
+    ContactCollector,
+    ContactList,
+    new_people_page,
+    new_people_step,
+    save_contact_lists,
+)
+from products.messaging.backend.provider_imports.domain_setup import (
+    DOMAIN_SETUP_STEP,
+    SourceDomain,
+    check_domain_setup,
+    save_domain_list,
+    save_domain_setup,
+)
+from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
+from products.messaging.backend.provider_imports.imported_senders import apply_sender
+from products.messaging.backend.provider_imports.liquid_text import literal_liquid
+from products.messaging.backend.services.brevo_client import (
+    BrevoAPIError,
+    BrevoClient,
+    BrevoFeatureOff,
+    BrevoKeyCannotRead,
+    BrevoKeyRejected,
+    BrevoPage,
+    BrevoRateLimited,
+)
+from products.messaging.backend.services.imported_data import (
+    ImportedCategory,
+    ImportedSuppression,
+    code_email_keys,
+    import_categories,
+    import_opt_outs,
+    import_suppressions,
+    taken_template_keys,
+)
+from products.messaging.backend.services.message_templates import create_template, with_editor_design
+from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH
+
+# The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit.
+CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
+MISSING_KEY_MESSAGE = "Enter your Brevo API key. PostHog doesn't keep it between imports."
+EXPIRED_KEY_MESSAGE = "PostHog deleted the Brevo API key when this import ended. Start a new import."
+INVALID_KEY_MESSAGE = (
+    "Brevo rejected this API key. Check that you copied all of it and that it's still active on your Brevo API keys "
+    "page. If Brevo blocks API calls from unknown IP addresses in your account, allow them for this key and try again."
+)
+SMTP_KEY_MESSAGE = (
+    "This is a Brevo SMTP key, which can only send email. Create an API key on the API keys tab instead, and try again."
+)
+TOO_LITTLE_ACCESS_MESSAGE = "This Brevo API key can't read all of your data. Use a key without restrictions."
+RATE_LIMITED_MESSAGE = "Brevo asked PostHog to slow down. Try again in a few minutes."
+SMTP_KEY_PREFIX = "xsmtpsib-"
+IMPORT_TAG = "imported-from-brevo"
+CATEGORY_KEY_PREFIX = "brevo_consent_"
+# Each list becomes its own cohort, and the contacts step saves them all in one transaction.
+MAX_LISTS = 500
+TOO_MANY_LISTS_MESSAGE = (
+    f"This account has more than {MAX_LISTS} lists, more than one import takes. Upload the lists you need as CSV "
+    "files instead."
+)
+CONTACTS_PAGE_SIZE = 1000
+LISTS_PAGE_SIZE = 50
+CONSENT_GROUPS_PAGE_SIZE = 50
+BLOCKED_PAGE_SIZE = 100
+BLOCKED_BATCH_SIZE = 1000
+# Brevo lists an address once per sender, so the step reads the whole list to keep each address's strongest reason.
+# This keeps that list within a worker's memory.
+MAX_BLOCKED_ENTRIES = 500_000
+TOO_MANY_BLOCKED_MESSAGE = (
+    "This Brevo account has more blocked contacts than PostHog can import at once. Contact support to import it."
+)
+# A template or campaign response holds each one's whole HTML, so pages stay small.
+EMAILS_PAGE_SIZE = 50
+# Attributes Brevo computes or shares across contacts rather than storing on each one.
+SKIPPED_ATTRIBUTE_CATEGORIES = frozenset({"calculated", "global", "transactional"})
+CAMPAIGNS_SETTING = "campaigns"
+UNSENT_CAMPAIGNS = "unsent"
+RECENT_CAMPAIGNS = "recent"
+ALL_CAMPAIGNS = "all"
+RECENT_DAYS = 90
+UNSENT_STATUSES = frozenset({"draft", "queued", "suspended", "in_review", "inReview"})
+
+_SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
+    "hardBounce": (SuppressionSource.BOUNCE, "Imported from Brevo (hard bounce)"),
+    "contactFlaggedAsSpam": (SuppressionSource.COMPLAINT, "Imported from Brevo (spam complaint)"),
+    "adminBlocked": (SuppressionSource.MANUAL, "Imported from Brevo (blocked by your team)"),
+}
+# Only a hard bounce blocks transactional email in PostHog, so it wins over another reason for the same address.
+_SUPPRESSION_RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
+_UNSUBSCRIBED_REASONS = frozenset({"unsubscribedViaEmail", "unsubscribedViaApi", "unsubscribedViaMA"})
+
+
+class BrevoImportProvider(ImportProvider):
+    key = ImportProviderKey.BREVO.value
+    label = ImportProviderKey.BREVO.label
+    retains_credentials = False
+    resumes_after_failure = True
+    api_key_label = "Brevo API key"
+    api_key_help = (
+        "Brevo has no read-only keys. PostHog only reads from your account, deletes the key as soon as the import "
+        "ends, and asks for it again next time. Delete the key in Brevo afterward if you'd like."
+    )
+    api_key_url = "https://app.brevo.com/settings/keys/api"
+    not_imported = (
+        "Automations, SMS and WhatsApp campaigns, webhooks, send history and stats stay in Brevo. Images in your "
+        "templates still load from Brevo, so copy them before you close your account."
+    )
+    next_steps = (
+        "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
+        "mail with its own keys, so this needs new records. Leave your Brevo records in place, because both tools can "
+        "sign mail for one domain while you move.",
+        "Open each template with notes and fix what they mention, then send yourself a test.",
+        "Brevo fills {{ contact.FIRSTNAME }} and other attributes from the contact. PostHog reads them from the person "
+        "properties of the same name, and first_name and last_name for FIRSTNAME and LASTNAME. The Contacts step fills "
+        "these in. Send them to PostHog for people who join later.",
+        "Make a template transactional and change your app to send it through PostHog. Start with a low-risk email "
+        "and move the rest one at a time.",
+        "If you send a lot of email, move it over several days. Mailbox providers slow down mail from a sender "
+        "whose volume jumps.",
+        "Once nothing sends through Brevo, remove its DNS records and delete the API key you created for this import.",
+    )
+    settings = (
+        ImportSettingSpec(
+            key=CAMPAIGNS_SETTING,
+            label="Campaigns",
+            help="Each campaign you import becomes a draft template in PostHog. None of them send on their own.",
+            choices=(
+                ImportSettingChoice(value=UNSENT_CAMPAIGNS, label="Drafts, paused and scheduled campaigns"),
+                ImportSettingChoice(
+                    value=RECENT_CAMPAIGNS, label=f"Those, and campaigns sent in the last {RECENT_DAYS} days"
+                ),
+                ImportSettingChoice(value=ALL_CAMPAIGNS, label="Every campaign"),
+            ),
+            default=UNSENT_CAMPAIGNS,
+        ),
+    )
+    steps = (
+        ImportStepSpec(
+            key="consent_groups",
+            label="Consent groups",
+            description="Creates a marketing message category for each Brevo consent group.",
+            count_labels=(
+                ("created", "New categories"),
+                ("matched", "Matched an existing category"),
+                ("already_present", "Already in PostHog, left as they are"),
+            ),
+        ),
+        ImportStepSpec(
+            key="blocked_contacts",
+            label="Blocked contacts",
+            description=(
+                "Adds every address Brevo blocks from transactional email to your PostHog suppression list, and opts "
+                "out the ones who unsubscribed."
+            ),
+            count_labels=(
+                ("bounced", "Hard bounces, which block all email"),
+                ("complained", "Spam complaints, which block marketing email only. Brevo blocks all email to them."),
+                ("manual", "Blocked by your team, which block marketing email only. Brevo blocks all email to them."),
+                (
+                    "unsubscribed",
+                    "Unsubscribed, now opted out of all marketing email. PostHog still sends them transactional email.",
+                ),
+                ("already_present", "Already in PostHog, left as they are"),
+                ("invalid", "Skipped because the address or reason isn't valid"),
+            ),
+        ),
+        ImportStepSpec(
+            key="opt_outs",
+            label="Unsubscribed contacts",
+            description=(
+                "Opts contacts Brevo blocklisted out of all marketing email, and out of each consent group they left, "
+                "by email address. This works whether or not you import the contacts as people."
+            ),
+            count_labels=(
+                ("opted_out", "People with a new opt-out"),
+                ("already_present", "Already in PostHog, left as they are"),
+                ("subscribed", "Still subscribed, not imported"),
+            ),
+        ),
+        ImportStepSpec(
+            key=DOMAIN_SETUP_STEP,
+            label="Add sending domains",
+            description=(
+                "Adds each domain Brevo verified to PostHog, so you get the DNS records to publish. Templates from this "
+                "import use it, and can send once PostHog verifies it."
+            ),
+            count_labels=(
+                ("created", "Added to PostHog"),
+                ("ready", "Already in PostHog and ready to send"),
+                ("pending", "Already in PostHog, waiting for DNS records"),
+                ("not_verified", "Not verified in Brevo, left out"),
+                ("over_limit", "Add later, once a domain verifies"),
+                ("rate_limited", "Add later, the hourly limit was reached"),
+                ("failed", "Couldn't be added"),
+            ),
+            opt_in=True,
+            replaces="domains",
+        ),
+        ImportStepSpec(
+            key="templates",
+            label="Templates",
+            description=(
+                "Copies each transactional template into your PostHog library, with Brevo's tags converted to Liquid, "
+                "and notes anything to review. Templates you already have here stay as they are."
+            ),
+            count_labels=(
+                ("created", "New templates"),
+                ("needs_review", "New templates to review"),
+                ("already_present", "Already in PostHog, left as they are"),
+                ("no_content", "Skipped because they have no content"),
+            ),
+        ),
+        ImportStepSpec(
+            key="campaigns",
+            label="Campaigns",
+            description=(
+                "Copies each email campaign into your PostHog library as a draft template, with Brevo's tags converted "
+                "to Liquid."
+            ),
+            count_labels=(
+                ("created", "New templates"),
+                ("needs_review", "New templates to review"),
+                ("already_present", "Already in PostHog, left as they are"),
+                ("no_content", "Skipped because they have no content"),
+                ("not_selected", "Not imported, because of the campaigns you chose"),
+            ),
+        ),
+        ImportStepSpec(
+            key="domains",
+            label="Sending domains",
+            description=(
+                "Lists your Brevo domains and which of them can already send from PostHog. Domains can't be copied, "
+                "because PostHog signs mail with its own keys, so each one needs new DNS records."
+            ),
+            count_labels=(("ready", "Ready to send from PostHog"), ("needs_setup", "Need new DNS records")),
+        ),
+        # Needs the opt-out steps in the same run and before it, so no imported contact can be sent marketing email
+        # they left in Brevo.
+        ImportStepSpec(
+            key="contacts",
+            label="Contacts",
+            description=(
+                "Matches each contact to a person in PostHog by email and copies their attributes where PostHog has no "
+                "value. Fills a cohort with all your contacts and one for each list. Blocklisted contacts, and "
+                "contacts who left a list, stay out. Needs Blocked contacts and Unsubscribed contacts selected too, "
+                "so no one who left in Brevo gets marketing email."
+            ),
+            count_labels=CONTACT_COUNT_LABELS,
+            requires=("blocked_contacts", "opt_outs"),
+            needs=("blocked_contacts", "opt_outs"),
+            counts_as_events=True,
+        ),
+        new_people_step("Brevo"),
+    )
+
+    def check_credentials(
+        self, team_id: int, api_key: str | None, settings: Mapping[str, str], steps: Sequence[str]
+    ) -> ImportCredentials:
+        client = _checking_client(api_key)
+        with _translated_errors():
+            client.get("/account")
+        return ImportCredentials(api_key=_clean_key(api_key))
+
+    def check_domain_setup(self, team_id: int, organization_id: str, api_key: str | None) -> DomainSetupCheck:
+        client = _checking_client(api_key)
+        with _translated_errors():
+            domains = _domains(client)
+        return check_domain_setup(
+            team_id, organization_id, [domain.name for domain in domains if domain.verified], checked_all=True
+        )
+
+    def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
+        if not context.api_key:
+            raise ImportCredentialsMissing(EXPIRED_KEY_MESSAGE)
+        client = BrevoClient(context.api_key)
+        with _translated_errors():
+            match step:
+                case "consent_groups":
+                    yield from _fetch_consent_groups(client, context)
+                case "blocked_contacts":
+                    yield from _fetch_blocked_contacts(client, context, checkpoint)
+                case "opt_outs":
+                    yield from _fetch_opt_outs(client, context, checkpoint)
+                case "templates":
+                    yield from _fetch_templates(client, context, checkpoint)
+                case "campaigns":
+                    yield from _fetch_campaigns(client, context, checkpoint)
+                case "domains":
+                    domains = _domains(client)
+                    yield ImportPage(processed=len(domains), save=partial(save_domain_list, context, domains, "Brevo"))
+                case "domain_setup":
+                    domains = _domains(client)
+                    yield ImportPage(processed=len(domains), save=partial(save_domain_setup, context, domains, "Brevo"))
+                case "contacts":
+                    yield from _fetch_contacts(client, context)
+                case "new_people":
+                    yield ImportPage(processed=0, save=new_people_page)
+                case _:
+                    raise UnknownImportStep(f"Brevo has no import step named {step}.")
+
+
+def _clean_key(api_key: str | None) -> str:
+    return (api_key or "").strip()
+
+
+def _checking_client(api_key: str | None) -> BrevoClient:
+    key = _clean_key(api_key)
+    if not key:
+        raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
+    if key.startswith(SMTP_KEY_PREFIX):
+        raise ImportCredentialsInvalid(SMTP_KEY_MESSAGE)
+    if not key.isascii() or not key.isprintable():
+        raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+    return BrevoClient(key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
+
+
+@contextmanager
+def _translated_errors() -> Iterator[None]:
+    try:
+        yield
+    except BrevoKeyRejected as e:
+        raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE) from e
+    except BrevoKeyCannotRead as e:
+        raise ImportCredentialsInvalid(TOO_LITTLE_ACCESS_MESSAGE) from e
+    except BrevoRateLimited as e:
+        raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
+    except BrevoAPIError as e:
+        raise ImportProviderUnavailable(str(e)) from e
+
+
+def _offset(checkpoint: StepCheckpoint | None) -> int:
+    return int(checkpoint.get("offset", 0)) if checkpoint else 0
+
+
+def _next_checkpoint(next_offset: int | None) -> StepCheckpoint | None:
+    return {"offset": next_offset} if next_offset is not None else None
+
+
+def _text(value: Any) -> str:
+    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
+
+
+def _timestamp(value: Any) -> datetime | None:
+    try:
+        parsed = parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _category_key(group_id: Any) -> str:
+    return f"{CATEGORY_KEY_PREFIX}{group_id}"[:64]
+
+
+def _to_category(group: Mapping[str, Any]) -> ImportedCategory | None:
+    group_id = group.get("id")
+    if group_id in (None, ""):
+        return None
+    return ImportedCategory(
+        key=_category_key(group_id),
+        name=(_text(group.get("name")) or str(group_id))[:128],
+        description=_text(group.get("description")),
+    )
+
+
+def _consent_groups(client: BrevoClient) -> list[dict[str, Any]] | None:
+    """Every consent group, or None when the account has them turned off."""
+    try:
+        return [
+            group
+            for page in client.pages(
+                "/contacts/consent-groups",
+                "consentGroups",
+                limit=CONSENT_GROUPS_PAGE_SIZE,
+                total_key="total",
+                sortable=False,
+            )
+            for group in page.items
+            if isinstance(group, dict)
+        ]
+    except BrevoFeatureOff:
+        return None
+
+
+def _fetch_consent_groups(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
+    groups = _consent_groups(client)
+    yield ImportPage(processed=len(groups or []), save=partial(_save_consent_groups, context, groups))
+
+
+def _save_consent_groups(context: ImportContext, groups: list[dict[str, Any]] | None) -> SavedPage:
+    if groups is None:
+        return SavedPage(
+            imported=0,
+            items=(
+                ImportItem(
+                    label="Consent groups",
+                    status="skipped",
+                    notes=("Consent groups are turned off in this Brevo account, so there's nothing to import.",),
+                ),
+            ),
+        )
+    categories = [category for category in map(_to_category, groups) if category]
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
+    return SavedPage(
+        imported=result.created,
+        category_matches=result.matches,
+        counts={"created": result.created, "matched": result.matched, "already_present": result.already_present},
+    )
+
+
+@frozen(frozen=False)
+class _BlockedAddress:
+    suppression: ImportedSuppression | None = None
+    # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
+    unsubscribed: set[str] = field(default_factory=set)
+
+
+@frozen
+class _BlockedList:
+    by_address: dict[str, _BlockedAddress]
+    invalid: int
+
+
+def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
+    by_address: dict[str, _BlockedAddress] = {}
+    read = invalid = 0
+    for page in client.pages("/smtp/blockedContacts", "contacts", limit=BLOCKED_PAGE_SIZE):
+        read += len(page.items)
+        if read > MAX_BLOCKED_ENTRIES:
+            raise ImportTooLarge(TOO_MANY_BLOCKED_MESSAGE)
+        for entry in page.items:
+            reason = entry.get("reason")
+            code = str(reason.get("code") or "") if isinstance(reason, dict) else ""
+            email = normalized_email(entry.get("email"))
+            if email is None or (code not in _SUPPRESSIONS and code not in _UNSUBSCRIBED_REASONS):
+                invalid += 1
+                continue
+            blocked = by_address.setdefault(email, _BlockedAddress())
+            if code in _UNSUBSCRIBED_REASONS:
+                if exact := exact_email(entry.get("email")):
+                    blocked.unsubscribed.add(exact)
+                continue
+            source, text = _SUPPRESSIONS[code]
+            current = blocked.suppression
+            if current is None or _SUPPRESSION_RANK[source] > _SUPPRESSION_RANK[current.source]:
+                blocked.suppression = ImportedSuppression(
+                    identifier=email, source=source, reason=text, suppressed_at=_timestamp(entry.get("blockedAt"))
+                )
+    return _BlockedList(by_address=by_address, invalid=invalid)
+
+
+def _fetch_blocked_contacts(
+    client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
+) -> Iterator[ImportPage]:
+    blocked = _read_blocked_contacts(client)
+    after = str(checkpoint.get("after_address", "")) if checkpoint else ""
+    addresses = sorted(address for address in blocked.by_address if address > after)
+    # A resumed step counted the invalid entries in its first batch already.
+    invalid = blocked.invalid if checkpoint is None else 0
+    if not addresses:
+        yield ImportPage(processed=invalid, save=partial(_save_blocked_contacts, context, [], invalid))
+        return
+    for start in range(0, len(addresses), BLOCKED_BATCH_SIZE):
+        batch = addresses[start : start + BLOCKED_BATCH_SIZE]
+        batch_invalid = invalid if start == 0 else 0
+        yield ImportPage(
+            processed=len(batch) + batch_invalid,
+            save=partial(
+                _save_blocked_contacts, context, [blocked.by_address[address] for address in batch], batch_invalid
+            ),
+            checkpoint=None if start + BLOCKED_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
+        )
+
+
+def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress], invalid: int) -> SavedPage:
+    suppressions = [entry.suppression for entry in entries if entry.suppression is not None]
+    unsubscribed = {email for entry in entries for email in entry.unsubscribed}
+    result = import_suppressions(context.team_id, suppressions, context.created_by_id)
+    opted_out = import_opt_outs(
+        context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in unsubscribed}, context.created_by_id
+    )
+    return SavedPage(
+        imported=result.total_added + opted_out,
+        counts={
+            "bounced": result.added.get(SuppressionSource.BOUNCE, 0),
+            "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
+            "manual": result.added.get(SuppressionSource.MANUAL, 0),
+            "unsubscribed": opted_out,
+            "already_present": result.already_present + len(unsubscribed) - opted_out,
+            "invalid": invalid,
+        },
+    )
+
+
+def _contact_pages(client: BrevoClient, offset: int = 0) -> Iterator[BrevoPage]:
+    return client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE, offset=offset)
+
+
+def _fetch_opt_outs(
+    client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
+) -> Iterator[ImportPage]:
+    listed = _consent_groups(client)
+    # With consent groups turned off, a contact's old choices name groups no recipient can pick anymore.
+    groups = (
+        None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
+    )
+    for page in _contact_pages(client, _offset(checkpoint)):
+        yield ImportPage(
+            processed=len(page.items),
+            save=partial(_save_opt_outs, context, page.items, groups),
+            checkpoint=_next_checkpoint(page.next_offset),
+        )
+
+
+def _left_groups(contact: Mapping[str, Any]) -> list[str]:
+    return [
+        str(choice.get("id"))
+        for choice in contact.get("consentGroups") or []
+        if isinstance(choice, dict) and choice.get("status") == "unsubscribed" and choice.get("id") is not None
+    ]
+
+
+def _save_opt_outs(
+    context: ImportContext, contacts: list[dict[str, Any]], groups: Mapping[str, dict[str, Any]] | None
+) -> SavedPage:
+    blocklisted: dict[str, list[str]] = {}
+    left: dict[str, list[str]] = {}
+    for contact in contacts:
+        email = exact_email(contact.get("email"))
+        if email is None:
+            continue
+        if contact.get("emailBlacklisted") is True:
+            blocklisted[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
+        elif groups is not None and (group_ids := _left_groups(contact)):
+            left[email] = group_ids
+    category_matches: Mapping[str, str] = {}
+    if left:
+        # A contact's choice may name a group the list no longer shows, so its id stands in for its name.
+        categories = {
+            category.key: category
+            for group_ids in left.values()
+            for group_id in group_ids
+            if (category := _to_category((groups or {}).get(group_id) or {"id": group_id}))
+        }
+        result = import_categories(
+            context.team_id, categories.values(), context.created_by_id, context.category_matches
+        )
+        category_matches = result.matches
+        for email, group_ids in left.items():
+            blocklisted[email] = [
+                category_id for group_id in group_ids if (category_id := result.ids_by_key.get(_category_key(group_id)))
+            ]
+    changed = import_opt_outs(context.team_id, blocklisted, context.created_by_id)
+    return SavedPage(
+        imported=changed,
+        category_matches=category_matches,
+        counts={
+            "opted_out": changed,
+            "already_present": len(blocklisted) - changed,
+            "subscribed": len(contacts) - len(blocklisted),
+        },
+    )
+
+
+@frozen
+class _Attribute:
+    category: str
+    # Brevo stores a category attribute as a number, and shows the label it maps to.
+    labels: Mapping[int, str]
+
+
+def _attributes(client: BrevoClient) -> dict[str, _Attribute]:
+    attributes = client.get("/contacts/attributes").get("attributes") or []
+    return {
+        str(attribute.get("name")): _Attribute(
+            category=str(attribute.get("category") or ""),
+            labels={
+                option["value"]: str(option.get("label") or option["value"])
+                for option in attribute.get("enumeration") or []
+                if isinstance(option, dict) and isinstance(option.get("value"), int)
+            },
+        )
+        for attribute in attributes
+        if isinstance(attribute, dict) and attribute.get("name")
+    }
+
+
+def _properties(contact: Mapping[str, Any], attributes: Mapping[str, _Attribute]) -> dict[str, Any]:
+    values = contact.get("attributes")
+    if not isinstance(values, dict):
+        return {}
+    properties: dict[str, Any] = {}
+    for name, value in values.items():
+        attribute = attributes.get(str(name))
+        if attribute is not None and attribute.category in SKIPPED_ATTRIBUTE_CATEGORIES:
+            continue
+        if attribute is not None and isinstance(value, int) and value in attribute.labels:
+            value = attribute.labels[value]
+        elif isinstance(value, list):
+            value = ", ".join(str(item) for item in value if isinstance(item, str | int | float))
+        properties.setdefault(property_name(str(name)), value)
+    return properties
+
+
+def _lists(client: BrevoClient) -> list[dict[str, Any]]:
+    lists: list[dict[str, Any]] = []
+    for page in client.pages("/contacts/lists", "lists", limit=LISTS_PAGE_SIZE):
+        for contact_list in page.items:
+            if not isinstance(contact_list, dict) or contact_list.get("id") is None:
+                continue
+            if len(lists) >= MAX_LISTS:
+                raise ImportTooLarge(TOO_MANY_LISTS_MESSAGE)
+            lists.append(contact_list)
+    return lists
+
+
+def _list_ids(contact: Mapping[str, Any], key: str) -> set[str]:
+    return {str(list_id) for list_id in contact.get(key) or [] if isinstance(list_id, int | str)}
+
+
+def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
+    # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
+    attributes = _attributes(client)
+    lists = _lists(client)
+    list_names = {str(contact_list["id"]): _text(contact_list.get("name")) for contact_list in lists}
+    contacts = ContactCollector()
+    members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in list_names}
+    left_list: dict[str, set[str]] = {list_id: set() for list_id in list_names}
+    blocklisted: set[str] = set()
+    memberships = 0
+    read = 0
+    for page in _contact_pages(client):
+        read += len(page.items)
+        for contact in page.items:
+            row = contacts.add(contact.get("email"), _properties(contact, attributes))
+            if row is None:
+                continue
+            address = row["email"].lower()
+            if contact.get("emailBlacklisted") is True:
+                blocklisted.add(address)
+            for list_id in _list_ids(contact, "listUnsubscribed") & left_list.keys():
+                left_list[list_id].add(address)
+            for list_id in _list_ids(contact, "listIds") & members.keys():
+                memberships += 1
+                if memberships > MAX_CONTACT_MEMBERSHIPS:
+                    raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
+                members[list_id].append(row)
+    # One shared set, so a large blocklist isn't copied once per list.
+    non_members = frozenset(blocklisted)
+    contact_lists = [
+        ContactList(
+            cohort_name=f"{(name or list_id)[:MAX_SOURCE_NAME_LENGTH]} (from Brevo)",
+            # Finds the cohort again on a rerun, so it must not change.
+            cohort_description=f"Imported from Brevo list {list_id}.",
+            source=f'the Brevo list "{name or list_id}"',
+            # A contact listed twice in one list would count twice.
+            rows=tuple({id(row): row for row in members[list_id]}.values()),
+            non_members=(non_members | left_list[list_id]) if left_list[list_id] else non_members,
+        )
+        for list_id, name in list_names.items()
+    ]
+    everyone = ContactList(
+        cohort_name="Brevo contacts",
+        cohort_description="Imported from Brevo contacts.",
+        source="your Brevo contacts",
+        rows=contacts.everyone,
+        non_members=non_members,
+        repeats_merged=contacts.repeats_merged,
+        invalid_skipped=contacts.invalid_skipped,
+    )
+    yield ImportPage(
+        processed=read,
+        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings),
+    )
+
+
+def _domains(client: BrevoClient) -> list[SourceDomain]:
+    domains = client.get("/senders/domains").get("domains") or []
+    return [
+        SourceDomain(name=name, verified=domain.get("verified") is True)
+        for domain in domains
+        if isinstance(domain, dict) and (name := _text(domain.get("domain_name")).lower())
+    ]
+
+
+@frozen
+class _Email:
+    """A Brevo template or campaign, before it becomes a PostHog template."""
+
+    key: str
+    label: str
+    subject: str
+    html: str
+    from_email: str = ""
+    from_name: str = ""
+    reply_to: str = ""
+    preview: str = ""
+    description: str = ""
+    notes: tuple[str, ...] = ()
+
+
+def _sender(item: Mapping[str, Any]) -> tuple[str, str]:
+    sender = item.get("sender")
+    if not isinstance(sender, dict):
+        return "", ""
+    return _text(sender.get("email")), _text(sender.get("name"))
+
+
+def _template_email(template: Mapping[str, Any]) -> _Email:
+    template_id = template.get("id")
+    from_email, from_name = _sender(template)
+    notes: list[str] = []
+    if template.get("isActive") is False:
+        notes.append("This template is inactive in Brevo.")
+    return _Email(
+        key=f"brevo-{template_id}",
+        label=(_text(template.get("name")) or f"Brevo template {template_id}")[:400],
+        subject=_text(template.get("subject")),
+        html=str(template.get("htmlContent") or ""),
+        from_email=from_email,
+        from_name=from_name,
+        reply_to=_text(template.get("replyTo")),
+        description=f"Imported from the Brevo template {template_id}.",
+        notes=tuple(notes),
+    )
+
+
+def _fetch_templates(
+    client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
+) -> Iterator[ImportPage]:
+    for page in client.pages("/smtp/templates", "templates", limit=EMAILS_PAGE_SIZE, offset=_offset(checkpoint)):
+        emails = [_template_email(template) for template in page.items if template.get("id") is not None]
+        yield ImportPage(
+            processed=len(page.items),
+            save=partial(_save_emails, context, emails, 0),
+            checkpoint=_next_checkpoint(page.next_offset),
+        )
+
+
+def _campaign_selected(campaign: Mapping[str, Any], choice: str, now: datetime) -> bool:
+    if campaign.get("status") in UNSENT_STATUSES or choice == ALL_CAMPAIGNS:
+        return True
+    if choice != RECENT_CAMPAIGNS:
+        return False
+    sent = _timestamp(campaign.get("sentDate"))
+    return sent is not None and sent >= now - timedelta(days=RECENT_DAYS)
+
+
+def _campaign_email(campaign: Mapping[str, Any]) -> _Email:
+    campaign_id = campaign.get("id")
+    from_email, from_name = _sender(campaign)
+    notes: list[str] = []
+    subject = _text(campaign.get("subject"))
+    if campaign.get("abTesting") is True:
+        subject = _text(campaign.get("subjectA"))
+        notes.append("This campaign tests two subjects in Brevo. PostHog imported subject A.")
+    status = _text(campaign.get("status")) or "unknown"
+    return _Email(
+        key=f"brevo-campaign-{campaign_id}",
+        label=(_text(campaign.get("name")) or f"Brevo campaign {campaign_id}")[:400],
+        subject=subject,
+        html=str(campaign.get("htmlContent") or ""),
+        from_email=from_email,
+        from_name=from_name,
+        reply_to=_text(campaign.get("replyTo")),
+        preview=_text(campaign.get("previewText")),
+        description=f"Imported from the Brevo campaign {campaign_id} ({status}).",
+        notes=tuple(notes),
+    )
+
+
+def _fetch_campaigns(
+    client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
+) -> Iterator[ImportPage]:
+    choice = context.settings.get(CAMPAIGNS_SETTING) or UNSENT_CAMPAIGNS
+    now = datetime.now(UTC)
+    for page in client.pages(
+        "/emailCampaigns",
+        "campaigns",
+        limit=EMAILS_PAGE_SIZE,
+        offset=_offset(checkpoint),
+        params={"type": "classic"},
+    ):
+        selected = [
+            _campaign_email(campaign)
+            for campaign in page.items
+            if campaign.get("id") is not None and _campaign_selected(campaign, choice, now)
+        ]
+        yield ImportPage(
+            processed=len(page.items),
+            save=partial(_save_emails, context, selected, len(page.items) - len(selected)),
+            checkpoint=_next_checkpoint(page.next_offset),
+        )
+
+
+@frozen
+class _PendingTemplate:
+    position: int
+    label: str
+    key: str
+    fields: dict[str, Any]
+    notes: tuple[str, ...]
+
+
+def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int) -> SavedPage:
+    senders = _senders(context.team_id)
+    taken = taken_template_keys(context.team_id, [email.key for email in emails])
+    items: list[ImportItem] = []
+    pending: list[_PendingTemplate] = []
+    counts: Counter[str] = Counter({"not_selected": not_selected} if not_selected else {})
+    for source in emails:
+        if source.key in taken:
+            counts["already_present"] += 1
+            items.append(
+                ImportItem(
+                    label=source.label,
+                    status="skipped",
+                    notes=(
+                        f"A template with the key {source.key} is already in PostHog, or was deleted there, so it "
+                        "stays as it is.",
+                    ),
+                )
+            )
+            continue
+        if not source.html.strip():
+            counts["no_content"] += 1
+            items.append(ImportItem(label=source.label, status="skipped", notes=("This has no content in Brevo.",)))
+            continue
+        taken.add(source.key)
+        converted = convert_email(source.subject, source.html)
+        email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
+        preview_notes: tuple[str, ...] = ()
+        if source.preview:
+            preview = convert_text(source.preview)
+            # The send puts the preheader into the HTML as it is.
+            email["preheader"] = preview.text.replace("<", "&lt;")
+            if preview.contact_attributes or preview.params or preview.unsupported:
+                preview_notes = ("The preview text uses Brevo tags. Check it with a test send.",)
+        if source.reply_to:
+            email["replyTo"] = literal_liquid(source.reply_to)
+        sender_notes = (
+            apply_sender(email, source.from_name, source.from_email, senders)
+            if source.from_email
+            else ("Brevo has no sender for this email. Choose one before you send it.",)
+        )
+        notes = (*source.notes, *converted.notes, *preview_notes, *converted.send_notes, *sender_notes)
+        fields = {
+            "name": source.label,
+            "key": source.key,
+            "description": " ".join(part for part in (source.description, *notes) if part),
+            "type": "email",
+            "content": {"templating": "liquid", "email": email},
+            "tags": [IMPORT_TAG],
+        }
+        pending.append(
+            _PendingTemplate(position=len(items), label=source.label, key=source.key, fields=fields, notes=notes)
+        )
+        items.append(ImportItem(label=source.label, status="created"))
+    if pending:
+        # Converting happens before the lock, so a send adding a code email key waits only for the inserts. Under it,
+        # a key a send added since the check above wins.
+        with transaction.atomic():
+            lock_team_keys(context.team_id)
+            code_keys = code_email_keys(context.team_id, [entry.key for entry in pending])
+            for entry in pending:
+                if entry.key in code_keys:
+                    counts["already_present"] += 1
+                    items[entry.position] = ImportItem(
+                        label=entry.label,
+                        status="skipped",
+                        notes=(f"A code email sends under the key {entry.key}, so this template wasn't imported.",),
+                    )
+                    continue
+                created = create_template(context.team_id, context.created_by_id, entry.fields)
+                counts["needs_review" if entry.notes else "created"] += 1
+                items[entry.position] = ImportItem(
+                    label=entry.label,
+                    status="created",
+                    url=f"/workflows/library/templates/{created.id}",
+                    notes=entry.notes,
+                )
+    return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
+
+
+def _senders(team_id: int) -> dict[str, IntegrationRecord]:
+    return {
+        str(sender.config.get("email", "")).lower(): sender
+        for sender in IntegrationManager.email.credentials.list(team_id)
+    }
