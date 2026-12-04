@@ -44,17 +44,14 @@ export const ProductListSchema = z.string().transform((raw, ctx) => {
 interface ProductInfo {
     label: string
     description: string
-    // The product key PostHog records the intent under. It must be a value of `ProductKey` in
-    // `frontend/src/queries/schema/schema-general.ts`, because the product intents API rejects any other.
+    // A `ProductKey` value, since the product intents API rejects any other.
     intent: string
-    // The `posthog:instrument-*` skill that adds the product to an app, without the `posthog:` namespace.
     skill: string
     // Keywords for `hog skills search` when the skills library doesn't have `skill`.
     search: string
 }
 
-// What setup says about each product. The intent and the skill are names that PostHog and the skills
-// library own, and some of them differ from the ID, such as `llm_analytics` for `ai-observability`.
+// What setup says about each product.
 const PRODUCTS: Record<ProductId, ProductInfo> = {
     'product-analytics': {
         label: 'Product analytics',
