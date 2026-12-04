@@ -91,7 +91,7 @@ Copy their layout, not their `EgressMetrics(...)`.
 - Never rename a shipped metric or label.
 - A move between a flat and a laned policy changes production behavior. Compare the domain's peak traffic with the new thresholds and state the result in the PR.
 - A new caller of an existing domain passes its lane explicitly and goes into the domain README's callers.
-- A policy registered outside `posthog/egress/` gets the same default reserve. A single-lane throttle there passes `reserve={}`.
+- A budget that is not a third-party API, such as a Kafka produce rate or sends to capture, is not an egress domain. It registers a `BudgetPolicy` in `posthog/rate_budgets/`, which has no lanes and no egress metric.
 
 ## Tests
 
@@ -100,7 +100,7 @@ Invoke `/writing-tests` first. In this package, these tests earn their place:
 - **Transport wiring.** Call the real `<domain>_request` against a fake vendor: `responses.RequestsMock` (or `aioresponses`) answering with the documented response, and its rate-limit headers if the domain declares gauges. Assert what the fake received, the domain's counter, any gauges, and that a secret never reaches a label. To prove the gate, set a per-minute budget of 1 and delete the key's counters from `get_client()`, the per-process fake Redis that earlier tests share. Then the first sheddable call reaches the fake, and the second raises `<Domain>EgressBudgetExhausted` without reaching it.
 - **Settings names.** Assert `resolve_policy(key).limits` under `override_settings`. The `getattr` defaults silently swallow a misspelled setting.
 - **Header parsing.** One parser case per documented header, plus garbage values.
-- **Lanes, only for a domain that overrides the reserve.** Use the real policy through `OutboundRateLimiter(LimitsBackend())` and a unique key.
+- **Lanes, only for a domain that overrides the reserve.** Use the real policy through `OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))` (both in `posthog/rate_budgets/`) and a unique key.
 
 These do not:
 

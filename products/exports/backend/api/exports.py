@@ -38,7 +38,12 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
+from products.exports.backend.asset_access import (
+    can_user_view_exported_asset,
+    can_view_logs,
+    denied_source,
+    is_logs_query,
+)
 from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
@@ -300,7 +305,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
-        self._assert_may_export_session_recording(validated_data)
+        self._assert_may_export_sources(validated_data)
         self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
 
@@ -312,25 +317,19 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         if not can_view_logs(user_access_control):
             raise PermissionDenied("You do not have access to logs.")
 
-    def _assert_may_export_session_recording(self, validated_data: dict) -> None:
-        """Rendering a recording export must need the access that viewing the recording needs."""
-        session_recording_id = (validated_data.get("export_context") or {}).get("session_recording_id")
+    def _assert_may_export_sources(self, validated_data: dict) -> None:
+        """Rendering a source must need the access that viewing it needs, as the source's product decides."""
         user_access_control = self.user_access_control
-        if not session_recording_id or user_access_control is None:
+        if user_access_control is None:
             return
-
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(
-            team_id=validated_data["team_id"], session_id=session_recording_id
-        ).first()
-        if recording is not None:
-            allowed = user_access_control.check_access_level_for_object(recording, required_level="viewer")
-        else:
-            allowed = user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
-
-        if not allowed:
-            raise PermissionDenied("You do not have access to this session recording.")
+        denied = denied_source(
+            validated_data.get("export_context") or {},
+            team_id=validated_data["team_id"],
+            user_access_control=user_access_control,
+            allow_unknown=False,
+        )
+        if denied is not None:
+            raise PermissionDenied(denied.denied_message)
 
     def _create_asset(
         self,

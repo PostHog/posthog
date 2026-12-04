@@ -17,6 +17,7 @@ from requests.exceptions import (
     ReadTimeout,
 )
 from urllib3 import HTTPConnectionPool
+from urllib3.connection import HTTPConnection
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.admin.console.tools import Links
@@ -50,7 +51,9 @@ WINDOW_END = datetime(2026, 10, 22, 14, 0, tzinfo=UTC)
 IN_WINDOW = WINDOW_START + timedelta(minutes=30)
 EXPIRED = "401: The OAuth token used to make this call expired"
 REFUSED = RequestsConnectionError(
-    MaxRetryError(HTTPConnectionPool("127.0.0.1"), "/rerun", NewConnectionError(None, "connection refused"))
+    MaxRetryError(
+        HTTPConnectionPool("127.0.0.1"), "/rerun", NewConnectionError(HTTPConnection("127.0.0.1"), "connection refused")
+    )
 )
 # Minutes after IN_WINDOW that land after the window ends.
 RECOVERED = 200

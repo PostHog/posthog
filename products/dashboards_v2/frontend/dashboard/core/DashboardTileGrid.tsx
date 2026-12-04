@@ -13,6 +13,7 @@ import { ContentTile } from '../../tiles/core/ContentTile'
 import { ContentTilePlaceholder } from '../../tiles/core/ContentTilePlaceholder'
 import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/useTileMenuActions'
 import { type SectionGridProps, SectionTile } from '../../tiles/SectionTile'
+import { useTileEditControl } from '../../tiles/useTileEditControl'
 import { type Tile, type TilePlace, isSectionPanel } from '../document/dashboardTypes'
 import { findTile } from '../document/tileTree'
 import { useDashboard } from './dashboardContext'
@@ -33,6 +34,7 @@ function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps
     const tileHost = useMemo(() => ({ ...host, refresh: Math.max(host.refresh, tileRefresh) }), [host, tileRefresh])
     const actions = useContentTileActions(id, panel)
     const placementActions = useContentTilePlacementActions(id, panel)
+    const editControl = useTileEditControl(id, panel)
     const canSetConfig = !disabledReasonFor('setPanelConfig')
     // `onEdit` changes with every dashboard edit; a stable `setConfig` keeps `PanelView`'s memo, so moving tiles
     // doesn't re-render every panel.
@@ -47,6 +49,7 @@ function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps
                 actions={actions}
                 placementActions={placementActions}
                 editable={editable}
+                editControl={editControl}
                 setConfig={canSetConfig ? setConfig : undefined}
             />
         </PanelHostContext.Provider>
