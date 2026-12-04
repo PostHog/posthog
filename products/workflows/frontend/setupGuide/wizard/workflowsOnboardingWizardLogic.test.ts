@@ -1,6 +1,7 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -461,22 +462,47 @@ describe('workflowsOnboardingWizardLogic', () => {
         }).toEqual({ box, inApp, agentPrompt })
     })
 
+    it('the agent menu leaves out the launchers that pass the prompt in a URL', async () => {
+        setAiFirstFlags([])
+        const container = await enterJourneyStep(true)
+
+        await userEvent.click(container.querySelector('[aria-label="Open prompt in an agent"]')!)
+
+        const menu = await waitFor(() => {
+            const items = Array.from(document.querySelectorAll('[role="menuitem"]'), (item) => item.textContent)
+            expect(items.length).toBeGreaterThan(0)
+            return items.join('|')
+        })
+        expect(menu).toContain('Codex')
+        expect(menu).not.toContain('Claude Code on the web')
+        expect(menu).not.toContain('Cursor')
+    })
+
     it('copying the prompt puts the description, the draft-only rule and the project on the clipboard', async () => {
         setAiFirstFlags([])
         const writeText = jest.fn().mockResolvedValue(undefined)
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
         Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-        const container = await enterJourneyStep(true)
-        fireEvent.change(container.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
-            target: { value: 'Welcome new signups' },
-        })
+        try {
+            const container = await enterJourneyStep(true)
+            fireEvent.change(container.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
+                target: { value: 'Welcome new signups' },
+            })
 
-        fireEvent.click(container.querySelector('button[data-attr="workflows-onboarding-wizard-agent-prompt"]')!)
+            fireEvent.click(container.querySelector('button[data-attr="workflows-onboarding-wizard-agent-prompt"]')!)
 
-        await waitFor(() => expect(writeText).toHaveBeenCalled())
-        const copied: string = writeText.mock.calls[0][0]
-        expect(copied).toContain('Build a PostHog workflow that does this: Welcome new signups')
-        expect(copied).toContain('Do not launch it.')
-        expect(copied).toContain(`use the PostHog MCP server in PostHog project ${MOCK_DEFAULT_TEAM.id}`)
+            await waitFor(() => expect(writeText).toHaveBeenCalled())
+            const copied: string = writeText.mock.calls[0][0]
+            expect(copied).toContain('Build a PostHog workflow that does this: Welcome new signups')
+            expect(copied).toContain('Do not launch it.')
+            expect(copied).toContain(`use the PostHog MCP server in PostHog project ${MOCK_DEFAULT_TEAM.id}`)
+        } finally {
+            if (clipboard) {
+                Object.defineProperty(navigator, 'clipboard', clipboard)
+            } else {
+                delete (navigator as { clipboard?: Clipboard }).clipboard
+            }
+        }
     })
 
     it.each([
@@ -499,11 +525,11 @@ describe('workflowsOnboardingWizardLogic', () => {
             const wizard = await enterJourneyStep(true)
 
             expect(shown(wizard, 'build-with-ai')).toBe(true)
-            expect(aiFirstExposures()).toBe(0)
 
             fireEvent.change(wizard.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
                 target: { value: description },
             })
+            expect(aiFirstExposures()).toBe(0)
             await expectLogic(logic, () => {
                 fireEvent.click(wizard.querySelector('[data-attr="workflows-onboarding-wizard-build-with-ai"]')!)
             }).toFinishAllListeners()
