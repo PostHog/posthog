@@ -198,6 +198,31 @@ describe('DisplayTab', () => {
                 })
             )
         })
+
+        // A saved insight opens with the labels it stored back in their inputs
+        cleanup()
+        const reopenedKey = `${key}-reopened`
+        const reopened: DataVisualizationLogicProps = {
+            key: reopenedKey,
+            query,
+            dataNodeCollectionId: reopenedKey,
+            setQuery: jest.fn(),
+        }
+        dataVisualizationLogic(reopened).mount()
+        displayLogic({ key: reopenedKey }).mount()
+        render(
+            <BindLogic logic={dataVisualizationLogic} props={reopened}>
+                <BindLogic logic={displayLogic} props={{ key: reopenedKey }}>
+                    <DisplayTab />
+                </BindLogic>
+            </BindLogic>
+        )
+        await user.click(await screen.findByText('X-axis'))
+        await user.click(await screen.findByText('Left Y-axis'))
+        await user.click(await screen.findByText('Right Y-axis'))
+        expect(labelInput('data-visualization-x-axis-label-input')).toHaveValue('Company size')
+        expect(labelInput('data-visualization-left-y-axis-label-input')).toHaveValue('Accounts')
+        expect(labelInput('data-visualization-right-y-axis-label-input')).toHaveValue('Revenue')
     })
     it('offers box plot settings and hides unsupported controls', async () => {
         initKeaTests()
