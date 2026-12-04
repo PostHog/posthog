@@ -68,11 +68,7 @@ def _sync_workspace(integration: IntegrationRecord, slack_workspace_id: str) -> 
                 else "",
                 purpose=row.purpose,
                 topic=row.topic,
-                owner_handles=tuple(
-                    str(group["handle"])
-                    for group in row.owner_groups or []
-                    if isinstance(group, dict) and group.get("handle")
-                ),
+                owner_handles=row.owner_handles,
                 state=state,
             )
         )
