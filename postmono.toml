@@ -68,6 +68,9 @@ variants = ["core", "temporal", "poe", "compat"]
 subset_from = "selector"
 # Python files only, as isDagsterOnlyLegacyEdit in turbo-discover.js.
 empty_ok_kinds = ["**/*.py"]
+# A product cascade's subset must reach core or temporal tests, as in turbo-discover.js, or it falls back to the full
+# run. poe and compat tests alone do not count.
+subset_needs = ["core", "temporal"]
 
 [suites.django.run_elsewhere]
 # The subtrees the Django job ignores (`# postmono: django.ignores`) and the workflow that runs each. Only Dagster is
