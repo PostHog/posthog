@@ -23,9 +23,9 @@ class TestGetLatestClusterRun(ClickhouseTestMixin, BaseTest):
     def setUp(self) -> None:
         super().setUp()
         ClusteringConfig.objects.create(team=self.team, enabled=True)
-        self.job = ClusteringJob.objects.create(team=self.team, name="Default - traces", analysis_level="trace")
+        self.job = ClusteringJob.objects.create(team=self.team, name="Support traces", analysis_level="trace")
 
-    def test_reads_the_newest_scheduled_run_of_the_default_traces_job(self) -> None:
+    def test_reads_the_newest_scheduled_run_of_a_traces_job_whatever_its_name(self) -> None:
         ran_at = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
         run_id = f"{self.team.pk}_trace_20261130_030000_{self.job.id}"
         bulk_create_events(
@@ -46,7 +46,7 @@ class TestGetLatestClusterRun(ClickhouseTestMixin, BaseTest):
             status=LatestClusterRunStatus.OK,
             run=ClusterRunSummary(
                 id=run_id,
-                job_name="Default - traces",
+                job_name="Support traces",
                 ran_at=ran_at,
                 window_start=ran_at - timedelta(days=7),
                 window_end=ran_at,

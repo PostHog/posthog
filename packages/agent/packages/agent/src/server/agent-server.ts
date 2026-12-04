@@ -1511,7 +1511,12 @@ export class AgentServer {
       const code =
         error instanceof CodexSubscriptionTokenError ? error.code : "unknown";
       this.logger.warn("ChatGPT token refresh failed", { code });
-      throw new Error(codexSubscriptionRefreshFailureMessage(error));
+      throw new Error(
+        codexSubscriptionRefreshFailureMessage(
+          error,
+          getProjectWebUrl(this.config.apiUrl, this.config.projectId),
+        ),
+      );
     }
   }
 

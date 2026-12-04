@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.sdk import (
 CODA_BASE_URL = "https://coda.io/apis/v1"
 PAGE_SIZE = 100
 ROWS_PAGE_SIZE = 200
+PAGE_CONTENT_PAGE_SIZE = 500
 
 
 @frozen
@@ -47,11 +48,13 @@ def _cursor_paginator() -> JSONResponseCursorPaginator:
 def _map_row(
     renames: dict[str, str] | None = None,
     lift_ids: dict[str, str] | None = None,
+    lift_fields: dict[tuple[str, str], str] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     # `renames`: include_from_parent carries fields as `_<parent>_<field>`; rename them back to the
     # flat `_doc_id` / `_table_id` keys the composite primary keys and downstream schema expect.
     # `lift_ids`: analytics items nest their subject under `doc` / `page`; lift that object's id to a
-    # top-level column so it can serve as a merge primary key.
+    # top-level column so it can serve as a merge primary key. `lift_fields` does the same for any
+    # nested field, keyed by (nested object, field).
     def _mapper(row: dict[str, Any]) -> dict[str, Any]:
         for src, dst in (renames or {}).items():
             if src in row:
@@ -60,6 +63,10 @@ def _map_row(
             nested = row.get(nested_key)
             if isinstance(nested, dict) and "id" in nested:
                 row[dst] = nested["id"]
+        for (nested_key, nested_field), dst in (lift_fields or {}).items():
+            nested = row.get(nested_key)
+            if isinstance(nested, dict) and nested_field in nested:
+                row[dst] = nested[nested_field]
         return row
 
     return _mapper
@@ -184,6 +191,52 @@ def _pack_analytics_resource() -> EndpointResource:
     }
 
 
+def _pack_formula_analytics_resource() -> EndpointResource:
+    return {
+        "name": "pack_formula_analytics",
+        "endpoint": {
+            "path": "/analytics/packs/{pack_id}/formulas",
+            "params": {
+                "pack_id": {"type": "resolve", "resource": "pack_analytics", "field": "pack_id"},
+                "limit": PAGE_SIZE,
+            },
+            "data_selector": "items",
+            "paginator": _cursor_paginator(),
+            "response_actions": _SKIP_INACCESSIBLE_PARENT,
+        },
+        "include_from_parent": ["pack_id"],
+        # Formulas have no id; their name and type, unique within a Pack, key the merge.
+        "data_map": _map_row(
+            renames={"_pack_analytics_pack_id": "_pack_id"},
+            lift_fields={("formula", "name"): "formula_name", ("formula", "type"): "formula_type"},
+        ),
+    }
+
+
+def _packs_resource() -> EndpointResource:
+    return {
+        "name": "packs",
+        "endpoint": {
+            "path": "/packs",
+            "params": {"limit": PAGE_SIZE},
+            "data_selector": "items",
+            "paginator": _cursor_paginator(),
+        },
+    }
+
+
+def _categories_resource() -> EndpointResource:
+    return {
+        "name": "categories",
+        "endpoint": {
+            "path": "/categories",
+            "data_selector": "items",
+            # The response has no page token: all categories come back in one response.
+            "paginator": "single_page",
+        },
+    }
+
+
 def _folders_resource() -> EndpointResource:
     return {
         "name": "folders",
@@ -211,6 +264,41 @@ def _doc_object_resource(name: str) -> EndpointResource:
         },
         "include_from_parent": ["id"],
         "data_map": _map_row(renames={"_docs_id": "_doc_id"}),
+    }
+
+
+def _canvas_pages_resource() -> EndpointResource:
+    # Only canvas pages have content elements; embed and sync pages are skipped as parents.
+    resource = _doc_object_resource("pages")
+    rename = _map_row(renames={"_docs_id": "_doc_id"})
+
+    def _mapper(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        if row.get("contentType", "canvas") != "canvas":
+            return []
+        return rename(row)
+
+    resource["data_map"] = _mapper
+    return resource
+
+
+def _page_content_resource() -> EndpointResource:
+    return {
+        "name": "page_content",
+        "endpoint": {
+            "path": "/docs/{doc_id}/pages/{page_id}/content",
+            "params": {
+                "doc_id": {"type": "resolve", "resource": "pages", "field": "_doc_id"},
+                "page_id": {"type": "resolve", "resource": "pages", "field": "id"},
+                "limit": PAGE_CONTENT_PAGE_SIZE,
+                "contentFormat": "plainText",
+            },
+            "data_selector": "items",
+            "paginator": _cursor_paginator(),
+            # A page deleted after the pages list was read returns 404 or 410.
+            "response_actions": [*_SKIP_INACCESSIBLE_PARENT, {"status_code": 410, "action": "ignore"}],
+        },
+        "include_from_parent": ["_doc_id", "id"],
+        "data_map": _map_row(renames={"_pages__doc_id": "_doc_id", "_pages_id": "_page_id"}),
     }
 
 
@@ -298,7 +386,7 @@ def _workspace_role_activity_resource() -> EndpointResource:
 
 
 def _resource_chain(endpoint: str) -> list[EndpointResource]:
-    # Rows and columns fan out docs → tables → …; pages, controls, formulas, permissions and page
+    # Rows and columns fan out docs → tables → …, page content docs → pages → …; pages, controls, formulas, permissions and page
     # analytics fan out over docs; workspace endpoints fan out over the distinct workspaces of the
     # docs. Each endpoint's chain is the resources up to and including it, so iterating the leaf
     # drives its parents lazily. Fresh dicts per call — config setup mutates.
@@ -316,10 +404,18 @@ def _resource_chain(endpoint: str) -> list[EndpointResource]:
         return [_docs_resource(), _page_analytics_resource()]
     if endpoint == "pack_analytics":
         return [_pack_analytics_resource()]
+    if endpoint == "pack_formula_analytics":
+        return [_pack_analytics_resource(), _pack_formula_analytics_resource()]
+    if endpoint == "packs":
+        return [_packs_resource()]
+    if endpoint == "categories":
+        return [_categories_resource()]
     if endpoint == "folders":
         return [_folders_resource()]
     if endpoint in ("pages", "controls", "formulas"):
         return [_docs_resource(), _doc_object_resource(endpoint)]
+    if endpoint == "page_content":
+        return [_docs_resource(), _canvas_pages_resource(), _page_content_resource()]
     if endpoint == "permissions":
         return [_docs_resource(), _permissions_resource()]
     if endpoint == "workspace_users":
@@ -356,8 +452,8 @@ def coda_source(
         elif state is None:
             resumable_source_manager.save_state(CodaResumeConfig(completed=True))
 
-    # The framework resumes a fan-out with one dependent level only. Rows and columns chain two
-    # levels, so they read every doc and table again after a resume.
+    # The framework resumes a fan-out with one dependent level only. Rows, columns and page content
+    # chain two levels, so they read every doc and table or page again after a resume.
     resources = rest_api_resources(
         rest_config,
         team_id,

@@ -3987,11 +3987,11 @@ export const workflowLogic = kea<workflowLogicType>([
 
                             const newWorkflow = {
                                 ...templateWorkflow,
+                                id: 'new',
                                 name: templateWorkflow.name,
                                 status: 'draft' as const,
                                 version: 1,
                             }
-                            delete (newWorkflow as any).id
                             delete (newWorkflow as any).team_id
                             delete (newWorkflow as any).created_at
                             delete (newWorkflow as any).updated_at

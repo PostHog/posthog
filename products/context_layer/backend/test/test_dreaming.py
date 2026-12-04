@@ -19,6 +19,7 @@ from products.context_layer.backend.dreams import DREAM_AI_STAGE, DreamRun
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
 from products.context_layer.backend.temporal import dreaming
+from products.tasks.backend.facade.profiles import GithubAccess
 from products.tasks.backend.facade.testing import create_task_run_oauth_access_token
 
 
@@ -210,6 +211,7 @@ class TestDreamingLane(BaseTest):
         assert context.model == "gpt-5.6-sol"
         assert context.reasoning_effort == "high"
         assert context.initial_permission_mode == "full-access"
+        assert context.github_access == GithubAccess.NONE
         assert context.posthog_mcp_scopes == DREAM.mcp_scopes
         assert {"event-definition-get", "property-definition-update"} <= set(context.mcp_exclude_tools)
         assert DREAM.agent_policy.tool_only

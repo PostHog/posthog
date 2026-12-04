@@ -12621,6 +12621,11 @@
             "fallbacks": [],
             "query": [
                 {
+                    "param": "ai_handoff",
+                    "key": "ai_handoff",
+                    "csv": false
+                },
+                {
                     "param": "ai_triage_result",
                     "key": "ai_triage_result",
                     "csv": false
@@ -19394,6 +19399,10 @@
                 {
                     "param": "ai_issue_summaries_enabled",
                     "key": "ai_issue_summaries_enabled"
+                },
+                {
+                    "param": "auto_resolve_after_days",
+                    "key": "auto_resolve_after_days"
                 }
             ],
             "injectBody": {},
@@ -24354,6 +24363,47 @@
             "validators": []
         }
     },
+    "feature-flag-delete-in-projects": {
+        "name": "feature-flag-delete-in-projects",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/organizations/{organization_id}/feature_flags/delete_in_projects/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "feature_flag_key",
+                    "key": "feature_flag_key"
+                },
+                {
+                    "param": "project_ids",
+                    "key": "project_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "feature-flag-disable": {
         "name": "feature-flag-disable",
         "kind": "http",
@@ -26824,6 +26874,10 @@
                 {
                     "param": "new_path",
                     "key": "new_path"
+                },
+                {
+                    "param": "reject_merge",
+                    "key": "reject_merge"
                 }
             ],
             "injectBody": {},
@@ -27943,6 +27997,147 @@
             "injectBody": {},
             "softDelete": null,
             "transformBody": true
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-project-settings-get": {
+        "name": "inbox-project-settings-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/config/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-project-settings-update": {
+        "name": "inbox-project-settings-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/config/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "autostart_enabled",
+                    "key": "autostart_enabled"
+                },
+                {
+                    "param": "default_autostart_priority",
+                    "key": "default_autostart_priority"
+                },
+                {
+                    "param": "default_slack_notification_channel",
+                    "key": "default_slack_notification_channel"
+                },
+                {
+                    "param": "default_slack_notification_min_priority",
+                    "key": "default_slack_notification_min_priority"
+                },
+                {
+                    "param": "default_slack_notification_integration",
+                    "key": "default_slack_notification_integration"
+                },
+                {
+                    "param": "autostart_base_branches",
+                    "key": "autostart_base_branches"
+                },
+                {
+                    "param": "scout_instructions",
+                    "key": "scout_instructions"
+                },
+                {
+                    "param": "research_instructions",
+                    "key": "research_instructions"
+                },
+                {
+                    "param": "implementation_instructions",
+                    "key": "implementation_instructions"
+                },
+                {
+                    "param": "issue_tracking_integration",
+                    "key": "issue_tracking_integration"
+                },
+                {
+                    "param": "issue_tracking_config",
+                    "key": "issue_tracking_config"
+                },
+                {
+                    "param": "max_reports_per_day",
+                    "key": "max_reports_per_day"
+                },
+                {
+                    "param": "default_open_pull_request_ready",
+                    "key": "default_open_pull_request_ready"
+                },
+                {
+                    "param": "github_issue_writeback_enabled",
+                    "key": "github_issue_writeback_enabled"
+                },
+                {
+                    "param": "pull_request_label_enabled",
+                    "key": "pull_request_label_enabled"
+                },
+                {
+                    "param": "pull_request_label",
+                    "key": "pull_request_label"
+                },
+                {
+                    "param": "implementation_repositories",
+                    "key": "implementation_repositories"
+                },
+                {
+                    "param": "anomaly_scoring_enabled",
+                    "key": "anomaly_scoring_enabled"
+                },
+                {
+                    "param": "auto_close_inactive_reports_after_days",
+                    "key": "auto_close_inactive_reports_after_days"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
         },
         "response": {
             "list": false,
@@ -42604,8 +42799,8 @@
     "query-error-tracking-issue": {
         "name": "query-error-tracking-issue",
         "kind": "http",
-        "requires": [],
-        "hooks": null,
+        "requires": ["hook:signals/errorTrackingIssueReportsHooks"],
+        "hooks": "signals/errorTrackingIssueReportsHooks",
         "uiApp": "error-issue",
         "request": {
             "method": "POST",
@@ -42641,7 +42836,7 @@
             ],
             "injectBody": {},
             "softDelete": null,
-            "transformBody": false
+            "transformBody": true
         },
         "response": {
             "list": false,
@@ -42669,8 +42864,8 @@
     "query-error-tracking-issue-events": {
         "name": "query-error-tracking-issue-events",
         "kind": "http",
-        "requires": [],
-        "hooks": null,
+        "requires": ["hook:signals/errorTrackingIssueReportsHooks"],
+        "hooks": "signals/errorTrackingIssueReportsHooks",
         "uiApp": "error-details",
         "request": {
             "method": "POST",
@@ -42722,7 +42917,7 @@
             ],
             "injectBody": {},
             "softDelete": null,
-            "transformBody": false
+            "transformBody": true
         },
         "response": {
             "list": false,
@@ -44686,6 +44881,14 @@
                 {
                     "param": "max_report_actions_per_day",
                     "key": "max_report_actions_per_day"
+                },
+                {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
                 },
                 {
                     "param": "precheck_query",
@@ -47755,6 +47958,14 @@
                 {
                     "param": "max_report_actions_per_day",
                     "key": "max_report_actions_per_day"
+                },
+                {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
                 },
                 {
                     "param": "precheck_query",
@@ -54427,6 +54638,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -54489,16 +54710,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],
@@ -55792,6 +56003,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -55855,16 +56076,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -55925,6 +56136,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -56001,16 +56222,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -56070,6 +56281,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -56135,16 +56356,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],

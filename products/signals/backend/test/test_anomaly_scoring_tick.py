@@ -139,6 +139,7 @@ from products.signals.backend.anomaly_scores.tick import (
     run_insight,
     shard_picks,
 )
+from products.signals.backend.anomaly_scores.watched import watched_insight_ids
 from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
 from products.signals.backend.models import (
     AnomalyScoringDueInsight,
@@ -1972,6 +1973,29 @@ class TestDueList(ClickhouseTestMixin, BaseTest):
         row = AnomalyScoringDueInsight.all_teams.get(team_id=self.team.id, insight_id=insight.id)
         assert row.next_due_at == next_due_at
         assert row.refreshed_at == NOW
+
+    @parameterized.expand(
+        [
+            ("every_interval", None, 90, {"daily", "weekly"}),
+            ("one_interval", IntervalType.WEEK, 90, {"weekly"}),
+            ("another_window", None, 30, {"daily", "weekly", "after the refresh"}),
+        ]
+    )
+    @time_machine.travel(NOW, tick=False)
+    def test_the_search_reads_the_watched_set_that_the_refresh_stored(
+        self, _name: str, interval: IntervalType | None, window_days: int, expected: set[str]
+    ) -> None:
+        insights = [
+            Insight.objects.create(team=self.team, name=name, query=_trends(interval=value))
+            for name, value in (("daily", "day"), ("weekly", "week"))
+        ]
+        refresh_team(self._config(), self.team, NOW)
+        insights.append(Insight.objects.create(team=self.team, name="after the refresh", query=_trends(interval="day")))
+        config = dataclasses.replace(self._config(), active_window_days=window_days)
+
+        watched = watched_insight_ids(self.team, config, (interval,) if interval else config.intervals, NOW)
+
+        assert {insight.name for insight in insights if insight.id in watched} == expected
 
     @time_machine.travel(NOW, tick=False)
     def test_the_refresh_removes_inactive_insights_and_resumes_with_the_teams_that_waited(self) -> None:

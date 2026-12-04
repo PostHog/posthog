@@ -113,6 +113,8 @@ class NetworkPolicy:
     levels: tuple[NetworkAccess, ...]
     allowed_domains: tuple[str, ...] = ()
     include_default_domains: bool = False
+    # False drops the shared `*.posthog.com` and direct provider hosts, keeping only the run's own endpoints.
+    shared_infrastructure: bool = True
     # A picked environment sets only the network access, never its variables or image.
     picked_environment_network_only: bool = False
 
