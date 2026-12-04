@@ -90,6 +90,10 @@ _SUMMED_STATS = (
 )
 
 
+# The loader matches it to fail the run without retries: every attempt of the call fails the same way.
+HISTORY_CALL_TOO_LARGE_ERROR = "A history write is above deltalite's source limit"
+
+
 class HistoryChunkTooLargeError(ValueError):
     """One key chunk of a sync is above deltalite's source limit or half the free local disk.
 
@@ -126,8 +130,9 @@ async def stage(
     naming: HistoryNaming,
     run_uuid: str,
     batch_index: int,
+    order_columns: Sequence[str] = (),
 ) -> None:
-    """Stage one batch. Each row needs the key columns and `valid_from`, which also orders a key's versions.
+    """Stage one batch. Each row needs the key columns, `valid_from`, and the columns `finalize` orders by.
 
     The commit carries the batch's `run_uuid` and `batch_index`, so the load path's redelivery
     check finds it on the staging table. A batch staged twice still makes one version per row.
@@ -137,7 +142,8 @@ async def stage(
         return
     key_columns = _normalized_keys(key_columns)
     data = relax_batch_nullability(realign_decimal_buffers(data))
-    missing = [c for c in (*key_columns, naming.valid_from) if c not in data.column_names]
+    required = (*key_columns, naming.valid_from, *order_columns)
+    missing = [c for c in dict.fromkeys(required) if c not in data.column_names]
     if missing:
         raise ValueError(f"History batch is missing column(s) {missing}")
     taken = [c for c in _STAGING_COLUMNS if c in data.column_names]
@@ -187,8 +193,13 @@ async def finalize(
     commit_metadata: dict[str, str] | None = None,
     max_call_bytes: int = MAX_CALL_BYTES,
     chunk_target_bytes: int = CHUNK_TARGET_BYTES,
+    order_columns: Sequence[str] = (),
 ) -> HistoryFinalizeResult | None:
     """Write every staged row into the history table, then delete the staged rows. None when nothing is staged.
+
+    A key's versions are ordered by `order_columns`, or by `valid_from` when none are given, and `valid_from`
+    must not decrease as the order grows. Rows that share a key and an order value are one version, so a
+    change stream orders by a value unique to each change.
 
     Staged rows that fit one call go in one commit. Larger syncs split by a hash of the key, one commit
     per chunk. Chunks hold disjoint keys, so a crash between two chunk commits leaves each key either
@@ -216,7 +227,8 @@ async def finalize(
     staging_dataset = staging_table.to_pyarrow_dataset()
     # The batch tags are only needed for the cleanup, so they never reach the upsert.
     columns = [name for name in staging_dataset.schema.names if name != STAGED_BATCH_COLUMN]
-    narrow_columns = list(dict.fromkeys([*key_columns, naming.valid_from, STAGED_ROW_COLUMN]))
+    order = list(order_columns) or [naming.valid_from]
+    narrow_columns = list(dict.fromkeys([*key_columns, naming.valid_from, *order, STAGED_ROW_COLUMN]))
     call_bytes, batch_tags = await asyncio.to_thread(_measure, staging_dataset, columns, narrow_columns)
     # One handle for every chunk, so each call does not load the table's log and checkpoint again.
     handle = await asyncio.to_thread(_open_deltalite, await table.get_table_uri(), table.get_storage_options())
@@ -226,19 +238,30 @@ async def finalize(
 
     async def _apply(load: Callable[[], pa.Table], footprint: int, chunks: int, *, last: bool) -> None:
         nonlocal calls, staged_rows
-        stats, rows = await _history_upsert(
-            table,
-            handle,
-            history_table,
-            load,
-            footprint,
-            key_columns=key_columns,
-            naming=naming,
-            partition_column=partition_column,
-            commit_metadata=commit_metadata if last else None,
-            chunk=calls,
-            chunks=chunks,
-        )
+        from deltalite import DeltaLiteSourceTooLargeError  # noqa: PLC0415 - see _open_deltalite
+
+        try:
+            stats, rows = await _history_upsert(
+                table,
+                handle,
+                history_table,
+                load,
+                footprint,
+                key_columns=key_columns,
+                naming=naming,
+                partition_column=partition_column,
+                commit_metadata=commit_metadata if last else None,
+                chunk=calls,
+                chunks=chunks,
+                order_columns=order,
+            )
+        except DeltaLiteSourceTooLargeError as e:
+            # The table rows a call reads for its keys count against the limit too, which the staged size can't
+            # see. The same rows fail the same way on every attempt.
+            raise HistoryChunkTooLargeError(
+                f"{HISTORY_CALL_TOO_LARGE_ERROR}: {table.resource_name} has a key chunk whose rows and the open "
+                "versions they touch do not fit one call"
+            ) from e
         staged_rows += rows
         calls += 1
         for name in _SUMMED_STATS:
@@ -443,6 +466,7 @@ async def _history_upsert(
     commit_metadata: dict[str, str] | None,
     chunk: int,
     chunks: int,
+    order_columns: list[str],
 ) -> tuple[Any, int]:
     """Read one call's rows inside its governor admission and write them. Returns the stats and the row count."""
     max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES
@@ -455,7 +479,7 @@ async def _history_upsert(
             return handle.scd2_upsert(
                 data,
                 list(key_columns),
-                naming.valid_from,
+                order_columns,
                 naming.valid_from,
                 naming.valid_to,
                 partition_column,
