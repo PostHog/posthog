@@ -515,7 +515,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 fallback={<DashboardFailed history={history} />}
                                             >
                                                 {mounted && width > 0 && (
-                                                    <ChartHoverSync>
+                                                    <ChartHoverSync enabled={syncTooltips}>
                                                         <DashboardTileGrid
                                                             key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
                                                             gridId={activeTab.id}

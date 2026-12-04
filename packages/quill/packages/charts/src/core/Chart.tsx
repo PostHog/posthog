@@ -350,25 +350,27 @@ export function Chart<Meta = unknown>({
     const syncedIndex = useHoverSync(labels, hoverIndex >= 0 ? (labels[hoverIndex] ?? null) : null, syncHover)
     const showSyncedCrosshair = hoverIndex < 0 && syncedIndex >= 0
     const syncedCrosshairColor = theme.crosshairColor ?? resolveAxisLineColor(theme) ?? DEFAULT_AXIS_COLOR
-    const drawSyncedCrosshair = useMemo(
-        () =>
-            composeDrawHoverWithCrosshair(DRAW_NOTHING, {
-                crosshairColor: syncedCrosshairColor,
-                crosshairDash: theme.crosshairDashPattern,
-                showCrosshair: true,
-                axisOrientation,
-                labelToCoord,
-            }),
+    const syncedCrosshair = useMemo(
+        () => ({
+            crosshairColor: syncedCrosshairColor,
+            crosshairDash: theme.crosshairDashPattern,
+            showCrosshair: true,
+            axisOrientation,
+            labelToCoord,
+        }),
         [syncedCrosshairColor, theme.crosshairDashPattern, axisOrientation, labelToCoord]
+    )
+    const drawSyncedCrosshair = useMemo(
+        () => composeDrawHoverWithCrosshair(DRAW_NOTHING, syncedCrosshair),
+        [syncedCrosshair]
+    )
+    const drawSyncedHighlights = useMemo(
+        () => composeDrawHoverWithCrosshair(drawHover, syncedCrosshair),
+        [drawHover, syncedCrosshair]
     )
 
     const syncedTooltipCtx = useMemo(() => {
         if (!showSyncedCrosshair || !showWhenSynced || !showTooltip || !dimensions) {
-            return null
-        }
-        // A tooltip clamps into the viewport, so an off-screen chart's would float over other charts.
-        const bounds = canvasRef.current?.getBoundingClientRect()
-        if (!bounds || bounds.bottom < 0 || bounds.top > window.innerHeight) {
             return null
         }
         const coord = (labelToCoord ?? scales?.x)?.(labels[syncedIndex])
@@ -377,10 +379,23 @@ export function Chart<Meta = unknown>({
         }
         const { plotLeft, plotTop, plotHeight } = dimensions
         const mid = plotTop + plotHeight / 2
-        return buildCtxAt(
+        const ctx = buildCtxAt(
             syncedIndex,
             axisOrientation === 'horizontal' ? { x: plotLeft, y: coord } : { x: coord, y: mid }
         )
+        if (!ctx) {
+            return null
+        }
+        // A clamped tooltip from a hidden data point would float over other content. jsdom lacks elementFromPoint.
+        const atPoint = document.elementFromPoint?.(
+            ctx.canvasBounds.left + ctx.position.x,
+            ctx.canvasBounds.top + ctx.position.y
+        )
+        if (atPoint !== undefined && !(atPoint && wrapperRef.current?.contains(atPoint))) {
+            return null
+        }
+        // Without a cursor, bar tooltips read the whole column rather than one segment.
+        return { ...ctx, hoverPosition: null }
     }, [
         showSyncedCrosshair,
         showWhenSynced,
@@ -393,7 +408,7 @@ export function Chart<Meta = unknown>({
         buildCtxAt,
         axisOrientation,
     ])
-    const drawSynced = syncedTooltipCtx ? composedDrawHover : drawSyncedCrosshair
+    const drawSynced = syncedTooltipCtx ? drawSyncedHighlights : drawSyncedCrosshair
 
     useChartDraw({
         ctx,
@@ -515,6 +530,7 @@ export function Chart<Meta = unknown>({
                             context={syncedTooltipCtx}
                             renderTooltip={renderTooltip}
                             placement={tooltipPlacement}
+                            behind
                         />
                     )}
                 </ChartShell>
