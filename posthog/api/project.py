@@ -170,12 +170,12 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
-from products.session_replay.backend.data_retention import (
-    VALID_RETENTION_PERIODS,
+from products.session_replay.backend.facade.api import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,
 )
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 

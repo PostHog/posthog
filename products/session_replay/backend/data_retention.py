@@ -1,11 +1,8 @@
-from typing import Literal, get_args
-
 from posthog.models.organization import ProductFeature
 
-RetentionPeriod = Literal["30d", "90d", "6m", "1y", "5y"]
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
-VALID_RETENTION_PERIODS: list[str] = list(get_args(RetentionPeriod))
-RETENTION_PERIOD_DAYS: dict[str, int] = {"30d": 30, "90d": 90, "6m": 180, "1y": 365, "5y": 365 * 5}
+RETENTION_PERIOD_DAYS = {"30d": 30, "90d": 90, "6m": 180, "1y": 365, "5y": 365 * 5}
 
 
 def retention_period_in_days(retention_period: str | None) -> int:

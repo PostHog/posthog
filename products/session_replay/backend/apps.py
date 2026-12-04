@@ -32,11 +32,15 @@ class ReplayConfig(AppConfig):
         from products.session_replay.backend.export_access import (  # noqa: PLC0415 -- imports a model, so not before app population
             resolve_recording_access,
         )
+        from products.session_replay.backend.file_system import (  # noqa: PLC0415 -- registration belongs at app population
+            register_playlist_file_system_type,
+        )
         from products.session_replay.backend.models.session_recording_playlist import (  # noqa: PLC0415 -- models load after app population
             SessionRecordingPlaylist,
         )
 
         register_mixin_model("session_recording_playlist", SessionRecordingPlaylist)
+        register_playlist_file_system_type()
         register_asset_renderer(
             export_formats=RENDERED_EXPORT_FORMATS,
             start=_start_exported_recording_render,

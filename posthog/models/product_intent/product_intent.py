@@ -23,7 +23,6 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
 from products.product_tours.backend.models import ProductTour
-from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.surveys.backend.models import Survey
 
 logger = structlog.get_logger(__name__)
@@ -161,7 +160,11 @@ class ProductIntent(UUIDTModel, RootTeamMixin):
         return total_groups >= 2
 
     def has_activated_session_replay(self) -> bool:
-        has_viewed_five_recordings = SessionRecordingViewed.objects.filter(team=self.team).count() >= 5
+        from products.session_replay.backend.facade import (
+            api as session_replay_api,  # noqa: PLC0415 -- breaks the posthog.models import cycle
+        )
+
+        has_viewed_five_recordings = session_replay_api.recordings_viewed_count(self.team_id) >= 5
 
         intent = ProductIntent.objects.filter(
             team=self.team,

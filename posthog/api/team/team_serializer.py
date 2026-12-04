@@ -58,12 +58,12 @@ from products.feature_flags.backend.facade.flags import (
 )
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.session_recording_links import locked_replay_gate_write
-from products.session_replay.backend.data_retention import (
-    VALID_RETENTION_PERIODS,
+from products.session_replay.backend.facade.api import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,
 )
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import (
     conversations_settings,
