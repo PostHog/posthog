@@ -355,7 +355,6 @@ class TestManagedViewSetProviders(BaseTest):
         for name in ("middle", "downstream"):
             view = DataWarehouseSavedQuery.objects.get(team=self.team, name=name)
             self.assertEqual(view.incremental_state, {} if rebuilds else state, name)
-        # The materialized-view access gate treats a copy built before this time as stale.
         upstream = DataWarehouseSavedQuery.objects.get(team=self.team, name="upstream")
         self.assertEqual(upstream.query_updated_at is not None, rebuilds)
 

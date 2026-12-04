@@ -209,6 +209,8 @@ class DataWarehouseManagedViewSet(CreatedMetaFields, UpdatedMetaFields, UUIDTMod
                     saved_query = stored_view
                     if saved_query.query != view.query:
                         redefined_ids.add(saved_query.id)
+                        # The materialized-view access gate reads this to tell a stored copy from a newer definition.
+                        saved_query.query_updated_at = timezone.now()
 
                 # Do NOT use get_columns because it runs the query, and these are possibly heavy
                 saved_query.query = view.query

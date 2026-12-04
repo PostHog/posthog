@@ -127,6 +127,12 @@ _GATE_CASES = [
         joins=(("events", "span_links"), ("span_links", "posthog.trace_spans")),
     ),
     _GateCase(
+        name="join_cycle_without_trace_read",
+        view_sql=_EVENTS,
+        denied=False,
+        joins=(("events", "sessions"), ("sessions", "events")),
+    ),
+    _GateCase(
         name="trace_read_in_a_saved_expression", view_sql=_EVENTS, denied=True, events_expression=_TRACE_SUBQUERY
     ),
     _GateCase(
