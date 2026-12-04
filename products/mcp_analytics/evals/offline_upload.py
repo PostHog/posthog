@@ -103,6 +103,9 @@ def upload_graded_run(
             f"scenarios drafted from recorded usage: {', '.join(recorded)}. Pass --allow-recorded-scenarios "
             "when that usage was recorded in the project the upload goes to."
         )
+    graded = [(grade.scenario_id, grade.trial, grade.outcome) for grade in report.grades]
+    if graded != [(trial.scenario_id, trial.trial, trial.outcome) for trial in run.trials]:
+        raise UploadFailed("the graded report does not list the run's trials in the run's order. Grade it again.")
     try:
         return _upload(run, report)
     except (OfflineUploadError, ValueError) as rejected:

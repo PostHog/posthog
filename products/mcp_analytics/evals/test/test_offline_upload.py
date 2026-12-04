@@ -336,6 +336,13 @@ class TestUploadEntryPoint(SimpleTestCase):
                 None,
                 "Grade it again",
             ),
+            (
+                "grades_listed_for_other_trials",
+                {KEY_ENV: "test-only-token"},
+                {"grades": (TrialGrade(scenario_id=SCENARIO.id, trial=2, outcome="answered", verdicts=()),)},
+                None,
+                "in the run's order",
+            ),
         ]
     )
     def test_a_run_that_is_not_uploaded_exits_nonzero_and_says_why(

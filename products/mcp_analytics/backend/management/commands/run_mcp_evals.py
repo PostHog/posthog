@@ -37,7 +37,7 @@ from products.mcp_analytics.backend.agent_evals.model_client import (
 from products.mcp_analytics.backend.agent_evals.runner import (
     Effort,
     RunConfig,
-    UnknownTools,
+    UnusableTools,
     describe_failure,
     format_run_summary,
     quiet_transport_logs,
@@ -109,8 +109,8 @@ class Command(BaseCommand):
         try:
             with quiet_transport_logs():
                 report = asyncio.run(run_agent_evals(config, client))
-        except UnknownTools as unknown_tools:
-            raise CommandError(str(unknown_tools)) from None
+        except UnusableTools as unusable:
+            raise CommandError(str(unusable)) from None
         except Exception as unreachable:
             # Only the catalog session raises here; every trial failure stays inside its trial.
             raise CommandError(f"could not list the server's tools: {describe_failure(unreachable, config)}") from None
@@ -141,6 +141,9 @@ def _headers(raw_headers: list[str], token: str | None) -> dict[str, str]:
         name, separator, value = raw.partition(":")
         if not separator or not name.strip():
             raise CommandError("--header must look like 'Name: value'")
+        if name.strip().lower() == "cookie":
+            # A server can echo one cookie of several, and a cookie's value can be too short to hide.
+            raise CommandError("--header cannot be a Cookie, because its values cannot be kept from the agent")
         headers[name.strip()] = _header_value(name.strip(), value)
     if token and not any(name.lower() == "authorization" for name in headers):
         headers["Authorization"] = f"Bearer {_header_value(TOKEN_ENV, token)}"

@@ -60,7 +60,11 @@ class RunConfig:
     tool_allowlist: tuple[str, ...] | None = None
 
 
-class UnknownTools(ValueError):
+class UnusableTools(ValueError):
+    pass
+
+
+class UnknownTools(UnusableTools):
     pass
 
 
@@ -95,6 +99,10 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         listed = await _list_all_tools(catalog)
     # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
     tools = _allowed_tools(listed, config.tool_allowlist)
+    # The agent has to send a name back as the server spelled it, so a name cannot be redacted.
+    quoting = sorted(_redact(tool.name, config) for tool in tools if _redact(tool.name, config) != tool.name)
+    if quoting:
+        raise UnusableTools(f"tool names quote a header value or the endpoint path: {', '.join(quoting)}")
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
     # A server can quote its client's credential anywhere in what it publishes, not only in a tool result.
     instructions = _redact(server_instructions or "", config)
@@ -235,8 +243,9 @@ def _redact(text: str, config: RunConfig) -> str:
         if name.lower() not in PUBLIC_HEADERS
         for secret in (value, *value.split(maxsplit=1)[1:])
     } | _beyond_origin(config.url)
+    spelled = {spelling for secret in quoted for spelling in _spellings(secret)} - {""}
     # Longest first, so one value cannot break up a longer one that contains it.
-    for secret in sorted(filter(None, quoted), key=len, reverse=True):
+    for secret in sorted(spelled, key=len, reverse=True):
         text = text.replace(secret, "[redacted]")
     return text
 
@@ -245,7 +254,13 @@ def _beyond_origin(url: str) -> set[str]:
     # A server can quote its path with no host, or under another name for itself, where no URL match finds it.
     parts = _split(url)
     path = parts.path.rstrip("/")
-    return {parts.query} | (set() if path in PUBLIC_PATHS else {path, quote(path, safe="")})
+    return {parts.query} | (set() if path in PUBLIC_PATHS else {path})
+
+
+def _spellings(secret: str) -> set[str]:
+    # A server can echo a value decoded or percent-encoded, and JSON may escape its slashes.
+    forms = {secret, unquote(secret), quote(secret, safe="")}
+    return forms | {form.replace("/", "\\/") for form in forms}
 
 
 def _redact_strings(value: object, config: RunConfig) -> object:
@@ -254,7 +269,8 @@ def _redact_strings(value: object, config: RunConfig) -> object:
     if isinstance(value, list):
         return [_redact_strings(item, config) for item in value]
     if isinstance(value, dict):
-        return {_redact(key, config): _redact_strings(item, config) for key, item in value.items()}
+        # Keys are the protocol's, and the tool name is checked on its own.
+        return {key: item if key == "name" else _redact_strings(item, config) for key, item in value.items()}
     return value
 
 

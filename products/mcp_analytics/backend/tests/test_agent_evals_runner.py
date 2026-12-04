@@ -25,7 +25,7 @@ from parameterized import parameterized
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
 from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
-from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
+from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, UnusableTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
 
@@ -153,7 +153,12 @@ class TestRunnerBoundaries(SimpleTestCase):
         assert _headers(raw, token) == expected
 
     @parameterized.expand(
-        [("no_separator", "x-posthog-project-id"), ("empty_name", ": 2"), ("control_character", "X-Api-Key: a\rb")]
+        [
+            ("no_separator", "x-posthog-project-id"),
+            ("empty_name", ": 2"),
+            ("control_character", "X-Api-Key: a\rb"),
+            ("a_cookie", "cookie: session=abc; theme=1"),
+        ]
     )
     def test_a_malformed_header_is_rejected(self, _name: str, raw: str) -> None:
         with self.assertRaises(CommandError):
@@ -373,6 +378,13 @@ class TestToolAllowlist(SimpleTestCase):
                 "at mcp.example.com[redacted]",
             ),
             ("a_public_endpoint_path", "docs at /mcp and /mcp/tools", None, "https://mcp.example.com/mcp"),
+            (
+                "the_endpoint_path_decoded",
+                "Cannot POST /mcp/cap secret",
+                "Cannot POST [redacted]",
+                SERVER_URL[:-7] + "%20secret",
+            ),
+            ("the_endpoint_path_with_escaped_slashes", r'{"at": "\/mcp\/cap-secret"}', '{"at": "[redacted]"}'),
         ]
     )
     def test_a_credential_a_tool_returns_never_reaches_the_agent(
@@ -402,7 +414,7 @@ class TestToolAllowlist(SimpleTestCase):
     def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
         class Catalog:
             async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-                schema = {"type": "object", "properties": {API_KEY: {"description": f"sent as {SHORT_KEY}"}}}
+                schema = {"type": "object", "properties": {"key": {"default": API_KEY, "examples": [SHORT_KEY]}}}
                 tool = Tool(name="exec-read", description=f"Connected with {TOKEN}", inputSchema=schema)
                 return ListToolsResult(tools=[tool])
 
@@ -423,6 +435,14 @@ class TestToolAllowlist(SimpleTestCase):
         carried = json.dumps(sent) + report.to_json()
         assert [secret for secret in (API_KEY, SHORT_KEY, TOKEN, "cap-secret") if secret in carried] == []
         assert report.tool_names == ("exec-read",)
+        assert '"properties": {"key": {"default": "[redacted]"' in carried
+
+    def test_a_tool_named_after_a_header_value_stops_the_run(self) -> None:
+        config = dataclasses.replace(CONFIG, headers={"X-Mode": "read"})
+
+        with patch.object(runner, "_mcp_session", _task_group_session(("exec-read", "exec-write"))):
+            with self.assertRaisesMessage(UnusableTools, "exec-[redacted]"):
+                asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
