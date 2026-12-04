@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -7,6 +8,10 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -17,6 +22,8 @@ from products.feature_flags.backend.flag_windows.tick import parse_watched_team_
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
+from products.feature_flags.backend.temporal.flag_windows.types import TickFlagWindowsInputs, TickTeamFlagWindowsInputs
+from products.feature_flags.backend.temporal.flag_windows.workflow import TickFlagWindowsWorkflow
 
 STARTED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -122,3 +129,32 @@ class TestWatchedTeamIds(SimpleTestCase):
 
 def test_core_accepts_the_feature_flags_temporal_declaration() -> None:
     validate_registration("feature_flags", TEMPORAL)
+
+
+async def test_a_team_whose_tick_fails_leaves_the_next_teams_to_tick() -> None:
+    @activity.defn(name="list_flag_window_teams_activity")
+    async def list_teams() -> list[int]:
+        return [1, 2, 3]
+
+    @activity.defn(name="tick_team_flag_windows_activity")
+    async def tick(inputs: TickTeamFlagWindowsInputs) -> int:
+        if inputs.team_id == 2:
+            raise ApplicationError("The tick failed", non_retryable=True)
+        return 1
+
+    queue = "test-tick-flag-windows"
+    async with (
+        await WorkflowEnvironment.start_time_skipping() as environment,
+        Worker(
+            environment.client,
+            task_queue=queue,
+            workflows=[TickFlagWindowsWorkflow],
+            activities=[list_teams, tick],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ),
+    ):
+        changed = await environment.client.execute_workflow(
+            TickFlagWindowsWorkflow.run, TickFlagWindowsInputs(), id=f"test-{uuid.uuid4()}", task_queue=queue
+        )
+
+    assert changed == 2
