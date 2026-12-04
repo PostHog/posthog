@@ -960,8 +960,8 @@ export interface dashboardLogicValues {
     newTileGroupKey: string | null
     nextAllowedDashboardRefresh: Dayjs | null
     nextWidgetStaleAt: number | null
-    openMetricsTileIds: number[]
     oldestRefreshed: Dayjs | null
+    openMetricsTileIds: number[]
     pageVisibility: boolean
     pendingInsertion: PendingInsertion | null
     persistableDashboardFilters: DashboardFilter
@@ -1065,6 +1065,7 @@ export interface dashboardLogicActions {
         queryId: string
         queryStartTime: number
         shortId: InsightShortId
+        /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
         skipCancel?: boolean
     }) => {
         deferred?: boolean
