@@ -15633,7 +15633,7 @@ Note: Diffed against the Developer API inventory in the docs llms.txt; individua
 
 ## Uptimerobot — gaps
 
-Today (13): `alert_contacts`, `incident_activity_log`, `incident_alerts`, `incidents`, `maintenance_windows`, `monitor_daily_uptime`, `monitor_groups`, `monitor_logs`, `monitors`, `response_times`, `status_page_announcements`, `status_pages`, `tags`
+Today (14): `alert_contacts`, `incident_activity_log`, `incident_alerts`, `incident_comments`, `incidents`, `maintenance_windows`, `monitor_daily_uptime`, `monitor_groups`, `monitor_logs`, `monitors`, `response_times`, `status_page_announcements`, `status_pages`, `tags`
 
 Diffed against: <https://cdn.uptimerobot.com/api/openapi.yaml>
 
@@ -15643,7 +15643,7 @@ Diffed against: <https://cdn.uptimerobot.com/api/openapi.yaml>
 - [x] `GET /tags` — lookup resolving tag ids on monitors; the main breakdown dimension (high)
 - [x] `GET /incidents/{id}/alerts` — which alert contacts were notified and when, per incident (medium)
 - [x] `GET /incidents/{id}/activity-log` — state-transition history of an incident (acknowledge, resolve, escalate) (medium)
-- [ ] `GET /incidents/{id}/comments` — human annotations on incidents, useful for postmortem analysis (low)
+- [x] `GET /incidents/{id}/comments` — human annotations on incidents, useful for postmortem analysis (low)
 - [x] `GET /psps/{pspId}/announcements` — published status-page announcements tied to status_pages we already sync (low)
 
 Note: The source is pinned to the legacy v2 API (UPTIMEROBOT_BASE_URL = https://api.uptimerobot.com/v2), and it covers essentially all of v2 (getMonitors, getAlertContacts, getMWindows, getPSPs, plus logs/response-times unpacked from getMonitors). All gaps above come from the current v3 REST API, whose OpenAPI spec is served at cdn.uptimerobot.com/api/openapi.yaml; capturing them means moving to v3 (or dual-pathing), not just adding endpoints. Excluded /integrations, /alert-contacts config CRUD and /user/me as plumbing/account settings.
