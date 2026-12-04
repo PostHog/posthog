@@ -1202,6 +1202,49 @@ describe('EmailSuppressionService', () => {
                 }
             )
 
+            const landedAfterDelivery: [string, string, (email: string) => Promise<boolean>][] = [
+                [
+                    'delivery_reset',
+                    'resetBounceCounts',
+                    async (email) => (await readRow(email))?.transient_bounce_count === 0,
+                ],
+                [
+                    'global_hard_bounce_clear',
+                    'clearGlobalHardBounces',
+                    async (email) =>
+                        (
+                            await hub.postgres.query(
+                                PostgresUse.COMMON_READ,
+                                `SELECT last_delivered_at IS NOT NULL AS cleared FROM ${GLOBAL_LIST} WHERE email = $1`,
+                                [email],
+                                'test-read-global-clear'
+                            )
+                        ).rows[0]?.cleared,
+                ],
+            ]
+
+            it.each(landedAfterDelivery)('retries a %s write', async (operation, droppedQuery, landed) => {
+                const address = email(`delivered-${operation}`)
+                await bounceForAnotherTeam(address)
+                await enforcing(hub.postgres).recordTransientBounces(team.id, [address], 'temp')
+                let drops = 1
+                const svc = service({
+                    failures: 0,
+                    postgres: {
+                        query: (...args) =>
+                            args[3] === droppedQuery && drops-- > 0 ? dropped() : hub.postgres.query(...args),
+                    },
+                })
+                const before = await droppedWrites()
+
+                await svc.recordDeliveries(team.id, [address], new Date(Date.now() + 60_000).toISOString(), {
+                    clearGlobal: true,
+                })
+
+                expect(await landed(address)).toBe(true)
+                expect((await droppedWrites())[operation]).toBe(before[operation])
+            })
+
             // Sleeps move the controlled clock too, so a retry's wait counts toward the window.
             const slowRetries = (query: PostgresRouter['query']): EmailSuppressionService => {
                 jest.spyOn(global, 'setTimeout').mockImplementation(((resolve: () => void, ms: number) => {

@@ -389,7 +389,7 @@ export class EmailSuppressionService {
         }
     }
 
-    // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
+    // A dropped suppression write never comes back, so a brief outage must not drop it. A caller that takes the
     // error owns the retry. Writes retry only inside the shared outage window, so an outage holds the shared SES
     // feedback consumer for at most the budget and one try, also when some writes still land.
     private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
@@ -652,11 +652,13 @@ export class EmailSuppressionService {
               AND (last_bounce_at IS NULL OR ($3::timestamptz IS NOT NULL AND last_bounce_at < $3::timestamptz))
         `
         try {
-            await this.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                query,
-                [teamId, identifiers, deliveryTimestamp ?? null],
-                'resetBounceCounts'
+            await this.retryBeforeDropping(throwOnFailure, () =>
+                this.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    query,
+                    [teamId, identifiers, deliveryTimestamp ?? null],
+                    'resetBounceCounts'
+                )
             )
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))
         } catch (error) {
@@ -674,27 +676,29 @@ export class EmailSuppressionService {
         // The row keeps the delivery time instead of being deleted, so an older bounce processed later cannot block
         // the address again. `previous` locks each row first, so concurrent deliveries count a cleared entry once.
         try {
-            const result = await this.postgres.query<{ cleared: boolean }>(
-                PostgresUse.COMMON_WRITE,
-                `UPDATE posthog_emailhardbounce AS entry
-                 SET last_delivered_at = $2::timestamptz
-                 FROM (
-                     SELECT email, last_bounced_at, last_delivered_at
-                     FROM posthog_emailhardbounce
-                     WHERE email = ANY($1)
-                     -- Byte order, the same as the sorted identifiers in recordGlobalHardBounces.
-                     ORDER BY email COLLATE "C"
-                     FOR UPDATE
-                 ) AS previous
-                 WHERE previous.email = entry.email
-                   AND entry.email = ANY($1)
-                   AND $2::timestamptz IS NOT NULL
-                   AND (entry.last_delivered_at IS NULL OR entry.last_delivered_at < $2::timestamptz)
-                 RETURNING entry.last_bounced_at < $2::timestamptz
-                     AND (previous.last_delivered_at IS NULL OR previous.last_delivered_at <= previous.last_bounced_at)
-                     AS cleared`,
-                [identifiers, deliveryTimestamp ?? null],
-                'clearGlobalHardBounces'
+            const result = await this.retryBeforeDropping(throwOnFailure, () =>
+                this.postgres.query<{ cleared: boolean }>(
+                    PostgresUse.COMMON_WRITE,
+                    `UPDATE posthog_emailhardbounce AS entry
+                     SET last_delivered_at = $2::timestamptz
+                     FROM (
+                         SELECT email, last_bounced_at, last_delivered_at
+                         FROM posthog_emailhardbounce
+                         WHERE email = ANY($1)
+                         -- Byte order, the same as the sorted identifiers in recordGlobalHardBounces.
+                         ORDER BY email COLLATE "C"
+                         FOR UPDATE
+                     ) AS previous
+                     WHERE previous.email = entry.email
+                       AND entry.email = ANY($1)
+                       AND $2::timestamptz IS NOT NULL
+                       AND (entry.last_delivered_at IS NULL OR entry.last_delivered_at < $2::timestamptz)
+                     RETURNING entry.last_bounced_at < $2::timestamptz
+                         AND (previous.last_delivered_at IS NULL OR previous.last_delivered_at <= previous.last_bounced_at)
+                         AS cleared`,
+                    [identifiers, deliveryTimestamp ?? null],
+                    'clearGlobalHardBounces'
+                )
             )
             const cleared = result.rows.filter((row) => row.cleared).length
             if (cleared) {
