@@ -21,7 +21,6 @@ from products.session_replay.backend.facade.contracts import (
     Playlist,
     PlaylistFileSystemEntry,
     PlaylistListFilters,
-    PlaylistRecordingsPage,
     PlaylistWithCounts,
     PlaylistWrite,
     RateLimitedRequest,
@@ -349,9 +348,8 @@ def update_playlist(
 
 def playlist_recordings(
     *, team: Team, user: User, playlist: Playlist, params: Mapping[str, str], limit: int, offset: int
-) -> PlaylistRecordingsPage:
-    """The recordings list response for a playlist's recordings; a saved filter view also applies `params`."""
-    # The payload stays untyped until the recordings viewset moves behind the facade and returns contracts.
+) -> RecordingsPage:
+    """One page of a playlist's recordings; a saved filter view also applies the recordings list `params`."""
     return playlists.playlist_recordings(
         team=team, user=user, playlist=playlist, params=params, limit=limit, offset=offset
     )

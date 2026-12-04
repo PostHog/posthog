@@ -471,13 +471,6 @@ class PlaylistFileSystemEntry:
     surface: str
 
 
-@frozen
-class PlaylistRecordingsPage:
-    # The recordings list response body, as the recordings API renders it.
-    payload: dict[str, JsonValue]
-    timings_header: str
-
-
 class PlaylistNotFoundError(LookupError):
     """No playlist of the team has this short id."""
 

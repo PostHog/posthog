@@ -206,7 +206,7 @@ def shared_recording_data(
     team_id: int, session_id: str, *, serializer_context: Mapping[str, object], create_missing: bool
 ) -> dict[str, JsonValue] | None:
     """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
-    from products.session_replay.backend.api.session_recording_api import (  # noqa: PLC0415 -- the API module is heavy to import
+    from products.session_replay.backend.presentation.views.recording_serializers import (  # noqa: PLC0415 -- the serializers pull in DRF and the recordings views
         SessionRecordingSerializer,
     )
 
@@ -221,7 +221,7 @@ def shared_recording_data(
 
 
 def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:
-    from products.session_replay.backend.api.session_recording_api import (  # noqa: PLC0415 -- the API module is heavy to import
+    from products.session_replay.backend.presentation.views.recording_serializers import (  # noqa: PLC0415 -- the serializers pull in DRF and the recordings views
         run_recordings_list_query,
     )
 
