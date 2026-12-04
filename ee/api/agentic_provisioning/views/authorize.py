@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
@@ -67,6 +68,15 @@ def _claim_pending_auth_code(
     return None
 
 
+def _claim_or_roll_back(pending: dict[str, Any], pending_key: str, *, user_id: int, team: Team) -> str | None:
+    code = _claim_pending_auth_code(
+        pending, pending_key, user_id=user_id, org_id=str(team.organization_id), team_id=team.id
+    )
+    if code is None:
+        transaction.set_rollback(True)
+    return code
+
+
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
     provisioning_cache.delete(pending_key)
     capture_provisioning_event("authorize", "partner_deactivated")
@@ -103,21 +113,24 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
 
     Raises ProjectCreationRefusedError when a new project is needed and the user may not create it.
     """
+    # Serializes one user's authorize requests until the caller's transaction ends, so two
+    # concurrent requests cannot both find no team and each create a project.
+    locked_user = User.objects.select_for_update(no_key=True).get(pk=user.pk)
     # Only teams the user can actually reach are eligible: the auto-approve path
     # mints a code for the first one without further checks.
     org_ids = [m.organization_id for m in memberships]
     non_demo_teams = [
         team
         for team in Team.objects.filter(organization_id__in=org_ids, is_demo=False)
-        if user_can_access_team(user, team)
+        if user_can_access_team(locked_user, team)
     ]
     if non_demo_teams:
         return non_demo_teams
 
     organization = memberships[0].organization
-    assert_user_can_create_project(user, organization)
-    team = Team.objects.create_with_data(initiating_user=user, organization=organization)
-    capture_provisioning_event("authorize", "auto_created_project", team_id=team.id)
+    assert_user_can_create_project(locked_user, organization)
+    team = Team.objects.create_with_data(initiating_user=locked_user, organization=organization)
+    transaction.on_commit(lambda: capture_provisioning_event("authorize", "auto_created_project", team_id=team.id))
     return [team]
 
 
@@ -160,13 +173,13 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
 
     user = request.user
     partner_app = resolve_pending_partner(pending.get("partner_id", ""))
-    paying_partner = _paying_partner(partner_app)
-    if paying_partner is not None:
+    # The partner checks run before any project is created, so a refused request leaves none behind.
+    if partner_app is not None and not partner_app.provisioning_allowed:
+        return _partner_deactivated_redirect(pending_key)
+    if _paying_partner(partner_app) is not None:
         # The confirm step puts this partner's project in an organization the partner pays
         # for, so no project of the user's is created, picked, or auto-approved here, and a
         # user without an organization can still connect.
-        if not paying_partner.provisioning_allowed:
-            return _partner_deactivated_redirect(pending_key)
         return _consent_page_redirect(state)
 
     memberships = list(user.organization_memberships.select_related("organization").all())
@@ -174,44 +187,44 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         capture_provisioning_event("authorize", "no_organization")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=no_organization")
 
+    # Fail closed: a partner-identified pending state missing the flag (e.g. created by an
+    # older pod mid-deploy) must still require consent, never silently auto-approve.
+    is_trusted_partner = (
+        partner_app is not None
+        and partner_app.provisioning.skip_existing_user_consent
+        and not pending.get("consent_required", True)
+    )
+    callback_url = get_callback_url(partner_app)
+    if is_trusted_partner and callback_url is None:
+        capture_provisioning_event("authorize", "missing_callback")
+        return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
+
     try:
-        non_demo_teams = _reachable_teams_or_new_project(user, memberships)
+        # The claim runs inside this transaction, so an auto-approval that loses the pending
+        # state commits no project.
+        with transaction.atomic():
+            non_demo_teams = _reachable_teams_or_new_project(user, memberships)
+            auto_approve = is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1
+            code = (
+                _claim_or_roll_back(pending, pending_key, user_id=user.id, team=non_demo_teams[0])
+                if auto_approve
+                else None
+            )
     except ProjectCreationRefusedError as refused:
         return _project_creation_refused_redirect(state, refused)
 
-    # Re-check partner is still active (could have been deactivated since account_requests)
-    is_trusted_partner = False
-    if partner_app is not None:
-        if not partner_app.provisioning_allowed:
-            return _partner_deactivated_redirect(pending_key)
-        # Fail closed: a partner-identified pending state missing the flag (e.g. created by an
-        # older pod mid-deploy) must still require consent, never silently auto-approve.
-        is_trusted_partner = partner_app.provisioning.skip_existing_user_consent and not pending.get(
-            "consent_required", True
-        )
+    if not auto_approve:
+        # The consent page lists a project created above for the user to pick.
+        return _consent_page_redirect(state)
 
-    if is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1:
-        organization = memberships[0].organization
-        team = non_demo_teams[0]
+    if code is None:
+        capture_provisioning_event("authorize", "expired_state")
+        return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
 
-        callback_url = get_callback_url(partner_app)
-        if callback_url is None:
-            capture_provisioning_event("authorize", "missing_callback")
-            return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
+    capture_provisioning_event("authorize", "auto_redirect", team_id=non_demo_teams[0].id)
 
-        code = _claim_pending_auth_code(
-            pending, pending_key, user_id=user.id, org_id=str(organization.id), team_id=team.id
-        )
-        if code is None:
-            capture_provisioning_event("authorize", "expired_state")
-            return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
-
-        capture_provisioning_event("authorize", "auto_redirect", team_id=team.id)
-
-        params = urlencode({"code": code, "state": _sanitize_state(state)})
-        return HttpResponseRedirect(f"{callback_url}?{params}")
-
-    return _consent_page_redirect(state)
+    params = urlencode({"code": code, "state": _sanitize_state(state)})
+    return HttpResponseRedirect(f"{callback_url}?{params}")
 
 
 class AuthorizePendingView(APIView):

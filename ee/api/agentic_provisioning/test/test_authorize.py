@@ -16,7 +16,7 @@ from posthog.models.organization_provisioning import OrganizationProvisioning, g
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX, provisioning_cache
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
@@ -135,16 +135,31 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         assert code_data["partner_id"] == str(partner.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_ok") is None
 
-    def test_auto_approval_that_loses_a_concurrent_approval_keeps_no_code(self):
+    @parameterized.expand(
+        [
+            ("loses_a_concurrent_approval", True, ConcurrentRedeemAfterRead(), "expired_or_invalid_state"),
+            ("partner_deactivated_since_the_request", False, provisioning_cache, "partner_deactivated"),
+        ]
+    )
+    def test_auto_approval_that_fails_keeps_no_code_or_new_project(
+        self, _name: str, partner_active: bool, view_cache: object, error: str
+    ) -> None:
         partner = self._make_skip_consent_partner()
-        self._set_pending_auth("state_raced", self.user.email, partner=partner, consent_required=False)
+        partner.update_provisioning(active=partner_active)
+        self.team.is_demo = True
+        self.team.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self._set_pending_auth("state_failed", self.user.email, partner=partner, consent_required=False)
+        team_count = Team.objects.count()
         with (
-            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
-            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
+            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", view_cache),
+            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="failed_code"),
         ):
-            res = self.client.get("/api/agentic/authorize?state=state_raced")
-        assert res["Location"].endswith("?error=expired_or_invalid_state")
-        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+            res = self.client.get("/api/agentic/authorize?state=state_failed")
+        assert res["Location"].endswith(f"?error={error}")
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}failed_code") is None
+        assert Team.objects.count() == team_count
 
     @parameterized.expand(
         [
