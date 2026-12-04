@@ -10,6 +10,7 @@ import { NodeDetailHeader } from './NodeDetailHeader'
 import { NodeMessagesTab } from './NodeMessagesTab'
 import { NodePropertyList } from './NodePropertyList'
 import { NodeRawTab } from './NodeRawTab'
+import { OpenDistributedTraceButtonProps } from './OpenDistributedTraceButton'
 import { StepFeedbackChipsProps } from './StepFeedbackChips'
 import { useSearchHighlight } from './useSearchHighlight'
 
@@ -28,6 +29,7 @@ export interface NodeDetailProps {
     messagesOpening: MessagesOpening
     onMessagesOpeningChange: (opening: MessagesOpening) => void
     onSelectNode: (nodeId: string) => void
+    distributedTraceAction?: OpenDistributedTraceButtonProps | null
     actions?: ReactNode
     stepFeedback?: StepFeedbackChipsProps | null
     highlightQuery?: string | null
@@ -40,7 +42,12 @@ export function NodeDetail(props: NodeDetailProps): JSX.Element {
     const propertyList = <NodePropertyList node={props.node} detail={detail} trace={props.trace} />
     return (
         <div className="flex min-w-0 flex-col gap-2" ref={highlightRef}>
-            <NodeDetailHeader node={props.node} actions={props.actions} stepFeedback={props.stepFeedback} />
+            <NodeDetailHeader
+                node={props.node}
+                distributedTraceAction={props.distributedTraceAction}
+                actions={props.actions}
+                stepFeedback={props.stepFeedback}
+            />
             <LemonTabs<NodeDetailTab>
                 size="small"
                 activeKey={props.tab}

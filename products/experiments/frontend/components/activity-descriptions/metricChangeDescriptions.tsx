@@ -9,11 +9,12 @@ import {
     isExperimentRatioMetric,
 } from '~/queries/schema/schema-general'
 import { ExperimentMetric } from '~/queries/schema/schema-general'
+
 import {
     formatMetricTypeName,
     formatQuantileLevel,
     getDefaultMetricTitle,
-} from '~/scenes/experiments/MetricsView/shared/utils'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 const getOutlierHandlingChanges = (metricBefore: ExperimentMetric, metricAfter: ExperimentMetric): string | null => {
     // bail if it's a metric type change

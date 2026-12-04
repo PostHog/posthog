@@ -23,10 +23,14 @@ export class SessionManager {
             return existingSession.uuid
         }
 
+        // Concurrent requests for an unseen session each hold their own RequestContext, so
+        // only the atomic write picks one uuid; losers adopt it instead of overwriting it.
         const newSessionUuid = uuidv7()
-        await this.cache.set(key, { uuid: newSessionUuid })
+        if (await this.cache.setIfAbsent(key, { uuid: newSessionUuid })) {
+            return newSessionUuid
+        }
 
-        return newSessionUuid
+        return (await this.cache.get(key))?.uuid ?? newSessionUuid
     }
 
     async hasSession(sessionId: string): Promise<boolean> {

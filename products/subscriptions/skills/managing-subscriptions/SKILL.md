@@ -1,5 +1,7 @@
 ---
 name: managing-subscriptions
+metadata:
+  audience: customer
 description: >
   Create and manage scheduled PostHog subscriptions for insight snapshots,
   dashboard snapshots, and AI prompt reports. Use when a user wants recurring
@@ -173,6 +175,5 @@ Create a new subscription if the user needs it again.
 
 - `creating-ai-subscription`: Create a report from a free-text AI prompt.
 - `building-a-dashboard`: Create a dashboard before you subscribe to it.
-- `adding-product-alerting`: Notify users when data meets a condition.
 - `managing-reminders`: Schedule a private prompt to inspect a resource.
 - `understanding-billing-usage`: Investigate PostHog AI credit use.

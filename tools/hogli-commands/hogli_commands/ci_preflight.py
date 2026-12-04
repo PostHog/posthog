@@ -65,7 +65,12 @@ from hogli_commands.preflight_checks import (
     check_stack_depth,
     prepare_semgrep,
 )
-from hogli_commands.projections import all_outputs as projection_outputs
+from hogli_commands.projections import (
+    Tier,
+    all_outputs as projection_outputs,
+    all_triggers as projection_triggers,
+    projections_of,
+)
 from hogli_commands.size_lint import (
     SCOPE as SIZE_SCOPE,
     _merge_base,
@@ -376,11 +381,21 @@ DIFF_CHECKS: list[DiffCheck] = [
         # cannot drift on which diffs need a regen. The outputs count too, so a hand-edit
         # to one is caught.
         triggers=[
-            *BUILD_TRIGGERS["build:projections"],
-            *projection_outputs(),
+            *projection_triggers(Tier.PREFLIGHT),
+            *projection_outputs(Tier.PREFLIGHT),
         ],
-        verify=["hogli", "build:projections", "--check"],
-        fix=["hogli", "build:projections"],
+        verify=["hogli", "build:projections", "--check", "--tier", Tier.PREFLIGHT],
+        fix=["hogli", "build:projections", "--tier", Tier.PREFLIGHT],
+        requires=("python-env",),
+    ),
+    DiffCheck(
+        key="ci-projections",
+        label="sources of CI-only projections changed (outputs may need a regen)",
+        triggers=[
+            path for projection in projections_of(Tier.CI) for path in (*projection.triggers, *projection.outputs)
+        ],
+        verify=None,
+        fix=["hogli", "build:projections", "--tier", Tier.CI],
         requires=("python-env",),
     ),
     DiffCheck(
@@ -414,6 +429,14 @@ DIFF_CHECKS: list[DiffCheck] = [
         takes_diff_scope=True,
     ),
     DiffCheck(
+        key="posthog-cli-frozen",
+        label="change under cli/ (posthog-cli is frozen; CI fails it without a label)",
+        triggers=["cli/*"],
+        verify=None,
+        advice="make the change in hog/ instead; a deprecation notice or a security fix needs Team Growth "
+        "to agree and the `posthog-cli-maintenance` label (see the developing-the-cli skill)",
+    ),
+    DiffCheck(
         key="cross-lane",
         label="Python or frontend changes mixed with Node or Rust changes (fails CI without a label)",
         triggers=["*"],
@@ -429,12 +452,19 @@ DIFF_CHECKS: list[DiffCheck] = [
         run=check_merge_queue_lane,
         soft=True,
     ),
+    DiffCheck(
+        key="agent-instruction-paths",
+        label="agent instruction files naming paths that do not exist",
+        triggers=["*.md"],
+        verify=["python", "posthog/test/repo_invariants/agent_instruction_paths.py"],
+        soft=True,
+    ),
 ]
 
 
-# A change under these paths can fail .github/workflows/ci-depot-action-mirrors.yml, which runs
-# the same depot_mirrors check. Running it here lands the failure pre-push instead of in CI.
-DEPOT_MIRROR_TRIGGERS = [".github/actions/**", ".depot/**"]
+# A change under these paths can fail the depot_mirrors step of .github/workflows/shellcheck.yml.
+# Running it here reports the failure before the push instead of in CI.
+DEPOT_MIRROR_TRIGGERS = [".github/actions/**", ".depot/**", "tools/hogli-commands/hogli_commands/depot_mirrors.py"]
 
 
 def _has_node_modules() -> bool:
@@ -972,7 +1002,7 @@ def ci_preflight(
         click.echo(f"       {depth_detail}")
 
     if depot_mirrors_triggered:
-        violations = mirror_violations(REPO_ROOT, set(files))
+        violations = mirror_violations(REPO_ROOT)
         drift_status: Status = "fail" if violations else "pass"
         drift_detail = " · ".join(violations[:3]) if violations else "depot mirrors in sync"
         failures += drift_status == "fail"

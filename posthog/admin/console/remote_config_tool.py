@@ -4,7 +4,6 @@ from django.http import HttpRequest
 from django.urls import reverse
 
 from posthog.admin.console.registry import console
-from posthog.admin.console.team_panels import DEV_EXPERIENCE
 from posthog.admin.console.tools import ConsoleTool, Notice, Output, Page
 from posthog.models.remote_config import RemoteConfig
 from posthog.models.team.team import Team
@@ -15,13 +14,15 @@ def _cached_config(team: Team) -> Page:
     cache_key = hypercache.get_cache_key(team.api_token)
     team_url = reverse("admin_console_team", kwargs={"pk": team.pk})
     heading = Notice(
-        text=f"Team '{team.name}' ({team.pk}). Cache key: {cache_key}", link_text="Back to the team", href=team_url
+        text=f"Project '{team.name}' ({team.pk}). Cache key: {cache_key}",
+        link_text="Back to the project",
+        href=team_url,
     )
     cached_data, source = hypercache.peek_from_cache_with_source(team.api_token)
     if source is None:
-        return Page(blocks=(heading, Notice(text="Nothing is cached for this team. Rebuild the cache to fill it.")))
+        return Page(blocks=(heading, Notice(text="Nothing is cached for this project. Rebuild the cache to fill it.")))
     if cached_data is None:
-        return Page(blocks=(heading, Notice(text=f"The cache in {source} says that this team does not exist.")))
+        return Page(blocks=(heading, Notice(text=f"The cache in {source} says that this project does not exist.")))
     return Page(
         blocks=(
             heading,
@@ -35,19 +36,19 @@ def _cached_config(team: Team) -> Page:
 class RemoteConfigCacheTool(ConsoleTool):
     key = "remote-config-cache"
     title = "Remote config cache"
-    owner = DEV_EXPERIENCE
+    owner = None
     group = "Infrastructure"
-    description = "The config JSON that SDKs read for one team, as the cache holds it."
+    description = "The config JSON that SDKs read for one project, as the cache holds it."
+    subject = "team"
 
     def page(self, request: HttpRequest) -> Page:
-        team_id = request.GET.get("team", "").strip()
-        team = Team.objects.filter(pk=int(team_id)).first() if team_id.isascii() and team_id.isdigit() else None
-        if team is None:
+        team = self.subject_of(request)
+        if not isinstance(team, Team):
             return Page(
                 blocks=(
                     Notice(
-                        text="Open this page from the Remote config cache panel on a team page.",
-                        link_text="Find a team",
+                        text="Open this page from the Remote config cache panel on a project page.",
+                        link_text="Find a project",
                         href="/admin/console/",
                     ),
                 )
@@ -58,5 +59,5 @@ class RemoteConfigCacheTool(ConsoleTool):
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/view-cache/",
     title="The cached config view",
-    url="/admin/console/tools/remote-config-cache/?team={pk}",
+    url="/admin/console/projects/{pk}/tools/remote-config-cache/",
 )

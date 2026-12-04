@@ -10,7 +10,6 @@ from products.replay_vision.backend.models.replay_observation import Observation
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
-    ScannerType,
     SweepPauseReason,
     skipped_window_watermarks,
 )
@@ -19,6 +18,7 @@ from products.replay_vision.backend.models.replay_scanner_backfill import (
     BackfillStatus,
     ReplayScannerBackfill,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     OrgCreditCap,
@@ -28,6 +28,7 @@ from products.replay_vision.backend.quota import (
     quota_state_for_cap,
 )
 from products.replay_vision.backend.scanner_access import unrunnable_reason
+from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.temporal.activities.create_observation import capture_scan_blocked
 from products.replay_vision.backend.temporal.activities.find_scanner_candidates import stop_variant_analysis
 from products.replay_vision.backend.temporal.constants import CHECK_SCANNER_BUDGET_TIMEOUT
@@ -133,7 +134,8 @@ def _turn_off_free_only_scanner(scanner: ReplayScanner) -> None:
         locked = ReplayScanner.objects.select_for_update().filter(pk=scanner.pk, enabled=True, free_only=True).first()
         if locked is None:
             return
-        if locked.scanner_type == ScannerType.EXPERIMENT and not stop_variant_analysis(locked):
+        # Judged on the scope, so a scanner narrowed only by the `scope` column pauses its scouts too.
+        if experiment_id_of(locked) is not None and not stop_variant_analysis(locked):
             record_sweep_outcome(f"{ScannerDisabledReason.FREE_CREDITS_USED}_pause_failed")
             return
         locked.turn_off(ScannerDisabledReason.FREE_CREDITS_USED)
@@ -219,13 +221,14 @@ def _scanner_capped(scanner: ReplayScanner, period: BillingPeriod, org_state: Qu
     # crash before the send below can only skip a notification, never send an unrecorded one.
     reset = skipped_window_watermarks()
     stamped = (
-        ReplayScanner.objects.filter(pk=scanner.pk)
+        ReplayScannerSweepState.objects.unscoped()
+        .filter(pk=scanner.pk)
         .exclude(limit_notified_period_start=period.start)
         .update(**reset, limit_notified_period_start=period.start)
     )
     if not stamped:
         # Already notified this period; still advance the watermark past the skipped window.
-        ReplayScanner.objects.filter(pk=scanner.pk).update(**reset)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(**reset)
     activity.logger.info(
         "Sweep skipped: scanner credit limit reached",
         extra={
@@ -239,9 +242,9 @@ def _scanner_capped(scanner: ReplayScanner, period: BillingPeriod, org_state: Qu
     if stamped and not _notify_limit_reached(scanner):
         # Hand the claim back so a transient outage delays the notification instead of consuming it. The
         # sweep stays scheduled, so the next tick retries the notification.
-        ReplayScanner.objects.filter(pk=scanner.pk, limit_notified_period_start=period.start).update(
-            limit_notified_period_start=None
-        )
+        ReplayScannerSweepState.objects.unscoped().filter(
+            pk=scanner.pk, limit_notified_period_start=period.start
+        ).update(limit_notified_period_start=None)
         return True
     # The period end is the known resume point. The recheck covers what saves no scanner, such as the org
     # buying credits. A raised scanner limit is a save, which resumes the sweep at once.
@@ -266,7 +269,7 @@ def _org_capped(scanner: ReplayScanner, cap: OrgCreditCap, quota: QuotaState) ->
         return True
     record_sweep_outcome("org_capped_settled")
     capture_scan_blocked(scanner=scanner, reason="quota", triggered_by=ObservationTrigger.SCHEDULE, quota=quota)
-    ReplayScanner.objects.filter(pk=scanner.pk).update(**skipped_window_watermarks())
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(**skipped_window_watermarks())
     # An organization raising its limit saves no scanner, so the pause rechecks sooner than a scanner cap does.
     pause_sweep(scanner, SweepPauseReason.CREDIT_LIMIT, min(cap.period.end, timezone.now() + SWEEP_PAUSE_RECHECK_SOON))
     return True

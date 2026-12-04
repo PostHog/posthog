@@ -1,5 +1,6 @@
 import { act, cleanupAsync, renderHook, waitFor } from '@testing-library/react-native'
 import type { Context, ReactElement, ReactNode } from 'react'
+import { AppState, type AppStateStatus } from 'react-native'
 import { ApiError } from '@/api/client'
 import { type LiveProjectApi, MOBILE_EVENT, WEB_EVENT } from '@/api/live'
 import { queryClient } from '@/api/queryClient'
@@ -13,8 +14,9 @@ import { useItemErrors } from '@/features/views/viewsCache'
 import { track } from '@/lib/analytics'
 import { RECONNECT_NOTICE_DELAY_MS } from '@/lib/useDelayedReconnecting'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
+import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
 
-import { useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
+import { useLiveComparison, useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
 import { useLivePreference } from './livePreference'
 import { clearLiveWorldShare, useLiveWorldShare } from './liveWorldStore'
 
@@ -22,11 +24,12 @@ jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 )
 let mockFocused = true
-let mockAppActive = true
 let mockMode: 'demo' | 'live' = 'demo'
 let mockScope: ProjectScope | null = null
+const initialAppState = AppState.currentState
+const appStateListeners = new Set<(state: AppStateStatus) => void>()
 const mockFetchProject = jest.fn<Promise<LiveProjectApi>, []>()
-const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>]>()
+const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>, AbortSignal]>()
 // A hook under `MockFocus` reads its own focus, so a test can blur Live while another screen stays focused.
 jest.mock('expo-router', () => {
     const { createContext, useContext } = jest.requireActual<typeof import('react')>('react')
@@ -44,13 +47,19 @@ jest.mock('@/demo/demoMode', () => ({
     useDataMode: () => mockMode,
 }))
 jest.mock('@/auth/useProjectScope', () => ({ useProjectScope: () => mockScope }))
-jest.mock('@/features/handoff/useTaskRun', () => ({ useAppActive: () => mockAppActive }))
 jest.mock('@/api/live', () => ({
     ...jest.requireActual<typeof import('@/api/live')>('@/api/live'),
     fetchLiveProject: () => mockFetchProject(),
-    fetchLiveQuery: (query: Record<string, unknown>) => mockFetchQuery(query),
+    fetchLiveQuery: (query: Record<string, unknown>, signal: AbortSignal) => mockFetchQuery(query, signal),
 }))
 jest.mock('@/lib/analytics', () => ({ track: jest.fn() }))
+
+function emitAppState(state: AppStateStatus): void {
+    AppState.currentState = state
+    for (const listener of appStateListeners) {
+        listener(state)
+    }
+}
 
 async function advance(ms: number): Promise<void> {
     await act(async () => {
@@ -162,6 +171,50 @@ async function refocus(rerender: (props: unknown) => void): Promise<void> {
 }
 
 describe('useLiveFeed', () => {
+    test('compares only the two filtered activity series in one window and stops on close', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        const selection = renderHook(() => useLivePreference())
+        act(() =>
+            selection.result.current.setLiveFilters('all', { ...DEFAULT_LIVE_TRAFFIC_FILTERS, countryCode: 'DE' })
+        )
+        const comparison = renderHook(() => useLiveComparison(true, false))
+        await advance(0)
+        expect(comparison.result.current.data).toHaveLength(2)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+        const [web, mobile] = mockFetchQuery.mock.calls.map(([query]) => query)
+        expect(web?.query).toContain(WEB_EVENT)
+        expect(mobile?.query).toContain(MOBILE_EVENT)
+        expect(web?.values).toEqual(mobile?.values)
+        for (const query of [web, mobile]) {
+            expect(query?.filters).toMatchObject({
+                filterTestAccounts: true,
+                properties: expect.arrayContaining([expect.objectContaining({ value: 'DE' })]),
+            })
+        }
+        comparison.unmount()
+        await advance(60_000)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+    })
+    test('closing a comparison aborts the pending audience after its sibling fails', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        mockFetchQuery.mockRejectedValueOnce(new Error('Web unavailable'))
+        let cancelled = false
+        mockFetchQuery.mockImplementationOnce(
+            (_query, signal) =>
+                new Promise((_resolve, reject) => {
+                    signal.addEventListener('abort', () => {
+                        cancelled = true
+                        reject(new Error('Cancelled'))
+                    })
+                })
+        )
+        const comparison = renderHook(() => useLiveComparison(false, false))
+        await advance(0)
+        comparison.unmount()
+        await advance(0)
+        expect(cancelled).toBe(true)
+    })
+
     test.each([
         { preference: 'all', exclude: false, expectedCount: 91 },
         { preference: 'all', exclude: true, expectedCount: 3 },
@@ -196,6 +249,86 @@ describe('useLiveFeed', () => {
             }
         }
     )
+
+    test('changing traffic filters drops old snapshot and hourly metrics and bypasses project-wide stats', async () => {
+        liveProject({ ingested_event: true, live_events_token: 'example-live-token' }, 'web', CLOUD)
+        const stats = jest.fn(async () => ({ ok: true, json: async () => ({ users_on_product: 91 }) }))
+        globalThis.fetch = stats as unknown as typeof fetch
+        const selected = renderHook(() => useLivePreference())
+        act(() => selected.result.current.setPreference('all'))
+        const { result } = await renderFeed()
+        expect(result.current.usersOnline).toBe(91)
+        expect(result.current.snapshot.mobileMetrics?.dailyActiveUsers).toBe(3)
+        stats.mockClear()
+        const trafficFilters = {
+            ...DEFAULT_LIVE_TRAFFIC_FILTERS,
+            channelType: 'Referral',
+            deviceType: 'Desktop',
+            countryCode: 'CA',
+            referringDomain: 'traffic.example.com',
+        }
+        let finish: (() => void) | undefined
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve
+        })
+        mockFetchQuery.mockImplementation(async (query) => {
+            await pending
+            switch ((query.tags as { name: string }).name) {
+                case 'live_mobile_metrics':
+                    return { results: [[0, 0, 0, 0, 0]] }
+                case 'live_users_count':
+                    return { results: [[1]] }
+                default:
+                    return fakeLiveAnswer(query)
+            }
+        })
+        act(() => selected.result.current.setLiveFilters('all', trafficFilters))
+        expect(result.current.snapshot.activity).toBeNull()
+        expect(result.current.snapshot.mobileMetrics ?? null).toBeNull()
+        expect(result.current.usersOnline).toBeNull()
+        act(() => finish?.())
+        await advance(0)
+        expect(stats).not.toHaveBeenCalled()
+        expect(result.current.usersOnline).toBe(1)
+        expect(result.current.snapshot.mobileMetrics?.dailyActiveUsers).toBe(0)
+    })
+
+    test('a late response for one hostname never replaces data for the selected hostname', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        const { result } = renderHook(() => ({ feed: useLiveFeed(() => undefined), selection: useLivePreference() }))
+        await advance(0)
+        let finish: (() => void) | undefined
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve
+        })
+        mockFetchQuery.mockImplementation(async (query) => {
+            const filters = query.filters as { properties?: { key: string; value: string }[] } | undefined
+            const hostname = filters?.properties?.find(({ key }) => key === '$host')?.value
+            if (hostname === 'first.example.com') await pending
+            if ((query.tags as { name: string }).name === 'live_users_count') {
+                return { results: [[hostname === 'first.example.com' ? 27 : 4]] }
+            }
+            return fakeLiveAnswer(query)
+        })
+        act(() =>
+            result.current.selection.setLiveFilters('web', {
+                ...DEFAULT_LIVE_TRAFFIC_FILTERS,
+                hostname: 'first.example.com',
+            })
+        )
+        await advance(0)
+        act(() =>
+            result.current.selection.setLiveFilters('web', {
+                ...DEFAULT_LIVE_TRAFFIC_FILTERS,
+                hostname: 'second.example.com',
+            })
+        )
+        await advance(0)
+        expect(result.current.feed.usersOnline).toBe(4)
+        act(() => finish?.())
+        await advance(0)
+        expect(result.current.feed.usersOnline).toBe(4)
+    })
 
     test('switching from All drops an in-flight project-wide count', async () => {
         liveProject({ ingested_event: true, live_events_token: 'example-live-token' }, 'app', CLOUD)
@@ -329,20 +462,30 @@ describe('useLiveFeed', () => {
 
     beforeEach(() => {
         queryClient.clear()
+        useAuthStore.setState({
+            user: { uuid: 'test-user', distinctId: 'test-user', email: 'test@example.com', name: 'Test Account' },
+        })
         useItemErrors.getState().reset()
         mockFocused = true
         liveFocused = true
-        mockAppActive = true
+        AppState.currentState = 'active'
+        jest.spyOn(AppState, 'addEventListener').mockImplementation((event, listener) => {
+            if (event === 'change') {
+                appStateListeners.add(listener)
+            }
+            return { remove: () => appStateListeners.delete(listener) }
+        })
         mockMode = 'demo'
         mockScope = null
         jest.useFakeTimers()
         const chosen = renderHook(() => useLivePreference())
-        act(() => chosen.result.current.setPreference('web'))
+        act(() => chosen.result.current.setLiveFilters('web', DEFAULT_LIVE_TRAFFIC_FILTERS))
         chosen.unmount()
     })
 
     afterEach(async () => {
         await cleanupAsync()
+        AppState.currentState = initialAppState
         globalThis.fetch = originalFetch
         clearLiveWorldShare()
         jest.useRealTimers()
@@ -350,10 +493,37 @@ describe('useLiveFeed', () => {
         jest.clearAllMocks()
     })
 
+    test.each([true, false])(
+        'refreshes stale events after batched app state events only if Live is focused (%s)',
+        async (focused) => {
+            liveProject({ ingested_event: true }, 'web')
+            const { result, rerender } = await renderFeed()
+            expect(result.current.snapshot.events).toEqual([])
+            const requestsPerRefresh = mockFetchQuery.mock.calls.length
+
+            mockFocused = focused
+            rerender({})
+            traffic = 'app'
+            jest.setSystemTime(Date.now() + 60_000)
+            act(() => {
+                emitAppState('inactive')
+                emitAppState('background')
+                emitAppState('active')
+                emitAppState('active')
+            })
+            await advance(0)
+
+            expect(result.current.snapshot.events?.map((event) => event.id)).toEqual(focused ? ['e1'] : [])
+            expect(mockFetchQuery).toHaveBeenCalledTimes(focused ? requestsPerRefresh * 2 : requestsPerRefresh)
+        }
+    )
+
     test('reopening keeps the last values while refreshing and after a failed refresh', async () => {
         const first = await renderFeed()
         await advance(5000)
         const previous = first.result.current.snapshot
+        const previousReadAt = first.result.current.updatedAt
+        expect(previousReadAt).not.toBeNull()
         first.unmount()
         const respond = jest.spyOn(LiveDemo.prototype, 'respond').mockImplementation(() => {
             throw new Error('Offline')
@@ -365,11 +535,13 @@ describe('useLiveFeed', () => {
         await advance(5000)
         expect(reopened.result.current.loadFailed).toBe(false)
         expect(reopened.result.current.snapshot.activity).toEqual(previous.activity)
+        expect(reopened.result.current.updatedAt).toBe(previousReadAt)
         respond.mockRestore()
         act(() => reopened.result.current.retry())
         await advance(5000)
         expect(reopened.result.current.reading).toBe(false)
-        expect(reopened.result.current.snapshot.activity).not.toEqual(previous.activity)
+        expect(reopened.result.current.status).toBe('live')
+        expect(reopened.result.current.updatedAt).toBeGreaterThan(previousReadAt ?? 0)
     })
 
     test('a read keeps a map restored while its queries were already in flight', async () => {
@@ -558,7 +730,7 @@ describe('useLiveFeed', () => {
             }
             const { world } = live.result.current.snapshot
             // The map card shares Live's countries and Pause as it pushes the screen, which takes Live's focus.
-            act(() => useLiveWorldShare.setState({ world, paused }))
+            act(() => useLiveWorldShare.setState({ world, paused, webOnly: true }))
             liveFocused = false
             live.rerender({})
             const respond = jest.spyOn(LiveDemo.prototype, 'respond')
@@ -580,11 +752,20 @@ describe('useLiveFeed', () => {
             if (!mockScope) throw new Error('The test requires a project.')
             jest.spyOn(useAuthStore, 'getState').mockReturnValue({ ...useAuthStore.getState(), ...mockScope })
             const selected = renderHook(() => useLivePreference())
-            act(() => selected.result.current.setPreference(audience))
+            const trafficFilters = {
+                ...DEFAULT_LIVE_TRAFFIC_FILTERS,
+                excludeBots: true,
+                countryCode: 'US',
+                deviceType: 'Mobile',
+                channelType: 'Organic Search',
+                referringDomain: 'google.com',
+            }
+            act(() => selected.result.current.setLiveFilters(audience, trafficFilters))
             act(() =>
                 useLiveWorldShare.setState({
                     world: null,
                     paused: false,
+                    trafficFilters,
                     users: audience === 'mobile',
                     webOnly: audience === 'web',
                     mobileOnly: audience === 'mobile',
@@ -607,6 +788,21 @@ describe('useLiveFeed', () => {
             expect(mockFetchQuery.mock.calls.map(([query]) => query.query)).toEqual([
                 expect.stringContaining(audience === 'web' ? WEB_EVENT : MOBILE_EVENT),
             ])
+            expect(mockFetchQuery.mock.calls[0]?.[0].filters).toEqual(
+                expect.objectContaining({
+                    properties: expect.arrayContaining([
+                        expect.objectContaining({ key: '$virt_is_bot' }),
+                        expect.objectContaining({ key: '$geoip_country_code', value: 'US' }),
+                        expect.objectContaining({ key: '$device_type', value: 'Mobile' }),
+                        expect.objectContaining({ key: '$channel_type', type: 'session', value: 'Organic Search' }),
+                        expect.objectContaining({
+                            key: '$entry_referring_domain',
+                            type: 'session',
+                            value: 'google.com',
+                        }),
+                    ]),
+                })
+            )
             expect(useLiveWorldShare.getState().users).toBe(audience === 'mobile')
         }
     )
@@ -721,13 +917,15 @@ describe('useLiveFeed', () => {
             const beforeRefresh = respond.mock.calls.length
             act(() => result.current.pull())
             mockFocused = visibility !== 'tab blur'
-            mockAppActive = visibility !== 'app background'
             rerender({})
+            if (visibility === 'app background') {
+                act(() => emitAppState('background'))
+            }
             await advance(LIVE_DEMO_READ_MS * 4 + RECONNECT_NOTICE_DELAY_MS)
             expect(result.current.status).toBe('live')
             expect(onError).not.toHaveBeenCalled()
             expect(respond.mock.calls.slice(beforeRefresh).map(([key]) => key)).toEqual(
-                visibility === 'tab blur' ? [] : readKeys
+                visibility === 'active' ? readKeys : []
             )
         }
     )
@@ -847,13 +1045,16 @@ describe('useLiveFeed', () => {
             await advance(0)
             expect(result.current).toEqual({ feed: true, chip: true })
 
-            mockFocused = event !== 'tab blur'
-            mockAppActive = event !== 'app background'
-            rerender({})
+            if (event === 'tab blur') {
+                mockFocused = false
+                rerender({})
+            } else {
+                act(() => emitAppState('background'))
+            }
             expect(result.current).toEqual({ feed: false, chip: false })
 
             mockFocused = true
-            mockAppActive = true
+            act(() => emitAppState('active'))
             rerender({})
             expect(result.current).toEqual({ feed: true, chip: true })
         }

@@ -6,9 +6,11 @@ list, opted that person back in, or deleted that category on purpose.
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import field
 from datetime import datetime
 
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -17,7 +19,11 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference, PreferenceStatus
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
+from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
+
+# Postgres takes at most 65,535 values in one query, so a large list is looked up and written in parts.
+LOOKUP_CHUNK_SIZE = 10_000
 
 
 @frozen
@@ -54,7 +60,11 @@ class CategoryImportResult:
     # The category id for every key, new or not. A category someone deleted is left out, so nothing opts out of it.
     ids_by_key: Mapping[str, str]
     created: int
+    # Mapped to a live category of another key with the same name, instead of being created.
+    matched: int
     already_present: int
+    # The matched ones by key, for the run to save, so a later import still finds them after a rename.
+    matches: Mapping[str, str] = field(default_factory=dict)
 
 
 def import_suppressions(
@@ -161,8 +171,15 @@ def import_opt_outs_changed(team_id: int, opt_outs: Mapping[str, Iterable[str]],
         for identifier, category_ids in opt_outs.items()
     }
     patches = {identifier: patch for identifier, patch in patches.items() if patch}
-    if not patches:
-        return set()
+    identifiers = sorted(patches)
+    changed: set[str] = set()
+    for start in range(0, len(identifiers), LOOKUP_CHUNK_SIZE):
+        chunk = {identifier: patches[identifier] for identifier in identifiers[start : start + LOOKUP_CHUNK_SIZE]}
+        changed |= _import_opt_out_chunk(team_id, chunk, created_by_id)
+    return changed
+
+
+def _import_opt_out_chunk(team_id: int, patches: Mapping[str, dict[str, str]], created_by_id: int | None) -> set[str]:
     preferences = MessageRecipientPreference.objects.filter(team_id=team_id)
     with transaction.atomic():
         stored = set(preferences.filter(identifier__in=list(patches)).values_list("identifier", flat=True))
@@ -192,37 +209,208 @@ def import_opt_outs_changed(team_id: int, opt_outs: Mapping[str, Iterable[str]],
     return inserted | {row.identifier for row in merged}
 
 
-def import_categories(
-    team_id: int, categories: Iterable[ImportedCategory], created_by_id: int | None
-) -> CategoryImportResult:
-    """Create the marketing categories that don't exist yet. An existing one keeps any edit made to it."""
-    by_key = {category.key: category for category in categories}
-    existing = {row.key: row for row in MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key))}
-    MessageCategory.objects.bulk_create(
-        [
-            MessageCategory(
-                team_id=team_id,
-                key=category.key,
-                name=category.name,
-                description=category.description,
-                public_description=category.description
-                if category.public_description is None
-                else category.public_description,
-                category_type=MessageCategoryType.MARKETING,
-                created_by_id=created_by_id,
+def carry_opt_outs(team_id: int, addresses: Iterable[str], created_by_id: int | None) -> int:
+    """Give every spelling of each address the opt-outs stored under any of its spellings, because a send matches the
+    exact address it names.
+
+    `addresses` holds each spelling the import saw, from the provider or from the person it matched. A spelling an
+    opt-out was stored under counts too.
+    """
+    spellings: dict[str, set[str]] = {}
+    for address in addresses:
+        spellings.setdefault(address.lower(), set()).add(address)
+    if not spellings:
+        return 0
+    opted_out: dict[str, set[str]] = {}
+    lowered_addresses = sorted(spellings)
+    for start in range(0, len(lowered_addresses), LOOKUP_CHUNK_SIZE):
+        stored = (
+            MessageRecipientPreference.objects.filter(team_id=team_id, deleted=False)
+            .annotate(lowered=Lower("identifier"))
+            .filter(lowered__in=lowered_addresses[start : start + LOOKUP_CHUNK_SIZE])
+            .values_list("lowered", "identifier", "preferences")
+        )
+        for lowered, identifier, preferences in stored.iterator(chunk_size=2000):
+            spellings[lowered].add(identifier)
+            opted_out.setdefault(lowered, set()).update(
+                category_id
+                for category_id, status in (preferences or {}).items()
+                if status == PreferenceStatus.OPTED_OUT.value
             )
-            for key, category in sorted(by_key.items())
-            if key not in existing
-        ],
-        ignore_conflicts=True,
+    return import_opt_outs(
+        team_id,
+        {spelling: categories for lowered, categories in opted_out.items() for spelling in spellings[lowered]},
+        created_by_id,
     )
+
+
+def _name_match_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def _tool_prefix(key: str) -> str:
+    # Every importer's keys start with its own prefix, such as `mailgun_` or `sendgrid_`.
+    return key.split("_", 1)[0] + "_"
+
+
+@frozen
+class _LiveCategory:
+    key: str
+    id: str
+
+
+def _live_marketing_categories_by_name(team_id: int) -> dict[str, list[_LiveCategory]]:
+    """Each live marketing category by its name, ignoring case and spacing, oldest first."""
+    rows: dict[str, list[_LiveCategory]] = {}
+    categories = MessageCategory.objects.filter(
+        team_id=team_id, deleted=False, category_type=MessageCategoryType.MARKETING
+    ).order_by("created_at", "id")
+    for key, name, category_id in categories.values_list("key", "name", "id"):
+        rows.setdefault(_name_match_key(name), []).append(_LiveCategory(key=key or "", id=str(category_id)))
+    return rows
+
+
+def _name_match(
+    by_name: Mapping[str, list[_LiveCategory]], category: ImportedCategory, claimed: set[str]
+) -> str | None:
+    """A live marketing category from elsewhere with this name that no other key from the same tool follows yet. Two
+    lists or groups with one name in the same tool are separate choices there, so they stay separate here."""
+    prefix = _tool_prefix(category.key)
+    category_id = next(
+        (
+            live.id
+            for live in by_name.get(_name_match_key(category.name), [])
+            if not live.key.startswith(prefix) and live.id not in claimed
+        ),
+        None,
+    )
+    if category_id:
+        claimed.add(category_id)
+    return category_id
+
+
+def _saved_matches(team_id: int, keys: Iterable[str], saved: Mapping[str, str]) -> dict[str, str]:
+    """The live marketing category an earlier import matched each key to, whatever it is called now."""
+    wanted = {key: saved[key] for key in keys if key in saved}
+    if not wanted:
+        return {}
+    live = {
+        str(category_id)
+        for category_id in MessageCategory.objects.filter(
+            team_id=team_id,
+            id__in=list(set(wanted.values())),
+            deleted=False,
+            category_type=MessageCategoryType.MARKETING,
+        ).values_list("id", flat=True)
+    }
+    return {key: category_id for key, category_id in wanted.items() if category_id in live}
+
+
+def existing_category_ids(
+    team_id: int, categories: Iterable[ImportedCategory], saved_matches: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The id each category maps to without creating anything: the category an earlier import matched it to, else its
+    own live category, else a live marketing category from elsewhere with its name. A category someone deleted in
+    PostHog maps to nothing."""
+    by_key = {category.key: category for category in categories}
+    from_saved = _saved_matches(team_id, by_key, saved_matches or {})
+    by_key = {key: category for key, category in by_key.items() if key not in from_saved}
+    rows = MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key)).values_list("key", "id", "deleted")
+    ids: dict[str, str] = {}
+    for key, category_id, deleted in rows:
+        by_key.pop(key)
+        if not deleted:
+            ids[key] = str(category_id)
+    return ids | _matched_by_name(team_id, by_key, saved_matches or {}) | from_saved
+
+
+def _matched_by_name(
+    team_id: int, missing: Mapping[str, ImportedCategory], saved_matches: Mapping[str, str]
+) -> dict[str, str]:
+    if not missing:
+        return {}
+    by_name = _live_marketing_categories_by_name(team_id)
+    claimed = set(saved_matches.values())
+    return {
+        key: category_id
+        for key, category in sorted(missing.items())
+        if (category_id := _name_match(by_name, category, claimed))
+    }
+
+
+def import_categories(
+    team_id: int,
+    categories: Iterable[ImportedCategory],
+    created_by_id: int | None,
+    saved_matches: Mapping[str, str] | None = None,
+) -> CategoryImportResult:
+    """Create the marketing categories that don't exist yet. An existing one keeps any edit made to it.
+
+    A category whose name matches a live marketing category from elsewhere, such as one made by hand or imported from
+    another tool, is mapped to that one instead of being created, so importing from several tools doesn't show
+    recipients the same choice twice. `saved_matches` holds the matches
+    earlier imports from the same tool saved, so a matched category renamed later is still found. One deleted later
+    isn't: the run falls back to the name, then creates the imported category.
+    """
+    by_key = {category.key: category for category in categories}
+    all_keys = set(by_key)
+    from_saved = _saved_matches(team_id, by_key, saved_matches or {})
+    by_key = {key: category for key, category in by_key.items() if key not in from_saved}
+    existing = set(MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key)).values_list("key", flat=True))
+    missing = {key: category for key, category in by_key.items() if key not in existing}
+    matched = _matched_by_name(team_id, missing, saved_matches or {})
+    new_rows: list[MessageCategory] = []
+    if len(matched) < len(missing):
+        with transaction.atomic():
+            # Two tools importing at once would each create a category the other is about to create.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"message-category-import:{team_id}"]
+                )
+            # A writer that doesn't take the lock can add one of these keys after the read above.
+            taken = set(
+                MessageCategory.objects.filter(team_id=team_id, key__in=list(missing)).values_list("key", flat=True)
+            )
+            by_name = _live_marketing_categories_by_name(team_id)
+            claimed = set((saved_matches or {}).values())
+            matched = {}
+            for key, category in sorted(missing.items()):
+                if key in taken:
+                    continue
+                if category_id := _name_match(by_name, category, claimed):
+                    matched[key] = category_id
+                    continue
+                new_rows.append(
+                    MessageCategory(
+                        team_id=team_id,
+                        key=key,
+                        name=category.name,
+                        description=category.description,
+                        public_description=category.description
+                        if category.public_description is None
+                        else category.public_description,
+                        category_type=MessageCategoryType.MARKETING,
+                        created_by_id=created_by_id,
+                    )
+                )
+            MessageCategory.objects.bulk_create(new_rows, ignore_conflicts=True)
     live = MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key), deleted=False)
-    created = sum(1 for key in by_key if key not in existing)
+    ids = {key: str(category_id) for key, category_id in live.values_list("key", "id")}
+    matched |= from_saved
+    created = sum(1 for row in new_rows if ids.get(row.key) == str(row.id))
     return CategoryImportResult(
-        ids_by_key={key: str(category_id) for key, category_id in live.values_list("key", "id")},
+        ids_by_key={**ids, **matched},
         created=created,
-        already_present=len(by_key) - created,
+        matched=len(matched),
+        already_present=len(all_keys) - created - len(matched),
+        matches=matched,
     )
+
+
+def taken_template_keys(team_id: int, keys: list[str]) -> set[str]:
+    """Keys an import leaves alone. A deleted template counts too: importing again must not bring it back."""
+    rows = MessageTemplate.objects.filter(team_id=team_id, key__in=keys).values_list("key", flat=True)
+    return {key for key in rows if key} | code_email_keys(team_id, keys)
 
 
 def code_email_keys(team_id: int, keys: Iterable[str]) -> set[str]:

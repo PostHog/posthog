@@ -1,6 +1,6 @@
 # Diagnostic queries (HogQL, read-only)
 
-Run via the PostHog MCP `execute-sql` against the customer's project. Adjust the date and
+Run via the PostHog MCP `execute-sql` against the project. Adjust the date and
 survey ID. Tables: `events`, `static_cohort_people` (NOT `person_static_cohort` — that's
 the ClickHouse name; HogQL exposes `static_cohort_people`), `persons`.
 
@@ -90,12 +90,11 @@ Any `completed = false` rows ⇒ `enable_partial_responses` was `true` in that w
 `survey sent` rows include intermediate saves the UI collapses. Compare `events` vs `submissions`
 to see how much of the gap is partial saves.
 
-`(not set)` does **not** mean an old SDK on its own. Only the web SDK sets `$survey_completed` (and
-`$survey_submission_id`) at all — React Native's `sendSurveyEvent` sets neither, the other mobile
-SDKs don't support partial responses, and an `api`-type survey is captured by the customer's own
-code with whatever properties they choose. So `(not set)` means web SDK below 1.240.0 **or** a
-non-web SDK **or** a hand-rolled `survey sent`. Check the `lib` property before reading it as a
-version signal.
+`(not set)` usually means an SDK older than its partial-responses release: web below 1.240.0,
+React Native below 4.75.0, iOS below 3.79.0, or Android below 3.70.0. Flutter sends these through
+the native SDK, so it needs 5.48.0 or later. An `api`-type survey is captured by the app's own
+code with whatever properties they choose, so `(not set)` there says nothing about versions. Check
+the `lib` and `lib_version` properties before reading it as a version signal.
 
 ## Full event funnel including abandonment
 
@@ -123,7 +122,7 @@ comparison undercounts repeats rather than inventing them.)
 (`posthog/hogql/functions/survey.py`; callers in `products/surveys/backend/responses/`). It
 coalesces the UUID key with the legacy index key for you, so it can't miss an older response the way
 a hand-written `properties.$survey_response_<uuid>` does, and it returns what the results table
-shows the same customer. Pass a third argument `true` for multiple-choice questions so the array is
+shows. Pass a third argument `true` for multiple-choice questions so the array is
 unpacked. Both the index and the id must be literal constants.
 
 Take the index and id from `questions[]` in the survey JSON, in order:
@@ -226,8 +225,8 @@ LIMIT 60
 In partial-response mode this measures **time to first answer**, because `LIMIT 1 BY submission_id`
 after an ascending sort keeps each submission's earliest row. That's the right signal for a stray
 click — how fast something got clicked — but it is not time to completion, so don't relabel it.
-Events with no submission id (non-web SDKs, pre-1.240.0 web) fall back to the event UUID and stay as
-separate rows.
+Events with no submission id (SDKs older than their partial-responses release, or `api` surveys) fall
+back to the event UUID and stay as separate rows.
 
 ## Replay link per response (watch a disputed submission)
 

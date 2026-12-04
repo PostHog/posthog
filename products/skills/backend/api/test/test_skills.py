@@ -225,8 +225,8 @@ class TestLLMSkillAPI(APIBaseTest):
         [
             # Named by its directory under products/signals/skills/.
             ("skill_directory", "signals-scout-logs"),
-            # Named by the frontmatter of a loose entry point, which its path does not carry.
-            ("loose_entry_point", "adding-warehouse-person-properties"),
+            # Named by its directory under products/customer_analytics/skills/.
+            ("second_product_directory", "adding-warehouse-person-properties"),
         ]
     )
     def test_create_skill_rejects_a_bundled_skill_name(self, _label, skill_name):
@@ -320,7 +320,7 @@ class TestLLMSkillAPI(APIBaseTest):
                 "name": "many-files-skill",
                 "description": "Has too many files.",
                 "body": "# Body",
-                "files": [{"path": f"file-{i}.txt", "content": "content"} for i in range(201)],
+                "files": [{"path": f"file-{i}.txt", "content": "content"} for i in range(MAX_SKILL_FILE_COUNT + 1)],
             },
             format="json",
         )
@@ -875,12 +875,19 @@ class TestLLMSkillAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert [result["name"] for result in response.json()["results"]] == ["current-skill"]
 
+        names = ["current-skill", "scout-skill", "deleted-skill", "versioned-skill", "other-team-skill", "missing"]
+        response = self.client.post(self._url("by_names"), {"names": names}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [result["name"] for result in response.json()["results"]] == ["current-skill", "versioned-skill"]
+
     @parameterized.expand(
         [
-            (f"{endpoint}_{auth_method}_{label}", path, auth_method, scopes, expected_status)
-            for endpoint, path in [
-                ("search", "search?query=scope"),
-                ("skill_md", "name/scope-search-skill/skill-md"),
+            (f"{endpoint}_{auth_method}_{label}", method, path, body, auth_method, scopes, expected_status)
+            for endpoint, method, path, body in [
+                ("search", "get", "search?query=scope", None),
+                ("skill_md", "get", "name/scope-search-skill/skill-md", None),
+                ("by_names", "post", "by_names", {"names": ["scope-search-skill"]}),
             ]
             for auth_method in ["personal_key", "oauth"]
             for label, scopes, expected_status in [
@@ -889,7 +896,7 @@ class TestLLMSkillAPI(APIBaseTest):
             ]
         ]
     )
-    def test_skill_read_scope_end_to_end(self, _label, path, auth_method, scopes, expected_status):
+    def test_skill_read_scope_end_to_end(self, _label, method, path, body, auth_method, scopes, expected_status):
         self.create_skill(name="scope-search-skill")
         if auth_method == "personal_key":
             token = self.create_personal_api_key_with_scopes(scopes)
@@ -914,7 +921,7 @@ class TestLLMSkillAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        response = self.client.get(self._url(path))
+        response = getattr(self.client, method)(self._url(path), body, format="json")
 
         assert response.status_code == expected_status
 
@@ -2009,6 +2016,47 @@ class TestLLMSkillAPI(APIBaseTest):
         assert data["content"] == "#!/bin/bash\necho hello"
         assert data["content_type"] == "text/x-shellscript"
 
+    @parameterized.expand(
+        [
+            # label, query, expected_content, expected_next_offset
+            ("no_paging_returns_whole_file", "", "0123456789", None),
+            ("first_page_has_more", "?content_offset=0&content_length=4", "0123", 4),
+            ("middle_page_has_more", "?content_offset=4&content_length=3", "456", 7),
+            ("last_page_exact_end", "?content_offset=8&content_length=2", "89", None),
+            ("length_past_end", "?content_offset=8&content_length=50", "89", None),
+            ("offset_only_returns_remainder", "?content_offset=7", "789", None),
+        ]
+    )
+    def test_get_file_pages_through_content(self, _label, query, expected_content, expected_next_offset):
+        skill = self.create_skill(name="paged-file")
+        LLMSkillFile.objects.create(skill=skill, path="references/guide.md", content="0123456789")
+
+        data = self.client.get(self._url(f"name/paged-file/files/references/guide.md{query}")).json()
+
+        assert data["content"] == expected_content
+        assert data["content_total_length"] == 10
+        assert data["content_next_offset"] == expected_next_offset
+
+    def test_get_file_pages_reconstruct_file_larger_than_one_page(self):
+        content = "".join(f"- [ ] queue item {i} — verify ✓\n" for i in range(700))
+        skill = self.create_skill(name="large-file")
+        LLMSkillFile.objects.create(skill=skill, path="handover.md", content=content)
+
+        pages: list[str] = []
+        offset: int | None = 0
+        while offset is not None:
+            response = self.client.get(
+                self._url(f"name/large-file/files/handover.md?content_offset={offset}&content_length=8000")
+            )
+            assert response.status_code == status.HTTP_200_OK
+            data = response.json()
+            assert data["content_total_length"] == len(content)
+            pages.append(data["content"])
+            offset = data["content_next_offset"]
+
+        assert len(pages) > 1
+        assert "".join(pages) == content
+
     def test_get_nonexistent_file_returns_404(self):
         self.create_skill(name="no-files")
 
@@ -2092,10 +2140,16 @@ class TestLLMSkillAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_create_file_enforces_max_file_count(self):
+    @parameterized.expand(
+        [
+            ("last_file_fits", MAX_SKILL_FILE_COUNT - 1, status.HTTP_201_CREATED),
+            ("one_past_the_limit", MAX_SKILL_FILE_COUNT, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_create_file_enforces_max_file_count(self, _name: str, existing_count: int, expected_status: int):
         skill = self.create_skill(name="crud-max")
         LLMSkillFile.objects.bulk_create(
-            [LLMSkillFile(skill=skill, path=f"f{i}.md", content="x") for i in range(MAX_SKILL_FILE_COUNT)]
+            [LLMSkillFile(skill=skill, path=f"f{i}.md", content="x") for i in range(existing_count)]
         )
 
         response = self.client.post(
@@ -2104,8 +2158,11 @@ class TestLLMSkillAPI(APIBaseTest):
             format="json",
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert str(MAX_SKILL_FILE_COUNT) in response.json()["detail"]
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert str(MAX_SKILL_FILE_COUNT) in response.json()["detail"]
+        else:
+            assert len(response.json()["files"]) == MAX_SKILL_FILE_COUNT
 
     def test_create_file_on_unknown_skill_returns_404(self):
         response = self.client.post(
@@ -2862,6 +2919,15 @@ class TestSkillAccessControlRBAC(APIBaseTest):
                     ],
                 }
             ],
+        }
+
+        names = [self.skill.name, *(f"search-marker-{index}" for index in range(10))]
+        response = self.client.post(self._url("by_names"), {"names": names}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {
+            "count": 1,
+            "results": [{"name": self.skill.name, "description": self.skill.description}],
         }
 
     def test_not_found_suggestions_omit_skills_the_member_cannot_read(self):

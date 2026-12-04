@@ -532,7 +532,7 @@ name = "assignment-coordination"
 version = "0.1.0"
 dependencies = [
  "etcd-client",
- "h2 0.4.13",
+ "h2 0.4.20",
  "metrics",
  "serde",
  "serde_json",
@@ -1208,7 +1208,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "h2 0.3.27",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 0.2.12",
  "http 1.5.0",
  "http-body 0.4.6",
@@ -2408,6 +2408,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+ "sha2 0.10.9",
  "siphasher 1.0.4",
  "snap",
  "thiserror 2.0.21",
@@ -3030,6 +3031,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "common-ingestion-response"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "common-ingestion-warnings"
 version = "0.1.0"
 dependencies = [
@@ -3083,6 +3095,17 @@ dependencies = [
 [[package]]
 name = "common-liveness"
 version = "0.1.0"
+
+[[package]]
+name = "common-log-redaction"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "common-metrics"
@@ -3624,7 +3647,10 @@ dependencies = [
  "common-continuous-profiling",
  "common-database",
  "common-dns",
+ "common-ingestion-response",
+ "common-ingestion-warnings",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-posthog",
  "common-redis",
@@ -4049,6 +4075,7 @@ dependencies = [
  "object_store",
  "parquet",
  "percent-encoding",
+ "proptest",
  "serde_json",
  "sqlparser",
  "tempfile",
@@ -4062,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.17"
+version = "0.1.20"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -4445,6 +4472,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
+ "serde_json",
  "sqlx",
  "tiktoken-rs",
  "tokio",
@@ -4766,6 +4794,7 @@ dependencies = [
  "common-geoip",
  "common-hypercache",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-redis",
  "common-s3",
@@ -5567,9 +5596,9 @@ dependencies = [
 
 [[package]]
 name = "h2"
-version = "0.4.13"
+version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f44da3a8150a6703ed5d34e164b875fd14c2cdab9af1252a9a1020bde2bdc54"
+checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -5822,6 +5851,7 @@ dependencies = [
  "quick_cache",
  "rand 0.8.8",
  "regex",
+ "regex-syntax",
  "ring 0.17.14",
  "serde",
  "serde_json",
@@ -6062,7 +6092,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
  "httparse",
@@ -6522,6 +6552,7 @@ dependencies = [
  "common-alloc",
  "common-continuous-profiling",
  "common-kafka-consumer",
+ "common-log-redaction",
  "dashmap 6.2.1",
  "envconfig",
  "futures",
@@ -6589,7 +6620,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ingestion-framework"
+name = "ingestion-framework-node-port"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6601,6 +6632,7 @@ dependencies = [
  "indexmap 2.14.2",
  "metrics",
  "metrics-exporter-prometheus",
+ "proptest",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -7681,14 +7713,17 @@ dependencies = [
  "chrono",
  "common-alloc",
  "common-database",
+ "fernet",
  "futures",
  "hashbrown 0.17.1",
  "hex",
  "hmac 0.12.1",
- "ingestion-framework",
+ "hogvm",
+ "ingestion-framework-node-port",
  "itoa",
  "lifecycle",
  "metrics",
+ "metrics-exporter-prometheus",
  "rand 0.8.8",
  "rdkafka",
  "redis",
@@ -9209,7 +9244,6 @@ dependencies = [
  "personhog-proto",
  "pin-project",
  "rstest",
- "serde",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
@@ -9260,6 +9294,7 @@ dependencies = [
  "common-database",
  "common-ingestion-warnings",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-sqlx-macros",
  "envconfig",
@@ -9329,26 +9364,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "personhog-parity-monitor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum 0.7.9",
- "common-alloc",
- "common-metrics",
- "envconfig",
- "health",
- "metrics",
- "personhog-common",
- "rdkafka",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
 name = "personhog-proto"
 version = "0.1.0"
 dependencies = [
@@ -9361,11 +9376,13 @@ dependencies = [
 name = "personhog-replica"
 version = "0.1.0"
 dependencies = [
+ "assignment-coordination",
  "async-trait",
  "axum 0.7.9",
  "chrono",
  "common-alloc",
  "common-database",
+ "common-kafka",
  "common-metrics",
  "envconfig",
  "futures",
@@ -9374,6 +9391,8 @@ dependencies = [
  "metrics-exporter-prometheus",
  "metrics-util",
  "personhog-common",
+ "personhog-coordination",
+ "personhog-leader",
  "personhog-proto",
  "rand 0.8.8",
  "rstest",
@@ -9381,6 +9400,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tonic 0.12.3",
  "tracing",
  "tracing-subscriber",
@@ -9396,6 +9416,7 @@ dependencies = [
  "axum 0.7.9",
  "bytes",
  "common-alloc",
+ "common-log-redaction",
  "common-metrics",
  "dashmap 6.2.1",
  "envconfig",
@@ -9927,9 +9948,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.1.3"
+version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a038e44eec8208eb593caa557588f9deed995a602ab0529b8a24f03fbe0f301"
+checksum = "b52524806eee343964475b93c839716e83d125c98fb31be6eee361918d0b9283"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",
@@ -9976,7 +9997,7 @@ dependencies = [
 
 [[package]]
 name = "posthog-symbol-data"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -11336,7 +11357,7 @@ dependencies = [
  "encoding_rs",
  "futures-core",
  "futures-util",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
@@ -11386,7 +11407,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
@@ -14048,7 +14069,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "flate2",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
@@ -14078,7 +14099,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "flate2",
- "h2 0.4.13",
+ "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",

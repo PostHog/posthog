@@ -1,4 +1,5 @@
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
@@ -6,6 +7,8 @@ from rest_framework import status
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.error_tracking.backend.logic import team_flags
+from products.error_tracking.backend.logic.issue_summary_config import ISSUE_SUMMARY_FLAG
 from products.error_tracking.backend.models import ErrorTrackingSettings
 
 
@@ -30,6 +33,25 @@ class TestErrorTrackingSettingsAPI(APIBaseTest):
         self.assertIn("per_issue_rate_limit_value", response.json())
         self.assertIs(response.json()["adaptive_ingestion_enabled"], False)
         self.assertIs(response.json()["ai_issue_summaries_enabled"], False)
+        self.assertIsNone(response.json()["auto_resolve_after_days"])
+
+    @patch("products.error_tracking.backend.facade.api.auto_resolve_available", return_value=True)
+    def test_auto_resolve_threshold_can_be_changed_or_disabled(self, _flag):
+        url = f"{self._base_url()}/update_settings/"
+        for days in (14, 7, None):
+            response = self.client.patch(url, {"auto_resolve_after_days": days}, format="json")
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+            self.assertEqual(response.json()["auto_resolve_after_days"], days)
+        self.assertIsNone(ErrorTrackingSettings.objects.get(team=self.team).auto_resolve_after_days)
+
+    @parameterized.expand([("zero", 0, True), ("over_maximum", 366, True), ("not_rolled_out", 14, False)])
+    def test_auto_resolve_rejects_invalid_or_unavailable_threshold(self, _name, days, flag_enabled):
+        with patch("products.error_tracking.backend.facade.api.auto_resolve_available", return_value=flag_enabled):
+            response = self.client.patch(
+                f"{self._base_url()}/update_settings/", {"auto_resolve_after_days": days}, format="json"
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "auto_resolve_after_days")
 
     def test_update_settings_with_session_auth(self):
         response = self.client.patch(
@@ -150,3 +172,26 @@ class TestErrorTrackingSettingsAPI(APIBaseTest):
             HTTP_AUTHORIZATION=f"Bearer {value}",
         )
         self.assertEqual(response.status_code, expected_status)
+
+    @parameterized.expand(
+        [
+            ("app_context_flag_on", "/_app_context", True, ["issue_summaries"]),
+            ("app_context_flag_off", "/_app_context", False, []),
+            ("project_flag_on", "/api/projects/@current/", True, ["issue_summaries"]),
+            ("project_flag_off", "/api/projects/@current/", False, []),
+        ]
+    )
+    def test_team_lists_available_ai_features_from_the_local_project_flag(self, _name, url, flag_on, expected):
+        enabled_project = str(self.team.id) if flag_on else None
+
+        # Local definitions only: the fake has no remote service to fall back to.
+        def local_flags(flag, distinct_id, *, groups, only_evaluate_locally, **_options):
+            return only_evaluate_locally and flag == ISSUE_SUMMARY_FLAG and groups == {"project": enabled_project}
+
+        with patch.object(team_flags, "feature_enabled_or_false", new=local_flags):
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        body = response.json()
+        team = body["app_context"]["current_team"] if url == "/_app_context" else body
+        self.assertEqual(team["available_error_tracking_ai_features"], expected)

@@ -52,7 +52,8 @@ import {
   type TestRepo,
 } from "../test/fixtures/api";
 import { createPostHogHandlers } from "../test/mocks/msw-handlers";
-import type { StoredEntry, TaskRun } from "../types";
+import type { StoredEntry, StoredNotification, TaskRun } from "../types";
+import { Logger } from "../utils/logger";
 import {
   AgentServer,
   codexProcessCwd,
@@ -66,6 +67,11 @@ import {
 } from "./agent-server";
 import { ContextSelection, type HumanMessage } from "./context-selection";
 import { CredentialRelayError } from "./credential-relay";
+import {
+  type EventStreamLoss,
+  TaskRunEventStreamSender,
+} from "./event-stream-sender";
+import { AiGatewayNotConfiguredError } from "./gateway-env";
 import { type JwtPayload, SANDBOX_CONNECTION_AUDIENCE } from "./jwt";
 import type { ExistingPrCheckoutResult } from "./pr-checkout";
 
@@ -77,7 +83,7 @@ const INBOX_REPORT = {
 
 async function openProduct(
   server: AgentServer,
-  originProduct?: string,
+  interactionOrigin?: string,
   launchOptions: Record<string, unknown> = {},
   source?: TaskSource,
 ): Promise<void> {
@@ -88,7 +94,7 @@ async function openProduct(
   ).openProductSession({
     taskId: "test-task-id",
     runId: "test-run-id",
-    originProduct,
+    interactionOrigin,
     launchOptions,
     source,
   });
@@ -466,9 +472,6 @@ it("links gateway requests to the run span exported after session shutdown", asy
     });
   const mswServer = setupServer(
     ...createPostHogHandlers({ baseUrl: "http://localhost:8000" }),
-    http.get("https://gateway.us.posthog.com/*", () =>
-      HttpResponse.json({ data: [] }),
-    ),
   );
   const directory = await mkdtemp(join(tmpdir(), "agent-telemetry-"));
   const server = new AgentServer({
@@ -489,9 +492,10 @@ it("links gateway requests to the run span exported after session shutdown", asy
   mswServer.listen({ onUnhandledRequest: "error" });
   try {
     vi.stubEnv("OTEL_TRACES_SAMPLER", "always_on");
+    vi.stubEnv("AI_GATEWAY_URL", "http://localhost:8080");
+    vi.stubEnv("AI_GATEWAY_PRODUCTS", "posthog_code");
+    vi.stubEnv("AI_GATEWAY_TOKEN", "phe_test");
     for (const key of [
-      "LLM_GATEWAY_URL",
-      "AI_GATEWAY_URL",
       "POSTHOG_API_KEY",
       "POSTHOG_API_URL",
       "POSTHOG_API_HOST",
@@ -506,13 +510,13 @@ it("links gateway requests to the run span exported after session shutdown", asy
     const request = mockedClaudeSdk.query.mock.lastCall?.[0] as unknown as {
       options: { env: Record<string, string> };
     };
-    const headers = request.options.env.ANTHROPIC_CUSTOM_HEADERS;
-    const traceId = headers.match(
-      /^x-posthog-property-task_run_trace_id: ([0-9a-f]{32})$/m,
-    )?.[1];
-    const spanId = headers.match(
-      /^x-posthog-property-task_run_span_id: ([0-9a-f]{16})$/m,
-    )?.[1];
+    const properties = JSON.parse(
+      request.options.env.ANTHROPIC_CUSTOM_HEADERS.match(
+        /^X-PostHog-Properties: (.*)$/m,
+      )?.[1] ?? "{}",
+    ) as { task_run_trace_id?: string; task_run_span_id?: string };
+    const traceId = properties.task_run_trace_id;
+    const spanId = properties.task_run_span_id;
     expect(traceId).toBeDefined();
     expect(spanId).toBeDefined();
 
@@ -733,6 +737,13 @@ describe("AgentServer HTTP Mode", () => {
     updateTaskRunCalls = [];
     // Use a unique high port per test to avoid reuse and browser-blocked ports.
     port = getNextTestPort();
+    // The worker routes every gateway-billed run to Go with a minted token.
+    vi.stubEnv("AI_GATEWAY_URL", "http://localhost:8080");
+    vi.stubEnv(
+      "AI_GATEWAY_PRODUCTS",
+      "posthog_code,background_agents,workflows,signals",
+    );
+    vi.stubEnv("AI_GATEWAY_TOKEN", "phe_test");
   }, 30_000);
 
   afterEach(async () => {
@@ -741,10 +752,26 @@ describe("AgentServer HTTP Mode", () => {
     try {
       await runningServer?.stop();
     } finally {
+      vi.unstubAllEnvs();
       mswServer.resetHandlers();
       await repo?.cleanup();
     }
   });
+
+  const stubRunPolicy = (overrides: Record<string, unknown> = {}) =>
+    vi.stubEnv(
+      "POSTHOG_TASK_RUN_POLICY",
+      JSON.stringify({
+        run_id: "test-run-id",
+        finish_tool: false,
+        finish_report_required: false,
+        report_activity_tool: false,
+        expects_system_prompt: false,
+        thread_link: false,
+        default_client_provenance: null,
+        ...overrides,
+      }),
+    );
 
   const createServer = (
     overrides: Partial<ConstructorParameters<typeof AgentServer>[0]> = {},
@@ -1192,48 +1219,131 @@ describe("AgentServer HTTP Mode", () => {
       expect(testServer.session?.sessionMeta.channelMode).toBeUndefined();
     }, 30000);
 
-    it.each(["knowledge_writer", "user_created"])(
-      "lets only a %s-origin task push its task branch when createPr is false",
-      async (originProduct) => {
+    it.each<[string, Record<string, true>, Record<string, true>]>([
+      [
+        "a run that reports its activity",
+        { finish_tool: true, report_activity_tool: true },
+        { finishTool: true, reportActivityTool: true },
+      ],
+      [
+        "a run that must finish with a report",
+        { finish_tool: true, finish_report_required: true },
+        { finishTool: true, finishReportRequired: true },
+      ],
+    ])(
+      "passes the launch policy to the session for %s",
+      async (_, policy, expected) => {
         await mkdir("/tmp/workspace", { recursive: true });
-        mswServer.use(
-          http.get(
-            "http://localhost:8000/api/projects/:projectId/tasks/:taskId/",
-            () =>
-              HttpResponse.json({
-                id: "test-task-id",
-                title: "Test task",
-                description: null,
-                origin_product: originProduct,
-                repository: null,
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
-              }),
-          ),
-        );
+        stubRunPolicy(policy);
 
-        const testServer = createServer({
-          createPr: false,
-        }) as unknown as TestableServer & { start(): Promise<void> };
+        const testServer = createServer() as unknown as {
+          start(): Promise<void>;
+          session: { sessionMeta: Record<string, unknown> } | null;
+        };
         await testServer.start();
-        const prompt = testServer.buildCloudSystemPrompt();
 
-        const isWriter = originProduct === "knowledge_writer";
-        expect(prompt.includes("push only to the branch your task names")).toBe(
-          isWriter,
-        );
-        expect(prompt.includes("Publishing is disabled for this run.")).toBe(
-          !isWriter,
-        );
-        expect(
-          prompt.includes("stop with local changes ready for review"),
-        ).toBe(!isWriter);
-        expect(prompt.includes("Always create the PR as a draft.")).toBe(
-          !isWriter,
-        );
+        const { finishTool, finishReportRequired, reportActivityTool } =
+          testServer.session?.sessionMeta ?? {};
+        expect({
+          finishTool,
+          finishReportRequired,
+          reportActivityTool,
+        }).toEqual(expected);
       },
       30000,
     );
+
+    // The worker mints no gateway env for subscription runs, so the exemption
+    // alone keeps them from the gateway refusal.
+    it.each([
+      {
+        run: "a Claude subscription run",
+        overrides: { claudeModelAccess: "own-subscription" },
+        refused: false,
+      },
+      {
+        run: "a Codex subscription run",
+        overrides: {
+          runtimeAdapter: "codex",
+          codexModelAccess: "own-subscription",
+        },
+        refused: false,
+      },
+      { run: "a gateway-billed Claude run", overrides: {}, refused: true },
+      {
+        run: "a gateway-billed Codex run",
+        overrides: { runtimeAdapter: "codex" },
+        refused: true,
+      },
+    ] as const)(
+      "with no AI_GATEWAY_* env, refuses $run: $refused",
+      async ({ overrides, refused }) => {
+        for (const key of [
+          "AI_GATEWAY_URL",
+          "AI_GATEWAY_PRODUCTS",
+          "AI_GATEWAY_TOKEN",
+          "AI_GATEWAY_PRODUCT",
+        ]) {
+          vi.stubEnv(key, undefined);
+        }
+        const testServer = createServer(overrides) as unknown as {
+          _doInitializeSession(payload: JwtPayload): Promise<void>;
+          openProductSession(): Promise<void>;
+        };
+        // Stops at the product session so the Codex case never spawns the CLI.
+        const pastGatewayEnv = new Error("reached the product session");
+        vi.spyOn(testServer, "openProductSession").mockRejectedValue(
+          pastGatewayEnv,
+        );
+
+        const initialization = testServer._doInitializeSession({
+          task_id: "test-task-id",
+          run_id: "test-run-id",
+          team_id: 1,
+          user_id: 1,
+          distinct_id: "test-distinct-id",
+          mode: "interactive",
+        });
+
+        if (refused) {
+          await expect(initialization).rejects.toBeInstanceOf(
+            AiGatewayNotConfiguredError,
+          );
+        } else {
+          await expect(initialization).rejects.toBe(pastGatewayEnv);
+        }
+      },
+    );
+
+    it("routes the session to the gateway product the server names", async () => {
+      await mkdir("/tmp/workspace", { recursive: true });
+      stubRunPolicy({ billing_product: "workflows" });
+      mockedClaudeSdk.query.mockClear();
+      await createServer({ runtimeAdapter: "claude" }).start();
+
+      const request = mockedClaudeSdk.query.mock.lastCall?.[0] as unknown as {
+        options: { env?: Record<string, string> };
+      };
+      expect(request?.options?.env?.ANTHROPIC_BASE_URL).toBe(
+        "http://localhost:8080",
+      );
+      expect(request?.options?.env?.ANTHROPIC_CUSTOM_HEADERS).toContain(
+        '"ai_product":"workflows"',
+      );
+    }, 30000);
+
+    it("reports where the run policy came from with gateway requests", async () => {
+      await mkdir("/tmp/workspace", { recursive: true });
+      mockedClaudeSdk.query.mockClear();
+      await createServer({ runtimeAdapter: "claude" }).start();
+
+      const request = mockedClaudeSdk.query.mock.lastCall?.[0] as unknown as {
+        options: { env?: Record<string, string> };
+      };
+      expect(request?.options?.env?.ANTHROPIC_CUSTOM_HEADERS).toContain(
+        '"task_run_policy_source":"missing_server"',
+      );
+    }, 30000);
 
     it("links native agent state before initializing the session", async () => {
       const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -1274,7 +1384,8 @@ describe("AgentServer HTTP Mode", () => {
 
   describe("turn completion", () => {
     function stubSessionCleanup(testServer: unknown): {
-      session: unknown;
+      session: Record<string, unknown>;
+      recordEventStreamLoss(loss: EventStreamLoss): void;
       cleanupSession: (options?: {
         completeEventStream?: boolean;
       }) => Promise<void>;
@@ -1284,7 +1395,8 @@ describe("AgentServer HTTP Mode", () => {
       };
     } {
       const cleanupServer = testServer as {
-        session: unknown;
+        session: Record<string, unknown>;
+        recordEventStreamLoss(loss: EventStreamLoss): void;
         eventStreamSender: {
           enqueue: ReturnType<typeof vi.fn>;
           stop: ReturnType<typeof vi.fn>;
@@ -1324,6 +1436,33 @@ describe("AgentServer HTTP Mode", () => {
 
       expect(testServer.eventStreamSender.enqueue).not.toHaveBeenCalled();
       expect(testServer.eventStreamSender.stop).toHaveBeenCalledOnce();
+    });
+
+    it("records event ingest losses raised while terminal cleanup stops ingest", async () => {
+      const testServer = stubSessionCleanup(createServer());
+      const recorded: StoredNotification[] = [];
+      let telemetryShutDown = false;
+      testServer.session.telemetry = {
+        append: (_runId: string, entry: StoredNotification) => {
+          if (!telemetryShutDown) recorded.push(entry);
+        },
+        shutdown: async () => {
+          telemetryShutDown = true;
+        },
+      };
+      testServer.eventStreamSender.stop = vi.fn(async () => {
+        testServer.recordEventStreamLoss({ reason: "stop_timeout", count: 2 });
+      });
+
+      await testServer.cleanupSession({ completeEventStream: true });
+
+      expect(recorded.map((entry) => entry.notification)).toEqual([
+        {
+          jsonrpc: "2.0",
+          method: "_posthog/event_stream_loss",
+          params: { reason: "stop_timeout", count: 2 },
+        },
+      ]);
     });
 
     it("emits rtk savings once before terminal event ingest stops", async () => {
@@ -2474,24 +2613,30 @@ describe("AgentServer HTTP Mode", () => {
       );
     });
 
-    it("sanitizes an unstructured provider cause before persistence", async () => {
-      const testServer = createFailureTestServer();
+    it.each([
+      ["API Error: 503 private provider body", "upstream_provider_failure"],
+      ["Rate limit reached for a private model", "upstream_rate_limited"],
+    ])(
+      "sanitizes %s before persisting a terminal failure",
+      async (message, classification) => {
+        const testServer = createFailureTestServer();
 
-      await testServer.handleTurnFailure(
-        interactivePayload,
-        "initial",
-        new Error("API Error: 503 private provider body"),
-      );
+        await testServer.handleTurnFailure(
+          interactivePayload,
+          "initial",
+          new Error(message),
+        );
 
-      expect(testServer.posthogAPI.updateTaskRun).toHaveBeenCalledWith(
-        "task-1",
-        "run-1",
-        expect.objectContaining({
-          status: "failed",
-          error_message: `upstream_provider_failure: ${UPSTREAM_PROVIDER_FAILURE_MESSAGE}`,
-        }),
-      );
-    });
+        expect(testServer.posthogAPI.updateTaskRun).toHaveBeenCalledWith(
+          "task-1",
+          "run-1",
+          expect.objectContaining({
+            status: "failed",
+            error_message: `${classification}: ${UPSTREAM_PROVIDER_FAILURE_MESSAGE}`,
+          }),
+        );
+      },
+    );
 
     it("quietly ends an interactive follow-up when its idle ACP transport closed", async () => {
       const testServer = createFailureTestServer();
@@ -2532,7 +2677,10 @@ describe("AgentServer HTTP Mode", () => {
       expect(testServer.posthogAPI.updateTaskRun).not.toHaveBeenCalled();
     });
 
-    function createRetryTestServer(prompt: ReturnType<typeof vi.fn>) {
+    function createRetryTestServer(
+      prompt: ReturnType<typeof vi.fn>,
+      mode: "interactive" | "background" = "background",
+    ) {
       const testServer = createFailureTestServer();
       const session = {
         cancellationVersion: 0,
@@ -2543,7 +2691,7 @@ describe("AgentServer HTTP Mode", () => {
           "run-1",
         ),
         acpSessionId: "acp-1",
-        payload: { run_id: "run-1", task_id: "task-1" },
+        payload: { run_id: "run-1", task_id: "task-1", mode },
         logWriter: {
           appendRawLine: vi.fn(),
           flush: vi.fn(async () => {}),
@@ -2750,7 +2898,11 @@ describe("AgentServer HTTP Mode", () => {
         testServer.session = {
           ...testServer.session,
           acpSessionId: "acp-2",
-          payload: { run_id: "run-2", task_id: "task-2" },
+          payload: {
+            ...testServer.session.payload,
+            run_id: "run-2",
+            task_id: "task-2",
+          },
           clientConnection: {
             ...testServer.session.clientConnection,
             prompt: vi.fn(),
@@ -2797,27 +2949,144 @@ describe("AgentServer HTTP Mode", () => {
       }
     });
 
-    it("stops retrying when the user cancels during the retry delay", async () => {
+    it.each([
+      ["a connection error", "API Error: Connection error."],
+      [
+        "a rate limit",
+        "Rate limit reached for test-model. Please try again in 120s.",
+      ],
+      [
+        "a rate limit with an oversized hint",
+        "Rate limit reached for test-model. Please try again in 2147483s.",
+      ],
+    ])(
+      "interrupts the retry wait for %s when the user cancels",
+      async (_name, message) => {
+        vi.useFakeTimers();
+        try {
+          const initialTimerCount = vi.getTimerCount();
+          const prompt = vi.fn().mockRejectedValueOnce(new Error(message));
+          const testServer = createRetryTestServer(prompt);
+          const resultPromise = testServer.runRetryWrappedTurn(() =>
+            testServer.promptWithUpstreamRetry({
+              sessionId: "acp-1",
+              prompt: [{ type: "text", text: "do the task" }],
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(0);
+          await testServer.executeCommand("cancel", {});
+
+          await expect(resultPromise).resolves.toEqual({
+            stopReason: "cancelled",
+          });
+          expect(prompt).toHaveBeenCalledOnce();
+          expect(vi.getTimerCount()).toBe(initialTimerCount);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["interactive", "background"] as const)(
+      "cancels a retry with an in-flight state update in %s mode",
+      async (mode) => {
+        vi.useFakeTimers();
+        try {
+          const prompt = vi
+            .fn()
+            .mockRejectedValue(new Error("Rate limit reached"));
+          const testServer = createRetryTestServer(prompt, mode);
+          let reportSignal: AbortSignal | undefined;
+          testServer.posthogAPI.updateTaskRun.mockImplementation(
+            (_taskId, _runId, _update, signal: AbortSignal) => {
+              reportSignal = signal;
+              return new Promise((_resolve, reject) => {
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            },
+          );
+          const result = testServer.runRetryWrappedTurn(() =>
+            testServer.promptWithUpstreamRetry({
+              sessionId: "acp-1",
+              prompt: [{ type: "text", text: "do the task" }],
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(0);
+          expect(reportSignal?.aborted).toBe(false);
+
+          await testServer.executeCommand("cancel", {});
+
+          await expect(result).resolves.toEqual({ stopReason: "cancelled" });
+          expect(reportSignal?.aborted).toBe(true);
+          await vi.runAllTimersAsync();
+          expect(prompt).toHaveBeenCalledOnce();
+          expect(testServer.posthogAPI.updateTaskRun).toHaveBeenCalledOnce();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("keeps a canceled turn canceled when the provider rejects afterward", async () => {
+      let rejectPrompt!: (error: Error) => void;
+      const prompt = vi.fn(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectPrompt = reject;
+          }),
+      );
+      const testServer = createRetryTestServer(prompt);
+      const result = testServer.runRetryWrappedTurn(() =>
+        testServer.promptWithUpstreamRetry({
+          sessionId: "acp-1",
+          prompt: [{ type: "text", text: "do the task" }],
+        }),
+      );
+
+      await testServer.executeCommand("cancel", {});
+      rejectPrompt(new Error("Invalid request"));
+
+      await expect(result).resolves.toEqual({ stopReason: "cancelled" });
+      expect(testServer.posthogAPI.updateTaskRun).not.toHaveBeenCalled();
+    });
+
+    it("allows a later turn to retry after canceling a retry wait", async () => {
       vi.useFakeTimers();
       try {
         const prompt = vi
           .fn()
-          .mockRejectedValueOnce(new Error("API Error: Connection error."));
+          .mockRejectedValueOnce(
+            new RequestError(-32603, "Rate limit reached", {
+              classification: "upstream_rate_limited",
+              retryAfterMs: 120_000,
+              usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            }),
+          )
+          .mockRejectedValueOnce(new Error("API Error: Connection error."))
+          .mockResolvedValueOnce({ stopReason: "end_turn" });
         const testServer = createRetryTestServer(prompt);
-        const resultPromise = testServer.runRetryWrappedTurn(() =>
-          testServer.promptWithUpstreamRetry({
-            sessionId: "acp-1",
-            prompt: [{ type: "text", text: "do the task" }],
-          }),
+        const request = {
+          sessionId: "acp-1",
+          prompt: [{ type: "text" as const, text: "do the task" }],
+        };
+        const cancelled = testServer.runRetryWrappedTurn(() =>
+          testServer.promptWithUpstreamRetry(request),
         );
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
         await testServer.executeCommand("cancel", {});
-        await vi.advanceTimersByTimeAsync(5_000);
-
-        await expect(resultPromise).resolves.toEqual({
+        await expect(cancelled).resolves.toMatchObject({
           stopReason: "cancelled",
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         });
-        expect(prompt).toHaveBeenCalledOnce();
+
+        const resumed = testServer.runRetryWrappedTurn(() =>
+          testServer.promptWithUpstreamRetry(request),
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(resumed).resolves.toEqual({ stopReason: "end_turn" });
+        expect(prompt).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
       }
@@ -2868,18 +3137,22 @@ describe("AgentServer HTTP Mode", () => {
         const assertion = expect(resultPromise).rejects.toThrow(
           "Agent session changed before the turn could be retried",
         );
-        await Promise.resolve();
-        await testServer.executeCommand("cancel", {});
+        await vi.advanceTimersByTimeAsync(0);
+        const cancellation = testServer.executeCommand("cancel", {});
         testServer.session = {
           ...testServer.session,
           acpSessionId: "acp-2",
-          payload: { run_id: "run-2", task_id: "task-2" },
+          payload: {
+            ...testServer.session.payload,
+            run_id: "run-2",
+            task_id: "task-2",
+          },
           clientConnection: {
             ...testServer.session.clientConnection,
             prompt: vi.fn(),
           },
         };
-        await vi.advanceTimersByTimeAsync(5_000);
+        await cancellation;
 
         await assertion;
         expect(prompt).toHaveBeenCalledOnce();
@@ -2957,7 +3230,13 @@ describe("AgentServer HTTP Mode", () => {
 
         await vi.advanceTimersByTimeAsync(15_000);
         await assertion;
-        expect(testServer.posthogAPI.updateTaskRun).not.toHaveBeenCalled();
+        expect(testServer.posthogAPI.updateTaskRun).not.toHaveBeenCalledWith(
+          "task-1",
+          "run-1",
+          expect.objectContaining({
+            state: expect.objectContaining({ token_usage: expect.anything() }),
+          }),
+        );
       } finally {
         vi.useRealTimers();
       }
@@ -3010,41 +3289,47 @@ describe("AgentServer HTTP Mode", () => {
       }
     });
 
-    it("re-sends the original prompt when the failure happened before the stream started", async () => {
-      vi.useFakeTimers();
-      try {
-        const prompt = vi
-          .fn()
-          .mockRejectedValueOnce(new Error("API Error: Connection error."))
-          .mockResolvedValueOnce({ stopReason: "end_turn" });
-        const testServer = createRetryTestServer(prompt);
+    it.each([
+      ["API Error: Connection error.", 5_000],
+      ["Flex capacity unavailable.", 15_000],
+    ])(
+      "re-sends the original prompt after %s before the stream started",
+      async (message, delay) => {
+        vi.useFakeTimers();
+        try {
+          const prompt = vi
+            .fn()
+            .mockRejectedValueOnce(new Error(message))
+            .mockResolvedValueOnce({ stopReason: "end_turn" });
+          const testServer = createRetryTestServer(prompt);
 
-        const resultPromise = testServer.promptWithUpstreamRetry({
-          sessionId: "acp-1",
-          prompt: [{ type: "text", text: "do the task" }],
-        });
-        await vi.advanceTimersByTimeAsync(5_000);
+          const resultPromise = testServer.promptWithUpstreamRetry({
+            sessionId: "acp-1",
+            prompt: [{ type: "text", text: "do the task" }],
+          });
+          await vi.advanceTimersByTimeAsync(delay);
 
-        await expect(resultPromise).resolves.toEqual({
-          stopReason: "end_turn",
-        });
-        expect(prompt).toHaveBeenCalledTimes(2);
-        const retryRequest = prompt.mock.calls[1][0] as {
-          sessionId: string;
-          prompt: Array<{ type: string; text: string }>;
-        };
-        expect(retryRequest.sessionId).toBe("acp-1");
-        expect(retryRequest.prompt).toEqual([
-          {
-            type: "text",
-            text: "do the task",
-            _meta: { ui: { hidden: true } },
-          },
-        ]);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+          await expect(resultPromise).resolves.toEqual({
+            stopReason: "end_turn",
+          });
+          expect(prompt).toHaveBeenCalledTimes(2);
+          const retryRequest = prompt.mock.calls[1][0] as {
+            sessionId: string;
+            prompt: Array<{ type: string; text: string }>;
+          };
+          expect(retryRequest.sessionId).toBe("acp-1");
+          expect(retryRequest.prompt).toEqual([
+            {
+              type: "text",
+              text: "do the task",
+              _meta: { ui: { hidden: true } },
+            },
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("does not retry a genuine agent error", async () => {
       const prompt = vi.fn().mockRejectedValue(new Error("boom"));
@@ -3089,29 +3374,87 @@ describe("AgentServer HTTP Mode", () => {
       );
     });
 
-    it("stops continuing once the bounded retry budget is exhausted", async () => {
-      vi.useFakeTimers();
-      try {
-        const prompt = vi
-          .fn()
-          .mockRejectedValue(new Error("API Error: terminated"));
-        const testServer = createRetryTestServer(prompt);
+    it.each([
+      {
+        name: "a terminated stream",
+        error: new Error("API Error: terminated"),
+        classification: "upstream_stream_terminated",
+        delays: [5_000, 5_000],
+      },
+      {
+        name: "a rate limit without a status",
+        error: new Error(
+          "rate limit exceeded: Rate limit reached for test-model",
+        ),
+        classification: "upstream_rate_limited",
+        delays: [7_500, 15_000, 30_000, 60_000],
+      },
+      {
+        name: "a sanitized rate limit with retry advice",
+        error: new RequestError(-32603, "Rate limit exceeded", {
+          classification: "upstream_rate_limited",
+          result: "upstream_rate_limited",
+          retryAfterMs: 12_300,
+        }),
+        classification: "upstream_rate_limited",
+        delays: [19_800, 27_300, 42_300, 66_150],
+      },
+      {
+        name: "a rate limit when retry telemetry fails",
+        error: new Error("Rate limit reached for test-model"),
+        classification: "upstream_rate_limited",
+        delays: [7_500, 15_000, 30_000, 60_000],
+        reportingFails: true,
+      },
+    ])(
+      "stops retrying $name once its budget is exhausted",
+      async ({ error, classification, delays, reportingFails }) => {
+        vi.useFakeTimers();
+        const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+        try {
+          const prompt = vi.fn().mockRejectedValue(error);
+          const testServer = createRetryTestServer(prompt);
+          if (reportingFails) {
+            testServer.posthogAPI.updateTaskRun.mockRejectedValue(
+              new Error("Reporting unavailable"),
+            );
+          }
 
-        const resultPromise = testServer.promptWithUpstreamRetry({
-          sessionId: "acp-1",
-          prompt: [{ type: "text", text: "do the task" }],
-        });
-        const assertion = expect(resultPromise).rejects.toThrow(
-          "API Error: terminated",
-        );
-        await vi.advanceTimersByTimeAsync(15_000);
+          const resultPromise = testServer.promptWithUpstreamRetry({
+            sessionId: "acp-1",
+            prompt: [{ type: "text", text: "do the task" }],
+          });
+          const assertion = expect(resultPromise).rejects.toThrow(
+            error.message,
+          );
+          for (const [index, delay] of delays.entries()) {
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            expect(prompt).toHaveBeenCalledTimes(index + 1);
+            expect(testServer.posthogAPI.updateTaskRun).toHaveBeenCalledWith(
+              "task-1",
+              "run-1",
+              {
+                state: {
+                  upstream_turn_retry: {
+                    classification,
+                    attempt: index + 1,
+                    delay_ms: delay,
+                  },
+                },
+              },
+              expect.any(AbortSignal),
+            );
+            await vi.advanceTimersByTimeAsync(1);
+          }
 
-        await assertion;
-        expect(prompt).toHaveBeenCalledTimes(3);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+          await assertion;
+          expect(prompt).toHaveBeenCalledTimes(delays.length + 1);
+        } finally {
+          random.mockRestore();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("persists structured turn completion notifications", () => {
       const appendRawLine = vi.fn();
@@ -3414,26 +3757,29 @@ describe("AgentServer HTTP Mode", () => {
       ];
     }
 
-    function claudePosthogExecPermissionRequest(command: string) {
+    function claudePosthogExecPermissionRequest(
+      command: string,
+      tool = "exec",
+    ) {
       return {
         options: posthogExecPermissionOptions(),
         toolCall: {
           kind: "other",
-          _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
+          _meta: { claudeCode: { toolName: `mcp__posthog__${tool}` } },
           rawInput: { command },
         },
       };
     }
 
-    function codexPosthogExecPermissionRequest(command: string) {
+    function codexPosthogExecPermissionRequest(command: string, tool = "exec") {
       return {
         options: posthogExecPermissionOptions(),
         toolCall: {
           kind: "other",
           _meta: {
             posthog: {
-              toolName: "mcp__posthog_cloud__exec",
-              mcp: { server: "posthog_cloud", tool: "exec" },
+              toolName: `mcp__posthog_cloud__${tool}`,
+              mcp: { server: "posthog_cloud", tool },
             },
           },
           rawInput: { command },
@@ -3489,6 +3835,280 @@ describe("AgentServer HTTP Mode", () => {
 
       expect(relaySpy).toHaveBeenCalledOnce();
     });
+
+    const RUN_USER_ID = 7;
+
+    function withNeedsApprovalTool(testServer: AgentServer) {
+      const approveMcpTool = vi.fn(async () => {});
+      const exposed = testServer as unknown as {
+        mcpToolPolicies: Map<string, unknown>;
+        posthogAPI: {
+          approveMcpTool: typeof approveMcpTool;
+          getUserId: () => Promise<number>;
+        };
+      };
+      exposed.mcpToolPolicies = new Map([
+        [
+          "mcp__metrics__get_stats",
+          {
+            serverName: "metrics",
+            toolName: "get_stats",
+            installationId: "installation-1",
+            approvalState: "needs_approval",
+          },
+        ],
+      ]);
+      exposed.posthogAPI.approveMcpTool = approveMcpTool;
+      exposed.posthogAPI.getUserId = async () => RUN_USER_ID;
+      return approveMcpTool;
+    }
+
+    /** Raises the approval prompt and answers it through the `/command` path as `userId`. */
+    async function answerApproval(
+      testServer: ReturnType<typeof exposeCloudClient>,
+      optionId: string,
+      userId: number,
+      confirmPersistentApproval?: boolean,
+    ) {
+      testServer.session = {
+        hasDesktopConnected: true,
+        payload: { run_id: "run-1" },
+        logWriter: { appendRawLine: vi.fn() },
+      } as never;
+      const commandServer = testServer as unknown as {
+        executeCommand(
+          method: string,
+          params: Record<string, unknown>,
+          caller: { user_id: number },
+        ): Promise<unknown>;
+      };
+      const { requestPermission } = testServer.createCloudClient(basePayload);
+      const result = requestPermission(
+        approvalRequestFor("mcp__metrics__get_stats"),
+      );
+      await vi.waitFor(() =>
+        expect(testServer.pendingPermissions.size).toBe(1),
+      );
+      const [requestId] = testServer.pendingPermissions.keys();
+      await commandServer.executeCommand(
+        "permission_response",
+        { requestId, optionId, confirmPersistentApproval },
+        { user_id: userId },
+      );
+      return result;
+    }
+
+    function approvalRequestFor(mcpToolName: string) {
+      return {
+        ...permissionRequestFor(mcpToolName),
+        options: [
+          { optionId: "allow", kind: "allow_once" },
+          { optionId: "allow_always", kind: "allow_always" },
+          { optionId: "reject", kind: "reject_once" },
+        ],
+      };
+    }
+
+    function policyFor(serverName: string, installationId: string) {
+      return {
+        serverName,
+        toolName: "get.metrics",
+        installationId,
+        approvalState: "needs_approval",
+      };
+    }
+
+    it.each([
+      {
+        label: "keys loaded approvals by the sanitized names the SDK reports",
+        policies: [policyFor("Datadog (EU)", "installation-1")],
+        expected: { mcp__Datadog__EU___get_metrics: "needs_approval" },
+      },
+      {
+        label: "skips a key that two installations sanitize to",
+        policies: [
+          policyFor("metrics one", "installation-1"),
+          policyFor("metrics_one", "installation-2"),
+        ],
+        expected: {},
+      },
+    ])("$label", async ({ policies, expected }) => {
+      const testServer = createServer() as unknown as {
+        posthogAPI: { getMcpRuntimeConfiguration: unknown };
+        loadMcpToolPolicies: (servers: unknown[]) => Promise<unknown>;
+        applyMcpToolPolicies: (policies: unknown) => Record<string, string>;
+      };
+      testServer.posthogAPI.getMcpRuntimeConfiguration = vi.fn(async () => ({
+        servers: [],
+        policies,
+        failedServers: [],
+      }));
+
+      expect(
+        testServer.applyMcpToolPolicies(
+          await testServer.loadMcpToolPolicies([]),
+        ),
+      ).toEqual(expected);
+    });
+
+    it.each([
+      {
+        label: "the run's user allows and confirms saving",
+        optionId: "allow",
+        userId: RUN_USER_ID,
+        confirmed: true,
+        outcome: { outcome: "selected", optionId: "allow" },
+        saved: true,
+      },
+      {
+        label: "the run's user declines",
+        optionId: "reject",
+        userId: RUN_USER_ID,
+        confirmed: undefined,
+        outcome: { outcome: "selected", optionId: "reject" },
+        saved: false,
+      },
+      {
+        label: "a client allows without confirming saving",
+        optionId: "allow",
+        userId: RUN_USER_ID,
+        confirmed: undefined,
+        outcome: { outcome: "cancelled" },
+        saved: false,
+      },
+      {
+        label: "a teammate allows",
+        optionId: "allow",
+        userId: RUN_USER_ID + 1,
+        confirmed: true,
+        outcome: { outcome: "cancelled" },
+        saved: false,
+      },
+      {
+        label: "the run's user can't be looked up",
+        optionId: "allow",
+        userId: RUN_USER_ID,
+        runUserId: null,
+        confirmed: true,
+        outcome: { outcome: "cancelled" },
+        saved: false,
+      },
+    ])(
+      "relays one labeled allow and handles when $label",
+      async ({
+        optionId,
+        userId,
+        runUserId = RUN_USER_ID,
+        confirmed,
+        outcome,
+        saved,
+      }) => {
+        const testServer = exposeCloudClient(createServer());
+        const approveMcpTool = withNeedsApprovalTool(
+          testServer as unknown as AgentServer,
+        );
+        (
+          testServer as unknown as {
+            posthogAPI: { getUserId: () => Promise<number | null> };
+          }
+        ).posthogAPI.getUserId = async () => runUserId;
+        const relaySpy = vi.spyOn(
+          testServer as unknown as {
+            awaitPermissionAnswer: (params: unknown) => Promise<unknown>;
+          },
+          "awaitPermissionAnswer",
+        );
+
+        const result = await answerApproval(
+          testServer,
+          optionId,
+          userId,
+          confirmed,
+        );
+
+        const relayed = relaySpy.mock.calls[0][0] as {
+          options: Array<{ kind: string; name?: string }>;
+          toolCall: { _meta?: { persistsApproval?: boolean } };
+        };
+        expect({
+          relayed: relayed.options.map(({ kind, name }) => ({ kind, name })),
+          persistsApproval: relayed.toolCall._meta?.persistsApproval,
+          outcome: result.outcome,
+          saved: approveMcpTool.mock.calls.length > 0,
+        }).toEqual({
+          relayed: [
+            {
+              kind: "allow_once",
+              name: "Yes, and approve this tool in PostHog",
+            },
+            { kind: "reject_once", name: undefined },
+          ],
+          persistsApproval: true,
+          outcome,
+          saved,
+        });
+      },
+    );
+
+    it("cancels instead of allowing when saving the approval fails", async () => {
+      const testServer = exposeCloudClient(createServer());
+      withNeedsApprovalTool(
+        testServer as unknown as AgentServer,
+      ).mockRejectedValue(new Error("403"));
+
+      const result = await answerApproval(
+        testServer,
+        "allow",
+        RUN_USER_ID,
+        true,
+      );
+
+      expect(result.outcome).toEqual({ outcome: "cancelled" });
+    });
+
+    it.each([
+      {
+        label: "a background run",
+        mode: "background" as const,
+        connected: true,
+      },
+      {
+        label: "an interactive run with no client",
+        mode: "interactive" as const,
+        connected: false,
+      },
+    ])(
+      "cancels a needs_approval MCP tool in $label instead of relaying it",
+      async ({ mode, connected }) => {
+        const testServer = exposeCloudClient(createServer());
+        withNeedsApprovalTool(testServer as unknown as AgentServer);
+        testServer.session = { hasDesktopConnected: connected };
+        testServer.eventStreamSender = null;
+        const relaySpy = vi
+          .spyOn(
+            testServer as unknown as {
+              awaitPermissionAnswer: (params: unknown) => Promise<unknown>;
+            },
+            "awaitPermissionAnswer",
+          )
+          .mockResolvedValue({
+            response: { outcome: { outcome: "selected", optionId: "allow" } },
+          });
+
+        const { requestPermission } = testServer.createCloudClient({
+          ...basePayload,
+          mode,
+        });
+        const result = await requestPermission(
+          approvalRequestFor("mcp__metrics__get_stats"),
+        );
+
+        expect({
+          outcome: result.outcome,
+          relayed: relaySpy.mock.calls.length,
+        }).toEqual({ outcome: { outcome: "cancelled" }, relayed: 0 });
+      },
+    );
 
     // Codex registers servers under sanitized keys (its name pattern rejects
     // e.g. spaces) and suffixes collisions, so the always-ask gate must match
@@ -3632,21 +4252,29 @@ describe("AgentServer HTTP Mode", () => {
       },
     );
 
-    it.each([
-      {
-        adapter: "Claude",
-        request: claudePosthogExecPermissionRequest(
-          "call notebooks-destroy {}",
-        ),
-        expectedKinds: ["allow_once", "allow_always", "reject_once"],
-      },
-      {
-        adapter: "Codex",
-        request: codexPosthogExecPermissionRequest("call notebooks-destroy {}"),
-        expectedKinds: ["allow_once", "reject_once"],
-      },
-    ])(
-      "relays a configured PostHog exec match from $adapter with adapter-specific choices",
+    it.each(
+      ["exec", "exec-write"].flatMap((tool) => [
+        {
+          adapter: "Claude",
+          tool,
+          request: claudePosthogExecPermissionRequest(
+            "call notebooks-destroy {}",
+            tool,
+          ),
+          expectedKinds: ["allow_once", "allow_always", "reject_once"],
+        },
+        {
+          adapter: "Codex",
+          tool,
+          request: codexPosthogExecPermissionRequest(
+            "call notebooks-destroy {}",
+            tool,
+          ),
+          expectedKinds: ["allow_once", "reject_once"],
+        },
+      ]),
+    )(
+      "relays a configured PostHog $tool match from $adapter with adapter-specific choices",
       async ({ request, expectedKinds }) => {
         const testServer = exposeCloudClient(createServer());
         testServer.session = null;
@@ -3755,6 +4383,40 @@ describe("AgentServer HTTP Mode", () => {
       });
     });
 
+    it("refuses the hidden allow option of an oversized permission request", async () => {
+      const testServer = exposeCloudClient(createServer());
+      testServer.eventStreamSender = new TaskRunEventStreamSender({
+        apiUrl: "http://localhost:8000",
+        projectId: 1,
+        taskId: "task-1",
+        runId: "run-1",
+        token: "ingest-token",
+        logger: new Logger({ debug: false }),
+        maxEventBytes: 1000,
+      });
+      const pending = testServer.relayPermissionToClient({
+        options: [
+          { optionId: "allow_once", kind: "allow_once" },
+          { optionId: "reject_once", kind: "reject_once" },
+        ],
+        toolCall: {
+          toolCallId: "tool-1",
+          rawInput: { diff: "x".repeat(2000) },
+        },
+      });
+      const requestId = [...testServer.pendingPermissions.keys()][0] as string;
+
+      expect(testServer.resolvePermission(requestId, "allow_once")).toBe(
+        "invalid_option",
+      );
+      expect(testServer.resolvePermission(requestId, "reject_once")).toBe(
+        "resolved",
+      );
+      await expect(pending).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "reject_once" },
+      });
+    });
+
     it("distinguishes unknown requests from unoffered options in permission_response errors", async () => {
       const server = createServer();
       const testServer = exposeCloudClient(server);
@@ -3800,7 +4462,11 @@ describe("AgentServer HTTP Mode", () => {
           clientConnection: { extMethod: ReturnType<typeof vi.fn> };
         } | null;
         mcpRelayServer: { mcpServers: unknown[] } | null;
-        posthogAPI: { getTaskRun: ReturnType<typeof vi.fn> };
+        mcpToolPolicies: Map<string, unknown>;
+        posthogAPI: {
+          getTaskRun: ReturnType<typeof vi.fn>;
+          getMcpRuntimeConfiguration: ReturnType<typeof vi.fn>;
+        };
         contextSelectionAPI: PostHogAPIClient;
         handleAcpTransportMessage(message: unknown): void;
         executeCommand(
@@ -3829,6 +4495,11 @@ describe("AgentServer HTTP Mode", () => {
         getTaskRun: vi.fn(async () => {
           throw new Error("run fetch unavailable");
         }),
+        getMcpRuntimeConfiguration: vi.fn(async () => ({
+          servers: [],
+          policies: [],
+          failedServers: [],
+        })),
       };
     }
 
@@ -3998,6 +4669,67 @@ describe("AgentServer HTTP Mode", () => {
         mcpServers: Array<Record<string, unknown>>;
       };
       expect(forwarded.mcpServers[0]).not.toHaveProperty("description");
+
+      testServer.session = null;
+    });
+
+    function metricsPolicy(installationId: string, approvalState: string) {
+      return {
+        serverName: "metrics",
+        toolName: "get_stats",
+        installationId,
+        approvalState,
+      };
+    }
+
+    it.each([
+      {
+        label: "reloads MCP tool approvals for the refreshed server list",
+        previous: [metricsPolicy("installation-1", "approved")],
+        policies: [metricsPolicy("installation-2", "needs_approval")],
+        failedServers: [],
+        expected: { mcp__metrics__get_stats: "needs_approval" },
+      },
+      {
+        label:
+          "keeps the loaded approvals of an installation whose fetch fails",
+        previous: [metricsPolicy("installation-1", "needs_approval")],
+        policies: [],
+        failedServers: [{ name: "metrics", installationId: "installation-1" }],
+        expected: { mcp__metrics__get_stats: "needs_approval" },
+      },
+      {
+        label:
+          "drops the approvals of a replaced installation whose fetch fails",
+        previous: [metricsPolicy("installation-1", "needs_approval")],
+        policies: [],
+        failedServers: [{ name: "metrics", installationId: "installation-2" }],
+        expected: {},
+      },
+    ])("$label", async ({ previous, policies, failedServers, expected }) => {
+      const testServer = exposeRefresh(createServer());
+      const extMethod = vi.fn(async () => ({ refreshed: true }));
+      attachSession(testServer, extMethod);
+      testServer.mcpRelayServer = null;
+      testServer.mcpToolPolicies = new Map(
+        previous.map((policy) => ["mcp__metrics__get_stats", policy]),
+      );
+      testServer.posthogAPI.getMcpRuntimeConfiguration.mockResolvedValue({
+        servers: [],
+        policies,
+        failedServers,
+      });
+
+      await testServer.executeCommand("refresh_session", {
+        mcpServers: [
+          { type: "http", name: "metrics", url: "https://mcp", headers: [] },
+        ],
+      });
+
+      const forwarded = (extMethod.mock.calls[0] as unknown[])[1] as {
+        mcpToolApprovals: Record<string, string>;
+      };
+      expect(forwarded.mcpToolApprovals).toEqual(expected);
 
       testServer.session = null;
     });
@@ -7347,9 +8079,6 @@ describe("AgentServer HTTP Mode", () => {
         };
 
         const posthogAPI = createMockApiClient();
-        (posthogAPI.getTaskRun as ReturnType<typeof vi.fn>).mockResolvedValue(
-          createTaskRun({ id: "previous-run", log_url: "s3://logs" }),
-        );
         (
           posthogAPI.fetchTaskRunLogs as ReturnType<typeof vi.fn>
         ).mockResolvedValue([
@@ -7387,7 +8116,10 @@ describe("AgentServer HTTP Mode", () => {
         );
 
         expect(result).toEqual({ sessionId: "prior-session", warm: false });
-        expect(posthogAPI.fetchTaskRunLogs).toHaveBeenCalledTimes(1);
+        expect(posthogAPI.fetchTaskRunLogs).toHaveBeenCalledExactlyOnceWith(
+          "test-task-id",
+          "previous-run",
+        );
 
         const jsonl = await readFile(
           getSessionJsonlPath("prior-session", repo.path),

@@ -87,6 +87,36 @@ python manage.py reingest_signal_report --team-id 1 <report-uuid> [<report-uuid>
 
 For a full-team wipe + reingest, use `reingest_team_signals --team-id 1` (add `--delete` for delete-only).
 
+## Purging named reports and scratchpad entries
+
+Use these for a data deletion request that names reports or scout memories, instead of a script in a production shell.
+Both commands only preview until you pass `--execute`, and both touch one team's rows only.
+
+`purge_signal_reports` permanently deletes a list of reports.
+The preview prints each report's status, its signal count in ClickHouse, and the rows a hard delete removes from each model.
+It also prints the `document_embeddings` filters for the signal and report ids, for a physical delete that the command does not do.
+It refuses the whole list when an id is missing, belongs to another team, or has a `SignalReportRefund` row.
+With `--execute` it queues `deleted` plus cleared content for every signal of the report (the `retract_source_signals` change), tombstones the report embeddings, then hard deletes the reports in one transaction.
+Every report must already have status `deleted`; `--soft-delete` runs the `signal-report-deletion` workflow first for the ones that do not.
+The hard delete is the last step, so a run that fails before it is resumed by running the same command.
+The ClickHouse updates are queued `update-signal-spend` workflows that retry on their own and land after the command returns.
+
+```bash
+uv run manage.py purge_signal_reports --team-id 1 --report-ids <uuid> <uuid>
+uv run manage.py purge_signal_reports --team-id 1 --report-ids-file ids.txt --soft-delete --execute
+```
+
+`purge_signal_scratchpad` deletes scratchpad entries chosen by `--scout-skill` (entries that scout's runs created, or a `pipeline:*` writer's), by `--keys`, or `--all`.
+The preview lists the keys it deletes and the keys it keeps, and warns when a matching scout is enabled or ran in the last 24 hours, since a running scout can write new entries.
+The delete runs in one transaction and rolls back when the entries changed since the preview.
+
+```bash
+uv run manage.py purge_signal_scratchpad --team-id 1 --scout-skill signals-scout-general
+uv run manage.py purge_signal_scratchpad --team-id 1 --keys "report:abc" "followup:x" --execute
+```
+
+Neither command covers scout run records or task run logs.
+
 ## Repository selection (agentic)
 
 Test the repo selection flow in isolation:
@@ -191,8 +221,9 @@ reviewers. See `docs/internal/signals-pr-lifecycle.md` for rollout and cleanup.
 
 `uv run manage.py backfill_inbox_summary --team-id <id> --dry-run` previews the next
 batch of verified implementation PRs that need participant snapshots. Remove
-`--dry-run` to queue the GitHub refresh. `--limit` bounds each invocation (default
-100, maximum 1000); use the printed `--after` cursor to continue. Run it without a
+`--dry-run` to queue the GitHub refresh. `--limit` bounds the PRs each invocation
+checks (default 100, maximum 1000), so a batch can queue fewer when some PRs are not
+verified implementation PRs; use the printed `--after` cursor to continue. Run it without a
 cursor again to retry missing snapshots. The worker repairs missing merge times
 before checking the seven-day window. Completed snapshots are skipped.
 
@@ -218,7 +249,7 @@ Idempotent. It recomputes each report from its artefacts and writes only the row
 Run it only after all API processes and workers use the cache writers.
 Keep `inbox-sort-cache` off until the backfill completes for every team in the organization.
 The command can run again after an interruption.
-See [Inbox ranking rollout](../../../../../docs/internal/inbox-ranking-training.md#cached-inbox-ordering) for the rollout and rollback steps.
+See [Inbox ranking rollout](../../../../docs/internal/inbox-ranking-training.md#cached-inbox-ordering) for the rollout and rollback steps.
 
 ## Filling the cached implementation PR flags
 
@@ -277,6 +308,31 @@ uv run manage.py unenroll_unchosen_general_scouts --apply
 ```
 
 Idempotent. A switched-off row no longer matches.
+
+## Enabling the Product analytics source for older self-driving projects
+
+Anomaly scoring enrolls a project only when it has an enabled `analytics / anomaly_investigation` source row.
+Onboarding writes that row, but projects that completed self-driving setup before the source joined onboarding have none.
+`enable_analytics_source_for_self_driving` writes the row for each project with `onboarding.completed_at` set and no row for that source.
+It skips a project with a disabled row, and a project with `anomaly_scoring_enabled=False`.
+The row is enabled with `alert_scope: off`, so no firing alert or investigation becomes a signal.
+It also carries `backfilled_by: enable_analytics_source_for_self_driving`, which `--revert` uses.
+The row alone does not start scoring: the `anomaly-scoring` flag payload must also enroll the project's organization.
+The dry run prints how many matched projects the current payload enrolls.
+
+```bash
+# Dry run (the default): matched projects, how many the current rollout enrolls, and the first 50 team ids
+uv run manage.py enable_analytics_source_for_self_driving
+
+# Canary on some projects, then write for all
+uv run manage.py enable_analytics_source_for_self_driving --apply --team-ids 1 2
+uv run manage.py enable_analytics_source_for_self_driving --apply
+
+# Delete the rows the command wrote, except rows that a person or onboarding changed since
+uv run manage.py enable_analytics_source_for_self_driving --revert --apply
+```
+
+Idempotent. A project with a row no longer matches.
 
 ## Reactivating report checks a paused scout retired
 
@@ -434,7 +490,8 @@ The backlog after the tick is in `remaining_due_pairs`, `remaining_due_without_l
 `publish_signal_filter_catalogs` publishes the checked-in field catalogs in `../filter_catalog_seeds.py` to the instance-global filter catalog tables.
 Run it once in each region after a change to a seed.
 An unchanged catalog creates no version, and a changed one becomes the next active version.
-It sets the rollout state only when it creates a source, and it never sets filter eligibility.
+It sets the rollout state and filter eligibility only when it creates a source, so a rerun keeps any later rollout decision.
+A seed starts ineligible unless it sets `initial_filter_query_eligible`.
 
 ```bash
 uv run manage.py publish_signal_filter_catalogs

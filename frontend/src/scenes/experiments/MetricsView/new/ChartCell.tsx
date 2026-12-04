@@ -1,9 +1,17 @@
 import { useState } from 'react'
 
 import { ExperimentMetric } from '~/queries/schema/schema-general'
-import { generateViolinPath } from '~/scenes/experiments/MetricsView/violinUtils'
 
-import { useChartColors } from '../shared/colors'
+import {
+    CELL_HEIGHT,
+    CHART_BAR_OPACITY,
+    CHART_CELL_BAR_HEIGHT_PERCENT,
+    CHART_CELL_VIEW_BOX_HEIGHT,
+    GRID_LINES_OPACITY,
+    SVG_EDGE_MARGIN,
+    VIEW_BOX_WIDTH,
+} from 'products/experiments/frontend/components/MetricsView/new/constants'
+import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
 import {
     type ExperimentVariantResult,
     getDelta,
@@ -13,17 +21,10 @@ import {
     getVariantInterval,
     isBayesianResult,
     isSignificant,
-} from '../shared/utils'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { generateViolinPath } from 'products/experiments/frontend/components/MetricsView/violinUtils'
+
 import { ChartGradients } from './ChartGradients'
-import {
-    CELL_HEIGHT,
-    CHART_BAR_OPACITY,
-    CHART_CELL_BAR_HEIGHT_PERCENT,
-    CHART_CELL_VIEW_BOX_HEIGHT,
-    GRID_LINES_OPACITY,
-    SVG_EDGE_MARGIN,
-    VIEW_BOX_WIDTH,
-} from './constants'
 import { GridLines } from './GridLines'
 import { useAxisScale } from './useAxisScale'
 

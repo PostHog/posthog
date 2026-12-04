@@ -10,6 +10,7 @@ import { ProductSetupStatus } from 'lib/components/ProductEmptyState/types'
 import { reverseProxyCheckerLogic } from 'lib/components/ReverseProxyChecker/reverseProxyCheckerLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonBannerProps } from 'lib/lemon-ui/LemonBanner/LemonBanner'
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { Link } from 'lib/lemon-ui/Link'
 import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
@@ -34,6 +35,9 @@ import { brandingForProduct } from 'scenes/welcome/productBranding'
 import { membersLogic } from '~/models/membersLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { OnboardingStepKey, TeamPublicType, TeamType, UserType } from '~/types'
+import type { OrganizationType, PreflightStatus } from '~/types'
+
+import type { ProxyRecordApi } from 'products/platform_features/frontend/generated/api.schemas'
 
 import { EventIngestionRestrictionDetails } from './EventIngestionRestrictionDetails'
 import { OrganizationMemberNoticeMessage } from './OrganizationMemberNoticeMessage'
@@ -55,6 +59,7 @@ export interface ProjectNoticeBlueprint {
     action?: LemonBannerProps['action']
     type?: LemonBannerProps['type']
     onClose?: LemonBannerProps['onClose']
+    alignItems?: LemonBannerProps['alignItems']
     mountNoEventsBannerLogic?: boolean
 }
 
@@ -159,7 +164,7 @@ function buildBillingAlertAction(
 
     return {
         to: getBillingAlertBillingUrl(billingAlert),
-        children: 'Manage billing',
+        children: billingAlert.buttonCTA || 'Manage billing',
         onClick: () => billingLogic.actions.reportBillingAlertActionClicked(billingAlert),
     }
 }
@@ -206,6 +211,22 @@ function buildBillingAlertNotice(
         billingAlert.contactSupport ||
         !isCurrentBillingAlertBillingUrl(billingAlert, currentLocation)
     const action = buildBillingAlertAction(billingAlert, canAccessBilling)
+
+    if (billingAlert.layout === 'stacked') {
+        return {
+            message: (
+                <div className="flex flex-col gap-2">
+                    <div className="font-semibold">{billingAlert.title}</div>
+                    {billingAlert.message && <div className="font-normal">{billingAlert.message}</div>}
+                    {billingAlert.detail && <div className="font-normal text-secondary">{billingAlert.detail}</div>}
+                    {showButton && action && <LemonButton type="secondary" {...action} className="self-start" />}
+                </div>
+            ),
+            type: billingAlert.status,
+            alignItems: 'start',
+            onClose: billingAlert.onClose,
+        }
+    }
 
     return {
         message: (
@@ -290,18 +311,18 @@ export interface projectNoticeLogicMeta {
             warehouseSetupStatus: ProductSetupStatus
         }
         postHogNoticeVariant: (
-            currentOrganization: null | import('~/types').OrganizationType,
+            currentOrganization: OrganizationType | null,
             projectData: {
                 currentTeam: TeamPublicType | TeamType | null
                 warehouseSetupStatus: ProductSetupStatus
             },
-            preflight: null | import('~/types').PreflightStatus,
+            preflight: PreflightStatus | null,
             isCloudOrDev: boolean | undefined,
             user: UserType | null,
             memberCount: number,
             internetConnectionIssue: boolean,
             hasProjectNoticeRestriction: boolean,
-            proxyRecords: import('products/platform_features/frontend/generated/api.schemas').ProxyRecordApi[] | null,
+            proxyRecords: ProxyRecordApi[] | null,
             effectiveBillingAlert: BillingAlertConfig | null,
             currentLocation: {
                 hash: string
@@ -330,7 +351,7 @@ export interface projectNoticeLogicMeta {
             projectNoticeVariant: ProjectNoticeVariant | null,
             effectiveBillingAlert: BillingAlertConfig | null,
             projectNoticeDismissKey: string | null,
-            currentOrganization: null | import('~/types').OrganizationType,
+            currentOrganization: OrganizationType | null,
             user: UserType | null,
             canAccessBilling: boolean,
             currentLocation: {
@@ -521,8 +542,8 @@ export const projectNoticeLogic = kea<projectNoticeLogicType>([
                     proxyRecords !== null &&
                     proxyRecords.length === 0 &&
                     // ...and only once the checker has confirmed there's no self-managed proxy
-                    // routing events. While it's still null (not yet checked) we hold the nudge
-                    // back to avoid flashing it at DIY-proxy users before detection resolves.
+                    // routing events. While it's still null (not yet checked, or no $pageview
+                    // traffic to judge, as in a mobile-only project) we hold the nudge back.
                     hasReverseProxy === false
                 ) {
                     return 'missing_reverse_proxy'

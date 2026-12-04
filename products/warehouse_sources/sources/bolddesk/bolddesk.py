@@ -91,7 +91,7 @@ def build_params(
 
     if config.incremental_filter == "q":
         from_value = json.dumps({"from": format_q_datetime(db_incremental_field_last_value)}, separators=(",", ":"))
-        params["Q"] = f"lastmodifiedon:{from_value}"
+        params["Q"] = f"{config.q_field}:{from_value}"
     else:
         params["updatedFromDate"] = _to_utc_datetime(db_incremental_field_last_value).isoformat(timespec="seconds")
     return params
@@ -137,7 +137,7 @@ def bolddesk_source(
     endpoint_def: Endpoint = {
         "path": config.path,
         "params": build_params(config, should_use_incremental_field, db_incremental_field_last_value),
-        "data_selector": "result",
+        "data_selector": config.data_selector,
     }
     if not config.paginated:
         endpoint_def["paginator"] = "single_page"

@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.facade.sources import github_split_schema_name
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -48,6 +50,16 @@ def redacted_record(record: dict[str, Any], unloggable_fields: tuple[str, ...]) 
     return {k: v for k, v in record.items() if k not in unloggable_fields}
 
 
+@frozen
+class PreviewRecordDisplay:
+    """HogQL expressions that identify a record to a person in the source filter preview."""
+
+    id: str
+    identifier: str
+    title: str
+    url: str
+
+
 class SignalSourceTableConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -68,6 +80,11 @@ class SignalSourceTableConfig(BaseModel):
     fields: tuple[str, ...]
     # Optional filter clause (interpreted by the fetcher — HogQL for data warehouse, ORM for Postgres sources)
     where_clause: str | None = None
+    # HogQL matching only the records the emitter turns into signals. Must agree with the emitter's skip
+    # rule. Only the filter preview reads it; emission relies on the emitter dropping those records.
+    emittable_where: str | None = None
+    # A source has a filter preview only when every table that emits its signals sets this.
+    preview_record: PreviewRecordDisplay | None = None
     # Optional ORDER BY expression (HogQL) for the fetcher's query, so the `max_records` limit keeps the
     # most important records instead of an arbitrary subset
     order_by: str | None = None
@@ -159,6 +176,14 @@ def get_signal_config(source_type: str, schema_name: str) -> SignalSourceTableCo
 
 def is_signal_emission_registered(source_type: str, schema_name: str) -> bool:
     return _registry_key(source_type, schema_name) in _SIGNAL_TABLE_CONFIGS
+
+
+def signal_configs_for(source_product: str, source_type: str) -> list[SignalSourceTableConfig]:
+    return [
+        config
+        for config in _SIGNAL_TABLE_CONFIGS.values()
+        if (config.source_product, config.source_type) == (source_product, source_type)
+    ]
 
 
 def warehouse_source_types_for(source_product: str, source_type: str) -> set[str]:

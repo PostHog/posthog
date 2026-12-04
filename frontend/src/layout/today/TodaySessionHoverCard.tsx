@@ -5,10 +5,8 @@ import { IconCopy, IconPinFilled, IconPullRequest } from '@posthog/icons'
 import {
     Button,
     Item,
-    ItemActions,
     ItemContent,
     ItemSeparator,
-    ItemTitle,
     Text,
     Tooltip,
     TooltipContent,
@@ -19,10 +17,11 @@ import {
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { TaskUserBasicInfoApi } from 'products/tasks/frontend/generated/api.schemas'
-import { pullRequestStateMeta } from 'products/tasks/frontend/spaces/TaskPullRequestChip'
-import { TaskUserAvatar, taskUserName } from 'products/tasks/frontend/spaces/TaskUserAvatar'
 
+import { pullRequestStateMeta } from './TaskPullRequestChip'
+import { TaskUserAvatar, taskUserName } from './TaskUserAvatar'
 import { TodayHoverCardFact } from './TodayHoverCardFact'
+import { TodayHoverCardHeader } from './TodayHoverCardHeader'
 import { cardMenuParts } from './todayMenuParts'
 import { TodaySessionPreview } from './todayPreviewCards'
 import { TodaySessionActionItems } from './TodaySessionActionItems'
@@ -96,52 +95,36 @@ export function TodaySessionHoverCard({ preview, onAction }: TodaySessionHoverCa
     const updated = activityDetail(preview.timestamp)
     return (
         <div className="flex flex-col" data-attr="today-session-hover-card">
-            <Item size="xs" className="flex-nowrap items-start">
-                <ItemContent className="min-w-0 gap-2">
-                    {/* `wrap-anywhere`: the title sizes to its content, so a long URL in it would widen the card. */}
-                    <ItemTitle className="flex items-start gap-2 wrap-anywhere">
-                        <span className="flex h-lh w-4 shrink-0 items-center justify-center">
-                            <TodaySessionStatusDot dot={dot} />
-                        </span>
-                        <span className="min-w-0 font-semibold">{preview.title}</span>
-                    </ItemTitle>
-                    <div className="flex flex-col gap-1 pl-6">
-                        {preview.repository && (
-                            <TodayHoverCardFact label="Repo">{preview.repository}</TodayHoverCardFact>
-                        )}
-                        {preview.branch && (
-                            <TodayHoverCardFact label="Branch">
-                                <BranchLine branch={preview.branch} />
-                            </TodayHoverCardFact>
-                        )}
-                        {preview.spaceName && (
-                            <TodayHoverCardFact label="Space">{preview.spaceName}</TodayHoverCardFact>
-                        )}
-                        {updated && (
-                            <TodayHoverCardFact label="Updated">
-                                <span title={updated.title}>{updated.text}</span>
-                            </TodayHoverCardFact>
-                        )}
-                        {preview.source && (
-                            <TodayHoverCardFact label="Source">
-                                <span className="flex min-w-0 items-center gap-1.5">
-                                    {preview.sourceIcon && (
-                                        <span className="flex size-3 shrink-0 text-muted-foreground [&>svg]:size-full">
-                                            {preview.sourceIcon}
-                                        </span>
-                                    )}
-                                    <span className="truncate">{preview.source}</span>
-                                </span>
-                            </TodayHoverCardFact>
-                        )}
-                    </div>
-                </ItemContent>
-                {author && (
-                    <ItemActions className="self-start">
-                        <AuthorFace author={author} />
-                    </ItemActions>
+            <TodayHoverCardHeader
+                icon={<TodaySessionStatusDot dot={dot} />}
+                title={preview.title}
+                actions={author && <AuthorFace author={author} />}
+            >
+                {preview.repository && <TodayHoverCardFact label="Repo">{preview.repository}</TodayHoverCardFact>}
+                {preview.branch && (
+                    <TodayHoverCardFact label="Branch">
+                        <BranchLine branch={preview.branch} />
+                    </TodayHoverCardFact>
                 )}
-            </Item>
+                {preview.spaceName && <TodayHoverCardFact label="Space">{preview.spaceName}</TodayHoverCardFact>}
+                {updated && (
+                    <TodayHoverCardFact label="Updated">
+                        <span title={updated.title}>{updated.text}</span>
+                    </TodayHoverCardFact>
+                )}
+                {preview.source && (
+                    <TodayHoverCardFact label="Source">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                            {preview.sourceIcon && (
+                                <span className="flex size-3 shrink-0 text-muted-foreground [&>svg]:size-full">
+                                    {preview.sourceIcon}
+                                </span>
+                            )}
+                            <span className="truncate">{preview.source}</span>
+                        </span>
+                    </TodayHoverCardFact>
+                )}
+            </TodayHoverCardHeader>
             <ItemSeparator className="my-0" />
             <Item size="xs" className="items-start">
                 <ItemContent className="min-w-0 gap-1.5">

@@ -1,5 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
@@ -8,8 +9,10 @@ import { EventType, IncrementalSource, eventWithTime } from 'posthog-js/rrweb-ty
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import * as domUtils from 'lib/utils/dom'
+import * as retryImportModule from 'lib/utils/retryImport'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { sessionRecordingDataCoordinatorLogic } from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
 import * as sessionRecordingDataCoordinatorLogicModule from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
@@ -22,8 +25,13 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { AvailableFeature, ExporterFormat, RecordingSegment, RecordingSnapshot, SessionPlayerState } from '~/types'
 
+import { composerAttachmentsLogic } from 'products/posthog_ai/frontend/api/logics'
 import { isUsableHeatmapUrl } from 'products/web_analytics/frontend/heatmaps/replayIframeData'
 
 import { deletedRecordingsLogic } from '../deletedRecordingsLogic'
@@ -35,10 +43,13 @@ import {
     setupSessionRecordingTest,
     snapshotsAsJSONLines,
 } from './__mocks__/test-setup'
+import { debugReplayChatLogic } from './player-meta/debugReplayChatLogic'
+import { debugReplayFileName } from './player-meta/debugReplayPrompt'
 import {
     findNewEvents,
     findSegmentForTimestamp,
     INSTANT_SKIP_INACTIVITY_THRESHOLD_MS,
+    isPlayerFillingWindow,
     stripRrwebScriptShims,
 } from './sessionRecordingPlayerLogic'
 import { markLoaded } from './snapshot-store/test-utils'
@@ -346,22 +357,134 @@ describe('sessionRecordingPlayerLogic', () => {
         })
     })
 
+    describe('debug with PostHog AI', () => {
+        const startDebugHandoff = (): {
+            attachments: ReturnType<typeof composerAttachmentsLogic.build>
+            releaseChunk: () => void
+            restore: () => void
+        } => {
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
+                [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
+            })
+            const attachments = composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID })
+            attachments.mount()
+            attachedContextLogic.mount()
+            debugReplayChatLogic.mount()
+            aiPromptLogic.mount()
+            sidePanelStateLogic.mount()
+            router.actions.push(urls.replaySingle('2'))
+            const realRetryImport = retryImportModule.retryImport
+            let releaseChunk = (): void => {}
+            const chunkLoaded = new Promise<void>((resolve) => {
+                releaseChunk = resolve
+            })
+            const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
+                await chunkLoaded
+                return realRetryImport(factory)
+            })
+            ;(document as any).exitFullscreen = async (): Promise<void> => {}
+            logic.actions.debugRecordingWithAI('Debug this recording', false)
+            return {
+                attachments,
+                releaseChunk,
+                restore: () => {
+                    loadChunk.mockRestore()
+                    delete (document as any).exitFullscreen
+                },
+            }
+        }
+
+        it('waits for the chat of the request it hands off when clicked again during the load', async () => {
+            const { releaseChunk, restore } = startDebugHandoff()
+
+            try {
+                await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
+                    timeout: 5000,
+                })
+                logic.actions.debugRecordingWithAI('Debug this recording', false)
+                await new Promise((resolve) => setTimeout(resolve, 50))
+                releaseChunk()
+
+                await waitFor(() =>
+                    expect(debugReplayChatLogic.values.pendingDebugChat?.requestId).toBe(
+                        aiPromptLogic.values.pendingPrompts.sidepanel?.id
+                    )
+                )
+                expect(aiPromptLogic.values.pendingPrompts.sidepanel?.files?.map(({ name }) => name)).toEqual([
+                    debugReplayFileName('2'),
+                ])
+            } finally {
+                restore()
+            }
+        })
+
+        it.each([false, true])(
+            'unstages only its own data when the handoff is cancelled, retried %s',
+            async (retried) => {
+                const { attachments, releaseChunk, restore } = startDebugHandoff()
+
+                try {
+                    await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
+                        timeout: 5000,
+                    })
+                    expect(attachments.values.attachments).toHaveLength(0)
+                    expect(Object.keys(attachedContextLogic.values.providers)).toContain('replay-debug-test-2')
+
+                    const retryItems = [{ type: 'text', value: 'retry' }]
+                    if (retried) {
+                        attachedContextLogic.actions.registerContext('replay-debug-test-2', retryItems)
+                    }
+                    router.actions.push(urls.replay())
+                    releaseChunk()
+
+                    await waitFor(() => expect(attachments.values.attachments).toHaveLength(0))
+                    expect(attachedContextLogic.values.providers['replay-debug-test-2']).toEqual(
+                        retried ? retryItems : undefined
+                    )
+                    expect(debugReplayChatLogic.values.pendingDebugChat).toBeNull()
+                    expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
+                } finally {
+                    restore()
+                }
+            }
+        )
+    })
+
     describe('fullscreen across recordings', () => {
         afterEach(() => {
             delete (document as any).fullscreenElement
+            delete (document as any).fullscreenEnabled
+            delete (document as any).exitFullscreen
+            document.body.replaceChildren()
         })
 
         it.each([
             { given: 'its own element is fullscreen', keep: true, fullscreen: 'player', expected: true },
             { given: 'another element is fullscreen', keep: true, fullscreen: 'body', expected: false },
             { given: 'the opener did not opt in', keep: undefined, fullscreen: 'player', expected: false },
+            {
+                given: 'its own element fills the window as a popover',
+                keep: true,
+                fullscreen: 'popover',
+                expected: true,
+            },
+            {
+                given: 'the opener did not opt in to a popover',
+                keep: undefined,
+                fullscreen: 'popover',
+                expected: false,
+            },
         ] as const)('isFullScreen is $expected at mount when $given', ({ keep, fullscreen, expected }) => {
             const playerElement = document.createElement('div')
             playerElement.requestFullscreen = jest.fn().mockResolvedValue(undefined)
-            Object.defineProperty(document, 'fullscreenElement', {
-                configurable: true,
-                get: () => (fullscreen === 'player' ? playerElement : document.body),
-            })
+            if (fullscreen === 'popover') {
+                playerElement.setAttribute('popover', 'manual')
+            } else {
+                Object.defineProperty(document, 'fullscreenElement', {
+                    configurable: true,
+                    get: () => (fullscreen === 'player' ? playerElement : document.body),
+                })
+            }
 
             logic.unmount()
             logic = sessionRecordingPlayerLogic({
@@ -375,6 +498,49 @@ describe('sessionRecordingPlayerLogic', () => {
 
             expect(logic.values.isFullScreen).toBe(expected)
             expect(playerElement.requestFullscreen).not.toHaveBeenCalled()
+            expect(playerElement.hasAttribute('popover')).toBe(fullscreen === 'popover' && expected)
+        })
+
+        it.each([
+            { given: 'has the Fullscreen API', fullscreenEnabled: true, popover: null, native: true },
+            { given: 'has no Fullscreen API', fullscreenEnabled: false, popover: 'manual', native: false },
+        ])('the full screen toggle works when the browser $given', async (testCase) => {
+            const playerElement = document.body.appendChild(document.createElement('div'))
+            let fullscreenElement: Element | null = null
+            playerElement.requestFullscreen = async () => {
+                fullscreenElement = playerElement
+            }
+            document.exitFullscreen = async () => {
+                fullscreenElement = null
+            }
+            playerElement.showPopover = () => {}
+            Object.defineProperty(document, 'fullscreenElement', {
+                configurable: true,
+                get: () => fullscreenElement,
+            })
+            Object.defineProperty(document, 'fullscreenEnabled', {
+                configurable: true,
+                get: () => testCase.fullscreenEnabled,
+            })
+
+            logic.unmount()
+            logic = sessionRecordingPlayerLogic({
+                sessionRecordingId: '2',
+                playerKey: 'test',
+                blobV2PollingDisabled: true,
+                playerRef: { current: playerElement },
+            })
+            logic.mount()
+
+            await expectLogic(logic, () => logic.actions.setIsFullScreen(true)).toFinishAllListeners()
+            expect(playerElement.getAttribute('popover')).toBe(testCase.popover)
+            expect(document.fullscreenElement).toBe(testCase.native ? playerElement : null)
+            expect(isPlayerFillingWindow()).toBe(!testCase.native)
+
+            await expectLogic(logic, () => logic.actions.setIsFullScreen(false)).toFinishAllListeners()
+            expect(playerElement.hasAttribute('popover')).toBe(false)
+            expect(document.fullscreenElement).toBeNull()
+            expect(isPlayerFillingWindow()).toBe(false)
         })
     })
 

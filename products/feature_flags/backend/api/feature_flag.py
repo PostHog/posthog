@@ -46,7 +46,6 @@ from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.services.flags_service import RETRYABLE_FLAGS_SERVICE_EXCEPTIONS, get_flags_from_service
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import (
@@ -69,7 +68,6 @@ from posthog.auth import (
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
     ProjectSecretAPIKeyAuthentication,
-    TeamSecretTokenAuthentication,
     WorkloadAccessTokenAuthentication,
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -89,7 +87,8 @@ from posthog.models.person.point_in_time_properties import (
     get_person_and_distinct_ids_for_identifier,
 )
 from posthog.models.property import Property
-from posthog.permissions import TeamSecretTokenPermission, get_authenticator_scopes, is_service_auth
+from posthog.models.tag import tagify_filter
+from posthog.permissions import get_authenticator_scopes, is_service_auth
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -107,7 +106,7 @@ from products.access_control.backend.facade.api import (
     redact_restricted_properties,
     split_restricted_property_names,
 )
-from products.access_control.backend.facade.contracts import RestrictedPropertyNames
+from products.access_control.backend.facade.contracts import RestrictedPropertyNames, UserNotOrganizationMemberError
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -119,7 +118,7 @@ from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade import api as dashboards_api
 from products.experiments.backend.facade.contracts import LinkedExperiment
 from products.feature_flags.backend.api.code_analysis import FeatureFlagCodeAnalysisMixin
 from products.feature_flags.backend.api.filters_schema import (
@@ -135,6 +134,7 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    PropertyKeyField,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import DependencyConfigFormatError, validate_dependency_formats
@@ -153,6 +153,7 @@ from products.feature_flags.backend.exposure_change import (
 )
 from products.feature_flags.backend.facade import (
     config_writes,
+    edits as flag_edits,
     filters as flag_filters,
 )
 from products.feature_flags.backend.facade.config import (
@@ -163,7 +164,11 @@ from products.feature_flags.backend.facade.config import (
     detect_config_format,
     require_v1_config,
 )
-from products.feature_flags.backend.facade.config_validation import ConfigValidationError, ValidationLimits
+from products.feature_flags.backend.facade.config_validation import (
+    ConfigValidationError,
+    ValidationLimits,
+    canonical_value,
+)
 from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
 from products.feature_flags.backend.facade.references import InvalidIds, references
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
@@ -178,11 +183,15 @@ from products.feature_flags.backend.flag_status import (
     exclude_archived_unless_requested,
     filter_flags_by_active_param,
 )
-from products.feature_flags.backend.models.evaluation_context import normalize_context_name
+from products.feature_flags.backend.models.evaluation_context import normalize_context_names
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
-from products.feature_flags.backend.reserved_variant_keys import is_reserved_variant_key
+from products.feature_flags.backend.reserved_variant_keys import (
+    reserved_variant_key,
+    reserved_variant_key_message,
+    variant_keys,
+)
 from products.feature_flags.backend.rollback_reason import RollbackReason, RollbackReasonContext
 from products.feature_flags.backend.session_recording_links import (
     REPLAY_GATE_DELETE_ERROR,
@@ -191,9 +200,12 @@ from products.feature_flags.backend.session_recording_links import (
     teams_gating_replay_on_flag,
 )
 from products.feature_flags.backend.types import PropertyFilterType
+from products.feature_flags.backend.usage_dashboard import update_feature_flag_dashboard
 from products.feature_flags.backend.user_blast_radius import (
+    blast_radius_data_scopes,
     get_person_blast_radius_v2,
     get_user_blast_radius,
+    iter_raw_condition_properties,
     use_blast_radius_query_v2,
 )
 from products.feature_flags.backend.version_history import (
@@ -313,6 +325,51 @@ def _mirror_stored_fields(source: FeatureFlag, target: FeatureFlag) -> None:
         setattr(target, field.attname, getattr(source, field.attname))
 
 
+_NO_STORED_VALUE = object()
+
+
+def _stale_check_comparable(field: str, value: object) -> object:
+    """The form in which the stale-write check compares a submitted, original, or stored value of ``field``.
+
+    Tags, evaluation contexts and dashboard links are sets, so a reordered list is not a change. Tag and
+    context names are compared the way they are stored, so a change of case alone is not a change either.
+    ``original_flag`` is client JSON, so a value of another type is returned unchanged and compares unequal.
+    """
+    if not isinstance(value, list):
+        return value
+    if field == "tags":
+        return normalize_tag_names([tag for tag in value if isinstance(tag, str)])
+    if field == "evaluation_contexts":
+        return normalize_context_names(value)
+    if field == "analytics_dashboards":
+        return {str(dashboard_id) for dashboard_id in value}
+    return value
+
+
+def _unchanged_from_original(field: str, value: object, original_flag: dict) -> bool:
+    return field in original_flag and _stale_check_comparable(field, value) == _stale_check_comparable(
+        field, original_flag[field]
+    )
+
+
+def _stored_value_for_stale_check(instance: FeatureFlag, field: str) -> object:
+    """The stored value of ``field`` as the serializer reads it, or ``_NO_STORED_VALUE``.
+
+    Tags, evaluation contexts and dashboard links live in other tables, so they come back as lists. Any other
+    field must be a column of the flag row, because only a column holds a value to compare. A write-only
+    serializer field has no stored value.
+    """
+    if field == "tags":
+        return list(current_tag_names(instance))
+    if field == "evaluation_contexts":
+        return list(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
+    if field == "analytics_dashboards":
+        return list(instance.analytics_dashboards.values_list("id", flat=True))
+    if field not in {model_field.name for model_field in FeatureFlag._meta.concrete_fields}:
+        return _NO_STORED_VALUE
+    return getattr(instance, field)
+
+
 def _carry_loaded_state(source: FeatureFlag, target: FeatureFlag) -> None:
     """Move what a pre-lock read already loaded onto the row read under the row lock.
 
@@ -333,6 +390,7 @@ def _carry_loaded_state(source: FeatureFlag, target: FeatureFlag) -> None:
 
 
 BEHAVIOURAL_COHORT_FOUND_ERROR_CODE = "behavioral_cohort_found"
+REALTIME_COHORT_NOT_READY_ERROR_CODE = "realtime_cohort_not_ready"
 
 # Gates enforcement of `feature_flag:write` on cross-resource flag mutations
 # (Survey / Early Access Feature endpoints). Kept off during the migration grace
@@ -554,17 +612,17 @@ def _validate_behavioral_cohort_for_feature_flag(
             return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and cannot be used in feature flags.",
+                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Realtime is off for cohort '{cohort.name}'. Turn it on from the cohort's page, and feature flags can target the cohort once it's ready.",
-                code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
+                code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as realtime.",
-            code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
+            code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
     raise serializers.ValidationError(
@@ -601,6 +659,20 @@ def flag_version_conflict_message(sent_version: int, current_version: int) -> st
     )
 
 
+def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> str:
+    next_step = "Load the latest version and save again."
+    if last_modified_by is None:
+        return f"This feature flag changed since you started editing it. {next_step}"
+    # One account also writes through other tabs, PostHog AI, the API, and linked experiments and
+    # surveys, so its own email read back to it does not say where the newer change came from.
+    if last_modified_by.pk == getattr(editor, "pk", None):
+        return (
+            "Your account changed this feature flag since you started editing it, from another tab, "
+            f"PostHog AI, the API, or a linked experiment or survey. {next_step}"
+        )
+    return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
+
+
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
     """Find all active flags that depend on the given flag via flag-type filter properties."""
     return list(
@@ -611,8 +683,12 @@ def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
             where=[
                 """
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(filters->'groups') AS grp
-                        CROSS JOIN jsonb_array_elements(grp->'properties') AS prop
+                        SELECT 1 FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
+                        ) AS grp
+                        CROSS JOIN jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
+                        ) AS prop
                         WHERE prop->>'type' = 'flag'
                         AND prop->>'key' = %s
                     )
@@ -622,6 +698,18 @@ def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
         )
         .order_by("key")
     )
+
+
+def _transitive_dependent_flags(flag: FeatureFlag) -> list[FeatureFlag]:
+    """The active flags that depend on ``flag`` directly or through other active flags."""
+    found: dict[int, FeatureFlag] = {}
+    pending = [flag]
+    while pending:
+        for dependent in find_dependent_flags(pending.pop()):
+            if dependent.id != flag.id and dependent.id not in found:
+                found[dependent.id] = dependent
+                pending.append(dependent)
+    return list(found.values())
 
 
 def raise_if_flag_has_dependents(flag: FeatureFlag, action: str = "disable") -> None:
@@ -669,8 +757,12 @@ def find_dependent_flags_batch(
             where=[
                 f"""
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(filters->'groups') AS grp
-                        CROSS JOIN jsonb_array_elements(grp->'properties') AS prop
+                        SELECT 1 FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
+                        ) AS grp
+                        CROSS JOIN jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
+                        ) AS prop
                         WHERE prop->>'type' = 'flag'
                         AND ({or_conditions})
                     )
@@ -686,9 +778,9 @@ def find_dependent_flags_batch(
     flag_id_strs = {str(fid) for fid in flag_ids}
 
     for dep_flag in dependent_flags:
-        groups = dep_flag.filters.get("groups", [])
+        groups = dep_flag.filters.get("groups") or []
         for group in groups:
-            properties = group.get("properties", [])
+            properties = group.get("properties") or []
             for prop in properties:
                 if prop.get("type") == "flag" and prop.get("key") in flag_id_strs:
                     dep_flag_id = int(prop["key"])
@@ -768,18 +860,29 @@ def _filter_person_properties_for_flag(
     return {key: value for key, value in person_properties.items() if key in referenced_keys}
 
 
+def _group_filter_type_index(
+    prop: Mapping[str, Any], condition: Mapping[str, Any], flag_aggregation: int | None
+) -> int | None:
+    # Mirrors the flags service: a group filter's own group_type_index, else the condition's
+    # aggregation, else the flag's.
+    group_type_index = prop.get("group_type_index")
+    if group_type_index is None:
+        group_type_index = flag_filters.condition_aggregation(condition, flag_aggregation)
+    # A malformed index reaches here before structural validation rejects it. None stands for any group type.
+    return flag_edits.group_type_index(group_type_index)
+
+
 def _group_type_indexes_for_condition_property(
     filters: dict[str, Any], condition_index: Any, key: str
 ) -> set[int | None]:
-    # Mirrors the flags service: a group filter's own group_type_index, else the condition's
-    # aggregation, else the flag's. {None} (any group type) when the filter cannot be located.
+    # An index outside the conditions gives {None}, which stands for any group type.
     groups = filters.get("groups") or []
     if not isinstance(condition_index, int) or not 0 <= condition_index < len(groups):
         return {None}
     condition = groups[condition_index] or {}
-    aggregation = flag_filters.condition_aggregation(condition, filters.get("aggregation_group_type_index"))
+    flag_aggregation = filters.get("aggregation_group_type_index")
     indexes: set[int | None] = {
-        aggregation if prop.get("group_type_index") is None else prop["group_type_index"]
+        _group_filter_type_index(prop, condition, flag_aggregation)
         for prop in condition.get("properties") or []
         if isinstance(prop, dict) and prop.get("type") == "group" and prop.get("key") == key
     }
@@ -793,13 +896,15 @@ def _redact_restricted_actual_values(
         return conditions
 
     def is_restricted(condition_index: Any, prop: dict[str, Any]) -> bool:
-        key = prop.get("key")
-        if not isinstance(key, str):
+        key = _targeting_property_key(prop.get("key"))
+        if key is None:
             return False
         if prop.get("type") != "group":
-            return property_key_overlaps_restriction(key, restricted.person)
-        indexes = _group_type_indexes_for_condition_property(filters, condition_index, key)
-        return any(property_key_overlaps_restriction(key, restricted.group_property_names(index)) for index in indexes)
+            return _TargetingPropertyFilter(key=key, is_group=False, group_type_index=None).is_restricted(restricted)
+        return any(
+            _TargetingPropertyFilter(key=key, is_group=True, group_type_index=index).is_restricted(restricted)
+            for index in _group_type_indexes_for_condition_property(filters, condition_index, key)
+        )
 
     redacted: list[Any] = []
     for condition in conditions:
@@ -814,6 +919,182 @@ def _redact_restricted_actual_values(
                 properties.append(prop)
         redacted.append({**condition, "properties": properties})
     return redacted
+
+
+# Serializer context key that marks an approved flag change request after its submission. Property access
+# is checked when someone creates or edits a change, not when the system revalidates or applies it.
+# Other callers set `approval_apply` only to keep the approval gate from firing. That key does not mean
+# the property access checks already ran.
+APPROVED_FLAG_CHANGE_REPLAY = "approved_flag_change_replay"
+
+_TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
+
+# Each field the flags service reads when it buckets users, with how it reads the stored value.
+_BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
+    "key": lambda value: value,
+    "bucketing_identifier": flag_edits.normalized_bucketing_identifier,
+    "ensure_experience_continuity": flag_edits.normalized_experience_continuity,
+}
+
+
+def _restricted_flag_change_error(keys: set[str], what: str) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        f"This flag's release conditions use properties you don't have access to ({', '.join(sorted(keys))}). "
+        f"Ask someone with access to change {what}.",
+        code="restricted_property",
+    )
+
+
+def _targeting_conditions(filters: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """Each condition in ``filters`` that holds property filters, for v1 filters and v2 documents."""
+    if detect_config_format(filters).kind == "v2":
+        rules = filters.get("rules")
+        candidates = (
+            [rule.get("targeting") for rule in rules if isinstance(rule, Mapping)] if isinstance(rules, list) else []
+        )
+    else:
+        candidates = [
+            condition
+            for key in _TARGETING_CONDITION_KEYS
+            if isinstance(filters.get(key), list)
+            for condition in filters[key]
+        ]
+    for condition in candidates:
+        if isinstance(condition, Mapping) and isinstance(condition.get("properties"), list):
+            yield condition
+
+
+@frozen
+class _TargetingPropertyFilter:
+    key: str
+    is_group: bool
+    group_type_index: int | None
+
+    def is_restricted(self, restricted: RestrictedPropertyNames) -> bool:
+        names = restricted.group_property_names(self.group_type_index) if self.is_group else restricted.person
+        return property_key_overlaps_restriction(self.key, names)
+
+
+_PROPERTY_KEY_FIELD = PropertyKeyField()
+
+# Matches PERSON_METADATA_KEY_PREFIX in rust/feature-flags/src/properties/property_matching.rs.
+_PERSON_METADATA_KEY_PREFIX = "__posthog_person_metadata__"
+
+
+def _targeting_property_key(value: Any) -> str | None:
+    """The key as the key field stores it, or None when the field rejects it."""
+    try:
+        return _PROPERTY_KEY_FIELD.to_internal_value(value)
+    except serializers.ValidationError:
+        return None
+
+
+def _targeting_property_filters(filters: Mapping[str, Any], flag_key: str | None) -> Iterator[_TargetingPropertyFilter]:
+    """Each person or group property filter in the targeting of ``filters``.
+
+    With ``flag_key``, a flag that gates on early access enrollment also yields the person
+    property the flags service reads for it.
+    """
+    if flag_key is not None and filters.get("feature_enrollment") is True:
+        yield _TargetingPropertyFilter(key=f"$feature_enrollment/{flag_key}", is_group=False, group_type_index=None)
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    for condition in _targeting_conditions(filters):
+        for prop in condition["properties"]:
+            if not isinstance(prop, Mapping):
+                continue
+            key = _targeting_property_key(prop.get("key"))
+            if key is None:
+                continue
+            prop_type = prop.get("type")
+            if prop_type == "group":
+                yield _TargetingPropertyFilter(
+                    key=key,
+                    is_group=True,
+                    group_type_index=_group_filter_type_index(prop, condition, flag_aggregation),
+                )
+            elif prop_type in (None, "person"):
+                yield _TargetingPropertyFilter(key=key, is_group=False, group_type_index=None)
+            elif prop_type == "person_metadata":
+                # The flags service looks this filter up in the person properties under the prefixed name.
+                yield _TargetingPropertyFilter(
+                    key=f"{_PERSON_METADATA_KEY_PREFIX}{key}", is_group=False, group_type_index=None
+                )
+            # Cohort, flag, event, and behavioral filters don't name a person or group property in `key`.
+
+
+# The read path adds these keys to cohort conditions. Clients send them back. The flags service ignores them.
+_COHORT_MARKER_KEYS = frozenset({"cohort_deleted", "cohort_missing"})
+
+_NON_TARGETING_FILTER_KEYS = (
+    frozenset({"payloads", "description", "metadata", "sort_key", "label", "name", "cohort_name", "group_key_names"})
+    | _COHORT_MARKER_KEYS
+)
+
+
+# The flags service reads the JSON under these keys as text, so `2` and `2.0` differ.
+_EXACT_TEXT_KEYS = frozenset({"key", "value", "default_value"})
+
+
+def _targeting_part(value: Any) -> Any:
+    """``value`` without the keys in ``_NON_TARGETING_FILTER_KEYS`` and without null values, at every depth.
+
+    Every other key counts, so a field the flags service starts reading later counts as targeting too.
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: json.dumps(item, sort_keys=True) if key in _EXACT_TEXT_KEYS else _targeting_part(item)
+            for key, item in value.items()
+            if key not in _NON_TARGETING_FILTER_KEYS and item is not None
+        }
+    if isinstance(value, list):
+        return [_targeting_part(item) for item in value]
+    return value
+
+
+def _with_condition_aggregation(filters: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``filters`` with each condition's effective aggregation written out.
+
+    An absent aggregation inherits the flag's group type and an explicit null means persons, so
+    the two must not compare equal once ``_targeting_part`` drops nulls.
+    """
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    resolved = dict(filters)
+    for key in _TARGETING_CONDITION_KEYS:
+        conditions = filters.get(key)
+        if isinstance(conditions, list):
+            resolved[key] = [
+                {
+                    **condition,
+                    "aggregation_group_type_index": flag_filters.condition_aggregation(condition, flag_aggregation),
+                }
+                if isinstance(condition, Mapping)
+                else condition
+                for condition in conditions
+            ]
+    return resolved
+
+
+def _key_after_save(instance: FeatureFlag, sent_key: str | None, restoring: bool) -> str:
+    # A restore puts the key back without its tombstone, so the enrollment property follows that key.
+    return sent_key or (instance.key_without_tombstone() if restoring else instance.key)
+
+
+def _filters_after_write(filters: Mapping[str, Any], stored: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The filters a write of ``filters`` leaves on a flag that stores ``stored``."""
+    if detect_config_format(filters).kind == "v2" or detect_config_format(stored).kind == "v2":
+        candidate = filters or stored
+        try:
+            return config_writes.resolve_identity(candidate, stored=stored)
+        except ConfigValidationError:
+            return candidate
+    return {**stored, **filters}
+
+
+def _same_targeting(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    # Python equality treats true as 1. canonical_value keeps them apart, as the flags service does.
+    return canonical_value(_targeting_part(_with_condition_aggregation(left))) == canonical_value(
+        _targeting_part(_with_condition_aggregation(right))
+    )
 
 
 def check_flag_limits_for_team(
@@ -944,7 +1225,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
                 for item in raw:
                     if not isinstance(item, str) or len(item) > 255:
                         raise serializers.ValidationError("Invalid evaluation context name.")
-                attrs["evaluation_contexts"] = list(dict.fromkeys(raw))
+                # The requirement check and the write must see the same names. A list of blank names must
+                # count as empty.
+                attrs["evaluation_contexts"] = sorted(normalize_context_names(raw))
 
         return attrs
 
@@ -955,7 +1238,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 
         return EvaluationTagsChecker.is_enabled(self.context["request"])
 
-    def _attempt_set_evaluation_contexts(self, evaluation_contexts, obj):
+    def _attempt_set_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag | None) -> None:
         """Update evaluation contexts for a feature flag using efficient diff logic."""
         if not obj:
             return
@@ -963,12 +1246,15 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
         if not self._is_evaluation_contexts_feature_enabled():
             return
 
+        self._write_evaluation_contexts(evaluation_contexts, obj)
+
+    def _write_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag) -> None:
         from products.feature_flags.backend.models.evaluation_context import (
             EvaluationContext,
             FeatureFlagEvaluationContext,
         )
 
-        deduped_set = {normalize_context_name(t) for t in evaluation_contexts or []}
+        deduped_set = normalize_context_names(evaluation_contexts or [])
 
         current_context_names = set(
             FeatureFlagEvaluationContext.objects.filter(feature_flag=obj)
@@ -985,7 +1271,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             ).delete()
 
         if to_add:
-            for name in to_add:
+            # Updates insert inside the flag's transaction. One insert order keeps saves of different flags that add
+            # the same names from deadlocking on the unique name index.
+            for name in sorted(to_add):
                 ctx, _ = EvaluationContext.objects.get_or_create(name=name, team_id=obj.team_id)
                 FeatureFlagEvaluationContext.objects.create(feature_flag=obj, evaluation_context=ctx)
 
@@ -1052,36 +1340,6 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 _RUST_PROPERTY_TYPES: frozenset[str] = frozenset({*FEATURE_FLAG_PROPERTY_TYPES, "person_metadata"})
 
 
-def _iter_raw_condition_properties(properties: object) -> Iterator[object]:
-    # Classifies each node the way parse_property_group_data does at that position, but yields each property
-    # as sent. The parser drops a property it can't build, so a check over its output never sees an unknown or
-    # missing type. A node that this walk reads as a group but the parser builds as a property skips the check.
-    if isinstance(properties, dict) and "type" in properties and "values" in properties:
-        yield from _iter_raw_group_values(properties["values"])
-    elif isinstance(properties, list):
-        # The parser builds every item of a top-level list as a property, even an item with a "values" key.
-        yield from properties
-    elif isinstance(properties, dict):
-        # The parser reads any other dict as legacy {key: value} filters and builds each key as an event property.
-        yield from ({"key": key, "type": "event"} for key in properties)
-    elif properties:
-        yield properties
-
-
-def _iter_raw_group_values(values: object) -> Iterator[object]:
-    if not isinstance(values, list):
-        if values:
-            yield values
-        return
-    for item in values:
-        # Inside a group, the parser reads an item with "type" and "values" as a nested group, and it rejects
-        # a group type other than AND or OR.
-        if isinstance(item, dict) and "type" in item and "values" in item:
-            yield from _iter_raw_group_values(item["values"])
-        else:
-            yield item
-
-
 def _validate_blast_radius_property_types(condition: object) -> None:
     # Sizing runs the caller's condition as a query, so it accepts only the property types a saved flag accepts.
     # The check sits here and not in user_blast_radius.py, because workflows size event and hogql filters
@@ -1089,7 +1347,7 @@ def _validate_blast_radius_property_types(condition: object) -> None:
     if not isinstance(condition, dict):
         raise exceptions.ValidationError({"condition": "The condition must be an object."})
     supported = ", ".join(sorted(_RUST_PROPERTY_TYPES))
-    for prop in _iter_raw_condition_properties(condition.get("properties")):
+    for prop in iter_raw_condition_properties(condition.get("properties")):
         prop_type = prop.get("type") if isinstance(prop, dict) else None
         if not isinstance(prop_type, str):
             raise exceptions.ValidationError(
@@ -1102,28 +1360,6 @@ def _validate_blast_radius_property_types(condition: object) -> None:
                     f"Use one of: {supported}."
                 }
             )
-
-
-def _variant_keys(filters: Mapping[str, Any]) -> Iterator[str]:
-    multivariate = filters.get("multivariate")
-    if not isinstance(multivariate, dict):
-        return
-    variants = multivariate.get("variants")
-    if not isinstance(variants, list):
-        return
-    for variant in variants:
-        if isinstance(variant, dict) and isinstance(variant.get("key"), str):
-            yield variant["key"]
-
-
-def _reserved_variant_key(filters: dict, *, stored: Mapping[str, Any]) -> str | None:
-    """The first `multivariate.variants[].key` in `filters` that a write may not store over `stored`, if any.
-
-    Checked on the raw request shape ahead of every validation tier, so the rejection does not depend on the #50084
-    rollout switch.
-    """
-    held = set(_variant_keys(stored))
-    return next((key for key in _variant_keys(filters) if is_reserved_variant_key(key, held=held)), None)
 
 
 def _filters_rule_is_enforced(rule_id: str | None) -> bool:
@@ -1563,6 +1799,11 @@ class FeatureFlagExperimentSetMetadataSerializer(serializers.Serializer):
         help_text="Whether the experiment is currently running (started and not yet stopped). "
         "A running experiment blocks deletion of the linked flag."
     )
+    feature_flag_rule_id = serializers.UUIDField(
+        allow_null=True,
+        help_text="The experiment rule of the flag that this experiment runs on, for a flag with rules. "
+        "A rule runs one experiment.",
+    )
 
 
 CONDITION_COHORTS_CONTEXT_KEY = "feature_flag_condition_cohorts"
@@ -1641,6 +1882,31 @@ class FeatureFlagListSerializer(serializers.ListSerializer):
             self.child.context.pop(CONDITION_COHORTS_CONTEXT_KEY, None)
 
 
+class _TeamDashboardIdField(serializers.PrimaryKeyRelatedField):
+    """The id of a live dashboard of the serializer's team, checked through the dashboards facade.
+
+    The validated value is the id, not a dashboard row. Without a `team_id` in the context, every id
+    is rejected. Errors keep the codes and messages of `PrimaryKeyRelatedField`, because API clients
+    read them: an id that is not a live dashboard of the team fails with `does_not_exist`.
+    """
+
+    def get_queryset(self) -> QuerySet[Any]:
+        # DRF refuses a writable related field that has neither a queryset nor its own get_queryset.
+        return super().get_queryset()
+
+    def to_internal_value(self, data: object) -> int:
+        if isinstance(data, bool) or not isinstance(data, int | float | str):
+            self.fail("incorrect_type", data_type=type(data).__name__)
+        try:
+            dashboard_id = int(data)
+        except ValueError:
+            self.fail("incorrect_type", data_type=type(data).__name__)
+        team_id = self.context.get("team_id")
+        if not team_id or dashboards_api.unknown_dashboard_ids([dashboard_id], team_id=team_id):
+            self.fail("does_not_exist", pk_value=data)
+        return dashboard_id
+
+
 class FeatureFlagSerializer(
     TaggedItemSerializerMixin,
     EvaluationContextSerializerMixin,
@@ -1681,15 +1947,14 @@ class FeatureFlagSerializer(
             "Usage charts are on the flag's Usage tab. The API does not create these dashboards."
         ),
     )
-    analytics_dashboards = TeamScopedPrimaryKeyRelatedField(
-        many=True,
-        required=False,
-        queryset=Dashboard.objects.all(),
-    )
+    analytics_dashboards = _TeamDashboardIdField(many=True, required=False)
     is_used_in_replay_settings = serializers.SerializerMethodField()
     is_eligible_for_experiment = serializers.BooleanField(
         read_only=True,
-        help_text="Whether this flag can back an experiment: multivariate with 2 to 20 variants.",
+        help_text=(
+            "Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag "
+            "with rules, an experiment rule with 2 to 20 variants."
+        ),
     )
 
     name = serializers.CharField(
@@ -1847,6 +2112,12 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
+        self._requested_bucketing = {
+            field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
+        }
+        # update() runs this check again on the row it locks, which another writer may have changed since.
+        self._reject_unreadable_bucketing_change(attrs, cast(FeatureFlag | None, self.instance))
+        self._reject_answer_change_under_restricted_dependents(attrs, cast(FeatureFlag | None, self.instance))
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2336,7 +2607,7 @@ class FeatureFlagSerializer(
             except ConfigValidationError as exc:
                 raise self._v2_validation_error(exc) from exc
 
-    def _validate_filters_inner(self, filters, operation: str):
+    def _validate_filters_inner(self, filters: Any, operation: str) -> Any:
         stored_filters = (self.instance.filters or {}) if self.instance is not None else {}
         if filters and detect_config_format(stored_filters).kind == "v2" and detect_config_format(filters).kind == "v1":
             # Writing version 1 filters would silently convert the flag, which nothing may do.
@@ -2350,15 +2621,14 @@ class FeatureFlagSerializer(
                 f"cannot be written to it. {hint} to change other fields.",
                 code="v1_filters_on_v2_flag",
             )
-        reserved_variant_key = _reserved_variant_key(filters, stored=stored_filters)
-        if reserved_variant_key is not None:
-            message = (
-                "Variant keys can't be empty. Enter a key for each variant."
-                if reserved_variant_key == ""
-                else f"The variant key {reserved_variant_key} is reserved. Choose another key."
-            )
-            raise serializers.ValidationError(message, code="reserved_variant_key")
-
+        instance = cast(FeatureFlag | None, self.instance)
+        stored_key = instance.key if instance is not None else None
+        candidate_key = self._saved_flag_key()
+        if instance is not None:
+            restoring = instance.deleted and self._sent_deleted() is False
+            candidate_key = _key_after_save(instance, candidate_key, restoring)
+        self._targeting_checked_key = candidate_key
+        self._reject_unreadable_targeting(filters, stored_filters, stored_key=stored_key, candidate_key=candidate_key)
         if self._v2_limits is not None:
             # An admitted v2 document passes through untouched (no v1 merge or normalization): a
             # create resolves and validates it in validate(), an update in update() under the lock.
@@ -2370,6 +2640,12 @@ class FeatureFlagSerializer(
             raise serializers.ValidationError(
                 "filters.version is reserved. Remove it from the request.", code="reserved_config_version"
             )
+
+        # Only a v1 document reaches this check, which runs on the raw request ahead of every validation tier, so the
+        # rejection does not depend on the #50084 rollout switch. The v2 writer checks its own documents.
+        reserved_key = reserved_variant_key(filters, held=set(variant_keys(stored_filters)))
+        if reserved_key is not None:
+            raise serializers.ValidationError(reserved_variant_key_message(reserved_key), code="reserved_variant_key")
 
         self._validate_stored_config_format()
 
@@ -2657,6 +2933,227 @@ class FeatureFlagSerializer(
 
         return merged
 
+    def _reject_unreadable_targeting(
+        self,
+        filters: Mapping[str, Any],
+        stored: Mapping[str, Any],
+        *,
+        stored_key: str | None,
+        candidate_key: str | None,
+    ) -> None:
+        """Refuse targeting that uses a person or group property the requesting member cannot read.
+
+        A member who can't read a property could otherwise learn its values from whether the flag
+        matches a person. That member can still save a flag that already targets such a property
+        when its targeting is unchanged, so edits to its name or payloads keep working. The member
+        can also save a change that removes every such property. Any other targeting change fails,
+        because new conditions around a stored restricted condition can make the flag's answer for
+        one person depend on that property alone.
+        """
+        if not self._property_restrictions_apply():
+            return
+        candidate = _filters_after_write(filters, stored)
+        if not any(_targeting_property_filters(candidate, candidate_key)) or _same_targeting(candidate, stored):
+            return
+
+        candidate_keys = self._unreadable_keys(candidate, candidate_key)
+        if not candidate_keys:
+            return
+        if self._unreadable_keys(stored, stored_key):
+            raise _restricted_flag_change_error(candidate_keys, "its targeting")
+        raise serializers.ValidationError(
+            f"You don't have access to these properties, so release conditions can't use them: "
+            f"{', '.join(sorted(candidate_keys))}. Remove them, or ask someone with access to add them.",
+            code="restricted_property",
+        )
+
+    def _reject_unreadable_bucketing_change(self, data: Mapping[str, Any], instance: FeatureFlag | None) -> None:
+        """Refuse turning on or rebucketing a flag while its conditions use a property the member cannot read.
+
+        A disabled or deleted flag answers nothing, so turning it on makes its targeting queryable. The flag key
+        and the bucketing settings decide which users a rollout percentage includes, so a member could change
+        them to make the flag's answer for one person depend on that property.
+        """
+        if instance is None:
+            return
+        filters = data.get("get_filters", data.get("filters", instance.filters)) or {}
+        turned_on = data.get("active") is True and not instance.active
+        restored_on = data.get("deleted") is False and instance.deleted and data.get("active", instance.active) is True
+        if turned_on or restored_on:
+            keys = self._unreadable_keys(filters, _key_after_save(instance, data.get("key"), restored_on))
+            if keys:
+                raise _restricted_flag_change_error(keys, "whether it is on")
+        # A deleted flag bucketed under its key without the tombstone, so restoring that key changes nothing.
+        before = {field: getattr(instance, field) for field in _BUCKETING_FIELDS} | {
+            "key": instance.key_without_tombstone()
+        }
+        if any(
+            field in data and normalize(data[field]) != normalize(before[field])
+            for field, normalize in _BUCKETING_FIELDS.items()
+        ):
+            self._reject_unreadable_key_change(filters, before["key"], data.get("key", before["key"]))
+
+    def _reject_answer_change_under_restricted_dependents(
+        self, data: Mapping[str, Any], instance: FeatureFlag | None
+    ) -> None:
+        """Refuse a change to a flag's answers while an active flag that depends on it uses an unreadable property.
+
+        A dependent flag matches on this flag's answer. A change to this flag's targeting, bucketing, evaluation
+        runtime, or evaluation contexts, or turning it on, can make the dependent flag's answer for one person depend
+        on that property alone. The flags service answers false for a dependency that the request's runtime or
+        contexts exclude.
+        """
+        if instance is None or data.get("deleted") is True or not self._property_restrictions_apply():
+            return
+        stored = instance.filters or {}
+        sent_filters = data.get("get_filters", data.get("filters"))
+        sent_contexts = data.get("evaluation_contexts")
+        answers_change = (
+            (data.get("active") is True and not instance.active)
+            or (data.get("deleted") is False and instance.deleted)
+            or (sent_filters is not None and not _same_targeting(_filters_after_write(sent_filters, stored), stored))
+            or ("evaluation_runtime" in data and (data["evaluation_runtime"] or "all") != instance.evaluation_runtime)
+            or any(
+                field in data and normalize(data[field]) != normalize(getattr(instance, field))
+                for field, normalize in _BUCKETING_FIELDS.items()
+            )
+        )
+        if not answers_change and sent_contexts is None:
+            return
+        if self._can_read_every_targeting_property():
+            return
+        dependents = _transitive_dependent_flags(instance)
+        if not dependents:
+            return
+        if not answers_change and (
+            not self._is_evaluation_contexts_feature_enabled()
+            or set(normalize_context_names(sent_contexts or []))
+            == set(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
+        ):
+            return
+        keys = set().union(*(self._unreadable_keys(dependent.filters or {}, dependent.key) for dependent in dependents))
+        if keys:
+            raise serializers.ValidationError(
+                "Flags that depend on this flag use properties you don't have access to. "
+                "Ask someone with access to make this change.",
+                code="restricted_property",
+            )
+
+    def _recheck_property_access_under_lock(
+        self,
+        instance: FeatureFlag,
+        locked_instance: FeatureFlag,
+        validated_data: Mapping[str, Any],
+        evaluation_contexts: list[str] | None,
+    ) -> None:
+        """Run the property access checks again against the locked row, which another write may have changed."""
+        deleting = validated_data.get("deleted") is True
+        # validate() sets _requested_bucketing. Only the bucketing values the client sent count. The conflict
+        # check in update() drops a stale echo.
+        bucketing_change = {
+            field: value
+            for field, value in getattr(self, "_requested_bucketing", {}).items()
+            if field in validated_data and validated_data[field] == value
+        }
+        # A restore sets the key itself. A soft delete sets it too. A deleted flag evaluates nothing.
+        if "key" in validated_data and not deleting:
+            bucketing_change["key"] = validated_data["key"]
+        if "filters" in validated_data:
+            bucketing_change["filters"] = validated_data["filters"]
+        self._reject_unreadable_bucketing_change(bucketing_change, locked_instance)
+        answer_change = dict(bucketing_change)
+        if "evaluation_runtime" in validated_data:
+            answer_change["evaluation_runtime"] = validated_data["evaluation_runtime"]
+        if evaluation_contexts is not None:
+            answer_change["evaluation_contexts"] = evaluation_contexts
+        self._reject_answer_change_under_restricted_dependents(answer_change, locked_instance)
+
+        if "filters" not in validated_data or deleting or not self._property_restrictions_apply():
+            return
+        # Validation checked the targeting against the row that update() read before it took the lock. When a
+        # concurrent write changed the stored targeting or the key, check the filters this save writes against
+        # the locked row.
+        # _validate_filters_inner sets _targeting_checked_key only when the request sends filters.
+        final_key = validated_data.get("key", locked_instance.key)
+        if final_key != getattr(self, "_targeting_checked_key", final_key) or not _same_targeting(
+            locked_instance.filters or {}, instance.filters or {}
+        ):
+            self._reject_unreadable_targeting(
+                validated_data["filters"],
+                locked_instance.filters or {},
+                stored_key=locked_instance.key,
+                candidate_key=final_key,
+            )
+
+    def _reject_unreadable_key_change(self, filters: Mapping[str, Any], *flag_keys: str) -> None:
+        """Refuse a bucketing change to a flag whose targeting, read under any of ``flag_keys``, uses an unreadable property."""
+        keys = set().union(*(self._unreadable_keys(filters, flag_key) for flag_key in set(flag_keys)))
+        if keys:
+            raise _restricted_flag_change_error(keys, "its key or bucketing settings")
+
+    def _saved_flag_key(self) -> str | None:
+        """The key in the request body as the key field would save it, or None when it sends none or an invalid one."""
+        raw = self.initial_data.get("key") if isinstance(self.initial_data, Mapping) else None
+        if raw is None:
+            return None
+        try:
+            return self.fields["key"].to_internal_value(raw)
+        except serializers.ValidationError:
+            return None
+
+    def _unreadable_keys(self, filters: Mapping[str, Any], flag_key: str | None) -> set[str]:
+        """Property keys in the targeting of ``filters`` that the requesting member cannot read."""
+        if not self._property_restrictions_apply():
+            return set()
+        props = list(_targeting_property_filters(filters, flag_key))
+        if not props or (restricted := self._restricted_property_names) is None:
+            return set()
+        return {prop.key for prop in props if prop.is_restricted(restricted)}
+
+    def _sent_deleted(self) -> bool | None:
+        """The request's deleted value parsed as the deleted field parses it. A field validator can't read the validated value."""
+        if not isinstance(self.initial_data, Mapping) or "deleted" not in self.initial_data:
+            return None
+        try:
+            return self.fields["deleted"].to_internal_value(self.initial_data["deleted"])
+        except serializers.ValidationError:
+            return None
+
+    def _can_read_every_targeting_property(self) -> bool:
+        try:
+            restricted = self._restricted_property_names
+        except serializers.ValidationError:
+            # A member who left the organization has unknown restrictions. _unreadable_keys raises the refusal.
+            return False
+        return restricted is None or not (restricted.person or any(restricted.group.values()))
+
+    def _property_restrictions_apply(self) -> bool:
+        if self.context.get(APPROVED_FLAG_CHANGE_REPLAY):
+            # The requester's write ran these checks before the gate turned it into a change request.
+            return False
+        return not getattr(self.context.get("request"), "is_system", False)
+
+    @functools.cached_property
+    def _restricted_property_names(self) -> RestrictedPropertyNames | None:
+        """The property names the requesting member cannot read, or None when the serializer has no team."""
+        team_id = self.instance.team_id if self.instance is not None else self.context.get("team_id")
+        if team_id is None:
+            # Only a serializer built for validation alone lacks a team. That serializer can't save a flag.
+            return None
+        request_user = getattr(self.context.get("request"), "user", None)
+        user = cast(User, request_user) if request_user is not None and request_user.is_authenticated else None
+        try:
+            restrictions = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+        except UserNotOrganizationMemberError:
+            # A scheduled change fires as its creator, who may have left the organization since. Their member
+            # and role rules no longer resolve, and the default rules alone would grant more than they had.
+            raise serializers.ValidationError(
+                "The member who made this change is no longer in the organization, so it can't change targeting "
+                "that uses person or group properties.",
+                code="restricted_property",
+            )
+        return split_restricted_property_names(restrictions)
+
     def _reject_oversized_filters(self, filters: Any) -> None:
         filter_size = calculate_filter_size_bytes(filters)
         per_flag_limit = settings.MAX_FEATURE_FLAG_FILTER_SIZE_BYTES
@@ -2889,9 +3386,9 @@ class FeatureFlagSerializer(
         self._attempt_set_evaluation_contexts(evaluation_contexts, instance)
 
         if analytics_dashboards is not None:
-            for dashboard in analytics_dashboards:
-                # nosemgrep: idor-lookup-without-team -- dashboard objects validated via get_fields() queryset restriction
-                FeatureFlagDashboards.objects.get_or_create(dashboard=dashboard, feature_flag=instance)
+            for dashboard_id in analytics_dashboards:
+                # nosemgrep: idor-lookup-without-team -- the analytics_dashboards field accepts only dashboard ids of this team
+                FeatureFlagDashboards.objects.get_or_create(dashboard_id=dashboard_id, feature_flag=instance)
 
         analytics_metadata = instance.get_analytics_metadata()
         analytics_metadata["creation_context"] = creation_context
@@ -2917,7 +3414,6 @@ class FeatureFlagSerializer(
         if not isinstance(request_data, dict):
             request_data = {}
 
-        validated_data["last_modified_by"] = request.user
         # These are not flag fields, so they never reach the model. They come from the data this serializer validates,
         # not from the request body, because a service caller can pass a request whose body is for another endpoint.
         initial_data = getattr(self, "initial_data", None)
@@ -2926,8 +3422,10 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
-        # Prevent DRF from attempting to set reverse FK relation directly
-        validated_data.pop("evaluation_contexts", None)
+        # The gate check can call the flags service. It runs before the row lock to keep that call out of the lock.
+        # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
+        if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
+            validated_data.pop("evaluation_contexts")
 
         if "deleted" in validated_data and validated_data["deleted"] is True:
             # Check for linked early access features
@@ -2954,31 +3452,6 @@ class FeatureFlagSerializer(
             # here keeps the guard reading live state if the annotation ever widens.
             if teams_gating_replay_on_flag(instance, key=instance.key).exists():
                 raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
-
-            # If the flag is linked to any experiment, rename the key to free it up.
-            # Append ID to the key when soft-deleting to prevent key conflicts.
-            # Experiments reference the flag by FK, so referential integrity is preserved.
-            if instance.experiment_set.exists():
-                validated_data["key"] = instance.tombstoned_key()
-
-        if "deleted" in validated_data and validated_data["deleted"] is False:
-            # Restoring a soft-deleted flag — if the key was renamed during
-            # soft-delete, restore the original key. If the original key has
-            # been claimed by another flag, append a numeric suffix.
-            original_key = instance.key_without_tombstone()
-            if original_key != instance.key:
-                candidate = original_key
-                counter = 2
-                while (
-                    FeatureFlag.objects_including_soft_deleted.filter(
-                        key=candidate, team__project_id=self.context["project_id"]
-                    )
-                    .exclude(pk=instance.pk)
-                    .exists()
-                ):
-                    candidate = f"{original_key}-{counter}"
-                    counter += 1
-                validated_data["key"] = candidate
 
         # Check for dependency conflicts when disabling a flag
         if "active" in validated_data and validated_data["active"] is False and instance.active is True:
@@ -3038,10 +3511,11 @@ class FeatureFlagSerializer(
                         original_flag,
                     )
                     if len(conflicting_changes) > 0:
-                        raise Conflict(
-                            f"The feature flag was updated by {locked_instance.last_modified_by.email if locked_instance.last_modified_by else 'another user'} since you started editing it. Please refresh and try again."
-                        )
+                        raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
+
+                # Evaluation contexts are a reverse relation. The model update below cannot set them.
+                evaluation_contexts = validated_data.pop("evaluation_contexts", None)
 
                 if not self._v2_write:
                     rollback = rollback_input.validated_data
@@ -3055,6 +3529,20 @@ class FeatureFlagSerializer(
 
                 # Continue with the update
                 validated_data["version"] = locked_version + 1
+                # The server sets these fields after the stale-write check. The check treats a value that differs
+                # from `original_flag` as the client's change, so a server-set value there conflicts with every
+                # change another writer made to the field.
+                validated_data["last_modified_by"] = request.user
+                # A stale save drops `deleted` when it matches `original_flag`. Reading it here keeps an echoed
+                # `deleted: false` from restoring the key of a flag that another writer deleted.
+                deleted = validated_data.get("deleted")
+                # Deleting a flag that an experiment links renames its key, so a new flag can take the key.
+                # Experiments reference the flag by foreign key, so the rename keeps them linked.
+                if deleted is True and not locked_instance.deleted and locked_instance.experiment_set.exists():
+                    validated_data["key"] = locked_instance.tombstoned_key()
+                elif deleted is False and (restored_key := self._restored_key(locked_instance)) is not None:
+                    validated_data["key"] = restored_key
+                self._recheck_property_access_under_lock(instance, locked_instance, validated_data, evaluation_contexts)
                 # Every read and the save below use the locked row, not the instance loaded
                 # before the lock. `save()` writes every field, so applying this request to the
                 # stale copy would restore whatever another writer changed in the meantime for
@@ -3070,9 +3558,22 @@ class FeatureFlagSerializer(
                     self._free_key_held_by_soft_deleted_flags(new_key, exclude_pk=locked_instance.pk)
 
                 _carry_loaded_state(instance, locked_instance)
+                if (instance.version or 0) != locked_version:
+                    # Another writer saved between the pre-lock read and the lock, so the relations that read loaded
+                    # are old. A stale save does not write the relations it leaves unchanged. The response reads
+                    # them again, because the next save sends back what this response returns, with the new version.
+                    locked_instance.__dict__.pop("prefetched_tags", None)
+                    locked_instance.__dict__.pop("_prefetched_objects_cache", None)
 
                 with ImpersonatedContext(request):
-                    saved_instance = super().update(locked_instance, validated_data)
+                    # TaggedItemSerializerMixin.update writes the tags of initial_data. A stale save keeps unchanged
+                    # tags in initial_data after the stale-write check drops them from validated_data. Writing them
+                    # would revert the tags of another writer.
+                    saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
+                    self._attempt_set_tags(validated_data.get("tags"), saved_instance)
+                    # The stale-write check is only valid under this lock.
+                    if evaluation_contexts is not None:
+                        self._write_evaluation_contexts(evaluation_contexts, saved_instance)
 
                 # The write landed on the locked row, which is a different object from the one
                 # the caller handed us. A caller that keeps its own reference and re-serializes
@@ -3087,19 +3588,12 @@ class FeatureFlagSerializer(
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
         # updates were already occurring outside of a transaction.
 
-        # Handle evaluation contexts (uses initial_data like TaggedItemSerializerMixin does)
-        # Only update if explicitly provided in request, otherwise preserve existing contexts
-        # Accept both field names; prefer evaluation_contexts if provided
-        if "evaluation_contexts" in self.initial_data:
-            evaluation_data = self.initial_data.get("evaluation_contexts")
-            self._attempt_set_evaluation_contexts(evaluation_data, instance)
-
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
         if analytics_dashboards is not None:
-            for dashboard in analytics_dashboards:
-                # nosemgrep: idor-lookup-without-team -- dashboard objects validated via get_fields() queryset restriction
-                FeatureFlagDashboards.objects.get_or_create(dashboard=dashboard, feature_flag=instance)
+            for dashboard_id in analytics_dashboards:
+                # nosemgrep: idor-lookup-without-team -- the analytics_dashboards field accepts only dashboard ids of this team
+                FeatureFlagDashboards.objects.get_or_create(dashboard_id=dashboard_id, feature_flag=instance)
 
         # The linked feature flag is the source of truth for variants and aggregation group type;
         # experiment reads derive these from the flag (see ExperimentBaseSerializer).
@@ -3199,6 +3693,28 @@ class FeatureFlagSerializer(
         )
         return structural.validated_data if structural.is_valid() else stored
 
+    def _restored_key(self, flag: FeatureFlag) -> str | None:
+        """The key to restore a soft-deleted flag with, or None when deleting it kept its key.
+
+        Deleting a flag that an experiment links renames its key. Restoring it brings back the original key, or the
+        original key with a numeric suffix when another flag has claimed it.
+        """
+        original_key = flag.key_without_tombstone()
+        if original_key == flag.key:
+            return None
+        candidate = original_key
+        counter = 2
+        while (
+            FeatureFlag.objects_including_soft_deleted.filter(
+                key=candidate, team__project_id=self.context["project_id"]
+            )
+            .exclude(pk=flag.pk)
+            .exists()
+        ):
+            candidate = f"{original_key}-{counter}"
+            counter += 1
+        return candidate
+
     def _discard_unchanged_stale_fields(self, validated_data: dict, original_flag: dict | None) -> dict:
         if not original_flag:
             return validated_data
@@ -3206,7 +3722,7 @@ class FeatureFlagSerializer(
         return {
             field: new_value
             for field, new_value in validated_data.items()
-            if field not in original_flag or new_value != original_flag[field]
+            if not _unchanged_from_original(field, new_value, original_flag)
         }
 
     def _get_conflicting_changes(
@@ -3223,29 +3739,25 @@ class FeatureFlagSerializer(
         is trying to change it.
 
         If a field that the user is trying to change is different in the current_instance, then
-        there is a conflict.
+        there is a conflict. A field without a stored value never conflicts.
         """
 
         if original_flag is None or original_flag == {}:
             return []
 
-        # Get the fields that the user is trying to change
-        user_changes = [
-            field
-            for field, new_value in validated_data.items()
-            if field in original_flag and new_value != original_flag[field]
-        ]
-
-        # Return the fields that have conflicts
-        # Only include fields where the user's intended change is different from the current value
-        # AND the original value is different from the current value (indicating someone else changed it)
-        return [
-            field
-            for field in user_changes
-            if field in original_flag
-            and original_flag[field] != getattr(current_instance, field)
-            and validated_data[field] != getattr(current_instance, field)
-        ]
+        conflicts = []
+        for field, new_value in validated_data.items():
+            if field not in original_flag or _unchanged_from_original(field, new_value, original_flag):
+                continue
+            stored = _stored_value_for_stale_check(current_instance, field)
+            if stored is _NO_STORED_VALUE:
+                continue
+            stored = _stale_check_comparable(field, stored)
+            # The original value differs from the stored one when another writer changed the field.
+            original = _stale_check_comparable(field, original_flag[field])
+            if original != stored and _stale_check_comparable(field, new_value) != stored:
+                conflicts.append(field)
+        return conflicts
 
     def _find_disabled_dependencies(self, flag_to_check: FeatureFlag) -> list[FeatureFlag]:
         """Find all disabled flags that the given flag depends on."""
@@ -3383,8 +3895,8 @@ class FeatureFlagSerializer(
             # cohort fails the flag. A client that echoes these keys back can store them. Removing a
             # key here hides that stale value on a live cohort.
             markers = {"cohort_deleted": cohort is None or cohort.deleted, "cohort_missing": cohort is None}
-            for key, marked in markers.items():
-                if marked:
+            for key in _COHORT_MARKER_KEYS:
+                if markers[key]:
                     cohort_prop[key] = True
                 else:
                     cohort_prop.pop(key, None)
@@ -3438,7 +3950,15 @@ class FeatureFlagSerializer(
     @extend_schema_field(FeatureFlagExperimentSetMetadataSerializer(many=True))
     def get_experiment_set_metadata(self, obj: FeatureFlag) -> list[dict]:
         # `is_running` mirrors the deletion guard: only a running experiment blocks flag deletion
-        return [{"id": exp.id, "name": exp.name, "is_running": exp.is_running} for exp in _live_experiments(obj)]
+        return [
+            {
+                "id": exp.id,
+                "name": exp.name,
+                "is_running": exp.is_running,
+                "feature_flag_rule_id": exp.feature_flag_rule_id,
+            }
+            for exp in _live_experiments(obj)
+        ]
 
 
 # Migration 0546 backfilled `creation_mode="template"` onto dashboards matching these, so together
@@ -3448,8 +3968,6 @@ USAGE_DASHBOARD_DESCRIPTION_PREFIX = "This dashboard was generated by the featur
 
 
 def _update_feature_flag_dashboard(feature_flag: FeatureFlag, old_key: str) -> None:
-    from posthog.helpers.dashboard_templates import update_feature_flag_dashboard
-
     if not old_key:
         return
 
@@ -3557,7 +4075,7 @@ class EvaluationReasonSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Carries the extra signal when the "
-            "reason code is coarse, for example a non-match decided by a behavioral or realtime cohort "
+            "reason code is coarse, for example a non-match decided by a behavioral or real-time cohort "
             "whose membership is not fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -3758,7 +4276,7 @@ class FeatureFlagTestEvaluationResponseSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Set when the reason code is coarse, "
-            "for example a non-match decided by a behavioral or realtime cohort whose membership is not "
+            "for example a non-match decided by a behavioral or real-time cohort whose membership is not "
             "fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -4387,6 +4905,7 @@ class FeatureFlagViewSet(
     # Record a tags change per flag when bulk_update_tags mutates it, matching the single-object path.
     bulk_tag_activity_scope = "FeatureFlag"
     psak_allowed_actions = ["remote_config"]
+    request_dependent_scope_actions = frozenset({"user_blast_radius"})
     # Opt the shared TaggedItemViewSetMixin action into feature_flag:write.
     # Other inheritors of the mixin don't extend write actions and so still
     # reject PAT calls — keeps the scope local to this viewset.
@@ -4674,7 +5193,7 @@ class FeatureFlagViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 enum=["true"],
-                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.",
+                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.",
             ),
         ]
     )
@@ -5872,7 +6391,7 @@ class FeatureFlagViewSet(
                     # Handle both list and JSON string
                     tags = value if isinstance(value, list) else json.loads(value) if isinstance(value, str) else []
                     if tags:
-                        queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+                        queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
                 except (json.JSONDecodeError, TypeError):
                     pass
             elif key == "excluded_tags":
@@ -5885,7 +6404,8 @@ class FeatureFlagViewSet(
                         # Exclude by ID subquery so a flag carrying both an excluded and a
                         # non-excluded tag is still reliably filtered out.
                         flags_with_excluded_tags = FeatureFlag.objects.filter(
-                            team__project_id=self.project_id, tagged_items__tag__name__in=excluded_tags
+                            team__project_id=self.project_id,
+                            tagged_items__tag__name__in=tagify_filter(excluded_tags),
                         ).values("pk")
                         queryset = queryset.exclude(pk__in=flags_with_excluded_tags)
                 except (json.JSONDecodeError, TypeError):
@@ -6036,11 +6556,24 @@ class FeatureFlagViewSet(
 
         return Response(flags_with_evaluation_reasons)
 
+    def dangerously_get_required_scopes(self, request, view) -> Optional[builtins.list[str]]:
+        # Sizing a condition counts persons (or groups) by their property values, so a key also needs
+        # the scope that reads them.
+        if self.action == "user_blast_radius":
+            data = request.data if isinstance(request.data, dict) else {}
+            condition = data.get("condition")
+            properties = condition.get("properties") if isinstance(condition, dict) else None
+            return [
+                "feature_flag:read",
+                *blast_radius_data_scopes(properties, is_group=data.get("group_type_index") is not None),
+            ]
+        return super().dangerously_get_required_scopes(request, view)
+
     @extend_schema(
         request=UserBlastRadiusRequestSerializer,
         responses={200: UserBlastRadiusResponseSerializer},
     )
-    @action(methods=["POST"], detail=False, required_scopes=["feature_flag:read"])
+    @action(methods=["POST"], detail=False)
     def user_blast_radius(self, request: request.Request, **kwargs):
         if "condition" not in request.data:
             raise exceptions.ValidationError("Missing condition for which to get blast radius")
@@ -6051,11 +6584,12 @@ class FeatureFlagViewSet(
         # and the check above doesn't see those.
         condition = {"properties": condition.get("properties")}
         group_type_index = request.data.get("group_type_index", None)
+        user = cast(Optional[User], request.user)
 
         if group_type_index is None and use_blast_radius_query_v2(self.team):
-            result = get_person_blast_radius_v2(self.team, condition)
+            result = get_person_blast_radius_v2(self.team, condition, user=user)
         else:
-            result = get_user_blast_radius(self.team, condition, group_type_index)
+            result = get_user_blast_radius(self.team, condition, group_type_index, user=user)
 
         return Response({"affected": result.affected, "total": result.total})
 
@@ -6621,10 +7155,8 @@ class FeatureFlagViewSet(
         detail=True,
         required_scopes=["feature_flag:read"],
         authentication_classes=[
-            TeamSecretTokenAuthentication,
             ProjectSecretAPIKeyAuthentication,
         ],
-        permission_classes=[TeamSecretTokenPermission],
         throttle_classes=[RemoteConfigThrottle, RemoteConfigProjectSecretApiKeyTeamThrottle],
     )
     @ip_restrictions_exempt_for_secret_keys
@@ -6650,12 +7182,15 @@ class FeatureFlagViewSet(
         except FeatureFlag.DoesNotExist:
             return Response(status=status.HTTP_404_NOT_FOUND)
 
+        # The direct lookup skips get_object(), so the per-flag access check has to run here.
+        self.check_object_permissions(request, feature_flag)
+
         if not feature_flag.is_remote_configuration:
             return Response(status=status.HTTP_404_NOT_FOUND)
 
         # Remote config usage is tracked for telemetry only (never billed), and only genuine SDK
-        # fetches (legacy team secret token or feature-flag-scoped PSAK, both phs_…) count. Session
-        # and personal-key requests are the app's own preview/decrypt feature, not customer usage,
+        # fetches (feature-flag-scoped PSAK, phs_…) count. Session and personal-key requests are
+        # the app's own preview/decrypt feature, not customer usage,
         # and a session-authenticated GET would otherwise let a cross-site request inflate the team's
         # usage numbers.
         should_count = is_service_auth(request)
@@ -6668,9 +7203,9 @@ class FeatureFlagViewSet(
                 return _JSONNullResponse()
             return Response(feature_flag.filters.get("payloads", {}).get("true") or None)
 
-        # Note: This decryption step is protected by the feature_flag:read scope, so we can assume the
-        # user has access to the flag. However get_decrypted_flag_payloads_protected will also check the authentication
-        # method used to make the request as it is used in non-protected endpoints.
+        # The object permission check above makes sure the caller can read this flag.
+        # get_decrypted_flag_payloads_protected also checks the authentication method,
+        # because endpoints without that check use it too.
         try:
             decrypted_flag_payloads = get_decrypted_flag_payloads_protected(
                 request, feature_flag.filters.get("payloads", {})

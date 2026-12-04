@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core'
+
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
 import { renderEmailHtml } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
@@ -60,6 +62,18 @@ describe('unlayerToEmailDocument', () => {
 
         expect(document).toBeNull()
         expect(unsupported).toHaveLength(1)
+    })
+
+    it('keeps plain text the person owns when an edit elsewhere left only that mark of the old document', () => {
+        const marked = {
+            ...design([content('text', { text: '<p>x</p>' })]),
+            emailDocument: { doc: { attrs: { ownPlainText: true } } },
+        }
+
+        expect(unlayerToEmailDocument(marked).document?.doc.attrs?.ownPlainText).toBe(true)
+        expect(
+            unlayerToEmailDocument(design([content('text', { text: '<p>x</p>' })])).document?.doc.attrs?.ownPlainText
+        ).toBeUndefined()
     })
 
     it('uses the background every row shares as the page, so the band around the email survives', () => {
@@ -153,21 +167,43 @@ describe('unlayerToEmailDocument', () => {
         ])
     })
 
-    it('keeps a social footer looking the same, as an HTML block whose icons wrap on a narrow screen', () => {
-        const { document } = unlayerToEmailDocument(
-            design([
-                content('social', {
-                    iconSize: 15,
-                    icons: { iconType: 'circle-black', icons: [{ name: 'GitHub', url: 'https://example.com/gh' }] },
-                }),
-            ])
-        )
+    it('turns a social footer into social icons we host, and keeps one with a network we lack as the old html', () => {
+        const social = (icons: Record<string, any>[]): JSONContent | undefined =>
+            unlayerToEmailDocument(
+                design([
+                    content('social', {
+                        iconSize: 24,
+                        spacing: 6,
+                        align: 'left',
+                        containerPadding: '12px',
+                        icons: { iconType: 'squared-black', icons },
+                    }),
+                ])
+            ).document?.doc.content?.[0]
 
-        const node = document?.doc.content?.[0]
-        expect(node?.type).toEqual('emailHtml')
-        expect(node?.attrs?.html).toContain('social/icons/circle-black/github.png')
-        expect(node?.attrs?.html).toContain('href="https://example.com/gh"')
-        expect(node?.attrs?.html).toContain('style="display:inline-table;')
+        expect(
+            social([
+                { name: 'LinkedIn', url: 'https://example.com/in' },
+                { name: 'Email', url: 'hello@example.com' },
+            ])
+        ).toEqual({
+            type: 'emailSocial',
+            attrs: {
+                icons: [
+                    { network: 'linkedin', url: 'https://example.com/in' },
+                    { network: 'email', url: 'hello@example.com' },
+                ],
+                iconStyle: 'squared-black',
+                iconSize: 24,
+                spacing: 6,
+                emailStyle: { textAlign: 'left', padding: { top: 12, right: 12, bottom: 12, left: 12 } },
+            },
+        })
+
+        const unknown = social([{ name: 'Snapchat', url: 'https://example.com/snap' }])
+        expect(unknown?.type).toEqual('emailHtml')
+        expect(unknown?.attrs?.html).toContain('href="https://example.com/snap"')
+        expect(unknown?.attrs?.html).toContain('style="display:inline-table;')
     })
 
     it('keeps a menu looking the same, as an HTML block, and an empty one as the space it took', () => {
@@ -323,7 +359,7 @@ describe('unlayerToEmailDocument', () => {
             name: 'a line height in pixels and tighter letter spacing',
             block: content('heading', { text: 'Title', fontSize: '32px', lineHeight: '40px', letterSpacing: '-0.5px' }),
             exported: undefined,
-            sent: ['line-height:125%', 'letter-spacing:-0.5px'],
+            sent: ['line-height:1.25', 'letter-spacing:-0.5px'],
         },
         {
             name: 'bold text at its own weight',
@@ -335,14 +371,14 @@ describe('unlayerToEmailDocument', () => {
             name: 'the size of an unsubscribe block',
             block: content('custom', { unsubscribe_link_content: '<div>Bye</div>' }, { slug: 'unsubscribe_link' }),
             exported: undefined,
-            sent: ['font-size:16px;line-height:115%'],
+            sent: ['font-size:16px;line-height:1.15'],
         },
         {
             name: 'the size of text that earlier versions of the old editor left unset',
             block: content('text', { text: '<p>Plain</p>', lineHeight: '140%' }),
             exported:
                 '<html><body><div class="u-row-container"><table><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;"><div style="line-height: 140%;"><p>Plain</p></div></td></tr></table></div></body></html>',
-            sent: ['font-size:16px;line-height:140%'],
+            sent: ['font-size:16px;line-height:1.4'],
         },
         {
             name: 'a heading holding another heading, which browsers show at its own default size',
@@ -819,6 +855,56 @@ describe('unlayerToEmailDocument', () => {
                     ],
                 },
                 { type: 'emailHtml', attrs: { html: '<p>Custom markup</p>' } },
+                {
+                    type: 'emailSection',
+                    attrs: {
+                        emailStyle: { backgroundColor: '#ddeeff' },
+                        emailVisibility: { condition: { before: '{% if vip %}', after: '{% endif %}' } },
+                    },
+                    content: [
+                        paragraph(text('In the section')),
+                        {
+                            type: 'emailColumns',
+                            attrs: {
+                                emailVisibility: { condition: { before: '{% if nested %}', after: '{% endif %}' } },
+                            },
+                            content: [
+                                {
+                                    type: 'emailColumn',
+                                    attrs: { ratio: 1 },
+                                    content: [
+                                        {
+                                            ...paragraph(text('Nested left')),
+                                            attrs: { emailVisibility: { hideMobile: true } },
+                                        },
+                                    ],
+                                },
+                                {
+                                    type: 'emailColumn',
+                                    attrs: { ratio: 1 },
+                                    content: [paragraph(text('Nested right'))],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                {
+                    type: 'emailSocial',
+                    attrs: {
+                        icons: [
+                            { network: 'x', url: 'https://example.com/x' },
+                            { network: 'youtube', url: '' },
+                        ],
+                        iconStyle: 'rounded',
+                        iconSize: 40,
+                        spacing: 12,
+                        emailStyle: {
+                            textAlign: 'right',
+                            padding: { top: 4, right: 0, bottom: 4, left: 0 },
+                            backgroundColor: '#eeeeff',
+                        },
+                    },
+                },
             ],
         }
 
@@ -836,7 +922,19 @@ describe('unlayerToEmailDocument', () => {
             'emailSpacer',
             'emailColumns',
             'emailHtml',
+            'emailColumns',
+            'emailSocial',
         ])
+        // The page's padding moves onto the blocks next to it in the old editor, as it does for every block.
+        expect(back?.content?.[11].attrs).toEqual({
+            ...doc.content[11].attrs,
+            emailStyle: {
+                textAlign: 'right',
+                padding: { top: 4, right: 24, bottom: 28, left: 24 },
+                backgroundColor: '#eeeeff',
+            },
+        })
+        expect(back?.content?.[10].attrs?.emailVisibility).toMatchObject(doc.content[10].attrs?.emailVisibility)
         expect(back?.attrs?.page.bodyBackgroundColor).toEqual('#fafafa')
         expect(back?.content?.[6].attrs).toEqual({ height: 16 })
         expect(back?.content?.[7].attrs).toEqual({ height: 20, backgroundColor: '#123456' })
@@ -861,6 +959,13 @@ describe('unlayerToEmailDocument', () => {
             'https://example.com/start',
             'Right column',
             'Custom markup',
+            'In the section',
+            'Nested left',
+            'Nested right',
+            '#ddeeff',
+            '{% if nested %}',
+            '.ph-hide-mobile {',
+            '.ph-col { max-width: 100% !important; }',
         ]) {
             expect(json).toContain(expected)
         }

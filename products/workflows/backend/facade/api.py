@@ -2,13 +2,16 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 from uuid import UUID
 
-from django.db.models import F, Q, QuerySet
+from django.db import transaction
+from django.db.models import Q, QuerySet
 
-from posthog.helpers.full_text_search import build_rank
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.workflows.backend.facade.contracts import (
     CohortDependentWorkflow,
     EmailDomainCheck,
@@ -44,6 +47,7 @@ from products.workflows.backend.services import email_utm_defaults
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
+    pick_default_email_sender,
     set_default_email_sender_if_unset,
 )
 from products.workflows.backend.services.email_sending_controls import (
@@ -64,7 +68,9 @@ from products.workflows.backend.services.template_input_usage import (
 from products.workflows.backend.utils.email_sending_tiers import (
     MIN_EMAIL_SENDING_TIER,
     get_email_sending_tier_limits,
+    is_tier_enforced,
     max_email_sending_tier,
+    resolve_team_email_sending_tier,
 )
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences, validate_rrule
 
@@ -80,12 +86,14 @@ __all__ = [
     "filter_hog_flow_references_by_access_level",
     "get_email_sending_state",
     "get_email_sending_tier_limits",
+    "get_enforced_email_sending_daily_cap",
     "get_viewable_workflow_ids",
     "get_workflow_access_levels",
     "get_workflow_view_access",
     "get_hog_flows_referencing_template_input_keys",
     "list_owned_workflow_health",
     "max_email_sending_tier",
+    "pick_default_email_sender",
     "set_default_email_sender_if_unset",
     "set_email_sending_tier",
     "suspend_email_sending",
@@ -110,50 +118,20 @@ def search_workflows(
     ``with_access_levels`` adds ``user_access_level``, the user's resolved level for each workflow.
     ``include_count=False`` skips the count query and reports a total of 0.
     """
-    statuses = [HogFlow.State.DRAFT, HogFlow.State.ACTIVE]
-    if include_archived:
-        statuses.append(HogFlow.State.ARCHIVED)
-    queryset = access_control.filter_queryset_by_access_level(
-        # nosemgrep: environment-model-scoped-by-project -- keeps the project-wide scope core /api/search used for workflows before the facade move; owners decide whether search narrows to one environment
-        HogFlow.objects.filter(team__project_id=project_id, status__in=statuses)
-    )
+    from products.workflows.backend.services import hog_flow_reads  # noqa: PLC0415
 
-    if query:
-        queryset = queryset.annotate(rank=build_rank({"name": "A", "description": "C"}, query, config="simple"))
-        queryset = queryset.filter(rank__gt=0.05).order_by("-rank")
-    else:
-        queryset = queryset.order_by(F("name").asc(nulls_first=True))
-
-    total_count = queryset.count() if include_count else 0
-    fields = ["id", "name", "description", "status", "created_by_id"]
-    if query:
-        fields.append("rank")
-
-    rows = list(queryset[offset : offset + limit].values(*fields))
-    access_levels = (
-        access_control.bulk_object_access_levels("hog_flow", [(str(row["id"]), row["created_by_id"]) for row in rows])
-        if with_access_levels
-        else {}
-    )
-
-    results: list[dict[str, Any]] = []
-    for workflow in rows:
-        result: dict[str, Any] = {
-            "type": "hog_flow",
-            "result_id": str(workflow["id"]),
-            "extra_fields": {
-                "name": workflow["name"],
-                "description": workflow["description"],
-                "status": workflow["status"],
-            },
-        }
-        if query:
-            result["rank"] = workflow["rank"]
-        if with_access_levels:
-            result["user_access_level"] = access_levels.get(str(workflow["id"]))
-        results.append(result)
-
-    return results, total_count
+    with authorization.authorization_session():
+        authorization.reuse_current_rules(access_control)
+        return hog_flow_reads.search_workflows(
+            project_id=project_id,
+            query=query,
+            access_control=access_control,
+            limit=limit,
+            offset=offset,
+            include_archived=include_archived,
+            with_access_levels=with_access_levels,
+            include_count=include_count,
+        )
 
 
 def get_workflow_owner_id(*, team_id: int, workflow_id: UUID) -> int | None:
@@ -181,6 +159,15 @@ def get_workflow_opt_out_category_ids(*, team_id: int, workflow_id: UUID) -> set
 
 def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
     """Whether the user is active, still in the team's organization, and may edit its workflows."""
+    return _can_edit(team_id, user_id, ResourceType.HOG_FLOW)
+
+
+def can_edit_media(*, team_id: int, user_id: int | None) -> bool:
+    """Whether the user is active, still in the team's organization, and may add to its media library."""
+    return _can_edit(team_id, user_id, ResourceType.UPLOADED_MEDIA)
+
+
+def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) -> bool:
     user = User.objects.filter(id=user_id, is_active=True).first() if user_id else None
     team = Team.objects.get(id=team_id)
     # Access rules alone don't say whether the person is still in the organization.
@@ -189,8 +176,17 @@ def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
         or not OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).exists()
     ):
         return False
-    access = UserAccessControl(user=user, team=team)
-    return access.has_project_access and access.check_access_level_for_resource("hog_flow", "editor")
+    subject = Subject(user_id=user.pk)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team.pk), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=resource_type, project_id=team.pk), action=Action.EDIT, subject=subject
+                ),
+            ]
+        )
+    )
 
 
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:
@@ -225,6 +221,18 @@ def get_workflow_vision_scan_daily_limits(*, team_id: int) -> WorkflowVisionScan
     )
 
 
+def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
+    # `Team.workflows_config` creates the settings row when it is missing, so a read-only caller uses this instead.
+    enabled = (
+        TeamWorkflowsConfig.objects.filter(team_id=team_id)
+        .values_list("email_workflow_run_link_tag_enabled", flat=True)
+        .first()
+    )
+    if enabled is None:
+        return TeamWorkflowsConfig._meta.get_field("email_workflow_run_link_tag_enabled").default
+    return enabled
+
+
 def accept_github_event(delivery: WebhookDelivery) -> None:
     """The inbound GitHub App webhook enters workflows here, so its consumer needs no internal import."""
     # Deferred to keep the Kafka producer off the facade import path.
@@ -257,17 +265,16 @@ def _team_workflows(team_id: int, workflow_ids: Iterable[str] | None) -> QuerySe
 def get_viewable_workflow_ids(
     *,
     team_id: int,
-    user_access_control: UserAccessControl,
+    user_id: int,
     workflow_ids: Iterable[str] | None = None,
     tag_name: str | None = None,
 ) -> set[str]:
     """The ids, as strings, of the team's workflows the reader may view."""
-    workflows = _team_workflows(team_id, workflow_ids)
-    if tag_name is not None:
-        workflows = workflows.filter(tagged_items__tag__name=tag_name)
-    return {
-        str(pk) for pk in user_access_control.filter_queryset_by_access_level(workflows).values_list("id", flat=True)
-    }
+    from products.workflows.backend.services import hog_flow_reads  # noqa: PLC0415
+
+    return hog_flow_reads.get_viewable_workflow_ids(
+        team_id=team_id, subject=Subject(user_id=user_id), workflow_ids=workflow_ids, tag_name=tag_name
+    )
 
 
 def get_workflow_access_levels(
@@ -275,24 +282,32 @@ def get_workflow_access_levels(
 ) -> Mapping[str, str | None]:
     """The reader's effective access level for each of the team's workflows, keyed by the workflow id as a string."""
     rows = HogFlow.objects.filter(team_id=team_id, id__in=list(workflow_ids)).values_list("id", "created_by_id")
-    return user_access_control.bulk_object_access_levels("hog_flow", [(str(pk), creator) for pk, creator in rows])
+    from products.workflows.backend.services import hog_flow_reads  # noqa: PLC0415
+
+    return hog_flow_reads.workflow_access_levels(
+        team_id, [(str(pk), creator) for pk, creator in rows], user_access_control
+    )
 
 
 def get_workflow_view_access(
-    *, team_id: int, user_access_control: UserAccessControl, workflow_ids: Iterable[str] | None = None
+    *, team_id: int, subject: Subject | None = None, workflow_ids: Iterable[str] | None = None
 ) -> WorkflowViewAccess:
     """What the reader may view, for records that outlive their workflow. A denial outlives the workflow it names, so a
     deleted workflow stays hidden from a reader denied it, and otherwise follows their access to workflows as a whole."""
-    viewable = get_viewable_workflow_ids(
-        team_id=team_id, user_access_control=user_access_control, workflow_ids=workflow_ids
-    )
-    existing = {str(pk) for pk in _team_workflows(team_id, workflow_ids).values_list("id", flat=True)}
+    resource = Resource(type=ResourceType.HOG_FLOW, project_id=team_id)
+    with authorization.authorization_session():
+        view = authorization.list_objects(resource=resource, action=Action.VIEW, subject=subject, creator_exempt=True)
+        historical = authorization.list_objects(resource=resource, action=Action.QUERY, subject=subject)
+    existing = {
+        str(pk): creator for pk, creator in _team_workflows(team_id, workflow_ids).values_list("id", "created_by_id")
+    }
+    viewable = {pk for pk, creator in existing.items() if view.allows(pk, created_by_user_id=creator)}
+    can_view_deleted = historical.complete and historical.excluded
+    denied = historical.ids if can_view_deleted else frozenset()
     return WorkflowViewAccess(
         viewable_ids=frozenset(viewable),
-        blocked_ids=frozenset(
-            (existing | user_access_control.blocked_resource_ids_by_scope.get("hog_flow", frozenset())) - viewable
-        ),
-        can_view_deleted=user_access_control.has_resource_access("hog_flow"),
+        blocked_ids=(frozenset(existing) | denied) - viewable,
+        can_view_deleted=can_view_deleted,
     )
 
 
@@ -308,6 +323,24 @@ def get_workflow_summaries(*, team_id: int, workflow_ids: Iterable[str]) -> list
         WorkflowSummary(id=str(row["id"]), name=row["name"] or "", status=row["status"])
         for row in _team_workflows(team_id, workflow_ids).values("id", "name", "status")
     ]
+
+
+def get_workflow_batch_job_ids(*, team_id: int, workflow_id: str) -> list[str]:
+    """The ids, as strings, of every batch job (broadcast send) of one workflow."""
+    return [
+        str(pk)
+        for pk in HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=workflow_id).values_list("id", flat=True)
+    ]
+
+
+def get_batch_job_workflow_ids(*, team_id: int, batch_job_ids: Iterable[str]) -> dict[str, str]:
+    """The workflow id of each of the team's batch jobs, both as strings. Unknown ids are left out."""
+    return {
+        str(pk): str(hog_flow_id)
+        for pk, hog_flow_id in HogFlowBatchJob.objects.filter(team_id=team_id, id__in=list(batch_job_ids)).values_list(
+            "id", "hog_flow_id"
+        )
+    }
 
 
 def get_recent_batch_jobs(
@@ -423,6 +456,14 @@ def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
     return team_has_active_hog_flows_mentioning_cohorts(team_id)
 
 
+def get_enforced_email_sending_daily_cap(team_id: int) -> int | None:
+    """The team's daily email cap from its trust tier, 0 while tiers are not enforced, or None when the lookup failed."""
+    if not is_tier_enforced():
+        return 0
+    resolved = resolve_team_email_sending_tier(team_id)
+    return resolved.limits.per_day if resolved.enforced else None
+
+
 def recompute_email_sending_tier(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> TierDecision | None:
@@ -470,6 +511,7 @@ def create_ses_email_domain(
     keep_existing_mail_from: bool = False,
 ) -> None:
     from products.workflows.backend import providers  # noqa: PLC0415
+    from products.workflows.backend.tasks.ses_tenant_state import sync_ses_tenant_state_task  # noqa: PLC0415
 
     providers.SESProvider().create_email_domain(
         domain,
@@ -479,6 +521,8 @@ def create_ses_email_domain(
         unverified_claimant_team_ids=unverified_claimant_team_ids,
         keep_existing_mail_from=keep_existing_mail_from,
     )
+    # AWS sends no event for a new tenant, and a trusted account's floor waits on the first sync.
+    transaction.on_commit(lambda: sync_ses_tenant_state_task.delay(team_id), robust=True)
 
 
 def get_ses_mail_from_subdomain(domain: str) -> str | None:
