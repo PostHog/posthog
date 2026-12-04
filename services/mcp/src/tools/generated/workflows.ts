@@ -1124,6 +1124,9 @@ const workflowsTestRun = (): ToolBase<ReturnType<typeof WorkflowsTestRunSchema>,
         if (params.current_action_id !== undefined) {
             body['current_action_id'] = params.current_action_id
         }
+        if (params.message_template_id !== undefined) {
+            body['message_template_id'] = params.message_template_id
+        }
         if (params.use_draft !== undefined) {
             body['use_draft'] = params.use_draft
         }

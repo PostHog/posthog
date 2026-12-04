@@ -144,6 +144,7 @@ from products.cdp.backend.presentation.serializers import (
 )
 from products.cohorts.backend.facade.api import get_cohort_ref
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
+from products.messaging.backend.facade.templates import MessageTemplateMissing, MessageTemplateRow, get_template
 from products.messaging.backend.presentation.views.serializers import DesignOperationSerializer
 from products.notifications.backend.facade.api import publish_resource_edited, publish_resources_edited
 from products.replay_vision.backend.facade.api import parse_workflow_scan_setup, workflow_scan_editor_error
@@ -5215,6 +5216,16 @@ class HogFlowInvocationSerializer(serializers.Serializer):
             "returns the next action id."
         ),
     )
+    message_template_id = serializers.UUIDField(
+        write_only=True,
+        required=False,
+        help_text=(
+            "The saved message template this test sends. Needs current_action_id to name a PostHog test sender "
+            "step in configuration. The test is refused when the template is protected (sensitive). The step sends "
+            "in the template's saved message category, as transactional for a transactional template, whatever "
+            "category the step names."
+        ),
+    )
     use_draft = serializers.BooleanField(
         default=False,
         write_only=True,
@@ -7832,6 +7843,54 @@ class HogFlowViewSet(
         ):
             raise exceptions.PermissionDenied("You need edit access to workflows to test a workflow before it's saved.")
 
+    def _send_as_saved_template(self, payload: dict[str, Any], template_id: uuid_mod.UUID) -> None:
+        actions = (payload.get("configuration") or {}).get("actions") or []
+        step_id = payload.get("current_action_id")
+        if step_id not in _test_sender_step_ids(actions):
+            raise exceptions.ValidationError(
+                {
+                    "message_template_id": (
+                        "A test of a saved template needs current_action_id to name a PostHog test sender step "
+                        "in configuration."
+                    )
+                }
+            )
+        try:
+            template = get_template(self.team_id, template_id, with_tags=False)
+        except MessageTemplateMissing:
+            raise exceptions.NotFound("This template doesn't exist. It may have been deleted.")
+        if template.sensitive:
+            raise exceptions.ValidationError(
+                {
+                    "message_template_id": (
+                        "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
+                    )
+                }
+            )
+        [config] = [action["config"] for action in actions if action["id"] == step_id]
+        config.pop("message_category_id", None)
+        config.pop("message_category_type", None)
+        config.update(self._saved_template_category(template))
+
+    def _saved_template_category(self, template: MessageTemplateRow) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        if template.message_category_id is not None:
+            fields["message_category_id"] = str(template.message_category_id)
+        category_type = (
+            "transactional" if template.transactional_hog_flow_id else self._category_type(template.message_category_id)
+        )
+        if category_type is not None:
+            fields["message_category_type"] = category_type
+        return fields
+
+    def _category_type(self, category_id: uuid_mod.UUID | None) -> str | None:
+        if category_id is None:
+            return None
+        try:
+            return get_category(self.team_id, category_id, include_deleted=True).category_type
+        except MessageCategoryMissing:
+            return None
+
     @extend_schema(request=HogFlowInvocationSerializer, responses={200: _FallbackSerializer})
     @action(detail=True, methods=["POST"])
     def invocations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -7874,6 +7933,10 @@ class HogFlowViewSet(
             if isinstance(draft.get("actions"), list):
                 draft["actions"] = rehydrate_flow_secrets(draft["actions"], draft_secrets)
             payload["configuration"] = draft
+
+        message_template_id = payload.pop("message_template_id", None)
+        if message_template_id is not None:
+            self._send_as_saved_template(payload, message_template_id)
 
         configuration = payload.get("configuration") or {}
         # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.

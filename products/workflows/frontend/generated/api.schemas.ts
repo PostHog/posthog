@@ -1607,6 +1607,8 @@ export interface HogFlowInvocationApi {
     mock_async_functions?: boolean
     /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
     current_action_id?: string
+    /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in configuration. The test is refused when the template is protected (sensitive). The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
+    message_template_id?: string
     /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
     use_draft?: boolean
 }

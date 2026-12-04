@@ -1,11 +1,20 @@
 from typing import Any
 from uuid import UUID
 
-from products.messaging.backend.models import MessageCategory, MessageRecipientPreference, MessageTemplate
+from products.messaging.backend.models import (
+    MessageCategory,
+    MessageCategoryType,
+    MessageRecipientPreference,
+    MessageTemplate,
+)
 
 
-def create_message_category_for_test(*, team_id: int, key: str, name: str) -> UUID:
-    return MessageCategory.objects.create(team_id=team_id, key=key, name=name).id
+def create_message_category_for_test(
+    *, team_id: int, key: str, name: str, category_type: str = MessageCategoryType.MARKETING, deleted: bool = False
+) -> UUID:
+    return MessageCategory.objects.create(
+        team_id=team_id, key=key, name=name, category_type=category_type, deleted=deleted
+    ).id
 
 
 def create_recipient_preference_for_test(*, team_id: int, identifier: str, preferences: dict[str, str]) -> UUID:
@@ -13,10 +22,25 @@ def create_recipient_preference_for_test(*, team_id: int, identifier: str, prefe
 
 
 def create_message_template_for_test(
-    *, team_id: int, name: str, content: dict[str, Any], deleted: bool = False, draft_content: dict | None = None
+    *,
+    team_id: int,
+    name: str,
+    content: dict[str, Any],
+    deleted: bool = False,
+    draft_content: dict | None = None,
+    sensitive: bool = False,
+    message_category_id: UUID | None = None,
+    transactional_hog_flow_id: UUID | None = None,
 ) -> UUID:
     return MessageTemplate.objects.create(
-        team_id=team_id, name=name, content=content, deleted=deleted, draft_content=draft_content
+        team_id=team_id,
+        name=name,
+        content=content,
+        deleted=deleted,
+        draft_content=draft_content,
+        sensitive=sensitive,
+        message_category_id=message_category_id,
+        transactional_hog_flow_id=transactional_hog_flow_id,
     ).id
 
 
