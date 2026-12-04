@@ -388,20 +388,31 @@ class TestIssueTagRules(_IssueTagRuleTest):
         )
 
 
-@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
     @parameterized.expand(
         [
-            ("restricted_member", True, True, {"code_tag", "unhandled"}),
-            ("member_without_restrictions", False, True, {"code_tag", "big_order", "unhandled", "deleted_rule"}),
-            ("issue_tags_off", True, False, {"code_tag"}),
+            ("restricted_member", (JEV_TAG,), True, True, {"code_tag", "unhandled"}),
+            (
+                "member_without_restrictions",
+                (JEV_TAG,),
+                False,
+                True,
+                {"code_tag", "big_order", "unhandled", "deleted_rule"},
+            ),
+            ("issue_tags_off", (JEV_TAG,), True, False, {"code_tag"}),
+            ("issue_tags_off_without_a_code_tag", (), True, False, set()),
         ]
     )
     def test_hides_the_rows_of_a_rule_from_a_member_who_may_not_read_its_property(
-        self, _name: str, restricted: bool, issue_tags_on: bool, expected: set[str]
+        self,
+        _name: str,
+        code_tags: tuple[IssueTagDefinition, ...],
+        restricted: bool,
+        issue_tags_on: bool,
+        expected: set[str],
     ) -> None:
         keys = {
-            "code_tag": registry.ISSUE_TAG_DEFINITIONS[0].key,
+            "code_tag": JEV_TAG.key,
             "big_order": self.big_order.key,
             "unhandled": self.unhandled.key,
             "deleted_rule": f"rule_{uuid4().hex}",
@@ -418,7 +429,10 @@ class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
             else User.objects.create_and_join(self.organization, "other@example.com", "password")
         )
 
-        with patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on):
+        with (
+            patch.object(registry, "ISSUE_TAG_DEFINITIONS", code_tags),
+            patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on),
+        ):
             response = execute_hogql_query(
                 "SELECT key FROM posthog.raw_error_tracking_issue_tags", self.team, user=member
             )
