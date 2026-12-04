@@ -8,7 +8,7 @@ import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 import { scrubLogText } from '~/common/utils/scrub-url-for-logs'
 import type { TeamManager } from '~/common/utils/team-manager'
-import { InternalLogEntry, InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
+import { InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
 
 import type { CdpConfig } from '../../config'
 import { HIDDEN_OUTPUT_MESSAGE, hidesInvocationOutput } from '../../read-guarded-internal-events'
@@ -109,8 +109,6 @@ export function createTransformationsMonitoringService(
 
 export class HogFunctionMonitoringService {
     queuedLogMessages: LogEntrySerialized[] = []
-    /** Held until flush, like the log_entries messages, so discardQueuedLogs drops the copy for the logs product too. */
-    private queuedInternalLogs: { source: string; entries: InternalLogEntry[] }[] = []
 
     private appMetricsAggregator: AppMetricsAggregator
 
@@ -125,7 +123,6 @@ export class HogFunctionMonitoringService {
     // Required by ResultSink. This sink writes through the shared Kafka outputs, which the server
     // disconnects separately on shutdown.
     async stop(): Promise<void> {
-        this.enqueueInternalLogs()
         await this.internalLogsProducer?.drain(INTERNAL_LOGS_DRAIN_TIMEOUT_MS)
     }
 
@@ -138,7 +135,6 @@ export class HogFunctionMonitoringService {
         // Only starts the sends. Delivery runs in the background, so a slow capture-logs cannot hold up the Kafka flush.
         // The catch makes sure a producer bug can never stop the log_entries write below.
         try {
-            this.enqueueInternalLogs()
             this.internalLogsProducer?.flush()
         } catch (error) {
             captureException(error)
@@ -174,16 +170,7 @@ export class HogFunctionMonitoringService {
     /** Drops the logs of a batch the consumer reads again, which queues the same logs again. */
     discardQueuedLogs(): void {
         this.queuedLogMessages = []
-        this.queuedInternalLogs = []
         hogFunctionMonitoringPendingMessages.set(0)
-    }
-
-    private enqueueInternalLogs(): void {
-        const queued = this.queuedInternalLogs
-        this.queuedInternalLogs = []
-        for (const { source, entries } of queued) {
-            this.internalLogsProducer?.enqueue(source, entries)
-        }
     }
 
     queueAppMetric(metric: MinimalAppMetric, source: MetricLogSource) {
@@ -248,12 +235,12 @@ export class HogFunctionMonitoringService {
         // A team reads its own log_entries in full, including what its functions print. The copy for the logs
         // product is scrubbed, as every Node service log is. Only entries of a team the producer accepts are
         // scrubbed, because the producer drops the rest.
-        this.queuedInternalLogs.push({
+        producer.enqueue(
             source,
-            entries: sourcedLogEntries
+            sourcedLogEntries
                 .filter((logEntry) => producer.accepts(logEntry.team_id))
-                .map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) })),
-        })
+                .map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) }))
+        )
     }
 
     queueInvocationResults(results: CyclotronJobInvocationResult[]): void {
