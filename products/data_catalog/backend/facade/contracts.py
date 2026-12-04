@@ -261,6 +261,14 @@ class ListedSuggestion:
 
 
 @dataclass(frozen=True)
+class ListedSuggestionEntry:
+    """The suggestions whose names are equal up to case and white space. The first variant ranks highest."""
+
+    name: str
+    variants: list[ListedSuggestion]
+
+
+@dataclass(frozen=True)
 class SectionFailure:
     """A scan step that failed after its retries. Its section stays None."""
 

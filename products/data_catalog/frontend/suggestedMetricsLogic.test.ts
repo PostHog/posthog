@@ -77,7 +77,7 @@ describe('suggestedMetricsLogic', () => {
         initKeaTests()
     })
 
-    it('asks the server for the page and the search, and cuts a search to the length that the server takes', async () => {
+    it('asks the server for one page of the list', async () => {
         failureReason = 'The scan step timed out.'
         const logic = await mounted()
         expect([names(logic), logic.values.count, logic.values.failureReason]).toEqual([
@@ -92,10 +92,6 @@ describe('suggestedMetricsLogic', () => {
             ['c', 'd'],
             { limit: '2', offset: '2' },
         ])
-
-        logic.actions.setSearch('x'.repeat(250))
-        await expectLogic(logic).toFinishAllListeners()
-        expect([logic.values.page, requests[requests.length - 1].get('search')]).toEqual([1, 'x'.repeat(200)])
     })
 
     it('tells a project with no finished scan apart from an empty list', async () => {

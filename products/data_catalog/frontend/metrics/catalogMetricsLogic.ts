@@ -1,6 +1,8 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { router } from 'kea-router'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { fullNameOrEmail } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
@@ -30,9 +32,10 @@ import {
     rolledUpCheckCounts,
 } from '../catalogTableRows'
 import { metricDisplayName } from '../common'
-import type { DataCatalogMetricApi } from '../generated/api.schemas'
+import type { DataCatalogMetricApi, MetricSuggestionListApi } from '../generated/api.schemas'
 import { DEFAULT_METRICS_FILTERS, metricsLogic } from '../metricsLogic'
 import type { MetricsFilters } from '../metricsLogic'
+import { metricSuggestionsLogic } from '../metricSuggestionsLogic'
 
 export type MetricsSortColumn = 'name' | 'status' | 'checks' | 'owner' | 'updated'
 export type MetricsSort = ColumnSort<MetricsSortColumn>
@@ -98,13 +101,17 @@ export interface catalogMetricsLogicValues {
     healthBySubjectKey: {
         [k: string]: DataQualitySubjectHealthApi
     } // dataQualityOverviewLogic
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     meFirstMembers: OrganizationMemberType[] // membersLogic
+    suggestions: MetricSuggestionListApi | null // metricSuggestionsLogic
+    suggestionsLoadFailed: boolean // metricSuggestionsLogic
     filters: MetricsFilters // metricsLogic
     metrics: DataCatalogMetricApi[] // metricsLogic
     checkCountsByMetricId: Record<string, CheckCounts | null>
     checkGroupByMetricId: Record<string, SubjectGroup>
     checksFilter: ChecksFilter
     filtersActive: boolean
+    layered: boolean | null
     listPages: Record<MetricsListKey, MetricsListPage>
     metricLists: Record<MetricsListKey, DataCatalogMetricApi[]>
     ownerNameByEmail: Record<string, string>
@@ -183,6 +190,11 @@ export interface catalogMetricsLogicMeta {
             metricLists: Record<MetricsListKey, DataCatalogMetricApi[]>,
             pages: Record<MetricsListKey, number>
         ) => Record<MetricsListKey, MetricsListPage>
+        layered: (
+            featureFlags: FeatureFlagsSet,
+            suggestions: MetricSuggestionListApi | null,
+            suggestionsLoadFailed: boolean
+        ) => boolean | null
     }
 }
 
@@ -203,6 +215,10 @@ export const catalogMetricsLogic = kea<catalogMetricsLogicType>([
             ['checks', 'healthBySubjectKey'],
             membersLogic,
             ['meFirstMembers'],
+            featureFlagLogic,
+            ['featureFlags'],
+            metricSuggestionsLogic,
+            ['suggestions', 'suggestionsLoadFailed'],
         ],
         actions: [membersLogic, ['ensureAllMembersLoaded'], metricsLogic, ['setFilters']],
     })),
@@ -325,6 +341,28 @@ export const catalogMetricsLogic = kea<catalogMetricsLogicType>([
                 proposed: listPage(metricLists.proposed, pages.proposed, LIST_PAGE_SIZES.proposed),
                 approved: listPage(metricLists.approved, pages.approved, LIST_PAGE_SIZES.approved),
             }),
+        ],
+        /**
+         * Whether the tab shows short lists (suggested, waiting for approval, approved) or one long list. The usage flag
+         * or the server's answer that proposed metrics are on for the person turns the short lists on. `null` means
+         * that the answer has not come yet.
+         */
+        layered: [
+            (s) => [s.featureFlags, s.suggestions, s.suggestionsLoadFailed],
+            (
+                featureFlags: FeatureFlagsSet,
+                suggestions: MetricSuggestionListApi | null,
+                suggestionsLoadFailed: boolean
+            ): boolean | null => {
+                if (featureFlags[FEATURE_FLAGS.DATA_CATALOG_USAGE]) {
+                    return true
+                }
+                if (suggestions) {
+                    return suggestions.enabled
+                }
+                // After a failed load, the page cannot tell whether the list is on, so it keeps the long list.
+                return suggestionsLoadFailed ? false : null
+            },
         ],
     }),
     listeners({

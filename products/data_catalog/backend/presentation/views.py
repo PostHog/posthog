@@ -811,11 +811,11 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # A person without query access sees no suggestions, so the list stays on and holds none.
         if not self._may_query_every_environment(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
-        suggestions = api.metric_suggestions_for_reader(
+        entries = api.metric_suggestion_entries_for_reader(
             self.team_id,
             lambda: api.project_usage_reader(self.team, user, self.user_access_control, _token_scopes(request)),
         )
-        return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
+        return Response(MetricSuggestionListSerializer({"enabled": True, "results": entries}).data)
 
     @action(
         detail=False,

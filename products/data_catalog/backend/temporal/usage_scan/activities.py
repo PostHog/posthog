@@ -1,13 +1,16 @@
 import uuid
 
+import structlog
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.models import Team
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.sync import database_sync_to_async
 
 from ...facade.contracts import SectionFailure
 from ...logic.agent_sessions import stitch_sessions_into_snapshot
+from ...logic.proposed_metrics_gate import ComputeListUnavailable, project_is_eligible
 from ...logic.usage_adjusted import detect_adjusted_runs_into_snapshot
 from ...logic.usage_judge import AIConsentMissing
 from ...logic.usage_runs import collect_metric_runs_into_snapshot
@@ -16,6 +19,8 @@ from ...logic.usage_table_sources import collect_table_sources_into_snapshot
 from ...logic.usage_topics import collect_topics_into_snapshot
 from ...logic.usage_uncovered import find_uncovered_into_snapshot
 from .types import CreateSnapshotInput, FinalizeSnapshotInput, ScanStepInput, SectionWritten
+
+logger = structlog.get_logger(__name__)
 
 
 @activity.defn(name="data-catalog-usage-collect-metric-runs")
@@ -67,8 +72,22 @@ async def collect_table_sources(input: ScanStepInput) -> SectionWritten:
     return SectionWritten(rows=rows)
 
 
+def _served_by_proposed_metrics(team_id: int) -> bool:
+    try:
+        return project_is_eligible(resolve_effective_team_id(team_id))
+    except ComputeListUnavailable:
+        # The proposed metrics run takes no team while the list is unreadable, so the scan drafts as before.
+        logger.warning("data_catalog_usage_uncovered_compute_list_unavailable", team_id=team_id, exc_info=True)
+        return False
+
+
 @activity.defn(name="data-catalog-usage-find-uncovered")
 async def find_uncovered(input: ScanStepInput) -> SectionWritten:
+    # The weekly proposed metrics run drafts the measures of the projects that it serves, so the scan leaves them out.
+    # The check is in the activity and not in the workflow, so that a running workflow replays the same commands.
+    if await database_sync_to_async(_served_by_proposed_metrics, thread_sensitive=False)(input.team_id):
+        logger.info("data_catalog_usage_uncovered_skipped_for_proposed_metrics", team_id=input.team_id)
+        return SectionWritten(rows=0)
     rows = await find_uncovered_into_snapshot(
         team_id=input.team_id,
         snapshot_id=input.snapshot_id,

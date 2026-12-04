@@ -4,8 +4,9 @@ import type { BeforeSendFn } from 'posthog-js'
 const MARKERS = ['metricVariables', 'bi_filter', 'metric_prefill', 'appView']
 // The options requests of dashboard variables carry queries and selected values, and return query results.
 const VARIABLE_OPTIONS_PATH = '/metrics/variable_options'
-// The catalog usage responses return the sample SQL and the drafted definitions of the team's queries.
-const CATALOG_USAGE_PATH = /\/data_catalog\/(?:usage|metrics\/[^/?#]+\/usage)\b/
+// The catalog usage and suggested metrics responses return the sample SQL and the drafted definitions of the team's
+// queries.
+const CATALOG_USAGE_PATH = /\/data_catalog\/(?:usage|metric_suggestions|metrics\/[^/?#]+\/usage)\b/
 const NETWORK_PLUGIN = 'rrweb/network@1'
 
 function holdsFilterData(text: string): boolean {

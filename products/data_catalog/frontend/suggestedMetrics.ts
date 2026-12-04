@@ -9,7 +9,9 @@ export interface NewMetricPrefill {
     sql: string
 }
 
-export function suggestedMetricPrefill(row: SuggestedMetricApi): NewMetricPrefill {
+export function suggestedMetricPrefill(
+    row: Pick<SuggestedMetricApi, 'name' | 'description' | 'sql'>
+): NewMetricPrefill {
     const words = (row.name ?? '').replace(/_+/g, ' ').trim()
     return {
         display_name: words ? words[0].toUpperCase() + words.slice(1) : '',

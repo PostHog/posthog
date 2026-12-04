@@ -603,8 +603,9 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["enabled"] is True
         assert {
-            item["proposal"]["name"]: [chart["insight_short_id"] for chart in item["proposal"]["charts"]]
-            for item in response.json()["results"]
+            variant["proposal"]["name"]: [chart["insight_short_id"] for chart in variant["proposal"]["charts"]]
+            for entry in response.json()["results"]
+            for variant in entry["variants"]
         } == expected
 
     @parameterized.expand(

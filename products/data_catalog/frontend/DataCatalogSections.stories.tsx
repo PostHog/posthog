@@ -11,8 +11,9 @@ import { NodeKind } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DataCatalogScene } from './DataCatalogScene'
+import type { MetricSuggestionListApi } from './generated/api.schemas'
 import { METRICS_INTRO_SEEN_KEY } from './metricsIntroLogic'
-import { USAGE_SNAPSHOT, suggestedMetricsPage } from './usageStoryFixtures'
+import { METRIC_SUGGESTIONS } from './usageStoryFixtures'
 
 const nodes = [
     {
@@ -320,6 +321,7 @@ const meta: Meta<typeof DataCatalogScene> = {
                     },
                     '/api/projects/:team_id/data_quality_checks/failing_count/': { count: 0 },
                     '/api/projects/:team_id/data_catalog/metrics/': { results: metrics, count: metrics.length },
+                    '/api/projects/:team_id/data_catalog/metric_suggestions/': { enabled: false, results: [] },
                     '/api/projects/:team_id/warehouse_view_links/': { results: viewLinks, count: viewLinks.length },
                     '/api/organizations/:organization_id/members/': {
                         results: [{ id: 'member-1', user: owner, level: 8 }],
@@ -398,21 +400,13 @@ export const OverviewWithSuggestions: Story = {
     },
 }
 
-const usageScanParameters = {
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_USAGE],
-    msw: {
-        mocks: {
-            get: {
-                '/api/projects/:team_id/data_catalog/usage/': [USAGE_SNAPSHOT],
-                '/api/projects/:team_id/data_catalog/usage/latest/': USAGE_SNAPSHOT,
-                '/api/projects/:team_id/data_catalog/usage/suggested_metrics/': suggestedMetricsPage,
-            },
-        },
-    },
-}
+// No usage flag: the server's answer that proposed metrics are on for the person is enough to show the list.
+const suggestedMetricsParameters = (suggestions: MetricSuggestionListApi): Story['parameters'] => ({
+    msw: { mocks: { get: { '/api/projects/:team_id/data_catalog/metric_suggestions/': suggestions } } },
+})
 
 export const OverviewWithSuggestedMetrics: Story = {
-    parameters: usageScanParameters,
+    parameters: suggestedMetricsParameters(METRIC_SUGGESTIONS),
 }
 
 export const OverviewWithoutWarehouseAccess: Story = {
@@ -547,17 +541,28 @@ export const MetricsEmptyNarrow: Story = {
 }
 
 export const MetricsSuggested: Story = {
-    parameters: {
-        ...usageScanParameters,
-        // The scan window in the fixture ends in late October.
-        mockDate: '2026-10-30',
-        pageUrl: urls.dataCatalog('metrics'),
-    },
+    parameters: { ...suggestedMetricsParameters(METRIC_SUGGESTIONS), pageUrl: urls.dataCatalog('metrics') },
 }
 
 export const MetricsSuggestedNarrow: Story = {
     ...MetricsSuggested,
     decorators: [inMainContent('w-128')],
+}
+
+export const MetricsSuggestedVariantsOpen: Story = {
+    ...MetricsSuggested,
+    play: async ({ canvasElement }) => {
+        const toggle = await within(canvasElement).findByText('1 other definition')
+        toggle.click()
+        await within(canvasElement).findByText('Purchase amount after refunds.')
+    },
+}
+
+export const MetricsSuggestedEmpty: Story = {
+    parameters: {
+        ...suggestedMetricsParameters({ enabled: true, results: [] }),
+        pageUrl: urls.dataCatalog('metrics'),
+    },
 }
 
 export const Relationships: Story = {

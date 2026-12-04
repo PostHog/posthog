@@ -2,116 +2,78 @@ import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { useMocks } from '~/mocks/jest'
-import type { MockResolverInfo } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
 
-import type { SuggestedMetricApi, SuggestedMetricsPageApi } from '../generated/api.schemas'
+import type { MetricSuggestionEntryApi, MetricSuggestionListApi } from '../generated/api.schemas'
 import { metricsLogic } from '../metricsLogic'
+import { metricSuggestionsLogic } from '../metricSuggestionsLogic'
 import { catalogMetricsLogic } from './catalogMetricsLogic'
 import { catalogSuggestedMetricsLogic } from './catalogSuggestedMetricsLogic'
 
-const suggestion = (name: string, description: string): SuggestedMetricApi => ({
-    key: `proposal-${name}`,
+const entry = (name: string, description: string, people: number, variants: number = 1): MetricSuggestionEntryApi => ({
     name,
-    measure: null,
-    description,
-    sql: 'SELECT count() FROM events',
-    measures: 1,
-    outcome: 'uncovered',
-    matched_metric_id: null,
-    people: 3,
-    views: 4,
-    built: 5,
-    charts: [],
-    other_charts: 0,
-    surfaces: [],
-    agents: null,
-    complexity: 1,
-    priority: 0,
+    variants: Array.from({ length: variants }, (_, index) => ({
+        id: `${name}-${index}`,
+        proposal: {
+            name,
+            description: index === 0 ? description : `Another way to count ${name}.`,
+            definition: `SELECT count() FROM events -- ${index}`,
+            measures: 1,
+            people: people - index,
+            views: 4,
+            complexity: 1,
+            priority: 1,
+            built: 5,
+            charts: [],
+            other_charts: 0,
+            surfaces: [],
+            agents: null,
+        },
+    })),
 })
 
-const SUGGESTIONS = [
-    suggestion('purchase_revenue', 'Total purchase amount across all customers.'),
-    suggestion('trial_starts', 'How many teams start a trial.'),
-    ...['seat_additions', 'file_uploads', 'export_runs', 'password_resets', 'dashboard_views'].map((name) =>
-        suggestion(name, 'Counts an event.')
-    ),
-]
-const FIRST_PAGE = ['purchase_revenue', 'trial_starts', 'seat_additions', 'file_uploads', 'export_runs']
+const SUGGESTIONS: MetricSuggestionListApi = {
+    enabled: true,
+    results: [
+        entry('purchaseRevenue', 'Total purchase amount across all customers.', 9, 3),
+        entry('trialStarts', 'How many teams start a trial.', 3),
+    ],
+}
 
+const LIST_URL = '/api/projects/:team_id/data_catalog/metric_suggestions/'
 const SHOWN_EVENT = 'data catalog suggested metrics shown'
+const VARIANTS_OPENED_EVENT = 'data catalog suggested metric variants opened'
 
 describe('catalogSuggestedMetricsLogic', () => {
-    let requests: URLSearchParams[]
-
-    function suggestedMetricsPage({ request }: MockResolverInfo): SuggestedMetricsPageApi {
-        const params = new URL(request.url).searchParams
-        requests.push(params)
-        const search = (params.get('search') ?? '').toLowerCase()
-        const matching = SUGGESTIONS.filter((row) => `${row.name} ${row.description}`.toLowerCase().includes(search))
-        const offset = Number(params.get('offset'))
-        return {
-            window_start: '2026-10-01T06:00:00Z',
-            window_end: '2026-10-29T06:00:00Z',
-            computed_at: null,
-            count: matching.length,
-            results: matching.slice(offset, offset + Number(params.get('limit'))),
-            failure_reason: null,
-        }
-    }
-
-    beforeEach(() => {
-        requests = []
+    beforeEach(async () => {
         useMocks({
             get: {
                 '/api/projects/:team_id/data_catalog/metrics/': { results: [], next: null },
                 '/api/projects/:team_id/data_quality_checks/': { results: [] },
                 '/api/projects/:team_id/data_quality_checks/health/': [],
-                '/api/projects/:team_id/data_catalog/usage/suggested_metrics/': suggestedMetricsPage,
+                [LIST_URL]: SUGGESTIONS,
             },
         })
         initKeaTests()
         catalogMetricsLogic.mount()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
     })
 
-    it('asks the server for each page and search, and hides the suggestions behind a filter of the Metrics tab', async () => {
+    it('narrows the suggestions with the search and hides them behind a filter of the Metrics tab', async () => {
         const logic = catalogSuggestedMetricsLogic()
         logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(FIRST_PAGE)
-        expect(logic.values.visibleCount).toBe(7)
-
-        logic.actions.setPage(2)
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(['password_resets', 'dashboard_views'])
-        expect(Object.fromEntries(requests[requests.length - 1])).toEqual({ limit: '5', offset: '5' })
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
+        expect(logic.values.visibleEntries.map((item) => item.name)).toEqual(['purchaseRevenue', 'trialStarts'])
 
         metricsLogic.actions.setFilters({ search: 'revenue' })
-        await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(['purchase_revenue'])
-        expect(Object.fromEntries(requests[requests.length - 1])).toEqual({
-            limit: '5',
-            offset: '0',
-            search: 'revenue',
-        })
+        expect(logic.values.visibleEntries.map((item) => item.name)).toEqual(['purchaseRevenue'])
 
         metricsLogic.actions.setFilters({ status: 'proposed' })
 
-        expect(logic.values.visibleSuggestions).toEqual([])
-    })
-
-    it('loads with the search that the Metrics tab kept, and reports the count of the whole list', async () => {
-        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
-        metricsLogic.actions.setFilters({ search: 'trial' })
-        const logic = catalogSuggestedMetricsLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(['trial_starts'])
-        expect(capture.mock.calls.filter(([event]) => event === SHOWN_EVENT)).toEqual([[SHOWN_EVENT, { count: 7 }]])
+        expect(logic.values.visibleEntries).toEqual([])
+        expect(logic.values.listState).toBe('hidden')
     })
 
     it('reports the suggestions one time, and only after the tab shows them', async () => {
@@ -119,14 +81,13 @@ describe('catalogSuggestedMetricsLogic', () => {
         const shownReports = (): unknown[][] => capture.mock.calls.filter(([event]) => event === SHOWN_EVENT)
         metricsLogic.actions.setFilters({ status: 'proposed' })
         catalogSuggestedMetricsLogic.mount()
-        await expectLogic(catalogSuggestedMetricsLogic).toFinishAllListeners()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
         expect(shownReports()).toEqual([])
 
         metricsLogic.actions.setFilters({ status: 'all' })
         metricsLogic.actions.setFilters({ search: 'revenue' })
-        await expectLogic(catalogSuggestedMetricsLogic).toFinishAllListeners()
 
-        expect(shownReports()).toEqual([[SHOWN_EVENT, { count: 7 }]])
+        expect(shownReports()).toEqual([[SHOWN_EVENT, { count: 2, variants: 4 }]])
     })
 
     it('clears the search and the filters for the link that opens the suggestions', async () => {
@@ -135,9 +96,86 @@ describe('catalogSuggestedMetricsLogic', () => {
         router.actions.push('/data-catalog', { tab: 'metrics', filter: 'suggested' })
         const logic = catalogSuggestedMetricsLogic()
         logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
 
         expect(router.values.searchParams).toEqual({ tab: 'metrics' })
-        expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(FIRST_PAGE)
+        expect(logic.values.visibleEntries.map((item) => item.name)).toEqual(['purchaseRevenue', 'trialStarts'])
+    })
+
+    it.each([
+        ['off for the person', { enabled: false, results: [] }, 'off'],
+        ['on with no suggestions', { enabled: true, results: [] }, 'empty'],
+        ['not loaded', [500], 'failed'],
+    ])('shows the list state when the list is %s', async (_, response, expected) => {
+        useMocks({ get: { [LIST_URL]: response } })
+        // The Metrics tab logic that beforeEach mounts loads the list, so a fresh context loads it from this mock.
+        initKeaTests()
+        const logic = catalogSuggestedMetricsLogic()
+        logic.mount()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
+
+        expect(logic.values.listState).toBe(expected)
+    })
+
+    it('keeps the variants of an entry under its first row when it opens and when the table sorts', async () => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        const logic = catalogSuggestedMetricsLogic()
+        logic.mount()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
+        const rows = (): [string, number, number][] =>
+            logic.values.suggestedPage.rows.map((row) => [row.key, row.variantIndex, row.variants])
+        expect(rows()).toEqual([
+            ['purchaseRevenue-0', 0, 3],
+            ['trialStarts-0', 0, 1],
+        ])
+
+        logic.actions.toggleVariants('purchaseRevenue')
+        logic.actions.setSorting([{ id: 'usage', desc: false }])
+
+        expect(rows()).toEqual([
+            ['trialStarts-0', 0, 1],
+            ['purchaseRevenue-0', 0, 3],
+            ['purchaseRevenue-1', 1, 3],
+            ['purchaseRevenue-2', 2, 3],
+        ])
+        expect(capture).toHaveBeenCalledWith(VARIANTS_OPENED_EVENT, { variants: 3 })
+
+        logic.actions.toggleVariants('purchaseRevenue')
+
+        expect(rows()).toEqual([
+            ['trialStarts-0', 0, 1],
+            ['purchaseRevenue-0', 0, 3],
+        ])
+    })
+
+    it('pages whole entries, so that open variants neither change the page count nor split across pages', async () => {
+        const entries = [
+            entry('purchaseRevenue', 'Total purchase amount.', 9, 3),
+            ...['trialStarts', 'signups', 'churnedTeams', 'activeUsers', 'invitesSent'].map((name, index) =>
+                entry(name, `How many ${name}.`, 8 - index)
+            ),
+        ]
+        useMocks({ get: { [LIST_URL]: { enabled: true, results: entries } } })
+        initKeaTests()
+        const logic = catalogSuggestedMetricsLogic()
+        logic.mount()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
+
+        logic.actions.toggleVariants('purchaseRevenue')
+
+        expect(logic.values.suggestedPage).toMatchObject({ total: 6, currentPage: 1, pageCount: 2 })
+        expect(logic.values.suggestedPage.rows.map((row) => row.key)).toEqual([
+            'purchaseRevenue-0',
+            'purchaseRevenue-1',
+            'purchaseRevenue-2',
+            'trialStarts-0',
+            'signups-0',
+            'churnedTeams-0',
+            'activeUsers-0',
+        ])
+
+        logic.actions.setPage(2)
+
+        expect(logic.values.suggestedPage.rows.map((row) => row.key)).toEqual(['invitesSent-0'])
     })
 })
