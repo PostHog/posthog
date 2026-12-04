@@ -349,14 +349,16 @@ Breakdown by a person property (USE the dotted path, NOT a JOIN):
 Property-keys audit (which property KEYS an event actually sends, e.g. "are properties being sent
 that aren't in our spec?"). A query cannot list the keys an event sends: never pass the whole
 `properties` column to `JSONExtractKeys`, `mapKeys`, or any other function. Instead, count how many
-events set each property listed for that event in <project_context>, plus any the prompt names, with
-one `JSONHas` per property name:
+events set each property listed for that event in <project_context>, plus any the prompt names even
+when that list leaves them out. Use one `JSONHas` per property name, and `HAVING count() > 0` so a
+window where the event never fired returns no rows:
   SELECT
     count() AS events,
     countIf(JSONHas(properties, '$browser')) AS with_browser,
     countIf(JSONHas(properties, '$current_url')) AS with_current_url
   FROM events
   WHERE event = '$pageview' AND {{date_range}}
+  HAVING count() > 0
 
 Count distinct groups/accounts (the account itself, via the raw `$`-prefixed key, never bare
 `group_<index>`, which is only valid as `group_<index>.properties.<name>`):
