@@ -4,17 +4,27 @@ Copyright (c) 2024-2026 RTE. SPDX-License-Identifier: MPL-2.0.
 This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 If a copy of the MPL was not distributed with this file, obtain one at https://mozilla.org/MPL/2.0/.
 Upstream source: https://github.com/rte-france/BERTrend
+The local adapter names the three output frames.
 """
 
 import numpy as np
 import pandas as pd
 from sklearn.metrics.pairwise import cosine_similarity
 
+from posthog.dataclasses import frozen
+
+
+@frozen
+class MergedTopics:
+    merged: pd.DataFrame
+    history: pd.DataFrame
+    new_topics: pd.DataFrame
+
 
 # fmt: off
 def _merge_models(
     df1: pd.DataFrame, df2: pd.DataFrame, min_similarity: float, timestamp: pd.Timestamp
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> MergedTopics:
     """
     Merge two topic model dataframes based on topic similarity.
 
@@ -31,11 +41,10 @@ def _merge_models(
 
     Returns
     -------
-    tuple
-        A tuple containing:
-        - merged_df : pd.DataFrame
+    MergedTopics
+        - merged : pd.DataFrame
             DataFrame with merged topics.
-        - merge_history : pd.DataFrame
+        - history : pd.DataFrame
             DataFrame containing the history of merged topics.
         - new_topics : pd.DataFrame
             DataFrame containing new topics that weren't merged.
@@ -114,5 +123,5 @@ def _merge_models(
             for _, row in group.iterrows()
         )
 
-    return merged_df, pd.DataFrame(merge_history), new_topics
+    return MergedTopics(merged=merged_df, history=pd.DataFrame(merge_history), new_topics=new_topics)
 # fmt: on

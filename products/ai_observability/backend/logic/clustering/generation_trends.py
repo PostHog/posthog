@@ -55,9 +55,7 @@ def match_groups(anchors: dict[int, np.ndarray], groups: list[DailyGroup], day: 
         return list(range(next_number, next_number + len(groups)))
     existing = sorted(anchors)
     today = _topics(list(range(len(groups))), [g.center for g in groups])
-    _, continued, created = _merge_models(
-        _topics(existing, [anchors[k] for k in existing]), today, MATCH_THRESHOLD, pd.Timestamp(day)
-    )
-    matches = {int(row.Topic2): int(row.Topic1) for row in continued.itertuples()}
-    matches.update({int(row.URLs[0]): next_number + i for i, row in enumerate(created.itertuples())})
+    result = _merge_models(_topics(existing, [anchors[k] for k in existing]), today, MATCH_THRESHOLD, pd.Timestamp(day))
+    matches = {int(row.Topic2): int(row.Topic1) for row in result.history.itertuples()}
+    matches.update({int(row.URLs[0]): next_number + i for i, row in enumerate(result.new_topics.itertuples())})
     return [matches[k] for k in range(len(groups))]
