@@ -332,6 +332,7 @@ function projectRecord(
         byteLength(JSON.stringify(key)) + jsonBytes(entryValue) + 2
     const linked = linkedRowsOf(value)
     const linkedKeys = new Set(linked ? [linked.references.rows, linked.references.entries] : [])
+    let linkedProjected = false
 
     for (const [key, entryValue] of entries) {
         const cost = entryBytes(key, entryValue)
@@ -344,7 +345,11 @@ function projectRecord(
         if (kept.has(key)) {
             continue
         }
-        if (linked && linkedKeys.has(key)) {
+        if (linkedKeys.has(key)) {
+            if (!linked || linkedProjected) {
+                continue
+            }
+            linkedProjected = true
             const { rows: rowsKey, entries: entriesKey } = linked.references
             const pairCost = entryBytes(rowsKey, linked.rows) + entryBytes(entriesKey, linked.entries)
             const keyCost = byteLength(JSON.stringify(rowsKey)) + byteLength(JSON.stringify(entriesKey)) + 4

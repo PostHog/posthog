@@ -821,6 +821,20 @@ describe('tool response budgets', () => {
             expect(capped.results[0]!.body.length).toBeLessThan((first!.body as string).length)
             expect(capped.resources).toEqual({ [first!.resource_fingerprint as string]: createResourceAttributes(0) })
         })
+
+        it('keeps a row whose resource alone fills the cap, and names the omitted resource once', async () => {
+            const response = createLogsQueryResponse(POD_COUNT)
+            const [first] = response.results as Record<string, any>[]
+            first!.resource_attributes['k8s.pod.labels'] = 'app=widget-api,'.repeat(2_500)
+
+            const capped = capLogs(await shapeLogs(response), 'json', 4_000) as Record<string, any>
+            const notice = capped._responseBudget as string
+
+            expect(capped.results.map((row: Record<string, unknown>) => row.uuid)).toEqual([first!.uuid])
+            expect(capped).not.toHaveProperty('resources')
+            expect(notice).toContain(`resources.${first!.resource_fingerprint} omitted`)
+            expect(notice.split('results: kept 1 of').length - 1).toBe(1)
+        })
     })
 
     describe('insights-list', () => {
