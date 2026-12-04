@@ -1218,6 +1218,13 @@ class TestIsTransientConnectionDropError:
     def test_does_not_match_non_operational_error(self):
         assert _is_transient_connection_drop_error(ValueError("the connection is lost")) is False
 
+    def test_matches_server_error_response_during_ssl_exchange(self):
+        error = psycopg.OperationalError(
+            'connection failed: connection to server at "host", port 5439 failed: '
+            "server sent an error response during SSL exchange"
+        )
+        assert _is_transient_connection_drop_error(error) is True
+
 
 class TestBuildPipeline:
     def test_gives_up_after_max_attempts_on_persistent_connection_drop(self, build_pipeline_mocks, mocker):
