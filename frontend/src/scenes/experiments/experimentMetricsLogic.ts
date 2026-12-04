@@ -26,8 +26,7 @@ import type {
     ExperimentMetricsRecalculationRunApi,
     ResultSourceEnumApi,
 } from 'products/experiments/frontend/generated/api.schemas'
-
-import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from './utils'
+import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from 'products/experiments/frontend/utils'
 
 /**
  * Why a load stopped waiting and showed a retryable error instead. Each one emits an `abandoned` event, the

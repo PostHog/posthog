@@ -85,7 +85,7 @@ So a user can see the banner while the summary shows a clean split.
 The warning is real: point the user to the expanded table, and state the exact share from `exposures.bias_risk`.
 
 <!-- Source for maintainers (may rot): MULTIPLE_VARIANT_WARNING_THRESHOLD and filterLowMultipleVariant in
-frontend/src/scenes/experiments/utils.ts; Exposures.tsx in frontend/src/scenes/experiments/ExperimentView. -->
+products/experiments/frontend/utils.ts; Exposures.tsx in frontend/src/scenes/experiments/ExperimentView. -->
 
 **Mechanism.** Multi-variant users are dropped, but the smaller variant loses a _larger fraction_ of its
 assignments than the larger variant. Multi-device / multi-session / signup-flow users tend to be

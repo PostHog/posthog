@@ -54,6 +54,10 @@ function isConsoleError(item: InspectorListItem): boolean {
     return isConsoleEvent(item) && item.data.level === 'error'
 }
 
+function isMcpEvent(item: InspectorListItem): boolean {
+    return isEvent(item) && item.data.event.startsWith('$mcp_')
+}
+
 function isException(item: InspectorListItem): boolean {
     return isEvent(item) && item.data.event === '$exception'
 }
@@ -86,7 +90,9 @@ const eventsMatch = (
     item: InspectorListItemEvent,
     miniFiltersByKey: { [p: MiniFilterKey]: SharedListMiniFilter }
 ): SharedListMiniFilter | null => {
-    if (isException(item) || isErrorEvent(item)) {
+    if (isMcpEvent(item)) {
+        return miniFiltersByKey['events-mcp']
+    } else if (isException(item) || isErrorEvent(item)) {
         return miniFiltersByKey['events-exceptions']
     } else if (isAutocapture(item)) {
         return miniFiltersByKey['events-autocapture']

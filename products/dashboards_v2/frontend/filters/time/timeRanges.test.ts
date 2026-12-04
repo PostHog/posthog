@@ -1,9 +1,9 @@
 import { CUSTOM_RANGE } from '@posthog/quill'
 
-import { type QuickRange, describeTimeRange, fromPickerValue, toPickerValue } from './timeRanges'
+import { type TimeRangePreset, describeTimeRange, fromPickerValue, toPickerValue } from './timeRanges'
 import { type TimeRange } from './timeRangeSchema'
 
-const RANGES: QuickRange[] = [
+const RANGES: TimeRangePreset[] = [
     { label: 'Last hour', from: 'now-1h' },
     { label: 'Last 2 hours', from: 'now-2h' },
 ]
@@ -48,6 +48,13 @@ describe('timeRanges', () => {
             name: 'a time without an offset is in the project timezone',
             time: { from: '2026-01-01T00:00:00', to: 'now' },
             saved: { from: '2026-01-01T05:00:00.000Z', to: '2026-01-15T12:00:00.000Z' },
+            custom: true,
+            timezone: 'America/New_York',
+        },
+        {
+            name: 'months step back on the calendar in the project timezone, not by a fixed span',
+            time: { from: 'now-1M', to: 'now' },
+            saved: { from: '2025-12-15T12:00:00.000Z', to: '2026-01-15T12:00:00.000Z' },
             custom: true,
             timezone: 'America/New_York',
         },

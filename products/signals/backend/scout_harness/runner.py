@@ -74,6 +74,7 @@ from products.signals.backend.scout_harness.message_routes import (
     scout_send_message_enabled,
 )
 from products.signals.backend.scout_harness.model_selection import RUNTIME_ADAPTER_CODEX, resolve_scout_model
+from products.signals.backend.scout_harness.operational import unedited_operational_skill_names
 from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
@@ -968,7 +969,7 @@ def _business_knowledge_maintained_for_team(team: Team) -> bool:
 
     `is_maintained_for_team`, not `is_available_for_team`: the section rides on every run, so a
     knowledge base a team tried once and abandoned would tax the whole lane forever. Resolved
-    fresh per run so a flag flip, a first finished ingest, or a team returning to curate lands on
+    fresh per run so a first finished ingest or a team returning to curate lands on
     the next run. Falls back to off on a read error rather than propagating: the resolved value
     forks the prompt and is stamped on the run row + both lifecycle events, so a raise would book a
     failed run and advance the streak over a section the run does not need. Swallowing here also
@@ -999,22 +1000,31 @@ def _project_has_governed_metrics(team: Team, user_id: int) -> bool:
 def _memory_upkeep_is_live(team: Team) -> bool:
     """Whether the run's prompt should describe the memory upkeep scout's entries.
 
-    True while that scout is enabled on the project and has a live scratchpad entry there, so an
-    upkeep run that wrote nothing leaves the section off. The enabled check matters because the
-    scout's cursor never expires: without it, every other scout keeps reading learnings that stopped
-    changing when the upkeep scout was switched off. Every scout run reads the team's whole
+    True while that scout is enabled on the project, not withheld from it, and has a live scratchpad
+    entry there, so an upkeep run that wrote nothing leaves the section off. The enabled check matters
+    because the scout's cursor never expires: without it, every other scout keeps reading learnings
+    that stopped changing when the upkeep scout was switched off. The withheld check matters for the
+    same reason: withholding a released scout stops its dispatch but leaves its config enabled, since
+    the operational role keeps it that way. Every scout run reads the team's whole
     scratchpad, so there is no per-user access to check. The runner sets no ambient team scope and
     the scratchpad manager is fail-closed, so the read opens its own scope on the canonical team,
     where scratchpad rows are stored. A failed read is False: the section is optional steering.
+
+    The upkeep scout's skill must also be the unedited row the harness seeded. A team can author a
+    skill under that name, and the section would then point every scout at entries that skill wrote.
     """
     try:
         canonical_team_id = team.parent_team_id or team.id
+        if MEMORY_UPKEEP_SCOUT in withheld_skills_for_team(canonical_team_id):
+            return False
         enabled = (
             SignalScoutConfig.objects.for_team(canonical_team_id, canonical=True)
             .filter(skill_name=MEMORY_UPKEEP_SCOUT, status__in=SignalScoutConfig.RUNNABLE_STATUSES)
             .exists()
         )
         if not enabled:
+            return False
+        if MEMORY_UPKEEP_SCOUT not in unedited_operational_skill_names(canonical_team_id):
             return False
         with team_scope(canonical_team_id, canonical=True):
             return has_live_entry_created_by(team_id=canonical_team_id, skill_name=MEMORY_UPKEEP_SCOUT)

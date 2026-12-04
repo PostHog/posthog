@@ -1,5 +1,6 @@
 import json
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,8 @@ from posthog.llm.gateway_client import AIGatewayConfig
 
 from products.aeo.backend.check_brands import BrandMatcher, brand_identity
 from products.aeo.backend.engines import (
+    CitationEngine,
     ClaudeWebSearchEngine,
-    ExaAnswerEngine,
     OpenAIWebSearchEngine,
     build_check_fields,
 )
@@ -30,10 +31,9 @@ CATALOG = {
     "Storagebench": ("storagebench.org", []),
 }
 BRAND_IDS = {name: uuid.uuid5(uuid.NAMESPACE_DNS, domain) for name, (domain, _) in CATALOG.items()}
-ENGINES = {
+ENGINES: dict[str, Callable[[], CitationEngine]] = {
     "claude-web-search": ClaudeWebSearchEngine,
     "openai-web-search": OpenAIWebSearchEngine,
-    "exa-answer": ExaAnswerEngine,
 }
 
 

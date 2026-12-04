@@ -122,6 +122,7 @@ export function createErrorTrackingConsumer(config: ErrorTrackingLaneConfig, sha
         baseUrl: config.ERROR_TRACKING_CYMBAL_BASE_URL,
         timeoutMs: config.ERROR_TRACKING_CYMBAL_TIMEOUT_MS,
         maxBodyBytes: config.ERROR_TRACKING_CYMBAL_MAX_BODY_BYTES,
+        overflowMode,
     })
     const createEventUsageBatch = createEventUsageBatchFactory(config, 'exceptions')
 

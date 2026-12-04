@@ -17,6 +17,9 @@ from ...merge_check.sources import LandedChange
 from ..adapters.repo_merge import pull_request_key
 from ..facade.contracts import DocsCommandRequest
 from ..facade.enums import DocsRequestSource
+from ..logic.intake import task_ids_stacked_on
+from ..settings import configured_writer_team_id, configured_writer_user_id
+from .docs_queue_workflow import RUN_ENDED_SIGNAL, signal_docs_queue, try_enqueue_reruns
 from .merge_workflow import ADD_DOCS_CHECK_WAITER_SIGNAL, MergeCheckInputs, MergeCheckWorkflow
 from .publish_workflow import PublishInputs, PublishWorkflow
 from .pull_request_workflow import WriterPullRequestWorkflow, pull_request_workflow_id
@@ -32,6 +35,18 @@ def publish_workflow_id(task_run_id: UUID) -> str:
 
 def run_with_start_timeout(start: Coroutine[Any, Any, None]) -> None:
     asyncio.run(asyncio.wait_for(start, START_TIMEOUT_SECONDS))
+
+
+def report_task_ended(task_id: UUID, *, docs_repository: str) -> None:
+    run_with_start_timeout(signal_docs_queue(docs_repository, RUN_ENDED_SIGNAL, str(task_id)))
+
+
+def enqueue_reruns_stacked_on(docs_repository: str, pull_request_number: int) -> None:
+    team_id, user_id = configured_writer_team_id(), configured_writer_user_id()
+    if team_id is None or user_id is None:
+        return
+    for task_id in task_ids_stacked_on(docs_repository, pull_request_number, team_id=team_id, user_id=user_id):
+        try_enqueue_reruns(task_id, team_id=team_id)
 
 
 def start_publish(task_run_id: UUID, *, team_id: int) -> None:

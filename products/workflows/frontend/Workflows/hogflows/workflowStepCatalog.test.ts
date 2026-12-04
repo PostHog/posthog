@@ -30,7 +30,14 @@ describe('workflowStepCatalog', () => {
             AI: ['Create AI task', 'Run scout', 'Replay Vision'],
             Delays: ['Delay', 'Time window', 'Wait until'],
             'Audience split': ['Conditional branch', 'Cohort branch'],
-            'PostHog actions': ['Set variable', 'Capture event', 'Update person property', 'Set group property'],
+            'PostHog actions': [
+                'Set variable',
+                'Capture event',
+                'Update person property',
+                'Set group property',
+                'Add to static cohort',
+                'Opt out of messages',
+            ],
             Support: ['Get ticket', 'Update ticket', 'Send message'],
         })
     })
@@ -77,6 +84,11 @@ describe('workflowStepCatalog', () => {
         ['a conditional branch', { type: 'conditional_branch', config: {} }, 'Conditional branch'],
         ['a wait for a condition', { type: 'wait_until_condition', config: {} }, 'Wait until'],
         ['a Slack step', { type: 'function', config: { template_id: 'template-slack' } }, 'Slack'],
+        [
+            'a Slack step that messages a team member',
+            { type: 'function', config: { template_id: 'template-posthog-slack-dm-team-member' } },
+            'Slack',
+        ],
         [
             'a ticket reply',
             { type: 'function', config: { template_id: 'template-posthog-send-ticket-message' } },

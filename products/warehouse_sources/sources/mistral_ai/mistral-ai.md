@@ -18,7 +18,7 @@ import SyncModes from "../\_snippets/sync-modes.mdx"
 import TroubleshootingLink from "../\_snippets/dw-troubleshooting-link.mdx"
 
 Sync your [Mistral AI](https://mistral.ai) platform data into PostHog: available and fine-tuned models,
-uploaded files, fine-tuning jobs, and batch inference jobs (plus beta agents, conversations and their
+uploaded files, fine-tuning jobs, and batch inference jobs (plus beta agents and their versions, conversations and their
 entries, libraries and their documents, and observability traces and spans). Use it to analyze fine-tuning progress, batch job throughput, and asset history alongside the
 rest of your product data.
 
@@ -41,7 +41,7 @@ sent as a bearer token; the same key authenticates every table this connector sy
 
 Fine-tuning jobs and batch jobs support incremental syncing via their server-side `created_after` filter.
 The beta traces and spans tables support incremental syncing on `start_time`.
-Models, files, and the beta agents, conversations, conversation entries, libraries, and library documents
+Models, files, and the beta agents, agent versions, conversations, conversation entries, libraries, and library documents
 tables have no creation-time filter in the API, so they sync as a full refresh each run.
 
 ## Configuration
@@ -55,7 +55,7 @@ tables have no creation-time filter in the API, so they sync as a full refresh e
 ## Troubleshooting
 
 If the connection fails with an authorization error, confirm the API key is still active in La Plateforme
-and has not been revoked. The beta tables (agents, conversations, conversation entries, libraries, library documents, traces,
+and has not been revoked. The beta tables (agents, agent versions, conversations, conversation entries, libraries, library documents, traces,
 and spans) are off by default because
 Mistral marks those endpoint groups as beta and may change their shape; enable them only if you need them.
 

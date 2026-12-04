@@ -158,7 +158,7 @@ RUN cd services/mcp && pnpm run build:cli:catalog && test -s dist/cli-catalog.js
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 
 # Same as pyproject.toml so that uv can pick it up and doesn't need to download a different Python version.
-FROM python:3.14.7-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f AS posthog-build
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS posthog-build
 COPY --from=uv /uv /uvx /bin/
 WORKDIR /code
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
@@ -177,8 +177,6 @@ RUN apt-get update && \
     "git" \
     "libpq-dev" \
     "libssl-dev" \
-    "libxmlsec1=1.2.37-2" \
-    "libxmlsec1-dev=1.2.37-2" \
     "libffi-dev" \
     "zlib1g-dev" \
     "pkg-config" \
@@ -205,8 +203,8 @@ RUN curl -fsSL -o /tmp/freetds.tar.bz2 "https://github.com/FreeTDS/freetds/relea
     rm -rf /tmp/freetds /tmp/freetds.tar.bz2
 
 # Install Python dependencies using cache mount for faster rebuilds
-# Cache ID includes the libxmlsec1 and FreeTDS versions to bust cache when a system library changes
-RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2-freetds1.5.22,target=/root/.cache/uv \
+# Cache ID includes the FreeTDS version to bust cache when that library changes
+RUN --mount=type=cache,id=uv-freetds1.5.22,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=tools/hogli,target=tools/hogli \
@@ -218,13 +216,20 @@ RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2-freetds1.5.22,target=/root/.cache
     --mount=type=bind,source=packages/personhog-proto,target=packages/personhog-proto \
     # The FreeTDS build above has no Kerberos support, so pymssql must not link krb5.
     PYMSSQL_FREETDS=/opt/freetds LINK_KRB5=NO \
-    uv sync --locked --no-dev --no-editable --no-install-project --no-binary-package lxml --no-binary-package xmlsec --no-binary-package pymssql
+    # lxml and xmlsec install from their PyPI wheels, which bundle libxml2, libxslt and xmlsec1. A source
+    # build would link Debian's libxml2 instead, and bookworm and trixie both ship 2.9.14.
+    uv sync --locked --no-dev --no-editable --no-install-project --no-binary-package pymssql
 
 ENV PATH=/python-runtime/bin:$PATH \
     PYTHONPATH=/python-runtime
 
 # Fails the build if pymssql came from a PyPI wheel instead of linking the FreeTDS built above.
 RUN python -c "import pymssql, sys; v = pymssql.get_dbversion(); print(v); sys.exit(0 if 'v${FREETDS_VERSION}' in v else v)"
+
+# Fails the build if lxml and xmlsec do not carry the same libxml2, or carry one older than 2.11. xmlsec
+# passes lxml's nodes to its own libxml2, so the two copies must be the same version. A libxml2 older
+# than 2.11 means one of the packages was built against Debian's library.
+RUN python -c "import sys, lxml.etree as etree, xmlsec; got = {etree.LIBXML_VERSION, etree.LIBXML_COMPILED_VERSION, xmlsec.get_libxml_version(), xmlsec.get_libxml_compiled_version()}; print(got, xmlsec.get_libxmlsec_version()); sys.exit(0 if len(got) == 1 and min(got) >= (2, 11) else f'lxml and xmlsec need one libxml2 at 2.11 or later, got {got}')"
 
 # Pre-warm the tiktoken BPE encoding cache into the image so runtime token counting reads the
 # blobs from disk instead of fetching them from OpenAI's blob host on first use, which fails under
@@ -240,6 +245,7 @@ COPY manage.py manage.py
 COPY common/esbuilder common/esbuilder
 COPY common/hogvm common/hogvm/
 COPY common/migration_utils common/migration_utils/
+COPY common/log-scrubbing/credentials.txt common/log-scrubbing/
 COPY posthog posthog/
 COPY products/ products/
 COPY ee ee/
@@ -288,7 +294,7 @@ RUN apt-get update && \
 # ---------------------------------------------------------
 #
 # Same digest as the posthog-build stage, so the interpreter matches the one the wheels were built against.
-FROM python:3.14.7-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 WORKDIR /code
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 ENV PYTHONUNBUFFERED=1
@@ -299,9 +305,7 @@ ENV PYTHONUTF8=1
 ENV LANG=C.UTF-8
 # Install OS runtime dependencies.
 # Note: please add in this stage runtime dependences only!
-# Runtime-only shared libs: lxml/xmlsec are compiled --no-binary in the build stage (which keeps
-# its own -dev headers), so the final image needs the runtime .so, not the -dev headers/static libs.
-# libxmlsec1-openssl provides the OpenSSL crypto backend that libxmlsec1-dev used to pull in.
+# libxml2 and libxmlsec1 are not installed here: the lxml and xmlsec wheels bundle their own copies.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends --allow-downgrades \
     # Upgrades the CA bundle that the pinned base image freezes.
@@ -310,9 +314,6 @@ RUN apt-get update && \
     "curl" \
     "git" \
     "libpq5" \
-    "libxmlsec1=1.2.37-2" \
-    "libxmlsec1-openssl=1.2.37-2" \
-    "libxml2" \
     # libssl pinned to the 3.0 series (ABI-stable), not an exact version: Debian rotates
     # point releases out of the security archive, which breaks exact pins on uncached builds.
     "libssl3=3.0.*" \
@@ -400,6 +401,7 @@ COPY --chown=posthog:posthog posthog posthog/
 COPY --chown=posthog:posthog ee ee/
 COPY --chown=posthog:posthog common/hogvm common/hogvm/
 COPY --chown=posthog:posthog common/migration_utils common/migration_utils/
+COPY --chown=posthog:posthog common/log-scrubbing/credentials.txt common/log-scrubbing/
 COPY --chown=posthog:posthog products products/
 COPY --from=posthog-build --chown=posthog:posthog /code/products/wizard/tool-catalog.json /code/products/wizard/tool-catalog.json
 # Stamphog ships the review engine + owners resolver from this checkout into its sandbox at

@@ -16,10 +16,11 @@ import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { CUSTOM_OPTION_KEY } from 'lib/utils/dateFilters'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { urls } from 'scenes/urls'
 
 import { DateMappingOption } from '~/types'
+
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { VisionDocsLink } from '../../components/DocsLink'
 import { FilterPill } from '../../components/FilterPill'
@@ -400,14 +401,14 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                     Backfill {shortBackfillId(filters.backfillId)}
                                 </LemonButton>
                             )}
-                            {filters.watchGroup && (
+                            {filters.highlightGroup && (
                                 <LemonButton
                                     type="secondary"
                                     size="small"
                                     tooltip="Sessions the Highlights feed groups as near duplicates"
                                     sideAction={{
                                         icon: <IconX />,
-                                        onClick: () => setObservationFilters({ watchGroup: null }),
+                                        onClick: () => setObservationFilters({ highlightGroup: null }),
                                         tooltip: 'Clear similar sessions filter',
                                     }}
                                     data-attr="vision-observations-watch-group-chip"

@@ -32,7 +32,7 @@ FALLBACK_SIZE = "g-8vcpu-32gb"
 # smoke test has passed. Hobby has to fit on a small host. Each Python service loads the whole app,
 # so one more process or one more import at startup costs hundreds of MiB. A change that needs more
 # memory raises this number in the same pull request and says why in its description.
-HOBBY_MEMORY_BUDGET_MIB = 10000
+HOBBY_MEMORY_BUDGET_MIB = 11000
 # A total below this means the measurement failed, because no working install is this small.
 HOBBY_MEMORY_FLOOR_MIB = 2000
 
@@ -56,11 +56,19 @@ HOBBY_REQUIRED_SERVICES = (
     "kafka",
     "capture",
     "plugins",
-    "ingestion-general",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
     "ingestion-error-tracking",
     "cymbal",
 )
-HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-ai", "ingestion-error-tracking")
 # GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"
@@ -204,8 +212,8 @@ class HobbyTester:
     def _get_node_image_fallback_script(self):
         """Return bash script to resolve the posthog-node image tag.
 
-        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only when the
-        PR changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
+        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only for a non-draft PR that
+        changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
         so the hobby-installer writes it to .env and docker-compose uses the branch image.
         Otherwise falls back to 'latest', the newest master build. check_node_image_age fails
         the smoke test when that fallback is an old image.
@@ -672,6 +680,10 @@ runcmd:
             missing_events = ", ".join(sorted(pending_event_names))
             return False, f"Events did not appear within {timeout_seconds}s ({attempt} polls): {missing_events}"
 
+        internal_capture_error = self._smoke_test_internal_capture(base_url, headers, timeout_seconds, poll_interval)
+        if internal_capture_error:
+            return False, internal_capture_error
+
         log_body = f"hobby_ci_log_smoke_test_{time.time_ns()}"
         log_date_from = datetime.datetime.now(datetime.UTC).isoformat()
         print("📤 Sending test log...", flush=True)
@@ -907,7 +919,7 @@ runcmd:
                     print(f"✅ Trace found after {attempt} poll(s)", flush=True)
                     return (
                         True,
-                        "Preflight healthy; required services running; MMDB loaded; Kafka retention set; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
+                        "Preflight healthy; required services running; MMDB loaded; Kafka retention set; feature flag evaluated; events, person property set through internal capture, log, exception issue, session recording, and trace ingested successfully",
                     )
                 if query_resp.status_code != 200:
                     print(f"   Poll {attempt}: trace HTTP {query_resp.status_code}", flush=True)
@@ -960,6 +972,57 @@ runcmd:
             return f"MMDB could not be loaded: {'; '.join(failures)}"
         print("✅ MMDB loads in every GeoIP service", flush=True)
         return None
+
+    @staticmethod
+    def _smoke_test_internal_capture(
+        base_url: str, headers: dict[str, str], timeout_seconds: int, poll_interval: int
+    ) -> str | None:
+        # Django writes person properties through capture_internal, so this fails when CAPTURE_INTERNAL_URL is wrong.
+        persons_url = f"{base_url}/api/projects/@current/persons/"  # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
+        key = "hobby_ci_internal_capture"
+        value = f"hobby_ci_internal_capture_{time.time_ns()}"
+
+        def find_person() -> dict | None:
+            try:
+                resp = requests.get(persons_url, params={"distinct_id": "ci-test-user"}, headers=headers, timeout=10)
+            except requests.RequestException:
+                return None
+            results = resp.json().get("results", []) if resp.status_code == 200 else []
+            return results[0] if results else None
+
+        print("👤 Setting a person property through internal capture...", flush=True)
+        deadline = time.time() + timeout_seconds
+        person = find_person()
+        while person is None and time.time() < deadline:
+            time.sleep(poll_interval)
+            person = find_person()
+        if person is None:
+            return f"Person 'ci-test-user' did not appear within {timeout_seconds}s"
+
+        try:
+            update_resp = requests.post(
+                f"{persons_url}{person.get('uuid') or person['id']}/update_property/",
+                json={"key": key, "value": value},
+                headers=headers,
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            return f"Person property update request failed: {e}"
+        if update_resp.status_code != 202:
+            return f"Person property update failed: HTTP {update_resp.status_code} - {update_resp.text[:200]}"
+
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            person = find_person()
+            if person and person.get("properties", {}).get(key) == value:
+                print(f"✅ Person property found after {attempt} poll(s)", flush=True)
+                return None
+            print(f"   Poll {attempt}: person property not set yet", flush=True)
+            time.sleep(poll_interval)
+        return (
+            f"Person property set through internal capture did not appear within {timeout_seconds}s ({attempt} polls)"
+        )
 
     @staticmethod
     def _smoke_test_feature_flag(

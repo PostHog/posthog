@@ -4,8 +4,10 @@ import { closeSync, openSync } from 'fs'
 import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 
+import type { Liveness } from '../cards'
 import { KILLED_EXIT_WITHIN_MS } from '../duration'
 import { nameOf } from './identity'
+import { watchLiveness } from './liveness'
 import { processState, signal, terminate } from './processes'
 import { RoleId, RoleSpec } from './roles'
 
@@ -21,6 +23,7 @@ export type RoleExit = RoleId & {
     code: number | null
     signal: string | null
     byValve: boolean
+    byLiveness?: true
     error?: string
     relaunchedAt?: string
 }
@@ -50,7 +53,7 @@ export type SupervisorOptions = {
 }
 
 export type Supervisor = {
-    start(specs: RoleSpec[]): Promise<void>
+    start(specs: RoleSpec[], liveness?: Liveness): Promise<void>
     stop(): Promise<void>
     kill(id: RoleId, withinMs: number): Promise<boolean>
     freeze(id: RoleId, withinMs: number): { observed(): Promise<boolean>; release(): Promise<void> }
@@ -65,6 +68,8 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     const recorded: RoleExit[] = []
     const killedByValve = new WeakSet<ChildProcess>()
     const terminatedByValve = new WeakSet<ChildProcess>()
+    const killedByLiveness = new WeakSet<ChildProcess>()
+    let liveness: Liveness | undefined
     let stopping = false
 
     const runningChild = (id: RoleId): ChildProcess & { pid: number } => {
@@ -96,6 +101,16 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
         })
         closeSync(log)
         children.set(name, child)
+        const probe =
+            liveness &&
+            watchLiveness(`http://127.0.0.1:${spec.port}/_health`, liveness, () => {
+                if (!stopping && child.pid !== undefined && isRunning(child)) {
+                    killedByLiveness.add(child)
+                    void terminate({ groups: [child.pid], pids: [] }, options.graceMs)
+                }
+            })
+        child.once('exit', () => probe?.stop())
+        child.once('error', () => probe?.stop())
         child.once('error', (error) => {
             if (children.get(name) === child) {
                 children.delete(name)
@@ -130,6 +145,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
                 code,
                 signal,
                 byValve: terminatedByValve.has(child) || (killedByValve.has(child) && signal === 'SIGKILL'),
+                ...(killedByLiveness.has(child) && { byLiveness: true as const }),
             }
             recorded.push(exit)
             relaunchLater(spec, exit)
@@ -138,8 +154,9 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
 
     return {
-        async start(specs) {
+        async start(specs, livenessOfRoles) {
             stopping = false
+            liveness = livenessOfRoles
             await Promise.all(specs.map((spec) => once(launch(spec), 'spawn').catch(() => undefined)))
         },
 

@@ -213,6 +213,35 @@ export const ManagedViewsetsUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Plan the query without running it and report the tables it reads, their stored size and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query that reads a table more than once can scan more. Callers without access to every project of the organization get the tables with unknown sizes.
+ * @summary Estimate a managed warehouse query
+ */
+export const managedWarehouseConsoleEstimateCreateBodyQueryMax = 100000
+
+export const managedWarehouseConsoleEstimateCreateBodySendRawQueryDefault = false
+
+export const ManagedWarehouseConsoleEstimateCreateBody = /* @__PURE__ */ zod.object({
+    query: zod
+        .string()
+        .max(managedWarehouseConsoleEstimateCreateBodyQueryMax)
+        .describe('The SQL editor query to estimate, HogQL or raw Trino SQL.'),
+    send_raw_query: zod
+        .boolean()
+        .default(managedWarehouseConsoleEstimateCreateBodySendRawQueryDefault)
+        .describe('True when the query is raw Trino SQL. False when it is HogQL.'),
+    variables: zod
+        .record(zod.string(), zod.unknown())
+        .nullish()
+        .describe(
+            'SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.'
+        ),
+    filters: zod
+        .record(zod.string(), zod.unknown())
+        .nullish()
+        .describe('HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.'),
+})
+
+/**
  * Create the project's Trino login for the mode, or give an existing one a new password. The password is in this response only.
  * @summary Create or rotate a managed warehouse project login
  */
@@ -233,6 +262,26 @@ export const ManagedWarehouseConsoleLoginsCreateBody = /* @__PURE__ */ zod.objec
  */
 export const ManagedWarehouseConsoleLoginsPartialUpdateBody = /* @__PURE__ */ zod.object({
     disabled: zod.boolean().optional().describe('True switches the login off. False switches it back on.'),
+})
+
+/**
+ * Create a named Trino login that can read and write every project in the warehouse. The password is in this response only.
+ * @summary Create a managed warehouse full-access login
+ */
+export const managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameMax = 63
+
+export const managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameRegExp = new RegExp(
+    '^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$'
+)
+
+export const ManagedWarehouseConsoleLoginsFullAccessCreateBody = /* @__PURE__ */ zod.object({
+    username: zod
+        .string()
+        .max(managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameMax)
+        .regex(managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameRegExp)
+        .describe(
+            'Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.'
+        ),
 })
 
 /**
@@ -1419,6 +1468,12 @@ export const WarehouseTablesCreateBody = /* @__PURE__ */ zod
                 id: zod.number(),
                 uuid: zod.uuid(),
                 distinct_id: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneDistinctIdMax).nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneFirstNameMax).optional(),
                 last_name: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneLastNameMax).optional(),
                 email: zod.email().max(warehouseTablesCreateBodyCredentialCreatedByOneEmailMax),
@@ -1515,6 +1570,12 @@ export const WarehouseTablesUpdateBody = /* @__PURE__ */ zod
                 id: zod.number(),
                 uuid: zod.uuid(),
                 distinct_id: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneDistinctIdMax).nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneFirstNameMax).optional(),
                 last_name: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneLastNameMax).optional(),
                 email: zod.email().max(warehouseTablesUpdateBodyCredentialCreatedByOneEmailMax),
@@ -1618,6 +1679,12 @@ export const WarehouseTablesPartialUpdateBody = /* @__PURE__ */ zod
                         .string()
                         .max(warehouseTablesPartialUpdateBodyCredentialCreatedByOneDistinctIdMax)
                         .nullish(),
+                    type: zod
+                        .enum(['human', 'service_account'])
+                        .describe('\* `human` - Human\n\* `service_account` - Service account')
+                        .describe(
+                            'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                        ),
                     first_name: zod
                         .string()
                         .max(warehouseTablesPartialUpdateBodyCredentialCreatedByOneFirstNameMax)
@@ -1774,6 +1841,12 @@ export const WarehouseTablesUpdateSchemaCreateBody = /* @__PURE__ */ zod
                     .string()
                     .max(warehouseTablesUpdateSchemaCreateBodyCredentialCreatedByOneDistinctIdMax)
                     .nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod
                     .string()
                     .max(warehouseTablesUpdateSchemaCreateBodyCredentialCreatedByOneFirstNameMax)

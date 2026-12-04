@@ -25,6 +25,7 @@ from mitmproxy import http
 LOG_DIR = Path(os.environ.get("MOCK_LOG_DIR", "/logs"))
 MANIFEST = Path(os.environ.get("MOCK_MANIFEST", "/mock/manifest.json"))
 CATALOG = Path(os.environ.get("MOCK_CATALOG", "/mock/catalog.json"))
+TOOL_CATALOG = Path(os.environ.get("MOCK_TOOL_CATALOG", "/mock/tool-catalog.json"))
 
 # Seconds after the login starts before the fake user acts on the approval page.
 APPROVE_AFTER_S = float(os.environ.get("MOCK_APPROVE_AFTER_S", "4"))
@@ -34,7 +35,13 @@ SCENARIOS = {
     18081: {"name": "never", "login": "never", "events": 0},
     18082: {"name": "denied", "login": "deny", "events": 0},
     18083: {"name": "quiet", "login": "approve", "events": 0},
+    # A returning user: the login approves the project the app already sends to, as in the
+    # `storefront-posthog` and `storefront-connected` fixtures.
+    18084: {"name": "existing", "login": "approve", "events": 12, "project": 4242},
 }
+
+# The project token the fixtures with PostHog already in them use.
+EXISTING_TOKEN = "phc_hedgegoods4242existingprojecttoken"
 
 APP_HOSTS = {"us.posthog.com", "eu.posthog.com"}
 INGEST_HOSTS = {"us.i.posthog.com", "eu.i.posthog.com"}
@@ -43,7 +50,9 @@ PASSTHROUGH_PATHS = ("/static/",)
 _lock = threading.RLock()
 _ids = itertools.count(100_001)
 logins: dict[str, dict] = {}  # device_code -> login
-tokens: dict[str, int] = {}  # access or refresh token -> project id
+tokens: dict[str, int] = {}  # access or refresh token -> project key
+# Each approved login gets its own project, keyed apart from the id PostHog shows, so sessions that share
+# a fixed project id (the `existing` scenario) don't share its settings.
 projects: dict[int, dict] = {}
 
 
@@ -94,14 +103,15 @@ def bearer(flow: http.HTTPFlow) -> str | None:
     return auth[7:] if auth.lower().startswith("bearer ") else None
 
 
-def new_project() -> dict:
-    pid = next(_ids)
+def new_project(public_id: int | None = None, api_token: str | None = None) -> int:
+    key = next(_ids)
+    pid = key if public_id is None else public_id
     project = {
         "id": pid,
         "uuid": f"0190a000-0000-7000-8000-{pid:012d}",
         "name": "Default project",
         "organization": "0190a000-0000-7000-8000-000000000001",
-        "api_token": "phc_" + secrets.token_urlsafe(30).replace("-", "a"),
+        "api_token": api_token or "phc_" + secrets.token_urlsafe(30).replace("-", "a"),
         "timezone": "UTC",
         "session_recording_opt_in": False,
         "capture_console_log_opt_in": False,
@@ -110,23 +120,24 @@ def new_project() -> dict:
         "is_demo": False,
         "completed_snippet_onboarding": False,
         "ingested_event": False,
+        "external_data_sources": [],
     }
-    projects[pid] = project
-    return project
+    projects[key] = project
+    return key
 
 
-def issue_tokens(project_id: int, scope: str) -> dict:
+def issue_tokens(key: int, scope: str) -> dict:
     access = "pha_" + secrets.token_urlsafe(32)
     refresh = "phr_" + secrets.token_urlsafe(32)
-    tokens[access] = project_id
-    tokens[refresh] = project_id
+    tokens[access] = key
+    tokens[refresh] = key
     return {
         "access_token": access,
         "refresh_token": refresh,
         "token_type": "Bearer",
         "expires_in": 3600,
         "scope": scope,
-        "scoped_teams": [project_id],
+        "scoped_teams": [projects[key]["id"]],
     }
 
 
@@ -175,22 +186,27 @@ def token(flow, scenario):
             log("login_denied", flow, scenario, user_code=login["user_code"], polls=login["polls"])
             return respond(flow, 400, {"error": "access_denied"})
         if login["project"] is None:
-            login["project"] = new_project()["id"]
+            fixed = SCENARIOS_BY_NAME[login["scenario"]].get("project")
+            if isinstance(fixed, int):
+                login["project"] = new_project(fixed, EXISTING_TOKEN)
+            else:
+                login["project"] = new_project()
         log(
             "login_approved",
             flow,
             scenario,
-            project=login["project"],
+            project=projects[login["project"]]["id"],
+            login=login["project"],
             user_code=login["user_code"],
             polls=login["polls"],
         )
         return respond(flow, 200, issue_tokens(login["project"], login["scope"]))
     if grant == "refresh_token":
-        pid = tokens.get(fields.get("refresh_token", ""))
-        if pid is None:
+        key = tokens.get(fields.get("refresh_token", ""))
+        if key is None:
             return respond(flow, 400, {"error": "invalid_grant"})
-        log("token_refreshed", flow, scenario, project=pid)
-        return respond(flow, 200, issue_tokens(pid, fields.get("scope", "")))
+        log("token_refreshed", flow, scenario, project=projects[key]["id"], login=key)
+        return respond(flow, 200, issue_tokens(key, fields.get("scope", "")))
     log("token_unsupported_grant", flow, scenario, grant=grant)
     respond(flow, 400, {"error": "unsupported_grant_type"})
 
@@ -202,16 +218,20 @@ PROJECT_PATH = re.compile(r"^/api/(?:organizations/[^/]+/)?(?:environments|proje
 def api(flow, scenario):
     path = urlparse(flow.request.path).path
     token_value = bearer(flow)
-    pid = tokens.get(token_value or "")
-    if pid is None:
+    key = tokens.get(token_value or "")
+    if key is None:
         log("api_unauthenticated", flow, scenario)
         return respond(
             flow, 401, {"type": "authentication_error", "code": "not_authenticated", "detail": "Invalid token."}
         )
-    project = projects[pid]
+    project = projects[key]
+    pid = project["id"]
+
+    def note(kind: str, **extra) -> None:
+        log(kind, flow, scenario, project=pid, login=key, **extra)
 
     if path in ("/api/users/@me/",):
-        log("api", flow, scenario, project=pid)
+        note("api")
         return respond(
             flow,
             200,
@@ -227,7 +247,7 @@ def api(flow, scenario):
 
     if path.rstrip("/") == "/api/personal_api_keys/@current":
         # The MCP tool handlers behind `hog api call` read the caller's access from here.
-        log("api", flow, scenario, project=pid)
+        note("api")
         return respond(
             flow,
             200,
@@ -238,7 +258,7 @@ def api(flow, scenario):
     if match:
         requested, rest = match.groups()
         if requested != "@current" and int(requested) != pid:
-            log("api_wrong_project", flow, scenario, project=pid, requested=requested)
+            note("api_wrong_project", requested=requested)
             return respond(
                 flow,
                 403,
@@ -252,14 +272,14 @@ def api(flow, scenario):
         if rest == "":
             if flow.request.method == "PATCH" and isinstance(body, dict):
                 project.update(body)
-                log("project_updated", flow, scenario, project=pid, fields=body)
+                note("project_updated", fields=body)
             else:
-                log("api", flow, scenario, project=pid)
+                note("api")
             return respond(flow, 200, project)
         if rest == "add_product_intent/":
             intent = (body or {}).get("product_type")
             project["product_intents"].append({"product_type": intent})
-            log("product_intent", flow, scenario, project=pid, product=intent)
+            note("product_intent", product=intent)
             return respond(flow, 200, project)
         if rest == "product_enablement/" and flow.request.method == "POST":
             # The server owns each recipe, as in posthog/api/product_enablement.py.
@@ -271,17 +291,44 @@ def api(flow, scenario):
                     continue
                 results[product] = "already_enabled" if project[field] else "enabled"
                 project[field] = True
-            log("product_enabled", flow, scenario, project=pid, results=results)
+            note("product_enabled", results=results)
             return respond(flow, 200, {"results": results})
         if rest.startswith("releases/flag_suggestions"):
             # `create-feature-flag` reads this right after it creates the flag, and reports the whole call
             # as failed when the answer has no `current` list.
-            log("api_generic", flow, scenario, project=pid, body=None)
+            note("api_generic", body=None)
             return respond(flow, 200, {"current": [], "suggestions": [], "auto_release": False})
+        if rest.startswith("external_data_sources"):
+            sources = project["external_data_sources"]
+            if flow.request.method == "POST" and rest == "external_data_sources/":
+                # Only the field names are logged, because the payload holds the source's credentials.
+                payload = body if isinstance(body, dict) else {}
+                source = {
+                    "id": f"0190a000-0000-7000-9000-{next(_ids):012d}",
+                    "source_type": payload.get("source_type"),
+                    "status": "Running",
+                    "prefix": payload.get("prefix"),
+                }
+                sources.append(source)
+                log(
+                    "warehouse_source_created",
+                    flow,
+                    scenario,
+                    project=pid,
+                    source_type=source["source_type"],
+                    fields=sorted(payload.keys()),
+                    payload_fields=sorted((payload.get("payload") or {}).keys())
+                    if isinstance(payload.get("payload"), dict)
+                    else None,
+                )
+                return respond(flow, 201, source)
+            if flow.request.method == "GET" and rest.split("?")[0] == "external_data_sources/":
+                log("api", flow, scenario, project=pid)
+                return respond(flow, 200, {"results": sources, "count": len(sources), "next": None, "previous": None})
         if rest.startswith("query"):
             query = ((body or {}).get("query") or {}).get("query", "")
             count = scenario["events"] if "count()" in query and "from events" in query else 0
-            log("query", flow, scenario, project=pid, query=query[:300], answered=count)
+            note("query", query=query[:300], answered=count)
             return respond(
                 flow,
                 200,
@@ -290,7 +337,7 @@ def api(flow, scenario):
 
     # Anything else an agent reaches through `hog api`: record it and answer like an empty project.
     body = body_json(flow)
-    log("api_generic", flow, scenario, project=pid, body=body)
+    note("api_generic", body=body)
     if flow.request.method == "GET":
         return respond(flow, 200, {"results": [], "count": 0, "next": None, "previous": None})
     if flow.request.method == "DELETE":
@@ -333,6 +380,10 @@ class FakePostHog:
             return ingestion(flow, scenario)
         if host not in APP_HOSTS:
             return
+        if path == "/api/wizard/tool_catalog/":
+            # Public in PostHog, so `hog setup` fetches it without a token.
+            log("tool_catalog", flow, scenario)
+            return respond(flow, 200, TOOL_CATALOG.read_bytes())
         if path == "/api/cli/catalog.json":
             log("catalog", flow, scenario)
             return respond(flow, 200, CATALOG.read_bytes())

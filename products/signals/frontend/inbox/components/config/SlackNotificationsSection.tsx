@@ -50,7 +50,7 @@ function SlackCardHeader({ title, description }: { title: string; description: R
     )
 }
 
-/** The Settings tab separates these cards with rules inside its own card. */
+/** The settings page separates these cards with rules inside the Notifications setting. */
 const SLACK_CARD_CLASS_NAME = 'flex flex-col gap-3 border-b border-primary py-2.5 first:pt-0 last:border-b-0 last:pb-0'
 
 /** Shown when there's no Slack workspace connected – links out to integration settings. */
@@ -441,16 +441,20 @@ export function SlackNotificationsSection(): JSX.Element {
     const { slackIntegrations, integrationsLoading } = useValues(integrationsLogic)
 
     if (integrationsLoading && slackIntegrations === undefined) {
-        return <LemonSkeleton className="h-20 w-full" />
+        return <LemonSkeleton className="h-20 w-full max-w-200" />
     }
 
     const integrations = slackIntegrations ?? []
     if (integrations.length === 0) {
-        return <ConnectSlackPrompt />
+        return (
+            <div className="max-w-200">
+                <ConnectSlackPrompt />
+            </div>
+        )
     }
 
     return (
-        <div className="flex flex-col gap-3">
+        <div className="flex max-w-200 flex-col gap-3">
             <TeamChannelCard integrations={integrations} />
             <PerUserNotificationCard integrations={integrations} />
         </div>
