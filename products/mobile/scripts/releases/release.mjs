@@ -45,12 +45,18 @@ function git(...args) {
     return run('git', args, { cwd: repoRoot })
 }
 
-function api(path, data, method = data ? 'POST' : 'GET') {
+function api(path, data, method = data ? 'POST' : 'GET', token) {
     const args = ['api', `repos/${repo}/${path}`, '--method', method]
     if (data) {
         args.push('--input', '-')
     }
-    return JSON.parse(run('gh', args, { input: data ? JSON.stringify(data) : undefined, stdio: 'pipe' }) || 'null')
+    return JSON.parse(
+        run('gh', args, {
+            input: data ? JSON.stringify(data) : undefined,
+            stdio: 'pipe',
+            ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}),
+        }) || 'null'
+    )
 }
 
 function optionalApi(path) {
@@ -149,7 +155,7 @@ function plan(base, head) {
     if (process.env.GITHUB_OUTPUT) {
         appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `present=${Boolean(path)}\nrequest=${path ?? ''}\nkind=${request?.kind ?? ''}\nrelease_tag=${request ? releaseTag(request.id) : ''}\n`
+            `present=${Boolean(path)}\nrequest=${path ?? ''}\nkind=${request?.kind ?? ''}\n`
         )
     }
     return path
@@ -325,6 +331,27 @@ function releaseTag(id) {
     return `mobile-release/${id}`
 }
 
+function releaseTagCommit(id) {
+    const ref = optionalApi(`git/ref/tags/${releaseTag(id)}`)
+    if (!ref) {
+        return null
+    }
+    let target = ref.object
+    while (target.type === 'tag') {
+        target = api(`git/tags/${target.sha}`).object
+    }
+    if (target.type !== 'commit') {
+        throw new Error('The mobile release tag must point to a commit')
+    }
+    return target.sha
+}
+
+function assertReleaseTag(id, commit) {
+    if (releaseTagCommit(id) !== commit) {
+        throw new Error('The mobile release tag does not match the tested commit')
+    }
+}
+
 function downloadReceipt(id) {
     return JSON.parse(
         run('gh', [
@@ -431,15 +458,53 @@ function deploymentStatus(id, state) {
     api(`deployments/${id}/statuses`, { state, log_url: process.env.MOBILE_RELEASE_RUN_URL, auto_inactive: false })
 }
 
-async function publish() {
+function hostedRequest() {
     assertHosted()
-    checkRequests()
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
     const requestPath = plan(event.before, process.env.GITHUB_SHA)
     if (!requestPath) {
         throw new Error('The triggering push did not add a release request')
     }
-    const request = readRequest(join(repoRoot, requestPath))
+    return readRequest(join(repoRoot, requestPath))
+}
+
+function reportPublication(request, commit) {
+    appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        `Published mobile ${request.kind} request **${request.id}** from \`${commit}\`. [Receipt](https://github.com/${repo}/releases/tag/${releaseTag(request.id)})\n`
+    )
+}
+
+function finalize() {
+    const request = hostedRequest()
+    const commit = process.env.GITHUB_SHA
+    const existing = releaseReceipt(request.id)
+    if (
+        !existing ||
+        existing.release.draft ||
+        existing.receipt.state !== 'complete' ||
+        existing.receipt.commit !== commit ||
+        !isDeepStrictEqual(existing.receipt.request, request)
+    ) {
+        throw new Error('Finalization requires a completed GitHub release for the exact request and commit')
+    }
+    finalizeReceipt(request, existing.receipt)
+}
+
+function finalizeReceipt(request, receipt) {
+    assertReleaseTag(request.id, receipt.commit)
+    const current = productionState()
+    if (!current || current.request.id === request.previousRelease || current.request.id === request.id) {
+        advancePointer(receipt)
+    }
+    reportPublication(request, receipt.commit)
+}
+
+async function publish(deferFinalization) {
+    const claimToken = process.env.MOBILE_RELEASE_CLAIM_TOKEN
+    delete process.env.MOBILE_RELEASE_CLAIM_TOKEN
+    const request = hostedRequest()
+    checkRequests()
     const commit = process.env.GITHUB_SHA
     const existing = releaseReceipt(request.id)
     if (
@@ -447,9 +512,8 @@ async function publish() {
         existing.receipt.commit === commit &&
         JSON.stringify(existing.receipt.request) === JSON.stringify(request)
     ) {
-        const current = productionState()
-        if (!current || current.request.id === request.previousRelease || current.request.id === request.id) {
-            advancePointer(existing.receipt)
+        if (!deferFinalization) {
+            finalizeReceipt(request, existing.receipt)
         }
         saveReceipt(existing.receipt)
         console.log('Release already completed; no EAS publication repeated')
@@ -459,6 +523,9 @@ async function publish() {
         throw new Error(
             'Request already claimed or bound to other source. Reconcile its EAS results before retrying; see RELEASING.md'
         )
+    }
+    if (!claimToken) {
+        throw new Error('Creating a mobile release requires the Releaser App token')
     }
     const previous = productionState()
     for (const name of requestFiles()) {
@@ -521,15 +588,28 @@ async function publish() {
             commit,
             request,
             claim: () => {
+                const tag = releaseTag(request.id)
+                const existingCommit = releaseTagCommit(request.id)
+                if (existingCommit === null) {
+                    api('git/refs', { ref: `refs/tags/${tag}`, sha: commit }, 'POST', claimToken)
+                    assertReleaseTag(request.id, commit)
+                } else if (existingCommit !== commit) {
+                    throw new Error('The mobile release tag does not match the tested commit')
+                }
                 saveReceipt(receipt)
-                const release = api('releases', {
-                    tag_name: releaseTag(request.id),
-                    target_commitish: commit,
-                    draft: true,
-                    prerelease: true,
-                    name: `Mobile ${request.id}`,
-                    body: JSON.stringify(receipt, null, 2),
-                })
+                const release = api(
+                    'releases',
+                    {
+                        tag_name: tag,
+                        target_commitish: commit,
+                        draft: true,
+                        prerelease: true,
+                        name: `Mobile ${request.id}`,
+                        body: JSON.stringify(receipt, null, 2),
+                    },
+                    'POST',
+                    claimToken
+                )
                 releaseId = release.id
             },
             stage: async () => {
@@ -602,6 +682,7 @@ async function publish() {
                 return staged
             },
             publish: (staged) => {
+                assertReleaseTag(request.id, commit)
                 if (request.kind === 'native') {
                     for (const build of staged.builds) {
                         run(
@@ -651,6 +732,7 @@ async function publish() {
                 if (!isDeepStrictEqual(downloadReceipt(request.id), receipt)) {
                     throw new Error('Uploaded release receipt differs; reconcile the draft before retrying')
                 }
+                assertReleaseTag(request.id, commit)
                 api(
                     `releases/${releaseId}`,
                     {
@@ -661,14 +743,15 @@ async function publish() {
                     },
                     'PATCH'
                 )
-                advancePointer(receipt)
+                if (!deferFinalization) {
+                    advancePointer(receipt)
+                }
                 return receipt
             },
         })
-        appendFileSync(
-            process.env.GITHUB_STEP_SUMMARY,
-            `Published mobile ${request.kind} request **${request.id}** from \`${commit}\`. [Receipt](https://github.com/${repo}/releases/tag/${releaseTag(request.id)})\n`
-        )
+        if (!deferFinalization) {
+            reportPublication(request, commit)
+        }
     } catch (error) {
         if (deployment && !receipt.staged) {
             deploymentStatus(deployment.id, 'failure')
@@ -687,6 +770,7 @@ async function main() {
             initial: { type: 'boolean' },
             base: { type: 'string' },
             head: { type: 'string' },
+            'defer-finalization': { type: 'boolean' },
         },
     })
     const [command, kind] = positionals
@@ -719,7 +803,9 @@ async function main() {
         const { expoRequire } = expoConfig()
         console.log(JSON.stringify(await nativeFingerprints(expoRequire), null, 2))
     } else if (command === 'publish') {
-        await publish()
+        await publish(values['defer-finalization'])
+    } else if (command === 'finalize') {
+        finalize()
     } else {
         throw new Error(
             'Use release:request, release:check, release:fingerprint or release:test. Publishing is hosted by Mobile Release'

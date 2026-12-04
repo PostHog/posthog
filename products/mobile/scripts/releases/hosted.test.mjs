@@ -88,6 +88,7 @@ function fixture(t) {
         JSON.stringify({
             releases: {},
             tags: {},
+            releaseTags: {},
             pointer: null,
             deployments: [],
             deploymentStatuses: [],
@@ -145,6 +146,7 @@ function fixture(t) {
                 GITHUB_STEP_SUMMARY: join(temporary, 'summary.md'),
                 GITHUB_OUTPUT: join(temporary, 'output'),
                 MOBILE_RELEASE_RUN_URL: 'https://example.com/run',
+                MOBILE_RELEASE_CLAIM_TOKEN: 'example-claim-token',
                 MOBILE_RELEASE_BASE: '',
                 MOBILE_OTA_SIGNING_KEY_PATH: keyPath,
                 ...options,
@@ -362,9 +364,7 @@ test('plan uses actual git additions and PR validation rejects unchanged native 
     f.addRequest('native-140', 'native', null, '1.3.0')
     const planned = f.invoke(['plan', '--base', f.before(), '--head', f.head()])
     assert.equal(planned.status, 0, planned.stderr)
-    const output = readFileSync(join(f.temporary, 'output'), 'utf8')
-    assert.match(output, /^present=true$/m)
-    assert.match(output, /^release_tag=mobile-release\/native-140$/m)
+    assert.match(readFileSync(join(f.temporary, 'output'), 'utf8'), /present=true/)
     const checked = f.invoke(['check'], { MOBILE_RELEASE_BASE: f.before(), MOBILE_FAKE_VERSION: '1.3.0' })
     assert.notEqual(checked.status, 0)
     assert.match(checked.stderr, /must increase/)
@@ -379,6 +379,59 @@ test('plan uses actual git additions and PR validation rejects unchanged native 
     assert.equal(corrected.status, 0, corrected.stderr)
     assert.equal(f.state().releases['mobile-release/native-140'], undefined)
     assert.equal(f.state().releases['mobile-release/native-corrected'].draft, false)
+})
+
+test('a release uses the App to claim its draft and a fresh token to update production', (t) => {
+    const f = fixture(t)
+    f.addRequest('native-140', 'native', null)
+    const options = { MOBILE_FAKE_REQUIRE_POINTER_TOKEN: '1' }
+
+    let outcome = f.invoke(['publish'], { ...options, MOBILE_RELEASE_CLAIM_TOKEN: '' })
+    assert.notEqual(outcome.status, 0)
+    assert.match(outcome.stderr, /requires the Releaser App token/)
+    assert.deepEqual(f.state().releases, {})
+
+    const state = f.state()
+    const annotated = 'e'.repeat(40)
+    state.releaseTags['mobile-release/native-140'] = { type: 'tag', sha: annotated }
+    state.tags[annotated] = { object: { type: 'commit', sha: f.head() } }
+    writeFileSync(f.stateFile, JSON.stringify(state))
+    outcome = f.invoke(['publish', '--defer-finalization'], options)
+    assert.equal(outcome.status, 0, outcome.stderr)
+    assert.equal(f.state().pointer, null)
+
+    const published = f.state()
+    outcome = f.invoke(['finalize'], {
+        ...options,
+        GH_TOKEN: 'example-pointer-token',
+        MOBILE_RELEASE_CLAIM_TOKEN: '',
+    })
+    assert.equal(outcome.status, 0, outcome.stderr)
+    const finalized = f.state()
+    assert.equal(finalized.tags[finalized.pointer].object.sha, f.head())
+    assert.deepEqual(finalized.submissions, published.submissions)
+    assert.equal(finalized.expoReads, published.expoReads)
+    assert.deepEqual(
+        finalized.commands.filter(({ tool }) => tool === 'eas'),
+        published.commands.filter(({ tool }) => tool === 'eas')
+    )
+})
+
+test('an OTA whose release tag changes during staging cannot be promoted', (t) => {
+    const f = fixture(t)
+    f.addRequest('native-140', 'native', null)
+    const native = f.invoke(['publish'])
+    assert.equal(native.status, 0, native.stderr)
+    const productionPointer = f.state().pointer
+
+    f.addRequest('ota-fix', 'ota', 'native-140')
+    const outcome = f.invoke(['publish'], { MOBILE_FAKE_FAIL: 'move-release-tag' })
+    assert.notEqual(outcome.status, 0)
+    assert.match(outcome.stderr, /release tag does not match the tested commit/)
+    const state = f.state()
+    assert.equal(state.releases['mobile-release/ota-fix'].draft, true)
+    assert.equal(state.pointer, productionPointer)
+    assert.ok(!state.commands.some(({ command }) => command === 'update:republish'))
 })
 
 test('a different App Store Connect destination stops a native release before it is claimed', (t) => {

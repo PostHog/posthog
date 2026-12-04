@@ -22,7 +22,6 @@ jobs:
         outputs:
             present: ${{ steps.plan.outputs.present }}
             kind: ${{ steps.plan.outputs.kind }}
-            release_tag: ${{ steps.plan.outputs.release_tag }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
@@ -98,7 +97,7 @@ jobs:
               with:
                   eas-version: 24.8.0
                   token: ${{ secrets.MOBILE_PRODUCTION_EXPO_TOKEN }}
-            - name: Get release tagging token
+            - name: Get release claim token
               id: release-token
               uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
@@ -106,29 +105,10 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
                   permission-contents: write
                   permission-workflows: write
-            - name: Pin the release tag to the tested commit
-              env:
-                  GH_TOKEN: ${{ steps.release-token.outputs.token }}
-                  RELEASE_SHA: ${{ github.sha }}
-                  RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
-              run: |
-                  # The receipt must use this existing tag so GITHUB_TOKEN does not
-                  # need Workflows write permission when master has moved on.
-                  : "${RELEASE_TAG:?Missing release tag from the validated request}"
-                  existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" \
-                    --jq ".[] | select(.ref == \"refs/tags/$RELEASE_TAG\") | .object.sha")
-                  if [[ -n "$existing_sha" ]]; then
-                    if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
-                      echo "::error::The mobile release tag does not match the tested commit"
-                      exit 1
-                    fi
-                  else
-                    gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
-                      -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$RELEASE_SHA" > /dev/null
-                  fi
             - name: Stage and publish the exact tested source
               env:
                   GH_TOKEN: ${{ github.token }}
+                  MOBILE_RELEASE_CLAIM_TOKEN: ${{ steps.release-token.outputs.token }}
                   MOBILE_RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
                   APP_VARIANT: production
                   EXPO_PUBLIC_SIGNUP_LINK: '0'
@@ -144,7 +124,20 @@ jobs:
                     trap 'rm -f "$MOBILE_OTA_SIGNING_KEY_PATH"' EXIT
                   fi
                   unset MOBILE_OTA_SIGNING_KEY
-                  node scripts/releases/release.mjs publish
+                  node scripts/releases/release.mjs publish --defer-finalization
+            - name: Get production pointer token
+              id: pointer-token
+              # Mint after staging and publication, which can outlive the first token.
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_RELEASER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
+                  permission-contents: write
+                  permission-workflows: write
+            - name: Finalize the production pointer
+              env:
+                  GH_TOKEN: ${{ steps.pointer-token.outputs.token }}
+              run: node scripts/releases/release.mjs finalize
             - name: Preserve the release receipt
               if: always()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
