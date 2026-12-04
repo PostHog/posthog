@@ -2553,6 +2553,12 @@ class HogFlowActionSerializer(serializers.Serializer):
                 # Nothing runs a goal's bytecode, and keeping a client's would let a later reader trust it.
                 for entry in data["config"]["goal"].get("events") or []:
                     if isinstance(entry.get("filters"), dict):
+                        # The goal editor reads these events, and a non-list or a null entry crashes it.
+                        events = entry["filters"].get("events")
+                        if events is not None and not (
+                            isinstance(events, list) and all(isinstance(event, dict) for event in events)
+                        ):
+                            raise serializers.ValidationError({"config": {"goal": "Each goal needs a list of events."}})
                         entry["filters"].pop("bytecode", None)
                         entry["filters"].pop("bytecode_contract", None)
             # The web builder saves a goal mid-edit, and publish checks what the goal matches.
@@ -3197,7 +3203,13 @@ class HogFlowConversionSerializer(serializers.Serializer):
         # event-based goal as an object in 'filters' (e.g. {"events": [...], "source": "events"}).
         # That belongs in 'events' — relocate it before field validation so the old shape is still
         # accepted and compiled (filters only takes an array of property conditions) instead of 400ing.
-        if isinstance(data, dict) and isinstance(data.get("filters"), dict) and data["filters"].get("events"):
+        # A non-list 'events' is left in place for the field to refuse with a 400.
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("filters"), dict)
+            and data["filters"].get("events")
+            and isinstance(data.get("events") or [], list)
+        ):
             data = {**data, "events": [*(data.get("events") or []), {"filters": data["filters"]}], "filters": []}
         return super().to_internal_value(data)
 
