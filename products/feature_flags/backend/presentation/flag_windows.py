@@ -11,7 +11,7 @@ from typing import cast
 from django.utils import timezone
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema_serializer
-from rest_framework import serializers, status, viewsets
+from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -21,6 +21,7 @@ from posthog.schema import ProductKey
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend_schema
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.exceptions import Conflict
 from posthog.permissions import is_scout_sandbox_request, is_service_auth
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -154,7 +155,7 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except FlagWindowNotFound:
             raise NotFound("No window with this ID in the project.")
         except FlagWindowNotSuspicious as error:
-            return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
+            raise Conflict(str(error))
         return Response(FlagWindowSerializer(window).data)
 
     def _access_control(self, request: ValidatedRequest) -> UserAccessControl | None:
