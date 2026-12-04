@@ -35,7 +35,7 @@ from products.workflows.backend.models.messaging_notices import (
     MessagingNotice,
     MessagingNoticeEpisode,
 )
-from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow
+from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow, workflows_user_can_view
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
 REMINDER_INTERVAL = timedelta(days=7)
@@ -110,22 +110,21 @@ def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[s
     }
     if not live or not workflow_ids:
         return set()
-    entry_team_by_project = {team.project_id: team.id for team in live.values()}
-    # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
-    environments = Team.objects.filter(project_id__in=entry_team_by_project).values_list("id", "project_id")
-    wanted = set()
+    # Entries live on the team `resolve_effective_team_id` gives, but the report checked the workflow's own environment.
+    environments = [*live.values(), *Team.objects.filter(parent_team_id__in=live).select_related("organization")]
+    wanted: set[tuple[int, str]] = set()
     with authorization.authorization_session():
-        for environment_id, project_id in environments:
-            workflows = (
-                HogFlow.objects.filter(team_id=environment_id, id__in=workflow_ids)
-                .select_related("team__organization")
-                .only("id", "created_by_id", "team")
+        for environment in environments:
+            if not notices_enabled(environment):
+                continue
+            workflows = HogFlow.objects.filter(team_id=environment.id, id__in=workflow_ids).values_list(
+                "id", "created_by_id"
             )
-            for workflow in workflows:
-                if notices_enabled(workflow.team) and users_who_can_view_workflow(
-                    workflow.team, str(workflow.id), workflow.created_by_id, [user]
-                ):
-                    wanted.add((entry_team_by_project[project_id], str(workflow.id)))
+            readable = workflows_user_can_view(
+                environment, user, [(str(workflow_id), created_by_id) for workflow_id, created_by_id in workflows]
+            )
+            entry_team_id = environment.parent_team_id or environment.id
+            wanted.update((entry_team_id, workflow_id) for workflow_id in readable)
     return wanted
 
 

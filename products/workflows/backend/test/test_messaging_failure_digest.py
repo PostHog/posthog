@@ -153,6 +153,17 @@ class TestMessagingFailureDigest(BaseTest):
         assert "Workflow 'Welcome' is failing" in body
         assert "Nurture" not in body
 
+    def test_a_failure_in_a_child_environment_of_another_project_is_emailed(self) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        assert environment.project_id != self.team.project_id
+        self.report("Welcome", team=environment)
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+
     def test_a_creator_denied_the_workflow_in_its_environment_gets_no_email(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -215,6 +226,12 @@ class TestMessagingFailureDigest(BaseTest):
         assert "evil.test" not in subject
 
     def test_sending_costs_the_same_however_many_workflows_failed(self) -> None:
+        OrganizationDomain.objects.create(
+            organization=self.organization, domain="example.com", verified_at=datetime(2026, 12, 1, tzinfo=UTC)
+        )
+        self.organization.enforce_verified_domains = True
+        self.organization.save()
+
         def send_a_day_with(failures: int, day: int) -> int:
             for number in range(failures):
                 self.report(f"Flow {number}")
