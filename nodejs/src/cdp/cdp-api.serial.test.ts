@@ -3108,10 +3108,25 @@ describe('CDP API', () => {
                 .send(payload)
 
         let produceOutput: jest.SpyInstance
+        let emailStatusRecords: () => Buffer[]
+        const publishHogFlowReload = async (hogFlowId: string): Promise<void> => {
+            const delivered = new Promise<void>((resolve) =>
+                hub.pubSub.on<{ hogFlowIds: string[] }>('reload-hog-flows', ({ hogFlowIds }) => {
+                    if (hogFlowIds.includes(hogFlowId)) {
+                        resolve()
+                    }
+                })
+            )
+            await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId: team.id, hogFlowIds: [hogFlowId] }))
+            await delivered
+        }
         const emailStatusRows = (): Record<string, unknown>[] =>
-            produceOutput.mock.calls
-                .filter(([output]) => output === 'email_status')
-                .map(([, message]) => parseJSON(message.value.toString()))
+            emailStatusRecords().flatMap((value) =>
+                value
+                    .toString()
+                    .split('\n')
+                    .map((row) => parseJSON(row))
+            )
 
         const sendAccepted = (flowId: string, payload: Record<string, unknown>) =>
             supertest(app)
@@ -3257,6 +3272,7 @@ describe('CDP API', () => {
                 return encoded
             })
             produceOutput = jest.spyOn(api['emailStatusService']['outputs'], 'produce')
+            emailStatusRecords = kafkaRecordsOn(api['config'].EMAIL_STATUS_TOPIC)
             const produce = RunIntake.prototype.produce
             jest.spyOn(RunIntake.prototype, 'produce').mockImplementation(async function (this: RunIntake, ...args) {
                 const produced = await produce.apply(this, args)
@@ -5338,10 +5354,10 @@ describe('CDP API', () => {
                     function_id: hogFlow.id,
                 }
                 expect(emailStatusRows()).toEqual([
-                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                     expect.objectContaining({ ...refusedSend, status: 'failed', reason: code }),
+                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                 ])
-                const [queuedRow, failedRow] = emailStatusRows()
+                const [failedRow, queuedRow] = emailStatusRows()
                 expect(failedRow.message_id).toEqual(queuedRow.message_id)
 
                 const retry = await sendOn(route, hogFlow.id, headers, keyed)
@@ -5508,10 +5524,10 @@ describe('CDP API', () => {
         })
 
         it.each([
-            ['a workflow with another trigger', () => transactionalFlow('schedule', 'active')],
-            ['a transactional email that is not active', () => transactionalFlow('api', 'draft')],
-            ['a workflow that only sends a push', () => withPushStep(transactionalFlow('api', 'active'), false)],
-        ])('refuses to run %s', async (_desc, flow) => {
+            ['a workflow with another trigger', () => transactionalFlow('schedule', 'active'), []],
+            ['a transactional email that is not active', () => transactionalFlow('api', 'draft'), ['failed', 'queued']],
+            ['a workflow that only sends a push', () => withPushStep(transactionalFlow('api', 'active'), false), []],
+        ] as const)('refuses to run %s', async (_desc, flow, loggedStatuses) => {
             const other = await insertHogFlow(flow())
 
             const res = await send(other.id, { Authorization: `Bearer ${mintToken(team.id, other.id)}` })
@@ -5519,6 +5535,45 @@ describe('CDP API', () => {
             expect(res.status).toEqual(400)
             expect(res.body).toEqual({ error: 'not_sendable' })
             expect(mockQueueInvocations).not.toHaveBeenCalled()
+            expect(emailStatusRows()).toEqual(
+                loggedStatuses.map((loggedStatus) =>
+                    expect.objectContaining({
+                        recipient: body.to,
+                        function_id: other.id,
+                        status: loggedStatus,
+                        reason: loggedStatus === 'failed' ? 'transactional_email_paused' : '',
+                    })
+                )
+            )
+        })
+
+        it('logs a keyed send refused by a disabled workflow apart from the send its key makes once the workflow is enabled', async () => {
+            const flow = await insertHogFlow(transactionalFlow('api', 'draft'))
+            const auth = { Authorization: `Bearer ${mintToken(team.id, flow.id)}` }
+            const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
+            const refused = await send(flow.id, auth, keyed)
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'active' WHERE id = $1`,
+                [flow.id],
+                'enable-workflow'
+            )
+            await publishHogFlowReload(flow.id)
+
+            const accepted = await send(flow.id, auth, keyed)
+
+            expect(refused.body).toEqual({ error: 'not_sendable' })
+            expect(accepted.status).toEqual(202)
+            const rows = emailStatusRows()
+            const underAcceptedId = (row: Record<string, unknown>): boolean =>
+                row.message_id === accepted.body.invocation_id
+            expect(rows.filter(underAcceptedId).map(({ status }) => status)).toEqual(['queued'])
+            expect(
+                rows.filter((row) => !underAcceptedId(row)).map(({ status, reason }) => ({ status, reason }))
+            ).toEqual([
+                { status: 'failed', reason: 'transactional_email_paused' },
+                { status: 'queued', reason: '' },
+            ])
         })
 
         it('sends an email whose workflow also has a push step', async () => {
@@ -5765,8 +5820,8 @@ describe('CDP API', () => {
                         function_id: hogFlow.id,
                     }
                     return [
-                        expect.objectContaining({ ...row, status: 'queued' }),
                         expect.objectContaining({ ...row, status: 'failed', reason }),
+                        expect.objectContaining({ ...row, status: 'queued' }),
                     ]
                 }
                 // An address the request schema refuses gets no row, as on a single send.
@@ -5863,6 +5918,7 @@ describe('CDP API', () => {
                     'the workflow is disabled',
                     400,
                     'not_sendable',
+                    'transactional_email_paused',
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5876,6 +5932,7 @@ describe('CDP API', () => {
                     'the workflow is gone',
                     400,
                     'not_sendable',
+                    null,
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5915,6 +5972,7 @@ describe('CDP API', () => {
                     "the workflow's sending is paused and the suspension lookup stalls",
                     422,
                     'sending_paused',
+                    'sending_paused',
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5939,6 +5997,7 @@ describe('CDP API', () => {
                     'email sending is suspended for the project',
                     422,
                     'sending_suspended',
+                    'sending_suspended',
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5960,8 +6019,9 @@ describe('CDP API', () => {
                 ],
             ])(
                 'refuses a whole batch when %s, a recipient already queued included, and publishes none of it',
-                async (_case, status, error, arrange) => {
+                async (_case, status, error, loggedReason, arrange) => {
                     const accepted = recipient('ada@example.com')
+                    const refused = recipient('bo@example.com')
                     const single = await send(
                         hogFlow.id,
                         { Authorization: `Bearer ${mintToken(team.id, hogFlow.id)}` },
@@ -5975,18 +6035,54 @@ describe('CDP API', () => {
                     expect(single.status).toEqual(202)
                     intakeRecords = kafkaRecordsOn(api['config'].CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
                     const release = await arrange()
-                    api['hogFlowManager']['onHogFlowsReloaded'](team.id, [hogFlow.id])
+                    await publishHogFlowReload(hogFlow.id)
 
                     const retry = await Promise.resolve(
                         sendBatch(TEMPLATE, {
                             variables: body.variables,
-                            recipients: [accepted, recipient('bo@example.com')],
+                            recipients: [accepted, refused],
                         })
                     ).finally(() => release?.())
 
                     expect(retry.status).toEqual(status)
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
+                    const acceptedId = single.body.invocation_id
+                    const attemptsOf = (to: string) => {
+                        const rows = emailStatusRows().filter(
+                            (row) => row.recipient === to && row.message_id !== acceptedId
+                        )
+                        return {
+                            messages: new Set(rows.map((row) => row.message_id)).size,
+                            rows: rows.map(({ status, reason }) => ({ status, reason })),
+                        }
+                    }
+                    expect([attemptsOf(accepted.to), attemptsOf(refused.to)]).toEqual(
+                        [accepted, refused].map(() =>
+                            loggedReason
+                                ? {
+                                      messages: 1,
+                                      rows: [
+                                          { status: 'failed', reason: loggedReason },
+                                          { status: 'queued', reason: '' },
+                                      ],
+                                  }
+                                : { messages: 0, rows: [] }
+                        )
+                    )
+                    const refusedIds = emailStatusRows()
+                        .filter(
+                            (row) =>
+                                [accepted.to, refused.to].some((to) => to === row.recipient) &&
+                                row.message_id !== acceptedId
+                        )
+                        .map((row) => row.message_id)
+                    expect(new Set(refusedIds).size).toEqual(loggedReason ? 2 : 0)
+                    expect(
+                        emailStatusRows()
+                            .filter((row) => row.message_id === acceptedId)
+                            .map(({ status }) => status)
+                    ).toEqual(['queued'])
                 }
             )
 
