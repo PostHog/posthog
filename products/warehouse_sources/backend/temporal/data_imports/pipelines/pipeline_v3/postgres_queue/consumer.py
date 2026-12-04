@@ -54,6 +54,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    HISTORY_PROJECTION_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     release_group_table_handle,
 )
@@ -231,6 +234,8 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     # an earlier batch of the run did not load, and a retry of the final batch cannot load it
     INCOMPLETE_RUN_ERROR,
+    # the history settings or the batch's version times are wrong, which no retry changes
+    HISTORY_PROJECTION_ERROR,
     # one key's rows and the open history versions they touch are above deltalite's source limit
     HISTORY_CALL_TOO_LARGE_ERROR,
 )

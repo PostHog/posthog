@@ -52,9 +52,17 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     IDEMPOTENCY_HIT_TOTAL,
     PARQUET_READ_DURATION_SECONDS,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.projections import (
+    KNOWN_PROJECTIONS,
+    extra_projections,
+    projection_writers,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.replace_rows import (
     apply_replace_scope,
     replace_scope_applies,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    HistoryProjectionError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GROUP_TABLE_HANDLES,
@@ -171,12 +179,28 @@ def _load_job(job_id: str) -> ExternalDataJob:
     return ExternalDataJob.objects.prefetch_related("schema", "schema__source", "schema__table").get(id=job_id)
 
 
-def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
-    if export_signal.projections != [IDENTITY_PROJECTION]:
+def _refuse_unsupported_projections(export_signal: ExportSignalMessage, *, writes_to_warehouse: bool) -> None:
+    batch = f"Batch {export_signal.batch_index} of run {export_signal.run_uuid}"
+    if not export_signal.projections or set(export_signal.projections) - set(KNOWN_PROJECTIONS):
         raise ValueError(
-            f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
-            f"{export_signal.projections}, and this loader writes only {[IDENTITY_PROJECTION]}"
+            f"{batch} asks for projections {export_signal.projections}, "
+            f"and this loader writes only {list(KNOWN_PROJECTIONS)}"
         )
+    extras = extra_projections(export_signal)
+    if not extras:
+        return
+    # A run without its table would need its own completion path, and no extractor sends one yet.
+    if IDENTITY_PROJECTION not in export_signal.projections:
+        raise ValueError(f"{batch} asks for {extras} without {IDENTITY_PROJECTION}")
+    # Only an incremental run keeps history through a projection; a change stream and a lane's batch keep
+    # theirs through their own write mode for now.
+    if export_signal.sync_type != "incremental" or export_signal.cdc_write_mode is not None:
+        raise ValueError(
+            f"{batch} asks for {extras} with sync type {export_signal.sync_type} "
+            f"and write mode {export_signal.cdc_write_mode}"
+        )
+    if not writes_to_warehouse:
+        raise HistoryProjectionError(f"run {export_signal.run_uuid} keeps history, which lives in the warehouse only")
 
 
 def _load_batches(
@@ -202,7 +226,7 @@ def _load_batches(
         warehouse_is_a_destination,
     )
 
-    _refuse_unsupported_projections(export_signal)
+    _refuse_unsupported_projections(export_signal, writes_to_warehouse=warehouse_is_a_destination(export_signal))
 
     # Build the table ref early so the idempotency check can use it as a delta-history fallback
     # when the Redis dedup flag is missing — the case where the writer crashed between
@@ -273,6 +297,10 @@ def _load_batches(
 
     with batch.step("parquet_read", phase="read"), PARQUET_READ_DURATION_SECONDS.time():
         pa_table = batches.read_rows()
+    # Staged before the table is written, so a retry after a failed table write still has the rows.
+    # Each projection publishes at completion, after the table's final write.
+    for writer in projection_writers(export_signal, job, schema):
+        writer.stage(export_signal, pa_table, verify_ownership, attempt)
 
     logger.debug(
         "parquet_file_read",
