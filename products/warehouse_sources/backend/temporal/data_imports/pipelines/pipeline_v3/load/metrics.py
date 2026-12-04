@@ -104,6 +104,8 @@ CDC_SEQ_GUARD_ROWS_DROPPED_TOTAL = Counter(
     labelnames=["reason"],
 )
 
+# Non-zero means a DELETE is about to erase data the target still holds. Alert on this; enrichment
+# failing has no other detector.
 CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL = Counter(
     "warehouse_load_cdc_delete_enrichment_violations_total",
     "DELETE rows that would null a data column the target currently holds",
