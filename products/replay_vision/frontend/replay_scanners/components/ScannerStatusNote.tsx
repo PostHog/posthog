@@ -7,7 +7,6 @@ import { urls } from 'scenes/urls'
 import type { ReplayScannerApi } from '../../generated/api.schemas'
 import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { formatCreditCount } from '../../utils/credits'
-import { scannerEditUrl } from '../scannerEditorSceneLogic'
 import { isOffForAReason, type ScannerStatus } from '../scannerStatus'
 import { scannerStatusDetail } from '../scannerStatusDetail'
 import type { ReplayScanner } from '../types'
@@ -104,7 +103,7 @@ export function ScannerStatusNote({
             case 'no_sampling':
                 return linkAction(
                     'Edit sampling',
-                    scannerEditUrl(scanner.id, null),
+                    urls.replayVisionScannerBudget(scanner.id),
                     'vision-scanner-status-edit-sampling'
                 )
             case 'limit_reached':
@@ -116,7 +115,11 @@ export function ScannerStatusNote({
                           disabledReason: editDisabledReason,
                           'data-attr': 'vision-scanner-status-turn-off-free-only',
                       }
-                    : linkAction('Raise limit', scannerEditUrl(scanner.id, null), 'vision-scanner-status-raise-limit')
+                    : linkAction(
+                          'Raise limit',
+                          urls.replayVisionScannerBudget(scanner.id),
+                          'vision-scanner-status-raise-limit'
+                      )
             default:
                 return undefined
         }
