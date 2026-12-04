@@ -298,28 +298,6 @@ export const PlatformAlertConfigurationSourceKindEnumApi = {
 } as const
 
 /**
- * * `broken` - Broken
- * * `errored` - Errored
- * * `firing` - Firing
- * * `snoozed` - Snoozed
- * * `not_firing` - Not firing
- * * `not_checked` - Not checked yet
- * * `disabled` - Disabled
- */
-export type PlatformAlertConfigurationStatusEnumApi =
-    (typeof PlatformAlertConfigurationStatusEnumApi)[keyof typeof PlatformAlertConfigurationStatusEnumApi]
-
-export const PlatformAlertConfigurationStatusEnumApi = {
-    Broken: 'broken',
-    Errored: 'errored',
-    Firing: 'firing',
-    Snoozed: 'snoozed',
-    NotFiring: 'not_firing',
-    NotChecked: 'not_checked',
-    Disabled: 'disabled',
-} as const
-
-/**
  * * `threshold` - Threshold
  * * `appearance` - Appearance
  */
@@ -2967,6 +2945,28 @@ export interface PlatformAlertSourceKindFacetValueApi {
     count: number
 }
 
+/**
+ * * `broken` - Broken
+ * * `errored` - Errored
+ * * `firing` - Firing
+ * * `snoozed` - Snoozed
+ * * `not_firing` - Not firing
+ * * `not_checked` - Not checked yet
+ * * `disabled` - Disabled
+ */
+export type PlatformAlertConfigurationStatusEnumApi =
+    (typeof PlatformAlertConfigurationStatusEnumApi)[keyof typeof PlatformAlertConfigurationStatusEnumApi]
+
+export const PlatformAlertConfigurationStatusEnumApi = {
+    Broken: 'broken',
+    Errored: 'errored',
+    Firing: 'firing',
+    Snoozed: 'snoozed',
+    NotFiring: 'not_firing',
+    NotChecked: 'not_checked',
+    Disabled: 'disabled',
+} as const
+
 export interface PlatformAlertStatusFacetValueApi {
     /** The status, as `status` takes it.
      *
@@ -3035,18 +3035,6 @@ export type PlatformAlertsListParams = {
     status?: PlatformAlertsListStatus
 }
 
-export type PlatformAlertsListStatus = (typeof PlatformAlertsListStatus)[keyof typeof PlatformAlertsListStatus]
-
-export const PlatformAlertsListStatus = {
-    Broken: 'broken',
-    Errored: 'errored',
-    Firing: 'firing',
-    Snoozed: 'snoozed',
-    NotFiring: 'not_firing',
-    NotChecked: 'not_checked',
-    Disabled: 'disabled',
-} as const
-
 export type PlatformAlertsListSourceKind =
     (typeof PlatformAlertsListSourceKind)[keyof typeof PlatformAlertsListSourceKind]
 
@@ -3058,6 +3046,18 @@ export const PlatformAlertsListSourceKind = {
     Metrics: 'metrics',
     Traces: 'traces',
     ErrorTracking: 'error_tracking',
+} as const
+
+export type PlatformAlertsListStatus = (typeof PlatformAlertsListStatus)[keyof typeof PlatformAlertsListStatus]
+
+export const PlatformAlertsListStatus = {
+    Broken: 'broken',
+    Errored: 'errored',
+    Firing: 'firing',
+    Snoozed: 'snoozed',
+    NotFiring: 'not_firing',
+    NotChecked: 'not_checked',
+    Disabled: 'disabled',
 } as const
 
 export type PlatformAlertsEventsListParams = {

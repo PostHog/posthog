@@ -40,6 +40,12 @@ export const PlatformAlertsListQueryParams = () => zod.object({
         .describe(
             'Only alerts of this source kind, such as metrics. A kind the caller cannot read returns no alerts.\n\n\* `logs` - Logs\n\* `insight` - Insight\n\* `warehouse_source` - Warehouse source\n\* `warehouse_destination` - Warehouse destination\n\* `metrics` - Metrics\n\* `traces` - Traces\n\* `error_tracking` - Error tracking'
         ),
+    status: zod
+        .enum(['broken', 'errored', 'firing', 'snoozed', 'not_firing', 'not_checked', 'disabled'])
+        .optional()
+        .describe(
+            "Only alerts in this status: `disabled` when turned off, `not_checked` before a check returns a group, otherwise the most urgent state among the alert's groups, from `broken`, `errored`, `firing`, `snoozed` to `not_firing`. Use `firing` to find the alerts that are firing now.\n\n\* `broken` - Broken\n\* `errored` - Errored\n\* `firing` - Firing\n\* `snoozed` - Snoozed\n\* `not_firing` - Not firing\n\* `not_checked` - Not checked yet\n\* `disabled` - Disabled"
+        ),
 })
 
 /**

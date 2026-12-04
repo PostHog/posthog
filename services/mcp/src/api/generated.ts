@@ -108151,6 +108151,28 @@ export namespace Schemas {
     export type PlatformAlertConfigurationEdit = ErrorTrackingPlatformAlertConfigurationEdit | InsightPlatformAlertConfigurationEdit | LogsPlatformAlertConfigurationEdit | MetricsPlatformAlertConfigurationEdit | TracesPlatformAlertConfigurationEdit | WarehouseDestinationPlatformAlertConfigurationEdit | WarehouseSourcePlatformAlertConfigurationEdit;
 
     /**
+     * * `broken` - Broken
+     * * `errored` - Errored
+     * * `firing` - Firing
+     * * `snoozed` - Snoozed
+     * * `not_firing` - Not firing
+     * * `not_checked` - Not checked yet
+     * * `disabled` - Disabled
+     */
+    export type PlatformAlertConfigurationStatusEnum = typeof PlatformAlertConfigurationStatusEnum[keyof typeof PlatformAlertConfigurationStatusEnum];
+
+
+    export const PlatformAlertConfigurationStatusEnum = {
+      Broken: 'broken',
+      Errored: 'errored',
+      Firing: 'firing',
+      Snoozed: 'snoozed',
+      NotFiring: 'not_firing',
+      NotChecked: 'not_checked',
+      Disabled: 'disabled',
+    } as const;
+
+    /**
      * * `slack` - Slack
      * * `webhook` - Webhook
      * * `teams` - Microsoft Teams
@@ -108344,9 +108366,26 @@ export namespace Schemas {
       count: number;
     }
 
+    export interface PlatformAlertStatusFacetValue {
+      /** The status, as `status` takes it.
+       *
+       * * `broken` - Broken
+       * * `errored` - Errored
+       * * `firing` - Firing
+       * * `snoozed` - Snoozed
+       * * `not_firing` - Not firing
+       * * `not_checked` - Not checked yet
+       * * `disabled` - Disabled */
+      value: PlatformAlertConfigurationStatusEnum;
+      /** How many alerts are in this status. */
+      count: number;
+    }
+
     export interface PlatformAlertFacets {
       /** Each source kind with at least one alert. */
       source_kinds: PlatformAlertSourceKindFacetValue[];
+      /** Each status with at least one alert, from most to least urgent. */
+      statuses: PlatformAlertStatusFacetValue[];
     }
 
     export interface PlatformAlertGroupSnooze {
@@ -159222,6 +159261,19 @@ export namespace Schemas {
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind;
+    /**
+     * Only alerts in this status: `disabled` when turned off, `not_checked` before a check returns a group, otherwise the most urgent state among the alert's groups, from `broken`, `errored`, `firing`, `snoozed` to `not_firing`. Use `firing` to find the alerts that are firing now.
+     *
+     * * `broken` - Broken
+     * * `errored` - Errored
+     * * `firing` - Firing
+     * * `snoozed` - Snoozed
+     * * `not_firing` - Not firing
+     * * `not_checked` - Not checked yet
+     * * `disabled` - Disabled
+     * @minLength 1
+     */
+    status?: PlatformAlertsListStatus;
     };
 
     export type PlatformAlertsListSourceKind = typeof PlatformAlertsListSourceKind[keyof typeof PlatformAlertsListSourceKind];
@@ -159235,6 +159287,19 @@ export namespace Schemas {
       Metrics: 'metrics',
       Traces: 'traces',
       ErrorTracking: 'error_tracking',
+    } as const;
+
+    export type PlatformAlertsListStatus = typeof PlatformAlertsListStatus[keyof typeof PlatformAlertsListStatus];
+
+
+    export const PlatformAlertsListStatus = {
+      Broken: 'broken',
+      Errored: 'errored',
+      Firing: 'firing',
+      Snoozed: 'snoozed',
+      NotFiring: 'not_firing',
+      NotChecked: 'not_checked',
+      Disabled: 'disabled',
     } as const;
 
     export type PlatformAlertsEventsListParams = {
