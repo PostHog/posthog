@@ -13,6 +13,8 @@ import type {
     PatchedAEOBrandUpdateRequestApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
+
 export const BRANDS_PAGE_SIZE = 25
 
 export interface BrandsPage {
@@ -176,6 +178,7 @@ export const aiVisibilityBrandsLogic = kea<aiVisibilityBrandsLogicType>([
             }
             // A changed status moves the brand to another tab, so the page reloads.
             actions.loadBrands()
+            contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
         },
     })),
     afterMount(({ actions }) => {
