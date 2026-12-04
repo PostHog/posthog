@@ -59,7 +59,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GROUP_TABLE_HANDLES,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    ExportSignalMessage,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import ReplaceScopeRun
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import TableRebuildRun
 from products.warehouse_sources.backend.temporal.data_imports.workload_report import report_phase, workload_reporting
@@ -168,6 +171,14 @@ def _load_job(job_id: str) -> ExternalDataJob:
     return ExternalDataJob.objects.prefetch_related("schema", "schema__source", "schema__table").get(id=job_id)
 
 
+def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
+    if export_signal.projections != [IDENTITY_PROJECTION]:
+        raise ValueError(
+            f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
+            f"{export_signal.projections}, and this loader writes only {[IDENTITY_PROJECTION]}"
+        )
+
+
 def _load_batches(
     batches: batch_set.BatchSet,
     progress_callback: Callable[[], None] | None,
@@ -190,6 +201,8 @@ def _load_batches(
         deliver_batch_to_destinations,
         warehouse_is_a_destination,
     )
+
+    _refuse_unsupported_projections(export_signal)
 
     # Build the table ref early so the idempotency check can use it as a delta-history fallback
     # when the Redis dedup flag is missing — the case where the writer crashed between

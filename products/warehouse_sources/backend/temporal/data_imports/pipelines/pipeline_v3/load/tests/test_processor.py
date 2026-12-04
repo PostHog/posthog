@@ -99,7 +99,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GroupTableHandles,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
+    ExportSignalMessage,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
@@ -558,6 +562,27 @@ class TestProcessMessageOwnershipGate:
             process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
 
         mock_analytics.capture.assert_not_called()
+
+
+class TestProcessMessageProjections:
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_a_projection_this_loader_cannot_write_fails_before_any_write(
+        self,
+        _close: MagicMock,
+        _job_model: MagicMock,
+        _helper_cls: MagicMock,
+        mock_writer_cls: MagicMock,
+        _analytics: MagicMock,
+    ) -> None:
+        # Writing the table alone would mark the batch done and lose its history rows for good.
+        with pytest.raises(ValueError, match="projections"):
+            process_message(_message(projections=[IDENTITY_PROJECTION, SCD2_PROJECTION]))
+
+        mock_writer_cls.return_value.write.assert_not_called()
 
 
 class TestMarkJobCompleted:
