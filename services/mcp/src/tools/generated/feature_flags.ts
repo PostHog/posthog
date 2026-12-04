@@ -1077,7 +1077,7 @@ const flagWindowsList = (): ToolBase<ReturnType<typeof FlagWindowsListSchema>, S
     },
 })
 
-const FlagWindowsRecordVerdictSchema = () => {
+const FlagWindowsVerdictCreateSchema = () => {
     const FlagWindowsRecordVerdictCreateBody = orvalSchemas.FlagWindowsRecordVerdictCreateBody()
     const FlagWindowsRecordVerdictCreateParams = orvalSchemas.FlagWindowsRecordVerdictCreateParams()
     return FlagWindowsRecordVerdictCreateParams.omit({ project_id: true }).extend(
@@ -1085,13 +1085,13 @@ const FlagWindowsRecordVerdictSchema = () => {
     )
 }
 
-const flagWindowsRecordVerdict = (): ToolBase<
-    ReturnType<typeof FlagWindowsRecordVerdictSchema>,
+const flagWindowsVerdictCreate = (): ToolBase<
+    ReturnType<typeof FlagWindowsVerdictCreateSchema>,
     Schemas.FlagWindow
 > => ({
-    name: 'flag-windows-record-verdict',
-    schema: FlagWindowsRecordVerdictSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsRecordVerdictSchema>>) => {
+    name: 'flag-windows-verdict-create',
+    schema: FlagWindowsVerdictCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsVerdictCreateSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.verdict !== undefined) {
@@ -1406,7 +1406,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'feature-flags-test-evaluation-create': featureFlagsTestEvaluationCreate,
     'feature-flags-user-blast-radius-create': featureFlagsUserBlastRadiusCreate,
     'flag-windows-list': flagWindowsList,
-    'flag-windows-record-verdict': flagWindowsRecordVerdict,
+    'flag-windows-verdict-create': flagWindowsVerdictCreate,
     'scheduled-changes-create': scheduledChangesCreate,
     'scheduled-changes-delete': scheduledChangesDelete,
     'scheduled-changes-get': scheduledChangesGet,

@@ -49,7 +49,7 @@ class FlagWindowConfigSerializer(serializers.Serializer):
 
 
 class FlagWindowSerializer(serializers.Serializer):
-    id = serializers.UUIDField(help_text="The window ID, to pass to `scout-flag-window-record-verdict`.")
+    id = serializers.UUIDField(help_text="The window ID, to pass to `flag-windows-verdict-create`.")
     flag_id = serializers.IntegerField(help_text="The ID of the feature flag.")
     flag_key = serializers.CharField(help_text="The key of the feature flag.")
     activity_log_id = serializers.UUIDField(help_text="The activity log entry of the edit that the window watches.")
