@@ -12,7 +12,12 @@ from posthog.models import Team
 from products.error_tracking.backend.logic.issue_tags.enabled import issue_tag_definitions_for_enabled_team
 from products.error_tracking.backend.logic.issue_tags.gate import issue_tags_enabled
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
-from products.error_tracking.backend.logic.issue_tags.taggers.base import TagContext, Tagger
+from products.error_tracking.backend.logic.issue_tags.taggers.base import (
+    ModelCallSlot,
+    TagContext,
+    Tagger,
+    unlimited_model_calls,
+)
 from products.error_tracking.backend.logic.issue_tags.taggers.jev import JevTagger
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
 from products.error_tracking.backend.logic.issue_tags.writer import set_issue_tag
@@ -44,15 +49,22 @@ def run_issue_taggers(
     *,
     taggers: tuple[Tagger, ...] | None = None,
     keys: Collection[str] | None = None,
+    model_call_slot: ModelCallSlot = unlimited_model_calls,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     """Run every tagger that applies to the team on the enabled tags that list it, and store the answers.
 
     `taggers` (default `TAGGERS`) and `keys` (default every enabled tag) limit what runs, for a re-run.
     A tagger that raises does not stop the others. Its run carries the error, and the caller decides whether to retry.
     `load_event_properties` runs only when a tagger applies, so a team without one reads no event.
+    A tagger enters `model_call_slot` around each model call. The default lets every call start.
     """
     return _run_issue_taggers(
-        team_id, TAGGERS if taggers is None else taggers, Q(id=issue_id), load_event_properties, keys=keys
+        team_id,
+        TAGGERS if taggers is None else taggers,
+        Q(id=issue_id),
+        load_event_properties,
+        keys=keys,
+        model_call_slot=model_call_slot,
     )
 
 
@@ -76,6 +88,7 @@ def _run_issue_taggers(
     load_event_properties: Callable[[Team], dict[str, object]],
     *,
     keys: Collection[str] | None = None,
+    model_call_slot: ModelCallSlot = unlimited_model_calls,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     if not issue_tags_enabled(team_id):
         return IssueTaggingSkipReason.DISABLED
@@ -89,7 +102,7 @@ def _run_issue_taggers(
 
     try:
         issue = ErrorTrackingIssue.objects.get(issue_filter, team_id=team_id)
-        context = TagContext(issue=issue, event_properties=load_event_properties(team))
+        context = TagContext(issue=issue, event_properties=load_event_properties(team), model_call_slot=model_call_slot)
         return tuple(_run_tagger(context, tagger, definitions) for tagger, definitions in applicable)
     except ErrorTrackingIssue.DoesNotExist:
         # The writer raises this too when a merge removes the issue while a tagger runs.
