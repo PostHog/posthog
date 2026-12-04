@@ -4799,15 +4799,17 @@ class TestPrinter(BaseTest):
             return ", ".join(self._select_column_names(f"select {', '.join(exprs)} from events"))
 
         nested = self._nested_comparison(2, "x" * 1_000)
+        # Only a repeated column is named from its SQL text, because the first copy takes the generated alias.
+        unit = [nested, nested] if shape == "unaliased_column_names" else [nested]
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
-        small_size = substituted_size(run([nested], context), context.values)
+        small_size = substituted_size(run(unit, context), context.values)
         # The value repeats once per nested comparison, so the inlined SQL is several times its placeholder form.
         assert small_size > 4_000
 
         with patch("posthog.hogql.printer.clickhouse.MAX_SUBSTITUTED_SQL_BYTES", small_size * 3 // 2):
-            run([nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+            run(unit, HogQLContext(team_id=self.team.pk, enable_select_queries=True))
             with self.assertRaises(QueryError) as error:
-                run([nested, nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+                run([*unit, nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
 
         assert str(error.exception) == SUBSTITUTED_SQL_TOO_LARGE_ERROR
 
@@ -4828,7 +4830,10 @@ class TestPrinter(BaseTest):
     def test_unaliased_column_name_escapes_only_the_values_it_reads(self):
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         prepared = prepare_ast_for_printing(
-            parse_select(f"select {self._nested_comparison(1, 'read')} from events where event = 'not read'"),
+            parse_select(
+                f"select {self._nested_comparison(1, 'read')}, {self._nested_comparison(1, 'read')} "
+                "from events where event = 'not read'"
+            ),
             context=context,
             dialect="clickhouse",
         )
