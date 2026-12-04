@@ -21,10 +21,11 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
+from posthog.hogql.database.schema.util.where_clause_extractor import is_nondeterministic_function
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query, tracer
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -87,6 +88,62 @@ UNSESSIONED_EVENTS_MAX_SESSION_IDS = 100
 UNSESSIONED_RECORDING_MAX_HOURS = 25
 EVENTS_SUBQUERY_ROW_LIMIT = 1_000_000
 MATCHING_EVENTS_LIMIT = 10_000
+
+
+class _CandidateUnsafeFinder(TraversingVisitor):
+    """Finds a part of a filter the candidate scan should not evaluate.
+
+    That is a part that is random or row-unstable, so a second evaluation could disagree with the
+    events scan, or one that reads a team-wide person or cohort table, which the events scan
+    already reads once. Person properties only count when they are joined: on a persons-on-events
+    team they are an events column, the cheapest selective part of the filter.
+    """
+
+    def __init__(self, person_properties_joined: bool) -> None:
+        super().__init__()
+        self.found = False
+        self.person_properties_joined = person_properties_joined
+
+    def visit_call(self, node: ast.Call) -> None:
+        # matchesAction expands in the resolver, after this visit, so its action's predicate is unseen.
+        if is_nondeterministic_function(node.name) or node.name == "matchesAction":
+            self.found = True
+        super().visit_call(node)
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        # A subquery can pick rows unstably, for example LIMIT without ORDER BY.
+        self.found = True
+
+    def visit_field(self, node: ast.Field) -> None:
+        if self.person_properties_joined and node.chain and node.chain[0] == "person":
+            self.found = True
+        super().visit_field(node)
+
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+            self.found = True
+        super().visit_compare_operation(node)
+
+
+def _stable_superset(expr: ast.Expr, person_properties_joined: bool = True) -> ast.Expr:
+    """A filter that keeps every row `expr` can keep, with the parts the candidate scan should skip made true.
+
+    Only those parts widen, so an action's event name still bounds the scan. The events scan
+    applies the whole filter, so a wider candidate set does not change which events match.
+    """
+    if isinstance(expr, ast.And | ast.Or):
+        parts = [_stable_superset(part, person_properties_joined) for part in expr.exprs]
+        is_true = [isinstance(part, ast.Constant) and part.value is True for part in parts]
+        if isinstance(expr, ast.Or):
+            return ast.Constant(value=True) if any(is_true) else ast.Or(exprs=parts)
+        kept = [part for part, true in zip(parts, is_true) if not true]
+        if not kept:
+            return ast.Constant(value=True)
+        return kept[0] if len(kept) == 1 else ast.And(exprs=kept)
+    unsafe = _CandidateUnsafeFinder(person_properties_joined)
+    unsafe.visit(expr)
+    return ast.Constant(value=True) if unsafe.found else expr
+
 
 # Modes where events.person_id is resolved through person_distinct_id_overrides, so it follows
 # a person merge instead of reporting whoever the event was attributed to at ingest.
@@ -348,32 +405,54 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
             [cast(ast.SelectQuery, current_persons), cast(ast.SelectQuery, recorded_distinct_ids)], "UNION ALL"
         )
 
-    def _unsessioned_candidate_distinct_ids(self) -> ast.SelectQuery | ast.SelectSetQuery:
-        """Every distinct id that may share a person with a recording in scope, and every recorded one.
+    def _unsessioned_candidate_distinct_ids(self, filter_expr: ast.Expr) -> ast.SelectQuery:
+        """The distinct ids that sent a matching event without a session id inside the recording time bounds.
 
-        The raw rows nominate candidates without resolving versions, so the set can only be too
-        wide. No table is sorted by person id, so the nomination reads the team's whole mapping once.
-        The recorded distinct ids are added for those without a person.
+        Starting from the events, not from the recorded persons, keeps the mapping lookups keyed by
+        distinct id: no table is sorted by person id, so finding every alias of a recorded person
+        reads the team's whole mapping.
         """
-        recorded_persons = parse_select(
-            "SELECT person_id FROM raw_person_distinct_ids WHERE {recorded}",
-            placeholders={"recorded": self._global_in("distinct_id", self._recorded_distinct_ids())},
+        # Evaluated twice, a random or block-dependent filter could drop an id here that matches
+        # in the events scan, and a person or cohort filter would read its team-wide table twice.
+        # Those parts of the filter are widened to true.
+        candidate_filter = _stable_superset(
+            filter_expr,
+            person_properties_joined=self._team.person_on_events_mode
+            in (PersonsOnEventsMode.DISABLED, PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED),
         )
-        candidates = parse_select(
-            "SELECT distinct_id FROM raw_person_distinct_ids WHERE {persons}",
-            placeholders={"persons": self._global_in("person_id", cast(ast.SelectQuery, recorded_persons))},
-        )
-        return ast.SelectSetQuery.create_from_queries(
-            [cast(ast.SelectQuery, candidates), self._recorded_distinct_ids()], "UNION ALL"
+        return ast.SelectQuery(
+            select=[ast.Field(chain=["distinct_id"])],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
+            where=self._unsessioned_event_predicates(candidate_filter),
+            group_by=[ast.Field(chain=["distinct_id"])],
         )
 
-    def _unsessioned_person_mapping(self) -> ast.SelectQuery | ast.SelectSetQuery:
-        """The person key of every candidate distinct id.
-
-        The latest-version resolution runs over the candidates only, not over the team's whole
-        mapping. Only the events side needs it.
-        """
-        return self._person_keys(self._unsessioned_candidate_distinct_ids())
+    def _unsessioned_person_mapping(self, filter_expr: ast.Expr) -> ast.SelectQuery:
+        """The person key of each candidate distinct id whose person has a recording in scope."""
+        query = parse_select(
+            """
+            SELECT event_person.mapped_distinct_id AS mapped_distinct_id,
+                   event_person.mapped_person_key AS mapped_person_key
+            FROM {event_persons} AS event_person
+            WHERE {recorded}
+            """,
+            placeholders={
+                "event_persons": self._person_keys(self._unsessioned_candidate_distinct_ids(filter_expr)),
+                "recorded": ast.CompareOperation(
+                    op=ast.CompareOperationOp.GlobalIn,
+                    left=ast.Field(chain=["event_person", "mapped_person_key"]),
+                    right=cast(
+                        ast.SelectQuery,
+                        parse_select(
+                            "SELECT recording_person.mapped_person_key FROM {recording_persons} AS recording_person",
+                            placeholders={"recording_persons": self._person_keys(self._recorded_distinct_ids())},
+                        ),
+                    ),
+                ),
+            },
+        )
+        assert isinstance(query, ast.SelectQuery)
+        return query
 
     def _recording_time_bounds(self) -> list[ast.Expr]:
         """Bound the events scan to the recordings in scope, plus the margin.
@@ -403,13 +482,13 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
             bounds.append(ast.CompareOperation(op=op, left=ast.Field(chain=["timestamp"]), right=bound))
         return bounds
 
-    def _unsessioned_events_join(self) -> ast.JoinExpr:
+    def _unsessioned_events_join(self, filter_expr: ast.Expr) -> ast.JoinExpr:
         return ast.JoinExpr(
             table=ast.Field(chain=["events"]),
             next_join=ast.JoinExpr(
                 # GLOBAL: the initiator builds the mapping once and ships it to each shard.
                 join_type="GLOBAL INNER JOIN",
-                table=self._unsessioned_person_mapping(),
+                table=self._unsessioned_person_mapping(filter_expr),
                 alias="event_person",
                 constraint=ast.JoinConstraint(
                     expr=parse_expr("event_person.mapped_distinct_id = events.distinct_id"),
@@ -419,20 +498,11 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
         )
 
     def _unsessioned_event_predicates(self, filter_expr: ast.Expr) -> ast.And:
-        """Events without a session id that match `filter_expr`, from persons with a recording in scope.
-
-        The join to the person mapping does not limit the scan, so an explicit distinct id
-        predicate keeps unrelated events of the team out of it.
-        """
+        """Events without a session id that match `filter_expr`, inside the recording time bounds."""
         exprs: list[ast.Expr] = [
             # coalesce, because an absent session id reads as NULL and empty(NULL) is not true.
             parse_expr("coalesce(properties.$session_id, '') = ''"),
             parse_expr("timestamp <= now()"),
-            ast.CompareOperation(
-                op=ast.CompareOperationOp.GlobalIn,
-                left=ast.Field(chain=["events", "distinct_id"]),
-                right=self._unsessioned_candidate_distinct_ids(),
-            ),
             *self._recording_time_bounds(),
             clone_expr(filter_expr),
         ]
@@ -465,7 +535,7 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
                 # A row covers one minute, so it falls in one hour.
                 ast.Alias(alias="hour_bucket", expr=parse_expr("intDiv(toUnixTimestamp(min(timestamp)), 3600)")),
             ],
-            select_from=self._unsessioned_events_join(),
+            select_from=self._unsessioned_events_join(filter_expr),
             where=self._unsessioned_event_predicates(filter_expr),
             group_by=[
                 ast.Field(chain=["event_person", "mapped_person_key"]),
@@ -563,7 +633,7 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
                 ast.Alias(alias="timestamp", expr=ast.Field(chain=["events", "timestamp"])),
                 ast.Alias(alias="event_person_key", expr=ast.Field(chain=["event_person", "mapped_person_key"])),
             ],
-            select_from=self._unsessioned_events_join(),
+            select_from=self._unsessioned_events_join(filter_expr),
             where=self._unsessioned_event_predicates(filter_expr),
         )
         query = parse_select(

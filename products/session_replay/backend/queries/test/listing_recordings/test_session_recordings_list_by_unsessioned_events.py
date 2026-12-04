@@ -11,6 +11,11 @@ from parameterized import parameterized
 
 from posthog.schema import PersonsOnEventsMode, RecordingsQuery
 
+from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.parser import parse_expr
+from posthog.hogql.query import HogQLQueryExecutor
+from posthog.hogql.visitor import clear_locations
+
 from posthog.clickhouse.client import sync_execute
 from posthog.models.group.util import create_group
 from posthog.models.person.util import create_person_distinct_id
@@ -23,6 +28,7 @@ from products.session_replay.backend.queries.sub_queries.events_subquery import 
     UNSESSIONED_EVENTS_FLAG,
     UNSESSIONED_EVENTS_MAX_SESSION_IDS,
     ReplayFiltersEventsSubQuery,
+    _stable_superset,
 )
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import assert_query_matches_session_ids
 
@@ -382,3 +388,60 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
             result = ReplayFiltersEventsSubQuery(team=self.team, query=query).get_event_ids_for_session()
 
         assert sorted(str(row[0]) for row in result.results) == sorted(str(uuids[name]) for name in expected)
+
+    @parameterized.expand([("listing", False), ("player", True)])
+    def test_unrelated_identity_history_does_not_exhaust_read_budget(self, _name: str, player: bool) -> None:
+        person = create_person(team=self.team, distinct_ids=["user-1", "anon-1"])
+        self._produce_recording("recording-of-user-1", "user-1")
+        event_id = self._create_order_paid("anon-1", person.uuid, INSIDE_WINDOW)
+        flush_persons_and_events()
+        sync_execute(
+            """
+            INSERT INTO person_distinct_id2 (team_id, distinct_id, person_id, version, is_deleted)
+            SELECT %(team_id)s, concat('unrelated-', toString(number)),
+                   toUUID('00000000-0000-0000-0000-000000000001'), 0, 0
+            FROM numbers(262144)
+            """,
+            {"team_id": self.team.id},
+        )
+        query = RecordingsQuery.model_validate(
+            {"date_from": "-3d", "session_ids": ["recording-of-user-1"] if player else None, "events": [ORDER_PAID]}
+        )
+        with self._flag(True):
+            builder = ReplayFiltersEventsSubQuery(team=self.team, query=query)
+            selector = (
+                builder.get_query_for_event_id_matching() if player else builder.get_session_id_match_plan().queries[0]
+            )
+            result = HogQLQueryExecutor(
+                query=selector,
+                team=self.team,
+                settings=HogQLGlobalSettings(max_bytes_to_read=2 * 1024 * 1024, read_overflow_mode="throw"),
+            ).execute()
+
+        assert [str(row[0]) for row in result.results] == [str(event_id) if player else "recording-of-user-1"]
+
+
+@parameterized.expand(
+    [
+        ("stable filter unchanged", "event = 'a' and properties.x = 1", "event = 'a' and properties.x = 1"),
+        ("random conjunct keeps the event name", "event = 'a' and rand() < 0.5", "event = 'a'"),
+        ("subquery conjunct keeps the event name", "event = 'a' and distinct_id in (select 'x')", "event = 'a'"),
+        ("nested action keeps the event name", "event = 'a' and matchesAction('other')", "event = 'a'"),
+        (
+            "each action step widens on its own",
+            "(event = 'a' and rand() < 0.5) or event = 'b'",
+            "event = 'a' or event = 'b'",
+        ),
+        ("unstable step widens the whole or", "rand() < 0.5 or event = 'b'", "true"),
+        ("unstable under not widens the not", "event = 'a' and not (rand() < 0.5)", "event = 'a'"),
+        ("person property keeps the event name", "event = 'a' and person.properties.email = 'x'", "event = 'a'"),
+        ("cohort keeps the event name", "event = 'a' and person_id in cohort 1", "event = 'a'"),
+    ]
+)
+def test_stable_superset_widens_only_unstable_parts(_name: str, expr: str, expected: str) -> None:
+    assert clear_locations(_stable_superset(parse_expr(expr))) == clear_locations(parse_expr(expected))
+
+
+def test_stable_superset_keeps_person_properties_on_a_persons_on_events_team() -> None:
+    expr = parse_expr("event = 'a' and person.properties.email = 'x'")
+    assert clear_locations(_stable_superset(expr, person_properties_joined=False)) == clear_locations(expr)
