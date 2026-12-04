@@ -51,7 +51,7 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
             """
             INSERT INTO hog_invocation_results_data
                 (team_id, function_kind, function_id, invocation_id, parent_run_id, status, scheduled_at,
-                 first_scheduled_at, error_message, distinct_id, person_id, version, _timestamp)
+                 first_scheduled_at, finished_at, error_message, distinct_id, person_id, version, _timestamp)
             VALUES
             """,
             [
@@ -65,6 +65,7 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
                     # A retry moves the run's later rows, and keeps the time it was first queued.
                     at + (retried_after or timedelta()) if version > 1 else at,
                     at,
+                    at + (retried_after or timedelta()) if version > 1 else None,
                     err,
                     distinct_id,
                     "",
@@ -206,6 +207,20 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
                 "failed": 0,
             }
         ]
+
+    def test_the_numbers_list_only_the_busiest_push_notifications_past_the_cap(self, _flag):
+        quiet_workflow = str(create_workflow_for_test(team_id=self.team.id, name="Quiet").id)
+        MessageTemplate.objects.create(
+            team=self.team, name="Quiet", type="push", transactional_hog_flow_id=quiet_workflow
+        )
+        self._run(5, "ada", "succeeded", workflow_id=quiet_workflow)
+        self._run(4, "bob", "succeeded")
+        self._run(3, "cy", "succeeded")
+
+        with patch("products.messaging.backend.services.transactional_push_log.MAX_STATS_ROWS", 1):
+            stats = self.client.get(f"/api/projects/{self.team.id}/transactional_push_log/stats/")
+
+        assert [row["template_name"] for row in stats.json()["results"]] == ["Order shipped"]
 
     def test_a_send_retried_past_the_end_of_the_range_shows_its_outcome(self, _flag):
         run_id = self._run(30, "ada", "failed", retried_after=timedelta(minutes=25))
