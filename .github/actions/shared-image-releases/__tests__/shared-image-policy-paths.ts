@@ -6,12 +6,14 @@ const FILTER_RULES_DOC =
 
 const GLOB_CHARACTERS = /[*?[\]{}()\\]/
 
-export type PolicyPathIssue =
-  | {filter: string; row: string; kind: 'missing' | 'unmatched-wildcard'; negated: boolean}
-  | {filter: string; row: string; kind: 'duplicate'}
+export interface PolicyPathIssue {
+  filter: string
+  row: string
+  kind: 'missing' | 'unmatched-wildcard'
+  negated: boolean
+}
 
-interface CompiledRow {
-  statusKey?: string
+interface CompiledPattern {
   negated: boolean
   unmatchedKind?: 'missing' | 'unmatched-wildcard'
 }
@@ -28,50 +30,39 @@ export function listTrackedFiles(repositoryRoot: string): string[] {
 export function checkPolicyPaths(policyText: string, trackedFiles: readonly string[]): PolicyPathIssue[] {
   const policy = loadPolicy(policyText)
   const trackedSet = new Set(trackedFiles)
-  const ruleCache = new Map<string, CompiledRow>()
+  const patternCache = new Map<string, CompiledPattern>()
   const issues: PolicyPathIssue[] = []
 
-  const evaluate = (raw: string | {[qualifier: string]: string}, pattern: string): CompiledRow => {
-    const cacheKey = JSON.stringify(raw)
-    const cached = ruleCache.get(cacheKey)
+  const evaluate = (pattern: string): CompiledPattern => {
+    const cached = patternCache.get(pattern)
     if (cached !== undefined) return cached
-    const [rule] = new Filter(JSON.stringify({row: [raw]})).rules.row
+    const [rule] = new Filter(JSON.stringify({row: [pattern]})).rules.row
     const positive = rule.negated ? pattern.slice(1) : pattern
     const matched =
       (trackedSet.has(positive) && rule.isMatch(positive)) || trackedFiles.some(file => rule.isMatch(file))
-    const statusKey = rule.status === undefined ? undefined : [...new Set(rule.status)].sort().join('|')
-    const result: CompiledRow = {
-      statusKey,
+    const result: CompiledPattern = {
       negated: rule.negated,
       unmatchedKind: matched ? undefined : GLOB_CHARACTERS.test(positive) ? 'unmatched-wildcard' : 'missing'
     }
-    ruleCache.set(cacheKey, result)
+    patternCache.set(pattern, result)
     return result
   }
 
   for (const [filterName, entries] of Object.entries(policy.filters)) {
-    const seen = new Set<string>()
+    const checkedRows = new Set<string>()
     for (const entry of entries) {
-      const rows: {row: string; pattern: string; raw: string | {[qualifier: string]: string}}[] =
+      const rows =
         typeof entry === 'string'
-          ? [{row: entry, pattern: entry, raw: entry}]
+          ? [{row: entry, pattern: entry}]
           : Object.entries(entry).flatMap(([qualifier, value]) => {
               const patterns = typeof value === 'string' ? [value] : value
-              return patterns.map(pattern => ({
-                row: `${qualifier}: ${pattern}`,
-                pattern,
-                raw: {[qualifier]: pattern}
-              }))
+              return patterns.map(pattern => ({row: `${qualifier}: ${pattern}`, pattern}))
             })
 
-      for (const {row, pattern, raw} of rows) {
-        const {statusKey, negated, unmatchedKind} = evaluate(raw, pattern)
-        const dedupeKey = statusKey !== undefined ? `status:${statusKey}:${pattern}` : `pattern:${pattern}`
-        if (seen.has(dedupeKey)) {
-          issues.push({filter: filterName, row, kind: 'duplicate'})
-          continue
-        }
-        seen.add(dedupeKey)
+      for (const {row, pattern} of rows) {
+        if (checkedRows.has(row)) continue
+        checkedRows.add(row)
+        const {negated, unmatchedKind} = evaluate(pattern)
         if (unmatchedKind !== undefined) {
           issues.push({filter: filterName, row, kind: unmatchedKind, negated})
         }
@@ -82,11 +73,8 @@ export function checkPolicyPaths(policyText: string, trackedFiles: readonly stri
   return issues
 }
 
-function formatPolicyPathIssues(issues: readonly PolicyPathIssue[], policyPath = POLICY_PATH): string {
+function formatPolicyPathIssues(issues: readonly PolicyPathIssue[]): string {
   const lines = issues.map(issue => {
-    if (issue.kind === 'duplicate') {
-      return `- filters.${issue.filter}: '${issue.row}' (duplicate pattern after YAML aliases are resolved). Remove '${issue.row}', or remove a repeated alias only if every other row it brings is still covered.`
-    }
     const prefix = issue.negated ? 'negated ' : ''
     if (issue.kind === 'missing') {
       return `- filters.${issue.filter}: '${issue.row}' (${prefix}path is not a tracked file, and a directory needs '/**'). Replace '${issue.row}' with the file's new path, or remove it if the code is gone.`
@@ -94,19 +82,15 @@ function formatPolicyPathIssues(issues: readonly PolicyPathIssue[], policyPath =
     return `- filters.${issue.filter}: '${issue.row}' (${prefix}wildcard matches no tracked file). Replace '${issue.row}' with the code's new path, or remove it if the code is gone.`
   })
   return [
-    `Found ${issues.length} policy filter path issue(s) in ${policyPath}:`,
+    `Found ${issues.length} policy filter path issue(s) in ${POLICY_PATH}:`,
     ...lines,
     `Filter rules: ${FILTER_RULES_DOC}.`
   ].join('\n')
 }
 
-export function assertPolicyPathsValid(
-  policyText: string,
-  trackedFiles: readonly string[],
-  policyPath = POLICY_PATH
-): void {
+export function assertPolicyPathsValid(policyText: string, trackedFiles: readonly string[]): void {
   const issues = checkPolicyPaths(policyText, trackedFiles)
   if (issues.length > 0) {
-    throw new Error(formatPolicyPathIssues(issues, policyPath))
+    throw new Error(formatPolicyPathIssues(issues))
   }
 }

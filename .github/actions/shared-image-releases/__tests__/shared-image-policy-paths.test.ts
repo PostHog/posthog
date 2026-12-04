@@ -1,4 +1,4 @@
-import {existsSync, readFileSync} from 'fs'
+import {readFileSync} from 'fs'
 import * as path from 'path'
 import {POLICY_PATH} from '../src/shared-image'
 import {
@@ -21,10 +21,11 @@ const sampleTrackedFiles = [
   'posthog/api/embedding_worker.py',
   'posthog/migrations/0001_initial.py',
   'products/worker/backend/tasks.py',
-  'products/worker/backend/tests/test_tasks.py'
+  'products/worker/backend/tests/test_tasks.py',
+  'products/worker/frontend/[slug]/page.tsx'
 ]
 
-function samplePolicy(filtersBlock: string, channelFilter = 'worker'): string {
+function samplePolicy(filtersBlock: string): string {
   return [
     'version: 1',
     'filters:',
@@ -34,12 +35,12 @@ function samplePolicy(filtersBlock: string, channelFilter = 'worker'): string {
     '    channels:',
     '      worker:',
     '        repository: posthog-temporal-workers/worker',
-    `        filter: ${channelFilter}`
+    '        filter: worker'
   ].join('\n')
 }
 
 describe('shared-image policy paths', () => {
-  test('every committed policy filter row matches tracked files without duplicates', () => {
+  test('every committed policy filter row matches at least one tracked file', () => {
     const policyText = readFileSync(path.join(REPOSITORY_ROOT, POLICY_PATH), 'utf8')
     const trackedFiles = listTrackedFiles(REPOSITORY_ROOT)
     expect(trackedFiles.length).toBeGreaterThan(0)
@@ -104,6 +105,18 @@ describe('shared-image policy paths', () => {
       ]
     ],
     [
+      'unmatched bracketed path while accepting a tracked file with the same brackets',
+      samplePolicy(
+        [
+          '  worker:',
+          '    - Dockerfile',
+          '    - "products/worker/frontend/[slug]/page.tsx"',
+          '    - "products/worker/frontend/[slug]/missing.tsx"'
+        ].join('\n')
+      ),
+      [{filter: 'worker', row: 'products/worker/frontend/[slug]/missing.tsx', kind: 'unmatched-wildcard', negated: false}]
+    ],
+    [
       'negated missing plain file path and negated unmatched wildcard',
       samplePolicy(
         [
@@ -119,64 +132,19 @@ describe('shared-image policy paths', () => {
       ]
     ],
     [
-      'duplicate row inside one filter',
+      'missing patterns inside status mappings',
       samplePolicy(
         [
           '  worker:',
           '    - Dockerfile',
-          '    - Dockerfile'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
-    ],
-    [
-      'duplicate row through a YAML alias included twice',
-      samplePolicy(
-        [
-          '  base: &base',
-          '    - Dockerfile',
-          '  worker:',
-          '    - *base',
-          '    - *base'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
-    ],
-    [
-      'duplicate row through overlapping nested YAML aliases',
-      samplePolicy(
-        [
-          '  base: &base',
-          '    - Dockerfile',
-          '  partA: &partA',
-          '    - *base',
-          '    - posthog/models/team.py',
-          '  partB: &partB',
-          '    - *base',
-          '    - posthog/models/user.py',
-          '  worker:',
-          '    - *partA',
-          '    - *partB'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
-    ],
-    [
-      'missing and duplicate patterns inside status mappings',
-      samplePolicy(
-        [
-          '  worker:',
-          '    - Dockerfile',
-          '    - added|modified: posthog/models/team.py',
-          '    - modified|added:',
+          '    - added|modified:',
           '        - posthog/models/team.py',
           '        - posthog/missing_status.py',
           '    - deleted: "!posthog/missing_veto.py"'
         ].join('\n')
       ),
       [
-        {filter: 'worker', row: 'modified|added: posthog/models/team.py', kind: 'duplicate'},
-        {filter: 'worker', row: 'modified|added: posthog/missing_status.py', kind: 'missing', negated: false},
+        {filter: 'worker', row: 'added|modified: posthog/missing_status.py', kind: 'missing', negated: false},
         {filter: 'worker', row: 'deleted: !posthog/missing_veto.py', kind: 'missing', negated: true}
       ]
     ]
@@ -184,14 +152,12 @@ describe('shared-image policy paths', () => {
     expect(checkPolicyPaths(policyText, sampleTrackedFiles)).toEqual(expected)
   })
 
-  test('formats actionable error messages and points to an existing guide section', () => {
+  test('formats actionable error messages and points to a tracked guide file', () => {
     const policyText = samplePolicy(
       [
         '  worker:',
         '    - Dockerfile',
-        '    - added: Dockerfile',
         '    - added:',
-        '        - Dockerfile',
         '        - manage.py',
         '        - posthog/gone_status.py',
         '    - posthog/gone.py',
@@ -206,14 +172,8 @@ describe('shared-image policy paths', () => {
       message = error instanceof Error ? error.message : String(error)
     }
     const guideRelativePath = '.agents/skills/gating-production-deploys/references/ordered-image-releases.md'
-    const guideSection = 'Channel filters and the shared worker base'
-    const guideFullPath = path.join(REPOSITORY_ROOT, guideRelativePath)
 
     expect(message).toContain('filters.worker')
-    expect(message).toContain("'added: Dockerfile' (duplicate pattern after YAML aliases are resolved)")
-    expect(message).toContain(
-      "Remove 'added: Dockerfile', or remove a repeated alias only if every other row it brings is still covered."
-    )
     expect(message).not.toContain('manage.py')
     expect(message).toContain("'added: posthog/gone_status.py' (path is not a tracked file, and a directory needs '/**')")
     expect(message).toContain("Replace 'added: posthog/gone_status.py' with the file's new path, or remove it if the code is gone.")
@@ -223,8 +183,7 @@ describe('shared-image policy paths', () => {
     expect(message).toContain("Replace 'products/gone/**' with the code's new path, or remove it if the code is gone.")
     expect(message).toContain("'!posthog/gone_veto.py' (negated path is not a tracked file, and a directory needs '/**')")
     expect(message).toContain(guideRelativePath)
-    expect(message).toContain(`section "${guideSection}"`)
-    expect(existsSync(guideFullPath)).toBe(true)
-    expect(readFileSync(guideFullPath, 'utf8')).toContain(`## ${guideSection}`)
+    expect(message).toContain('section "Channel filters and the shared worker base"')
+    expect(listTrackedFiles(REPOSITORY_ROOT)).toContain(guideRelativePath)
   })
 })

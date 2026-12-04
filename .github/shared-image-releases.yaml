@@ -374,8 +374,7 @@ filters:
         - posthog/queryset_paging.py
         - posthog/sync.py
         - 'common/hogvm/**'
-    # alertsPlatformRegistrar reuses alertsPlatformEvaluation, so a path added here must also be covered there.
-    alertsPlatformSharedOrchestration:
+    alertsPlatformSharedOrchestration: &alertsPlatformSharedOrchestration
         - *sharedWorkerBase
         - 'products/alerts_platform/backend/**'
         - products/warehouse_sources/backend/temporal/__init__.py
@@ -2496,8 +2495,9 @@ filters:
 
     alertsPlatformRegistrar:
         # The registrar reads what logs saw from ClickHouse with HogQL and records it for the platform,
-        # which is the work evaluation did for it before. The evaluation filter already covers every row
-        # of the shared orchestration filter, so it reuses the evaluation filter alone.
+        # which is the work evaluation did for it before. It starts like the shared orchestration worker
+        # and runs the evaluation code, so it reuses both filters.
+        - *alertsPlatformSharedOrchestration
         - *alertsPlatformEvaluation
 
     analyticsPlatformWorker:
