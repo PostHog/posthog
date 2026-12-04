@@ -729,9 +729,14 @@ Hoglint derives them for every product that passes its Isolated level, and `hogl
 - every module that core or another product runs without an import, such as models, receivers, settings-named modules and wiring locations (`wiring-watched`)
 - the package `__init__.py` files above those files
 
-**Implementation inputs** (read by the product's own tests):
+**Implementation inputs** are the product's other files that PostMono admits as code, and a change to one runs the product's own tests:
 
-- All `backend/**/*.py` files
+- its Python files anywhere in the folder, not only under `backend/`
+- every other file under `backend/` except Markdown, and `package.json`
+- once another file started the plan, any other file of the folder outside `frontend/` and test directories, other than Markdown
+
+A non-Python implementation input counts like a watched file, because Hoglint watches Python modules only.
+`[admit]` in `postmono.toml` and the `backend` paths filter in `.depot/workflows/ci-backend.yml` hold the exact lists.
 
 Other products depend on a product's **watched files only**. When none of them changed, downstream products don't need retesting.
 

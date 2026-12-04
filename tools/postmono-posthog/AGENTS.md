@@ -5,11 +5,11 @@ PostHog's adapter for PostMono.
 
 ## Where to read
 
-- Why a pull request ran or skipped backend tests, where its plan is, and how to force a full run: [My PR ran unexpected tests](README.md#my-pr-ran-unexpected-tests).
+- Why a pull request ran or skipped backend tests, where its plan is, and how to force a full run: [My PR ran unexpected tests](README.md#my-pr-ran-unexpected-tests), then [Stages](README.md#stages).
 - How the plan job, the fallback and the kill switches work: [How it runs in CI](README.md#how-it-runs-in-ci).
 - What each reader fills from which source: [Readers](README.md#readers), and [Keys only the adapter reads](README.md#keys-only-the-adapter-reads) for the `postmono.toml` keys the core never sees.
 - An edit to `.depot/workflows/ci-backend.yml` near a `# postmono:` marker, a filter group or a Django argv array: [Editing the workflow safely](README.md#editing-the-workflow-safely).
-- A new or changed evidence producer: [Evidence envelope](README.md#evidence-envelope), and the core's evidence formats in [`tools/postmono`](../postmono/README.md#evidence).
+- A new or changed evidence producer: [Evidence envelope](README.md#evidence-envelope), and the core's evidence formats in its [reference](../postmono/REFERENCE.md#evidence).
 
 ## Rules for a change here, to `postmono.toml`, or to a source a reader parses
 

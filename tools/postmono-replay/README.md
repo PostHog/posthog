@@ -1,10 +1,10 @@
 # postmono-replay
 
 The replay gate checks that [PostMono](https://github.com/PostHog/postmono#readme) never runs fewer backend tests than it should.
-It decides whether PostMono may take over from the old planner, and it checks every later change to PostMono's planner or policy.
+It checks every change to PostMono's planner or policy.
 The gate plans many real and generated changes and compares each plan with two references:
 
-- **The old planner.** What `turbo-discover.js`, the planner that PostHog's backend CI used before PostMono, ran for the same change. PostMono's switch cut the selection code out of `turbo-discover.js`, so the tests read the old planner from the revision in `OLD_PLANNER_REVISION` (`old_planner.py`).
+- **The old planner.** What `turbo-discover.js`, the planner that PostHog's backend CI used before PostMono, ran for the same change. The tests that drive the old planner read its scripts from the revision in `OLD_PLANNER_REVISION` (`old_planner.py`), the last one whose `turbo-discover.js` still selected tests.
 - **The safety floor.** A short table of what a plan must run for a kind of change, written by hand from the design.
 
 A test that the old planner ran and PostMono does not run fails the gate, unless the case accepts it with a written reason.

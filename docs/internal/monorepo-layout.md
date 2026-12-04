@@ -65,7 +65,7 @@ User-facing features with their own backend (Django app) and frontend (React). E
 
 - Vertical slices: each product owns its models, logic, API, and UI
 - Isolated: products don't import each other's internals
-- PostMono, the planner that picks the backend tests of each pull request ([tools/postmono-posthog](/tools/postmono-posthog/README.md)), for selective testing, Hoglint for import boundaries
+- PostMono, the planner that picks the backend tests of each pull request ([tools/postmono-posthog](../../tools/postmono-posthog/README.md)), for selective testing, Hoglint for import boundaries
 
 See [products/README.md](/products/README.md) for how to create products. For new isolated products, see [products/architecture.md](/products/architecture.md) for design principles (DTOs, facades, isolation rules).
 
@@ -116,7 +116,7 @@ A distribution only CI and developer workflows use belongs in `tools/`, like `ho
 Rules that follow from being a distribution rather than a module:
 
 - It is a leaf: no imports of `posthog/`, `ee/`, `products/`, `common/`, Django, or DRF. Hoglint's `leaves-stay-leaves` rule holds every package under `packages/` to this, with no per-package config.
-- It carries a `package.json` (`@posthog/<name>`, private) that declares `pythonImportName`, the module the package ships. When the package changes, PostMono re-tests the products that import that module, plus their dependents in the import graph. `.github/scripts/lib_importers.py` finds them; its `LIB_PACKAGES` table needs a row for the package, and a test holds that table equal to the `package.json` files. Consumers declare nothing.
+- It carries a `package.json` (`@posthog/<name>`, private) that declares `pythonImportName`, the module the package ships. The file holds only its name, version, `private`, a description and `pythonImportName`, with no scripts. When the package changes, PostMono re-tests the products that import that module, plus their dependents in the import graph. `.github/scripts/lib_importers.py` finds them; its `LIB_PACKAGES` table needs a row for the package, and `test_lib_packages_match_the_python_import_names_package_json_declares` in `.github/scripts/test_lib_importers.py` holds that table equal to the `package.json` files. Consumers declare nothing.
 - Its own tests are a step in `ci-python.yml`, not a Product tests job: PostMono only uses a change to it to find the products to re-test.
 - Core (`posthog/`, `ee/`, `common/`) should not import it, so that a package change re-tests its product consumers rather than the Django suite. `lib_importers.py` scans those trees too, and runs the full Django suite when one of them imports it.
 - Register its path in `pnpm-workspace.yaml`, in `.dockerignore` (an allowlist), and in the Dockerfile bind-mount list, because `uv sync` validates workspace membership at build time.
