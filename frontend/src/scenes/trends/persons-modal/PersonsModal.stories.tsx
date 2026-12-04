@@ -115,6 +115,8 @@ export const WithResults: Story = {
 export const QuillWithResults: Story = {
     render: WithResults.render,
     parameters: {
+        // The quill modal renders into a portal, so only a fullscreen snapshot of the page body captures it.
+        layout: 'fullscreen',
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { waitForSelector: '[data-attr="persons-modal"] [data-attr^="persons-modal-expand-"]' },
     },
