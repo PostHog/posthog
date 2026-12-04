@@ -4,7 +4,7 @@ import { propertyDisplayName } from '../../../editing/blockLibrary/propertyNames
 import { canvasBlockPickersLogic } from './canvasBlockPickersLogic'
 import { SearchPicker } from './SearchPicker'
 
-/** Picks one event property, from the project's most common ones or typed in. */
+/** Picks one event property, from the project's property definitions or typed in. */
 export function PropertyPicker({
     value,
     onChange,
