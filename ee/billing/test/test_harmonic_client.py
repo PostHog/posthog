@@ -17,9 +17,9 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.harmonic.limiter import HARMONIC_ACCOUNT_KEY, HARMONIC_WINDOW_SECONDS
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
-from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
+from posthog.rate_budgets.backends import LimitsBackend
 
 from ee.billing.salesforce_enrichment.constants import (
     HARMONIC_ACCOUNT_ENRICHMENT_QUERY,

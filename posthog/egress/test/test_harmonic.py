@@ -12,10 +12,10 @@ from prometheus_client import REGISTRY
 from posthog.egress.harmonic.limiter import HARMONIC_ACCOUNT_KEY, consume_harmonic
 from posthog.egress.harmonic.observability import _parse_harmonic_rate_limit, harmonic_egress
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, harmonic_request
-from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.observability.observability import RateLimitSnapshot
+from posthog.rate_budgets.backends import LimitsBackend
 
 
 def _unique_harmonic_key() -> str:

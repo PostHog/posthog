@@ -4,11 +4,10 @@ import pytest
 
 from prometheus_client import REGISTRY
 
-import posthog.egress.limiter.backends as backends_module
+import posthog.rate_budgets.backends as backends_module
+import posthog.rate_budgets.policies as policies_module
 import posthog.egress.limiter.outbound as outbound_module
-import posthog.egress.limiter.policies as policies_module
 from posthog.egress.github.limiter import GitHubRateResource, acquire_github_installation, github_installation_key
-from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import (
     Priority,
@@ -17,6 +16,8 @@ from posthog.egress.limiter.policies import (
     register_policy,
     resolve_policy,
 )
+from posthog.rate_budgets.backends import LimitsBackend
+from posthog.rate_budgets.policies import BudgetPolicy
 
 
 @pytest.fixture(autouse=True)
@@ -138,10 +139,12 @@ def test_window_policy_reads_both_counts_from_settings(settings) -> None:
     assert provider("test-daily:account:default").limits == ((7, 60.0), (900, 86400.0))
 
 
-@pytest.mark.parametrize("bad_key", ["totally-unregistered:scope:1", "nocolon"])
+@pytest.mark.parametrize("bad_key", ["totally-unregistered:scope:1", "nocolon", "test-engine-only:scope:1"])
 def test_resolve_policy_rejects_bad_keys(bad_key):
     # Fail-closed: an unregistered domain or a malformed (colon-less) key must raise rather than
-    # silently egress unlimited or resolve the whole string as a domain.
+    # silently egress unlimited or resolve the whole string as a domain. A plain engine budget has
+    # no lanes, so the egress limiter must refuse it rather than admit every lane to the full window.
+    policies_module.register_policy("test-engine-only", BudgetPolicy(limits=((10, 3600.0),)))
     with pytest.raises(ValueError):
         resolve_policy(bad_key)
 
