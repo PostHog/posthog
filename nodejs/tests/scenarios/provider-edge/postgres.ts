@@ -46,7 +46,7 @@ export const NO_PG_FAULTS: PgFaults = {
     pgWriterDown: () => false,
 }
 
-export type HeldRead<A> = { answer: A; applied(): void }
+export type HeldRead<A> = { faultId: string; answer: A; applied(): void }
 
 export type ReadFaults = {
     throttle(): HeldRead<ReadThrottle> | undefined
@@ -56,7 +56,7 @@ export type ReadFaults = {
 const NO_READ_FAULTS: ReadFaults = { throttle: () => undefined, poolExhausted: () => undefined }
 
 // The answers the proxy holds back for a moment: one wait in milliseconds per chunk the server sends.
-type Shaper = { waitMs(bytes: number): number; heldBy(): object | undefined }
+type Shaper = { waitMs(bytes: number): number; heldBy(): string | undefined }
 
 const UNSHAPED: Shaper = { waitMs: () => 0, heldBy: () => undefined }
 
@@ -255,15 +255,15 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
 // every connection of a throttled pooler, so the throttle's rate holds across all of them.
 function shaperOf(throttle: ReadFaults['throttle']): (connection: number) => Shaper {
     const linkFreeAt = new Map<number, number>()
-    let shapedBy: ReadThrottle | undefined
-    const heldBy = (): ReadThrottle | undefined => throttle()?.answer
+    let shapedBy: string | undefined
+    const heldBy = (): string | undefined => throttle()?.faultId
     return (connection) => {
         let pooler: number | undefined
         const waitMs = (bytes: number): number => {
             const held = throttle()
-            if (held?.answer !== shapedBy) {
+            if (held?.faultId !== shapedBy) {
                 linkFreeAt.clear()
-                shapedBy = held?.answer
+                shapedBy = held?.faultId
             }
             if (held === undefined) {
                 return 0
@@ -297,19 +297,22 @@ function starve(
     held.applied()
     const deadline = performance.now() + held.answer.waitMs
     let check: NodeJS.Timeout | undefined
+    const stop = (): void => clearTimeout(check)
+    // A recheck lands on the deadline, so a fault that ends before it passes the query and one that outlasts it times out.
     const recheck = (): void => {
         const remaining = deadline - performance.now()
-        if (remaining <= 0) {
+        if (!exhausted()) {
+            client.off('close', stop)
+            resume()
+        } else if (remaining <= 0) {
             client.end(POOL_WAIT_TIMEOUT)
             server.destroy()
-        } else if (!exhausted()) {
-            resume()
         } else {
             check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, remaining))
         }
     }
     check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, held.answer.waitMs))
-    client.once('close', () => clearTimeout(check))
+    client.once('close', stop)
 }
 
 function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads: ReadFaults, shape: Shaper): void {
@@ -353,7 +356,7 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
                         client,
                         server,
                         poolExhausted,
-                        () => reads.poolExhausted()?.answer === poolExhausted.answer,
+                        () => reads.poolExhausted()?.faultId === poolExhausted.faultId,
                         () => {
                             const queued = starved ?? []
                             starved = undefined
