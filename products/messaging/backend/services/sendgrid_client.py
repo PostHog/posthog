@@ -276,6 +276,10 @@ class SendGridClient:
             finally:
                 response.close()
 
+    def is_paused_past(self, deadline: float) -> bool:
+        """Whether the next request has to wait for SendGrid's rate limit to reset until after `deadline`."""
+        return self._next_request_at > deadline
+
     def _pace(self) -> None:
         now = time.monotonic()
         if now < self._next_request_at:

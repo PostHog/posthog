@@ -373,6 +373,15 @@ class TestSendGridImport(BaseTest):
         with self.assertRaisesMessage(ProviderImportRejected, "whitelabel.read"):
             check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", NARROW_KEY)
 
+        # A rate limit that resets after the check's budget ends the check early instead of waiting for it.
+        self.state.rate_limits["/v3/whitelabel/domains"] = (1, 60)
+        self.state._windows.clear()
+        self.sleep.reset_mock()
+        with patch(f"{_CLIENT}._seconds_until_reset", return_value=42.0):
+            check = check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", FULL_KEY)
+        assert not check.checked_all
+        assert 42.0 not in [call.args[0] for call in self.sleep.call_args_list]
+
     def test_something_deleted_mid_import_does_not_fail_the_step(self) -> None:
         self.state.account["single_sends"][1]["email_config"]["design_id"] = "deleted-design"
         with patch.object(_Handler, "_version", return_value=(404, {"errors": [{"message": "not found"}]}, {})):

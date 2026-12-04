@@ -417,7 +417,7 @@ class SendGridImportProvider(ImportProvider):
                     if domain.get("valid") is True
                     and can_add(name := str(domain.get("domain") or "").strip().lower(), team_domains)
                 )
-                if page.next_position is not None and time.monotonic() > deadline:
+                if page.next_position is not None and (time.monotonic() > deadline or client.is_paused_past(deadline)):
                     return plan_domain_setup(organization_id, names, checked_all=False)
         return plan_domain_setup(organization_id, names)
 
