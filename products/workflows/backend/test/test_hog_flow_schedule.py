@@ -432,7 +432,7 @@ class TestProcessDueSchedules(APIBaseTest):
         claimed_run_at = timezone.now() - timedelta(minutes=5)
         _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
 
-        assert self._post().json()["failed"] == [str(schedule.id)]
+        assert self._post().json()["retrying" if stays_due else "failed"] == [str(schedule.id)]
 
         schedule.refresh_from_db()
         assert schedule.status == "active"
@@ -443,7 +443,7 @@ class TestProcessDueSchedules(APIBaseTest):
         claimed_run_at = timezone.now() - timedelta(hours=2)
         _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
 
-        self._post()
+        assert self._post().json()["failed"] == [str(schedule.id)]
 
         schedule.refresh_from_db()
         assert schedule.next_run_at > claimed_run_at
@@ -885,7 +885,8 @@ class TestProcessDueScheduleTriggers(APIBaseTest):
             self.cdp.connection_error = None
             retried = self._post().json()
 
-        assert sorted(refused["failed"]) == schedule_ids
+        assert sorted(refused["retrying" if kept_due else "failed"]) == schedule_ids
+        assert refused["failed" if kept_due else "retrying"] == []
         assert sorted(retried["processed"]) == (schedule_ids if kept_due else [])
         assert sorted(run["hog_flow_id"] for run in self.cdp.received_runs) == (
             sorted(str(schedule.hog_flow_id) for schedule in schedules) if kept_due else []
@@ -906,10 +907,11 @@ class TestProcessDueScheduleTriggers(APIBaseTest):
 
             self.cdp.on_request = edit_and_reinitialize
             self.cdp.status_code = 503
-            self._post()
+            refused = self._post().json()
 
         schedule.refresh_from_db()
         assert schedule.next_run_at == edited_start
+        assert (refused["failed"], refused["retrying"]) == ([str(schedule.id)], [])
 
 
 def _worker_response(status_code: int, body: dict[str, Any]) -> requests.Response:
