@@ -24,6 +24,7 @@ from posthog.models import Team
 
 from products.signals.backend.daily_limit import daily_report_limit_gate
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
+from products.signals.backend.pacing import capture_signal_report_daily_pacing_paused, daily_pacing_gate
 from products.signals.backend.quota import (
     capture_signal_report_quota_paused,
     self_driving_limit_name,
@@ -115,7 +116,7 @@ def check_fleet_gates(
 
 
 def check_spend_gates(team: Team, *, capture_analytics: bool = True) -> ScoutRunRejection | None:
-    """Fail fast on the two spend gates `run_signals_scout_activity` re-checks authoritatively, so
+    """Fail fast on the spend gates `run_signals_scout_activity` re-checks authoritatively, so
     a caller gets a clean throttle instead of a 202 whose run only skips.
 
     The quota side captures `signal_report_quota_paused` here rather than leaving it to the
@@ -139,6 +140,15 @@ def check_spend_gates(team: Team, *, capture_analytics: bool = True) -> ScoutRun
             kind=ScoutRunRejectionKind.THROTTLED,
             reason="daily_report_limit",
             detail="This project reached its daily report limit. Try again tomorrow.",
+        )
+    pacing_gate = daily_pacing_gate(team)
+    if pacing_gate.limited:
+        if capture_analytics:
+            capture_signal_report_daily_pacing_paused(team, report_id=None, stage="scout_run", gate=pacing_gate)
+        return ScoutRunRejection(
+            kind=ScoutRunRejectionKind.THROTTLED,
+            reason="daily_spend_pacing",
+            detail="This organization used today's share of its self-driving spending limit. Try again tomorrow.",
         )
     return None
 

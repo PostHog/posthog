@@ -1733,6 +1733,19 @@ No `enforced` property: every event is a real block.
 Unlike the billing gates, the ingestion and scout stages do emit (with `report_id=null`) — the limit is user-set and the volume is bounded by the team's own signal flow, and the events answer "why did nothing arrive today".
 Promotion-stage events keep the billing discipline of firing only when the signal would have promoted; both events fire independently when both limits bind.
 
+### Daily spend pacing
+
+An opt-in pause that spreads the org's monthly self-driving spending limit across the billing period, so a team does not spend the whole limit in the first days.
+Implemented in `backend/pacing.py` behind the `self-driving-daily-pacing` flag, and turned on per project with `SignalTeamConfig.pace_daily_spend`.
+
+- **Allowance:** each UTC day gets `(limit - spend before today) / days left`, with today counted as a day left. Spend is the org's `SignalSpend` total, rounded per team and day, with running spend counted against today.
+- **Scope:** the limit and the allowance are the organization's. Only orgs on spend billing with a limit are paced; the legacy pull request credits do not measure spend.
+- **What waits:** `check_report_quota_gate_activity` at `summary_entry` holds a `candidate` report that no pass has claimed yet, sets `SignalReport.research_deferred_at`, and the workflow exits. Scout runs skip with `skip_reason="daily_spend_pacing"`, and the manual trigger returns 429. Trial launches are not paced.
+- **What continues:** signals are still admitted and grouped, and a run that already claimed its report finishes.
+- **Resume:** `start_deferred_research_reports` runs hourly. For a team whose gate is open again, it starts the oldest deferred reports, a few per team per pass. Starting a run clears the marker.
+
+The gate fails open (metric `signals_daily_pacing_check_failed_open_total`), and each pause emits `signal_report_daily_pacing_paused` with `stage` (`summary_entry` | `scout_run`), `allowance_credits`, and `spent_today_credits`.
+
 ### Per-user report run limit
 
 Starting a run from a report (the inbox Implement button, a suggested prompt, `inbox-report-actions-run`, or a tasks create for a signal report) spends a per-user budget, because the run uses inference the customer does not pay for until a pull request lands.
@@ -1876,6 +1889,7 @@ products/signals/
 │   ├── admin.py                     # Django admin for SignalReport + SignalReportArtefact
 │   ├── api.py                       # emit_signal() entry point + source/org guards
 │   ├── daily_limit.py               # Per-team daily report limit gate (max_reports_per_day)
+│   ├── pacing.py                    # Daily spend pacing gate (pace_daily_spend)
 │   ├── apps.py                      # Django app config
 │   ├── models.py                    # SignalReport, SignalReportArtefact, SignalTeamConfig, SignalUserAutonomyConfig, SignalReportTask, SignalSourceConfig, SignalScoutConfig, SignalScoutRun, SignalScratchpad, SignalProjectProfile, SignalEmissionRecord
 │   ├── serializers.py               # DRF serializers for source configs, reports, artefacts, team config, user autonomy config

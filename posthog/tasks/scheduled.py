@@ -153,6 +153,7 @@ from products.signals.backend.facade.tasks import (
     recover_incomplete_spend,
     refresh_signal_repository_activity,
     refresh_signal_scout_background_bands,
+    sweep_deferred_research_reports,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
     sweep_inactive_reports,
@@ -450,6 +451,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         sweep_stuck_research_reports.s(),
         name="recover signals reports stuck in research",
         expires_seconds=15 * 60,
+    )
+
+    # Start research that daily spend pacing deferred, once the allowance has room - hourly at minute 5
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="5"),
+        sweep_deferred_research_reports.s(),
+        name="start signals research deferred by daily spend pacing",
+        expires_seconds=60 * 60,
     )
 
     # Close signals inbox reports with no activity for two weeks, and their pull requests - hourly at minute 35

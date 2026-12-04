@@ -11,12 +11,14 @@ import {
     Link,
 } from '@posthog/lemon-ui'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { GitHubBranchCombobox } from 'lib/integrations/GitHubBranchCombobox'
 import { GitHubRepositoryCombobox } from 'lib/integrations/GitHubRepositoryCombobox'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { JiraProjectPicker } from 'lib/integrations/JiraIntegrationHelpers'
 import { LinearTeamPicker } from 'lib/integrations/LinearIntegrationHelpers'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { IntegrationType } from '~/types'
@@ -659,6 +661,62 @@ function DailyReportLimitRow(): JSX.Element {
 }
 
 /**
+ * Opt-in to spreading the org's monthly self-driving spending limit across the billing period. The
+ * toggle is per project, but the limit and today's share are the organization's, so one project's
+ * spend can use up the share for every paced project.
+ */
+function DailySpendPacingRow(): JSX.Element | null {
+    const { paceDailySpend, dailySpendAllowanceCredits, dailySpendPacingLimited, teamConfigUpdating } =
+        useValues(signalTeamConfigLogic)
+    const { patchTeamConfig } = useActions(signalTeamConfigLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+
+    if (!featureFlags[FEATURE_FLAGS.SELF_DRIVING_DAILY_PACING] && !paceDailySpend) {
+        return null
+    }
+
+    const allowance =
+        paceDailySpend && dailySpendAllowanceCredits != null
+            ? `Today's share: $${(dailySpendAllowanceCredits / 100).toFixed(2)}.`
+            : null
+
+    return (
+        <AutonomySettingRow
+            title="Daily spend pacing"
+            description={
+                <>
+                    Spread your organization's monthly self-driving spending limit across the billing period. When
+                    today's share is used, new research waits until the next day and scout runs skip. Signals are still
+                    collected.
+                    {allowance && (
+                        <>
+                            {' '}
+                            <span className="text-default tabular-nums" translate="no">
+                                {allowance}
+                            </span>
+                        </>
+                    )}
+                    {dailySpendPacingLimited && (
+                        <span className="block font-medium text-warning">
+                            Today's share is used. New research starts again after midnight UTC.
+                        </span>
+                    )}
+                </>
+            }
+            control={
+                <LemonSwitch
+                    checked={paceDailySpend}
+                    loading={teamConfigUpdating}
+                    onChange={(enabled) => patchTeamConfig({ pace_daily_spend: enabled })}
+                    aria-label="Pace self-driving spend across the month"
+                    data-attr="signals-daily-spend-pacing"
+                />
+            }
+        />
+    )
+}
+
+/**
  * Team-wide opt-in to commenting back on a GitHub issue that raised a report. Off by default,
  * because the comment is public on the issue thread. It carries a link to the report and nothing
  * else, so what the report says stays behind the project's own access check.
@@ -949,6 +1007,7 @@ export function SelfDrivingSection(): JSX.Element {
             </AutonomySettingGroup>
             <AutonomySettingGroup title="Reports" description="Applies to everyone in this project.">
                 <DailyReportLimitRow />
+                <DailySpendPacingRow />
                 <InactiveReportsRow />
             </AutonomySettingGroup>
         </div>

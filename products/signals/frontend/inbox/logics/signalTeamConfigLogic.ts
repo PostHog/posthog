@@ -33,6 +33,8 @@ export interface signalTeamConfigLogicValues {
     baseBranchOverrides: BaseBranchOverride[]
     baseBranchPickerOpen: boolean
     dailyReportLimitReached: boolean
+    dailySpendAllowanceCredits: number | null
+    dailySpendPacingLimited: boolean
     defaultAutostartPriority: SignalReportPriority
     defaultOpenPullRequestReady: boolean
     draftBaseBranchBranch: string
@@ -50,6 +52,7 @@ export interface signalTeamConfigLogicValues {
     issueTrackerIntegrationId: number | null
     issueTrackerTargetPickerOpen: boolean
     maxReportsPerDay: number | null
+    paceDailySpend: boolean
     patchesInFlight: number
     pullRequestLabel: string
     pullRequestLabelEnabled: boolean
@@ -177,6 +180,9 @@ export interface signalTeamConfigLogicMeta {
         baseBranchOverrides: (teamConfig: SignalTeamConfig | null) => BaseBranchOverride[]
         implementationRepositories: (teamConfig: SignalTeamConfig | null) => string[]
         maxReportsPerDay: (teamConfig: SignalTeamConfig | null) => number | null
+        paceDailySpend: (teamConfig: SignalTeamConfig | null) => boolean
+        dailySpendAllowanceCredits: (teamConfig: SignalTeamConfig | null) => number | null
+        dailySpendPacingLimited: (teamConfig: SignalTeamConfig | null) => boolean
         defaultOpenPullRequestReady: (teamConfig: SignalTeamConfig | null) => boolean
         githubIssueWritebackEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         pullRequestLabelEnabled: (teamConfig: SignalTeamConfig | null) => boolean
@@ -437,6 +443,18 @@ export const signalTeamConfigLogic = kea<signalTeamConfigLogicType>([
         maxReportsPerDay: [
             (s) => [s.teamConfig],
             (teamConfig: SignalTeamConfig | null): number | null => teamConfig?.max_reports_per_day ?? null,
+        ],
+        paceDailySpend: [
+            (s) => [s.teamConfig],
+            (teamConfig: SignalTeamConfig | null): boolean => teamConfig?.pace_daily_spend ?? false,
+        ],
+        dailySpendAllowanceCredits: [
+            (s) => [s.teamConfig],
+            (teamConfig: SignalTeamConfig | null): number | null => teamConfig?.daily_spend_allowance_credits ?? null,
+        ],
+        dailySpendPacingLimited: [
+            (s) => [s.teamConfig],
+            (teamConfig: SignalTeamConfig | null): boolean => teamConfig?.daily_spend_pacing_limited === true,
         ],
         defaultOpenPullRequestReady: [
             (s) => [s.teamConfig],

@@ -281,6 +281,9 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # within the project-timezone day. Once reached, the whole generation pipeline pauses until
     # local midnight (see daily_limit.py). Null means unlimited.
     max_reports_per_day = models.PositiveIntegerField(null=True, blank=True, validators=[MinValueValidator(1)])
+    # Spread the org's monthly self-driving spending limit across the billing period: once today's share
+    # is used, new research waits for the next day (see pacing.py).
+    pace_daily_spend = models.BooleanField(default=False, db_default=False)
     # Tracker issue per self-driving PR (see tracker_issues.py). The integration is the switch:
     # null means the team does not want tracker issues, so there is no separate boolean that can
     # disagree with the target. `issue_tracking_config` holds the provider target, for example
@@ -531,6 +534,9 @@ class SignalReport(UUIDModel):
     # recount it against SignalTeamConfig.max_reports_per_day. Null for reports that predate the
     # field or never surfaced.
     first_visible_at = models.DateTimeField(null=True, blank=True)
+    # When daily spend pacing first held this CANDIDATE report's research for a later day. The deferred
+    # research sweep starts it again, and starting a run clears it (see pacing.py).
+    research_deferred_at = models.DateTimeField(null=True, blank=True)
     # When the report's inbox notification was dispatched. A report notifies once, ever: research
     # settles every time a new signal carries the report to its next bucket, and each settle starts
     # the notification workflow again, so without this a report re-notified per research pass. Set
@@ -773,7 +779,8 @@ class SignalReport(UUIDModel):
                 self.signals_at_run = self.signal_count + signals_at_run_increment
                 self.run_count += 1
                 self.startup_failure = None
-                updated_fields.add("startup_failure")
+                self.research_deferred_at = None
+                updated_fields.update(["startup_failure", "research_deferred_at"])
                 updated_fields.update(["last_run_at", "signals_at_run", "run_count"])
 
             # A summary run paused mid-workflow by the self-driving credits quota gate returns to
