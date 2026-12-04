@@ -11,6 +11,9 @@ import {
     ItemTitle,
     Skeleton,
     Text,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
     cn,
 } from '@posthog/quill'
 
@@ -21,6 +24,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { urls } from 'scenes/urls'
 
+import { SupportBookingCard } from '~/layout/support/SupportBookingCard'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingPlan, SidePanelTab } from '~/types'
 
@@ -151,6 +155,29 @@ export function TodaySupportPanel(): JSX.Element {
                                     message our support engineers.
                                 </Text>
                             </section>
+                        )}
+                        {isCloudOrDev && (
+                            <SupportBookingCard
+                                renderProfile={(trigger, content) => (
+                                    <Tooltip>
+                                        <TooltipTrigger render={trigger} closeOnClick={false} />
+                                        <TooltipContent>{content}</TooltipContent>
+                                    </Tooltip>
+                                )}
+                                renderAction={(href, onClick) => (
+                                    <Button
+                                        variant="outline"
+                                        nativeButton={false}
+                                        render={<LinkPrimitive to={href} target="_blank" />}
+                                        aria-label="Book a call (opens in a new tab)"
+                                        data-attr="onboarding-booking-link"
+                                        onClick={onClick}
+                                    >
+                                        Book a call
+                                        <IconExternal />
+                                    </Button>
+                                )}
+                            />
                         )}
                     </>
                 )}

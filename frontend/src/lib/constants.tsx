@@ -545,6 +545,7 @@ export const FEATURE_FLAGS = {
     SERVICE_ACCOUNTS: 'service-accounts', // owner: @a-lider #team-platform-features
     SHOPIFY_DWH: 'shopify-dwh', // owner: #team-warehouse-sources
     SHOW_DATA_PIPELINES_NAV_ITEM: 'show-data-pipelines-nav-item', // owner: @raquelmsmith
+    SHOW_ONBOARDING_BOOKING_LINK: 'show-onboarding-booking-link', // owner: #team-growth multivariate=control,test
     SHOW_REFERRER_FAVICON: 'show-referrer-favicon', // owner: @jordanm-posthog #team-analytics
     SHOW_REPLAY_FILTERS_FEEDBACK_BUTTON: 'show-replay-filters-feedback-button', // owner: @ksvat #team-replay
     SIGNUP_AA_TEST_4_WAY: 'signup-aa-test-4-way', // owner: @andehen #team-experiments multivariate=control,test-1,test-2,test-3
