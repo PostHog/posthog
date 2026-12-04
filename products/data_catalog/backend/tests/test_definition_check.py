@@ -32,6 +32,7 @@ from products.data_catalog.backend.logic.definition_check import (
     check_definitions,
     check_outcome,
 )
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
 
 class TestCheckOutcome(SimpleTestCase):
@@ -87,6 +88,13 @@ class TestCheckDefinitions(BaseTest):
     def test_a_definition_that_names_a_missing_table_or_column_fails_before_it_reaches_clickhouse(self) -> None:
         runs: list[dict[str, Any]] = []
         heartbeats: list[None] = []
+        embedding = "embedText('annual plan', 'text-embedding-3-small-1536')"
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="plan_distances",
+            query={"kind": "HogQLQuery", "query": f"SELECT cosineDistance({embedding}, [1.0]) AS distance FROM events"},
+            columns={"distance": {"hogql": "FloatDatabaseField", "clickhouse": "Float64", "valid": True}},
+        )
 
         def run(**kwargs: Any) -> HogQLQueryResponse:
             runs.append(kwargs)
@@ -103,6 +111,8 @@ class TestCheckDefinitions(BaseTest):
                     "missing_column": "SELECT count() FROM events WHERE invented_seats = '5'",
                     "high_limit": "SELECT count() FROM events WHERE properties.plan = 'pro' LIMIT 500",
                     "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
+                    "embedding_call": f"SELECT length({embedding}) AS size FROM events",
+                    "embedding_call_in_a_view": "SELECT avg(distance) FROM plan_distances",
                     "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
                     "negative_limit": "SELECT distinct_id FROM events LIMIT -5",
                     "negative_limit_by": "SELECT event, distinct_id FROM events LIMIT -2 BY event LIMIT 3",
@@ -115,6 +125,8 @@ class TestCheckDefinitions(BaseTest):
             "missing_column": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
             "high_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "decision_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "embedding_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "embedding_call_in_a_view": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "ties": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "negative_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "negative_limit_by": DefinitionCheck(outcome=CheckOutcome.PASSED),
@@ -133,7 +145,8 @@ class TestCheckDefinitions(BaseTest):
             10,
             3,
         )
-        assert [run for run in runs if "jev(" in run["query"].to_hogql()] == []
+        # The definitions that call a model, directly or through a view, do not run.
+        assert len(runs) == 4
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
         # The check runs with the time limit of a person's metric run, not a shorter one of its own.
         assert (
@@ -142,4 +155,4 @@ class TestCheckDefinitions(BaseTest):
             sent["settings"].max_result_bytes,
             sent["settings"].result_overflow_mode,
         ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw")
-        assert len(heartbeats) == 8
+        assert len(heartbeats) == 10

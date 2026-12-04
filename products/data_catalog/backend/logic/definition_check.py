@@ -19,12 +19,12 @@ from posthog.hogql.errors import (
     ServerConfigurationQueryError,
     TransientQueryError,
 )
-from posthog.hogql.functions.prompt_jev import PromptJevFinder
+from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver_utils import extract_select_queries
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
@@ -80,6 +80,24 @@ def check_outcome(error: Exception) -> CheckOutcome:
     return CheckOutcome.INCONCLUSIVE
 
 
+class _ModelCallFinder(TraversingVisitor):
+    """Finds the functions that send text to a model: a decision call, or ``embedText``, which the printer resolves."""
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def visit_call(self, node: ast.Call) -> None:
+        if is_decision_call(node.name) or node.name == "embedText":
+            self.found = True
+        super().visit_call(node)
+
+
+def _calls_a_model(query: ast.AST) -> bool:
+    finder = _ModelCallFinder()
+    finder.visit(query)
+    return finder.found
+
+
 def _within_row_limit(limit: ast.Expr | None) -> bool:
     # A negative limit counts from the end of the result, so it does not cap the rows.
     return (
@@ -112,12 +130,13 @@ def check_definition(team: Team, database: Database, definition: str) -> Definit
         # The resolution that a person's query gets before it prints for ClickHouse. The HogQL dialect sends no query
         # to ClickHouse, so a definition that does not resolve never reaches ClickHouse.
         resolution = HogQLContext(team_id=team.id, enable_select_queries=True, database=database)
-        prepare_ast_for_printing(node=clone_expr(query), context=resolution, dialect="hogql")
+        resolved = prepare_ast_for_printing(node=clone_expr(query), context=resolution, dialect="hogql")
         # The HogQL dialect records an unknown column as an error and goes on, where the ClickHouse dialect raises.
         if resolution.errors:
             raise QueryError(resolution.errors[0].message)
-        # Running a decision call sends rows to a model, and the check needs no answer from the model.
-        if PromptJevFinder.contains(query):
+        # The check needs no answer from a model, so it runs no definition that calls one. The resolved query also
+        # holds the body of each saved view that the definition reads.
+        if resolved is not None and _calls_a_model(resolved):
             return DefinitionCheck(outcome=CheckOutcome.PASSED)
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
             execute_hogql_query(
