@@ -11,7 +11,7 @@ import {
     resolvesByRepointedPerson,
 } from '~/cdp/services/hogflows/hogflow-person'
 import { applyPendingWake } from '~/cdp/services/hogflows/pending-wake'
-import { TRANSACTIONAL_PUSH_EVENT, sendsOnePushToRequestPerson } from '~/cdp/services/hogflows/transactional-push'
+import { sendsOnePushToRequestPerson } from '~/cdp/services/hogflows/transactional-push'
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '~/types'
@@ -112,7 +112,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 const hogFlowInvocationState = item.state as CyclotronJobInvocationHogFlow['state']
                 // The push API checked the workflow when it queued the run, but someone can edit it while the run waits.
                 if (
-                    hogFlowInvocationState.event?.event === TRANSACTIONAL_PUSH_EVENT &&
+                    hogFlowInvocationState.transactionalPush === true &&
                     (hogFlow.trigger?.type !== 'api' || !sendsOnePushToRequestPerson(hogFlow))
                 ) {
                     canceledResults.push(
