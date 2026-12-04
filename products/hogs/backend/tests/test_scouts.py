@@ -51,15 +51,17 @@ class TestTopicScouts(APIBaseTest):
         ChatTurn.objects.create(
             topic=self.topic, run_id=self.task_run.id, message_id=uuid4(), text="Keep watching activation"
         )
-        application = OAuthApplication.objects.create(
-            name="Hogs task",
+        application, _ = OAuthApplication.objects.get_or_create(
             client_id=ARRAY_APP_CLIENT_ID_DEV,
-            client_type=OAuthApplication.CLIENT_PUBLIC,
-            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
-            algorithm="RS256",
-            redirect_uris="https://example.com/callback",
-            organization=self.organization,
-            user=self.user,
+            defaults={
+                "name": "Hogs task",
+                "client_type": OAuthApplication.CLIENT_PUBLIC,
+                "authorization_grant_type": OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                "algorithm": "RS256",
+                "redirect_uris": "https://example.com/callback",
+                "organization": self.organization,
+                "user": self.user,
+            },
         )
         self.token = OAuthAccessToken.objects.create(
             user=self.user,
