@@ -226,7 +226,7 @@ impl Config {
             return Err(ParseError::Unsupported("aggregation_group_type_index"));
         }
         let default_value = match required(document, "default_value")? {
-            Value::Null => None,
+            Value::Null if !matches!(return_type, ReturnType::Boolean) => None,
             value if return_type.accepts(value) => Some(value.clone()),
             _ => return Err(ParseError::Malformed("default_value")),
         };

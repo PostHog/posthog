@@ -75,7 +75,7 @@ async fn serve(
     Ok((ServerHandle::for_config(config).await, team.api_token))
 }
 
-/// A team with one person, three v1 flags and six v2 flags covering every boolean outcome.
+/// A team with one person, three v1 flags and six v2 flags covering every outcome.
 async fn server(v4_enabled: bool) -> Result<(ServerHandle, String)> {
     let flags = boolean_flags();
     serve(
@@ -123,12 +123,18 @@ fn boolean_flags() -> Vec<Value> {
             json!(true),
             json!([targeted(RULE_A, false, json!([]))]),
         ),
-        v2(
-            "v2-null-default",
-            5,
-            Value::Null,
-            json!([targeted(RULE_A, true, email("@nowhere"))]),
-        ),
+        {
+            // A boolean default is true or false; a string flag may delegate with null.
+            let mut flag = v2(
+                "v2-null-default",
+                5,
+                Value::Null,
+                json!([targeted(RULE_A, true, email("@nowhere"))]),
+            );
+            flag["filters"]["return_type"] = json!("string");
+            flag["filters"]["rules"][0]["value"] = json!("compact");
+            flag
+        },
         v2(
             "v2-rollout-return-default",
             6,
