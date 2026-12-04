@@ -602,7 +602,11 @@ class RelationshipProposalViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet[RelationshipProposal]) -> QuerySet[RelationshipProposal]:
         proposals = api.relationships_visible_to_user(
-            self.team, cast(User, self.request.user), self.user_access_control
+            self.team,
+            cast(User, self.request.user),
+            self.user_access_control,
+            # A review decision is permanent, so it needs the access that the person has now.
+            use_cache=self.action not in ("accept", "reject"),
         )
         status_filter = self.request.query_params.get("status")
         if status_filter:

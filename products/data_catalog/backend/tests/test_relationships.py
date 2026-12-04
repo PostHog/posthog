@@ -6,6 +6,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest, BaseTest, NonAtomicBaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.db import IntegrityError, close_old_connections, transaction
 
 from parameterized import parameterized
@@ -365,12 +366,18 @@ class TestRelationshipAPI(APIBaseTest):
             fingerprint="users.id",
             proposal=proposal,
         )
+        assert len(self.client.get(self.url).json()["results"]) == 1
+
+        # The list still has the old answer in its cache. A review decision checks the access again.
+        with patch.object(relationships, "denied_tables_for_user", return_value={"persons"}):
+            accepted = self.client.post(f"{self.url}{proposal.id}/accept/")
+            rejected = self.client.post(f"{self.url}{proposal.id}/reject/")
+        cache.clear()
         with patch.object(metrics, "denied_tables_for_user", return_value={"persons"}):
             listed = self.client.get(self.url).json()["results"]
-            accepted = self.client.post(f"{self.url}{proposal.id}/accept/")
 
         assert listed == []
-        assert accepted.status_code == status.HTTP_404_NOT_FOUND
+        assert accepted.status_code == rejected.status_code == status.HTTP_404_NOT_FOUND
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
 

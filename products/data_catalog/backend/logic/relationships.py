@@ -52,7 +52,7 @@ from .analytics import (
     capture_relationship_event,
 )
 from .exceptions import CatalogConflict
-from .metrics import cached_denied_tables
+from .metrics import cached_denied_tables, denied_tables_for_user
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -334,11 +334,11 @@ def reject_proposal(
 
 
 def relationships_visible_to_user(
-    team: Team, user: User, user_access_control: UserAccessControl
+    team: Team, user: User, user_access_control: UserAccessControl, *, use_cache: bool = True
 ) -> QuerySet[RelationshipProposal]:
     """The team's proposals, without the ones whose match counts come from a table that the user cannot read.
 
-    It can be up to ten minutes behind an access change.
+    With ``use_cache``, it can be up to ten minutes behind an access change.
     """
     measured = RelationshipProposal.objects.for_team(team.id).filter(
         id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
@@ -347,13 +347,13 @@ def relationships_visible_to_user(
         str(proposal_id): tables
         for proposal_id, *tables in measured.values_list("id", "source_table_name", "joining_table_name")
     }
-    denied = (
-        cached_denied_tables(
+    denied: set[str] = set()
+    if tables_by_id and use_cache:
+        denied = cached_denied_tables(
             team, user, user_access_control, kind="relationships", referenced_tables_by_id=tables_by_id
         )
-        if tables_by_id
-        else set()
-    )
+    elif tables_by_id:
+        denied = denied_tables_for_user(team, user, user_access_control)
     readable = [
         proposal_id for proposal_id, tables in tables_by_id.items() if not references_denied_table(tables, denied)
     ]
