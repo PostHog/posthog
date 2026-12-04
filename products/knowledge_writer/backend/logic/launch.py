@@ -263,7 +263,7 @@ def start_writer(
             request, mode="json", exclude={"docs_content_root", *SOURCE_CHANGE_FIELDS}
         ),
         EXTRA_REQUESTS_STATE_KEY: extra_requests_json.dump_python(
-            requests[1:], mode="json", exclude={"__all__": REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+            requests[1:], mode="json", exclude={"__all__": set(REQUEST_FIELDS_OLDER_RELEASES_REJECT)}
         ),
         EXTRA_SOURCE_TITLES_STATE_KEY: [extra.source_title for extra in requests[1:]],
         **{batched_request_state_key(extra.dedupe_id): True for extra in extra_requests},
