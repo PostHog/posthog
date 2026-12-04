@@ -52,11 +52,6 @@ version = "2.5.0"
 requires-dist = ["django>=4.2,!=5.0.*", "prometheus-client>=0.7"]
 
 [[manifest.dependency-metadata]]
-name = "django-scim2"
-version = "0.23.0"
-requires-dist = ["django>=5.2.8", "pygments>=2.20.0,<3.0.0", "scim2-filter-parser>=0.5.0"]
-
-[[manifest.dependency-metadata]]
 name = "xgboost"
 version = "3.2.0"
 requires-dist = ["numpy", "scipy"]
@@ -280,7 +275,7 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "0.125.0"
+version = "0.80.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -292,9 +287,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/62/f8/6f0560884b5363848347bd640b6c1d04abc25e7aa61787a232f790c6b60a/anthropic-0.125.0.tar.gz", hash = "sha256:e0cdd336580cb7411c1cdab69f80973e9bf4bff7f8e08141811d46307d45c682", size = 1112593, upload-time = "2026-08-19T22:00:42.837Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/63/791e14ef5a8ecb485cef5b5d058c7ca3ad6c50a2f94cf4cea5231c6b7c16/anthropic-0.80.0.tar.gz", hash = "sha256:ef042586673fdcab2a6ffd381aa5f9a1bcce38ffe73c07fe70bd56d12b8124ba", size = 533291, upload-time = "2026-02-17T19:26:26.717Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/1a/b1bd30cda3790557e8791bec5922a6ec8fabb6fa8b008c76a39cf7be6152/anthropic-0.125.0-py3-none-any.whl", hash = "sha256:3486013602eca76d8b12540764e53654f02cf4951110bca86cf06e67428a9f21", size = 1184067, upload-time = "2026-08-19T22:00:44.596Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/4b/665f29338f51d0c2f9e04b276ea54cc1e957ae5c521a0ad868aa80abc608/anthropic-0.80.0-py3-none-any.whl", hash = "sha256:dad0e40ec371ee686e9ffb2e0cb461a0ed51447fa100927fb5d39b174c286d6f", size = 453667, upload-time = "2026-02-17T19:26:29.96Z" },
 ]
 
 [[package]]
@@ -580,11 +575,11 @@ aio = [
 
 [[package]]
 name = "babel"
-version = "2.19.0"
+version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/32/44/744169ce3677a541439bc9506ef08bd85674e9d6e3895ebe5a87ff65fb7a/babel-2.19.0.tar.gz", hash = "sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27", size = 10695455, upload-time = "2026-11-24T20:14:32.427Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/b2/51899539b6ceeeb420d40ed3cd4b7a40519404f9baf3d4ac99dc413a834b/babel-2.18.0.tar.gz", hash = "sha256:b80b99a14bd085fcacfa15c9165f651fbb3406e66cc603abf11c5750937c992d", size = 9959554, upload-time = "2026-02-01T12:30:56.078Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/3b/ddf4b07be846bfa361683729b5948c9c61a87fbdf09e69540d8e586bb7c5/babel-2.19.0-py3-none-any.whl", hash = "sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b", size = 10983582, upload-time = "2026-11-24T20:14:30.163Z" },
+    { url = "https://files.pythonhosted.org/packages/77/f5/21d2de20e8b8b0408f0681956ca2c69f1320a3848ac50e6e7f39c6159675/babel-2.18.0-py3-none-any.whl", hash = "sha256:e2b422b277c2b9a9630c1d7903c2a00d0830c409c59ac8cae9081c92f1aeba35", size = 10196845, upload-time = "2026-02-01T12:30:53.445Z" },
 ]
 
 [[package]]
@@ -4448,11 +4443,11 @@ linkify = [
 
 [[package]]
 name = "markdown-to-mrkdwn"
-version = "0.3.3"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/44/9a/701c308edbac6fed7d6b25101e2877729c839328ff172cb87d9ff49b05d2/markdown_to_mrkdwn-0.3.3.tar.gz", hash = "sha256:5a2c0c8b8b73eb1051fe82d1a2ae9864d72bf7f6877f8add9589d01de33defd4", size = 14587, upload-time = "2026-05-27T09:46:16.911Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c0/e2/a044ebf4b477782fc308e0f52bd9afc461df97bd89fe7c39b651b07a66de/markdown_to_mrkdwn-0.2.0.tar.gz", hash = "sha256:2476dc8481f70d7e2ad7018afa82db964d2aaebd9870cd15bfa6125a24aee57b", size = 13755, upload-time = "2025-04-19T13:18:45.828Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1d/16/1a1bf1ddfa5dd811e95faeacf29fd34907eaea1c4456c603adeee036b725/markdown_to_mrkdwn-0.3.3-py3-none-any.whl", hash = "sha256:4164538e370aea9a5b5e0ee688128b722c1d14d9f9fbd6014745273eca63032f", size = 14021, upload-time = "2026-05-27T09:46:15.78Z" },
+    { url = "https://files.pythonhosted.org/packages/05/00/c9413a9d616cb329900fd52a54e6d3072c89655a3704ee6cf3da2440b0f9/markdown_to_mrkdwn-0.2.0-py3-none-any.whl", hash = "sha256:14116baab3f7219c7c56553e03922e556328a4b8c693ea6c3fbfa5d3ce0912de", size = 12910, upload-time = "2025-04-19T13:18:44.509Z" },
 ]
 
 [[package]]
@@ -4622,11 +4617,11 @@ wheels = [
 
 [[package]]
 name = "mimesis"
-version = "5.6.1"
+version = "5.2.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/37/04/550e2a6860ddd855d128d9881a82072852896cdea313e71820aeb67bb98f/mimesis-5.6.1.tar.gz", hash = "sha256:997db3b614ef98a9db5c7ac2d5ad713617c5a2698747c012b63eb932ecbfe442", size = 4421497, upload-time = "2022-08-06T20:58:45.457Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/8e/921a13aab6762bbe312a6564d0e6c42d56d0131f863baaf3c4c4c43fd6d3/mimesis-5.2.1.tar.gz", hash = "sha256:db5c1983c98ff52c9cd27e1232bb7f6005b6231246a300404fd270d0013e317e", size = 4324797, upload-time = "2021-12-11T10:48:15.538Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/d7/f53f993afaea1221f97b2addb67f857bb230d19e8521fdf8c4043f9911d1/mimesis-5.6.1-py3-none-any.whl", hash = "sha256:5982d32680b9115a62ceaa55b7f147d73ffa168ed2e5353755d2afdc4fe5e7cf", size = 4455824, upload-time = "2022-08-06T20:58:42.508Z" },
+    { url = "https://files.pythonhosted.org/packages/de/2a/54f8181967bf37c941c7b5008d4e7cd87c51d63b41f20fcf9b1b3946efdc/mimesis-5.2.1-py3-none-any.whl", hash = "sha256:0bbf19e2884ed9a1edb3bf6a05c5402a8d20f7e14a0f5390a7e2969857fa66b5", size = 4362566, upload-time = "2021-12-11T10:48:13.238Z" },
 ]
 
 [[package]]
@@ -6349,12 +6344,12 @@ requires-dist = [
     { name = "aioboto3", specifier = "==15.5.0" },
     { name = "aiohttp", specifier = "==3.13.5" },
     { name = "aiokafka", specifier = "~=0.15.0" },
-    { name = "anthropic", specifier = "==0.125.0" },
+    { name = "anthropic", specifier = "==0.80.0" },
     { name = "asgiref", specifier = "==3.13.0" },
     { name = "asyncstdlib", specifier = "==3.14.0" },
     { name = "azure-ai-projects", specifier = "~=1.0.0" },
     { name = "azure-storage-blob", specifier = "~=12.27.1" },
-    { name = "babel", specifier = "==2.19.0" },
+    { name = "babel", specifier = "==2.18.0" },
     { name = "beautifulsoup4", specifier = "==4.12.3" },
     { name = "bingads", specifier = "~=13.0.30" },
     { name = "blake3", specifier = ">=1.0.11,<2" },
@@ -6453,9 +6448,9 @@ requires-dist = [
     { name = "lxml", specifier = "==6.0.2" },
     { name = "lzstring", specifier = "==1.0.4" },
     { name = "markdown-it-py", specifier = "~=3.0.0" },
-    { name = "markdown-to-mrkdwn", specifier = "~=0.3.3" },
+    { name = "markdown-to-mrkdwn", specifier = "~=0.2.0" },
     { name = "mcp", specifier = "~=1.29.1" },
-    { name = "mimesis", specifier = "==5.6.1" },
+    { name = "mimesis", specifier = "==5.2.1" },
     { name = "mistralai", specifier = "==1.12.4" },
     { name = "modal", extras = ["api-proxy-support"], specifier = "~=1.6.4" },
     { name = "more-itertools", specifier = "==11.2.1" },
@@ -6504,7 +6499,7 @@ requires-dist = [
     { name = "pymssql", specifier = "==2.4.6" },
     { name = "pymysql", specifier = "==1.1.1" },
     { name = "pynacl", specifier = "==1.6.2" },
-    { name = "pyod", specifier = "==3.6.9" },
+    { name = "pyod", specifier = "==3.6.7" },
     { name = "pypdf", specifier = "==7.2.0" },
     { name = "pyroscope-io", specifier = "~=1.4.0" },
     { name = "python-dateutil", specifier = "~=2.9.0" },
@@ -7270,7 +7265,7 @@ wheels = [
 
 [[package]]
 name = "pyod"
-version = "3.6.9"
+version = "3.6.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "joblib" },
@@ -7280,9 +7275,9 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/81/87/d0c95d31e2b515ed0f61bf61730ea065c100fceab39b44699e7d6805b42e/pyod-3.6.9.tar.gz", hash = "sha256:9776cd6c9924788e5125d0829e42a9dbac58d17f795e269e50d4c96b40cf6fa7", size = 357697, upload-time = "2026-11-22T02:31:59.281Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/32/86/d64841ec2d12cd44163fd735fbd886600bac7b270cf7aa0286ebefa26774/pyod-3.6.7.tar.gz", hash = "sha256:26e189ee93b85e6f11a4155674e77818fed3a25d96b6ae613a885b143d624e12", size = 352096, upload-time = "2026-10-12T03:49:37.547Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/72/2e/979c5b1e7018e0fdb7b6701b365d9c4870e103544feede4e56a5b01410f7/pyod-3.6.9-py3-none-any.whl", hash = "sha256:55d7132ca4ede19ed58df5a29a5e0b74aec3fe9a1d40bd0f89322ee2dcee3cf4", size = 421117, upload-time = "2026-11-22T02:31:58.016Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/52/ba08231c789ce9585d627c789c98e0792ee288ade6975f9d834d324f5369/pyod-3.6.7-py3-none-any.whl", hash = "sha256:4c9dc840c83e8579c3f23b4a2e8f4c8a65cebadecf4b1d2a2a40ed71b4398b24", size = 417425, upload-time = "2026-10-12T03:49:36.033Z" },
 ]
 
 [[package]]
