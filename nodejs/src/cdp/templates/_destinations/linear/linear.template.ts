@@ -30,9 +30,10 @@ fun query(mutation) {
 
 let description := concat(inputs.description, errorTrackingStacktrace(event.properties.$exception_list));
 
+let priority := toInt(inputs.priority);
 let priority_field := '';
-if (not empty(inputs.priority)) {
-  priority_field := f' priority: {toInt(inputs.priority)}';
+if (priority != null and priority >= 0 and priority <= 4) {
+  priority_field := f' priority: {priority}';
 }
 
 let issue_mutation := f'mutation IssueCreate \\{ issueCreate(input: \\{ title: {jsonStringify(inputs.title)} description: {jsonStringify(description)} teamId: "{inputs.team}"{priority_field} }) \\{ success issue \\{ identifier } } }';
@@ -104,7 +105,7 @@ query(attachment_mutation);`,
                 { label: 'Medium', value: '3' },
                 { label: 'Low', value: '4' },
             ],
-            description: 'Priority of the new Linear issue. Leave empty to create the issue without a priority.',
+            description: 'Priority to set on the new Linear issue.',
         },
         {
             key: 'posthog_issue_id',

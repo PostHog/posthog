@@ -82,8 +82,11 @@ describe('linear template', () => {
 
     it.each<[string, string | undefined, string | null]>([
         ['sends the chosen priority', '2', 'teamId: "linear-team-id" priority: 2 })'],
+        ['sends the no priority choice as 0', '0', 'teamId: "linear-team-id" priority: 0 })'],
         ['sends no priority when the input is empty', undefined, null],
         ['sends no priority when the input is cleared', '', null],
+        ['sends no priority when the value is not a number', 'high', null],
+        ['sends no priority when the value is out of range', '7', null],
     ])('%s', async (_name, priority, expectedMutationPart) => {
         const response = await tester.invoke({ ...baseInputs, priority })
 
