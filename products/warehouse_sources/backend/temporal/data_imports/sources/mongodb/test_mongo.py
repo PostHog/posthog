@@ -47,6 +47,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
     MongoDBSourceConfig,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mongodb.mongo import (
+    COLLECTION_STATS_TIMEOUT_MS,
     CONNECT_TIMEOUT_MS,
     MONGO_DOCUMENT_MISSING_ID_ERROR,
     MONGO_KEYS_UNAVAILABLE_ERROR,
@@ -505,6 +506,17 @@ class TestGetIndexKeys(SimpleTestCase):
                 [{"key": {"_id": 1}}, {"key": {"updatedAt": 1}}, {"key": {"tenant": 1, "createdAt": 1}}],
                 {"_id": True, "createdAt": False, "updatedAt": True, "count": False},
             ),
+            # The read path cannot range-scan or sort by a hashed, partial or hidden index.
+            (
+                "unusable_leading_index_is_not_indexed",
+                [
+                    {"key": {"_id": 1}},
+                    {"key": {"createdAt": "hashed"}},
+                    {"key": {"updatedAt": 1}, "partialFilterExpression": {"active": True}},
+                    {"key": {"count": -1}, "hidden": True},
+                ],
+                {"_id": True, "createdAt": False, "updatedAt": False, "count": False},
+            ),
             # Discovery failed, so the index state is unknown: keep every field and don't warn.
             (
                 "index_discovery_failure_keeps_fields",
@@ -535,7 +547,7 @@ class TestGetIndexKeys(SimpleTestCase):
             patch(f"{source_module}.mongo_client", return_value=contextlib.nullcontext(client)),
         ):
             schemas = MongoDBSource().get_schemas(
-                MongoDBSourceConfig(connection_string="mongodb://localhost:27017/app"), team_id=1
+                MongoDBSourceConfig(connection_string="mongodb://localhost:27017/app?tls=true"), team_id=1
             )
 
         [schema] = schemas
@@ -562,6 +574,18 @@ class TestBuildQuery(SimpleTestCase):
     def test_cursor_coercion(self, _name: str, cursor: str, expected_gt):
         query = _build_query(True, "_id", IncrementalFieldType.ObjectID, cursor)
         assert query == {"_id": {"$gt": expected_gt, "$exists": True}}
+
+    @parameterized.expand(
+        [
+            # A first sync must also read zero and negative values.
+            ("integer_first_sync", IncrementalFieldType.Integer, None, {"$gte": float("-inf"), "$exists": True}),
+            ("double_first_sync", IncrementalFieldType.Numeric, None, {"$gte": float("-inf"), "$exists": True}),
+            ("integer_later_sync", IncrementalFieldType.Integer, 0, {"$gt": 0, "$exists": True}),
+            ("double_later_sync", IncrementalFieldType.Numeric, -2.5, {"$gt": -2.5, "$exists": True}),
+        ]
+    )
+    def test_numeric_lower_bound(self, _name: str, field_type: IncrementalFieldType, last_value, expected):
+        assert _build_query(True, "count", field_type, last_value) == {"count": expected}
 
 
 class TestMongoDBNonRetryableErrors(SimpleTestCase):
@@ -1034,6 +1058,14 @@ class TestReadUpperBound(SimpleTestCase):
 
         assert _read_upper_bound(coll, {}, "updated_at", MagicMock()) is None
 
+    def test_a_first_numeric_read_with_nothing_to_read_caps_at_its_lower_bound(self):
+        coll = MagicMock()
+        coll.index_information.return_value = {}
+        coll.find_one.return_value = None
+        query = _build_query(True, "count", IncrementalFieldType.Integer, None)
+
+        assert _read_upper_bound(coll, query, "count", MagicMock()) == float("-inf")
+
 
 class TestListImportableCollectionNames(SimpleTestCase):
     def test_excludes_reserved_system_collections(self):
@@ -1127,6 +1159,7 @@ class _FakeCollection:
         self.newest: dict[str, Any] | None = None
         self.find_one_calls: list[dict[str, Any]] = []
         self.find_one_sorts: list[Any] = []
+        self.find_one_time_limits: list[int | None] = []
 
     def index_information(self) -> dict[str, Any]:
         return self.indexes
@@ -1134,6 +1167,7 @@ class _FakeCollection:
     def find_one(self, query: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any] | None:
         self.find_one_calls.append(query)
         self.find_one_sorts.append(kwargs.get("sort"))
+        self.find_one_time_limits.append(kwargs.get("max_time_ms"))
         return self.newest
 
     def find(self, query: dict[str, Any], **kwargs: Any) -> _FakeCursor:
@@ -1516,7 +1550,7 @@ class TestMongoSourceResume(SimpleTestCase):
         ]
     )
     def test_first_incremental_sync_caps_its_read_at_the_newest_value_when_it_starts(
-        self, _name: str, indexes: dict[str, Any], capped: bool
+        self, _name: str, indexes: dict[str, Any], usable_index: bool
     ) -> None:
         newest = ObjectId("65f1c2a4e4b0a1b2c3d4e5f9")
         doc_id = ObjectId("65f1c2a4e4b0a1b2c3d4e5f6")
@@ -1527,12 +1561,14 @@ class TestMongoSourceResume(SimpleTestCase):
 
         _read_rows(collection, resumable_source_manager=manager, should_use_incremental_field=True)
 
-        bound = newest if capped else None
-        assert collection.find_queries[0] == _build_query(True, "_id", IncrementalFieldType.ObjectID, None, bound)
-        assert [s.upper_bound for s in manager.staged] == [encode_resume_id(bound) if capped else None]
-        probes = [_build_query(True, "_id", IncrementalFieldType.ObjectID, None)] if capped else []
-        assert collection.find_one_calls == probes
-        assert collection.find_one_sorts == ([[("_id", DESCENDING)]] if capped else [])
+        # Without the cap, a document updated after the read passed it gets a value below the stored
+        # watermark, and no later run reads it. So every read is capped, and only the lookup's time
+        # limit depends on the index.
+        assert collection.find_queries[0] == _build_query(True, "_id", IncrementalFieldType.ObjectID, None, newest)
+        assert [s.upper_bound for s in manager.staged] == [encode_resume_id(newest)]
+        assert collection.find_one_calls == [_build_query(True, "_id", IncrementalFieldType.ObjectID, None)]
+        assert collection.find_one_sorts == [[("_id", DESCENDING)]]
+        assert collection.find_one_time_limits == [COLLECTION_STATS_TIMEOUT_MS if usable_index else None]
 
     def test_incremental_read_with_nothing_to_read_at_its_start_reads_nothing(self) -> None:
         collection = _FakeCollection([{"_id": ObjectId("65f1c2a4e4b0a1b2c3d4e5f6")}])

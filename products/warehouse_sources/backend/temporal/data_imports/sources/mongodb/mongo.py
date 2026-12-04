@@ -215,7 +215,7 @@ def _process_nested_value(value: Any) -> Any:
 
 @frozen
 class CollectionIndexKeys:
-    """The keys that lead one of a collection's indexes.
+    """The fields that lead an index the read path can use, under the rule of `_serves_range_and_sort`.
 
     `WHERE field >= last_max` queries are only accelerated by an index whose leading key is
     `field`; a non-leading position in a compound index doesn't support that access pattern.
@@ -237,7 +237,7 @@ def get_index_keys(collection: Collection) -> CollectionIndexKeys | None:
             if not keys:
                 continue
             first_key = next(iter(keys.keys()), None)
-            if first_key is not None:
+            if first_key is not None and _serves_range_and_sort({**index, "key": list(keys.items())}, first_key):
                 leading.add(first_key)
         return CollectionIndexKeys(leading=frozenset(leading))
     except Exception as e:
@@ -294,12 +294,15 @@ def _build_query(
     if incremental_field is None or incremental_field_type is None:
         raise ValueError("incremental_field and incremental_field_type can't be None")
 
-    if db_incremental_field_last_value is None:
-        db_incremental_field_last_value = incremental_type_to_initial_value(incremental_field_type)
-
-    if incremental_field_type == IncrementalFieldType.ObjectID:
-        query = {incremental_field: {"$gt": _coerce_object_id_cursor(db_incremental_field_last_value), "$exists": True}}
+    numeric = incremental_field_type in (IncrementalFieldType.Integer, IncrementalFieldType.Numeric)
+    if db_incremental_field_last_value is None and numeric:
+        # The generic initial value of 0 would leave out zero and negative values on the first sync.
+        query = {incremental_field: {"$gte": float("-inf"), "$exists": True}}
     else:
+        if db_incremental_field_last_value is None:
+            db_incremental_field_last_value = incremental_type_to_initial_value(incremental_field_type)
+        if incremental_field_type == IncrementalFieldType.ObjectID:
+            db_incremental_field_last_value = _coerce_object_id_cursor(db_incremental_field_last_value)
         query = {incremental_field: {"$gt": db_incremental_field_last_value, "$exists": True}}
 
     if upper_bound is not None:
@@ -990,14 +993,14 @@ def _read_upper_bound(
             _serves_range_and_sort(spec, incremental_field) for spec in collection.index_information().values()
         )
         if not indexed:
-            # Without a usable index the lookup scans the whole collection a second time.
-            logger.debug(f"MongoDB: no usable index on {incremental_field}, so the read is not capped")
-            return None
+            logger.debug(f"MongoDB: no usable index on {incremental_field}, so the cap lookup scans the collection")
         newest = collection.find_one(
             query,
             {incremental_field: 1},
             sort=[(incremental_field, DESCENDING)],
-            max_time_ms=COLLECTION_STATS_TIMEOUT_MS,
+            # Without a usable index the lookup scans the whole collection, as the read after it does.
+            # A time limit would leave the read uncapped exactly where the cap is most needed.
+            max_time_ms=COLLECTION_STATS_TIMEOUT_MS if indexed else None,
         )
     except _UNREACHABLE_CLUSTER_ERRORS:
         raise
@@ -1007,7 +1010,8 @@ def _read_upper_bound(
     if newest is None:
         # Nothing matches yet. Capping at the lower bound reads nothing, so a document written during
         # the read waits for the next run, as it does when the read is capped.
-        return query[incremental_field]["$gt"]
+        lower_bound = query[incremental_field]
+        return lower_bound["$gt"] if "$gt" in lower_bound else lower_bound["$gte"]
     return newest.get(incremental_field)
 
 
