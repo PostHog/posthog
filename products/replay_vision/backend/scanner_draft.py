@@ -296,6 +296,20 @@ class UnknownExperimentVariantError(Exception):
         self.variant = variant
 
 
+class UnrepresentableChosenScopeError(Exception):
+    """The experiment the person chose cannot be stored as a scope.
+
+    Only for a chosen experiment. The filter gave up its exposure clause on the way in, so dropping
+    the scope too would leave nothing holding the scan to that experiment, and the draft would watch
+    more than the person asked for. An experiment the model guessed widens instead, which is why
+    this is raised at the call site rather than inside `_drafted_scope`.
+    """
+
+    def __init__(self, experiment_name: str) -> None:
+        super().__init__(experiment_name)
+        self.experiment_name = experiment_name
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScannerDraft:
     """A normalized draft ready to seed the creation wizard's form."""
@@ -1520,6 +1534,11 @@ def _finalize(
         else None
     )
     if scope_enabled and scope is None:
+        # A chosen experiment is the person's own filter, and `chosen_scope` already took its
+        # exposure out of the query for the scope to carry. Widening here would hand back a draft
+        # watching everyone the remaining filters match, so the draft is refused instead.
+        if pinned_experiment is not None and targeting is not None:
+            raise UnrepresentableChosenScopeError(pinned_experiment.name)
         # The guards below read `targeting` as "an experiment still holds this scan down". A
         # refused scope leaves nothing holding it, so they must not see one.
         targeting = None
@@ -1766,6 +1785,21 @@ def _drafted_targeting(draft: ScannerDraft) -> dict[str, Any] | None:
     return parse_experiment_config(draft.scanner_config).experiment_scope()
 
 
+def _scope_the_api_would_refuse(variants: Sequence[str]) -> bool:
+    """Whether the create API would refuse a scope naming these variants.
+
+    Checked before the draft rather than on save, so the wizard never opens on a scanner whose
+    save always fails with nothing to say which variant key caused it.
+
+    A variant key comes from a flag's JSONB filters, which bound neither its length nor its count
+    and store it verbatim. The scope serializer trims it, so a key that is only whitespace saves as
+    blank and a padded one saves as a key the experiment's flag does not define.
+    """
+    if not variants or len(variants) > MAX_SCOPE_VARIANTS:
+        return True
+    return any(len(v) > MAX_VARIANT_KEY_LENGTH or v.strip() != v or not v.strip() for v in variants)
+
+
 def _drafted_scope(
     targeting: dict[str, Any] | None,
     *,
@@ -1787,10 +1821,7 @@ def _drafted_scope(
     # The flag's JSONB does not make variant keys unique, and the API refuses a repeat, so a
     # duplicate is dropped rather than widening the scan. `picked` is already unique.
     variants = picked or list(dict.fromkeys(every_variant))
-    # The create API caps a scope's variant list, while a variant key comes from the flag's JSONB
-    # filters, where nothing bounds its length or count. A scope past either cap is refused on save,
-    # so the draft widens to every session instead of opening the wizard on an unsavable scanner.
-    if not variants or len(variants) > MAX_SCOPE_VARIANTS or any(len(v) > MAX_VARIANT_KEY_LENGTH for v in variants):
+    if _scope_the_api_would_refuse(variants):
         logger.warning(
             "replay_vision.scanner_draft.scope_refused",
             experiment_id=targeting["experiment_id"],

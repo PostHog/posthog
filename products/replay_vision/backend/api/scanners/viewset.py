@@ -69,6 +69,7 @@ from products.replay_vision.backend.scanner_dashboard import DashboardNotViewabl
 from products.replay_vision.backend.scanner_draft import (
     DraftError,
     UnknownExperimentVariantError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
     draft_scanner_from_goal,
     scopes_allow_read,
@@ -756,6 +757,15 @@ class ReplayScannerViewSet(
             )
         except UnknownExperimentVariantError as error:
             raise ValidationError({"query": f"The experiment has no variant named {error.variant!r}."})
+        except UnrepresentableChosenScopeError as error:
+            raise ValidationError(
+                {
+                    "query": (
+                        f"{error.experiment_name!r} has too many variants, or a variant name that is too long, "
+                        "for a scanner to watch. Pick the variants to watch and try again."
+                    )
+                }
+            )
         except DraftError as e:
             # The 503 below is deliberately uniform, so the reason only survives here.
             logger.warning(

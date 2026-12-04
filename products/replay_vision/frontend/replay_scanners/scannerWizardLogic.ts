@@ -801,9 +801,13 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 // A draft that named an experiment itself is fresher intent, so it wins.
                 const prefillMode = experimentPrefillMode()
                 const draftedExperiment = draftExperimentScope(goalDraft)
+                // Under the flag the draft names its experiment in `scope`, where the legacy reader
+                // finds nothing. Read as no draft, the prefill's own experiment would keep its name
+                // and query over a draft that chose another one, costed against other participants.
+                const draftNamedAnExperiment = !!draftedExperiment || !!goalDraft.scope
                 const linkedContext = values.linkedExperimentContext
-                const context = draftedExperiment ? null : linkedContext
-                if (values.experimentContext && (draftedExperiment || !linkedContext)) {
+                const context = draftNamedAnExperiment ? null : linkedContext
+                if (values.experimentContext && (draftNamedAnExperiment || !linkedContext)) {
                     // rebuildExperimentContext keeps a card whose experiment id already matches, so a
                     // draft that renames the variant would leave the Recordings step showing the old
                     // one while the scanner saves the new one. Drop the card and let it rebuild.

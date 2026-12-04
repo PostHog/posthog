@@ -182,6 +182,47 @@ describe('scannerWizardLogic', () => {
             expect(logic.values.goalDraft).toBeNull()
         })
 
+        it('drops the prefilled experiment when the draft scopes another one', async () => {
+            // The prefill's name and query would otherwise ride along on a scanner watching the
+            // experiment the draft chose, costed against different participants.
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true })
+            useMocks({
+                get: {
+                    '/api/projects/:team/experiments/:id/': () => [200, { id: 7, name: 'Checkout redesign' }],
+                },
+            })
+            draftSpy.mockReturnValue([
+                200,
+                {
+                    name: 'Signup drop-off',
+                    description: 'Watches the signup experiment.',
+                    scanner_type: 'monitor',
+                    scanner_config: { prompt: 'Did the user give up signing up?' },
+                    rationale: '',
+                    scope: {
+                        kind: 'experiment',
+                        experiment_id: 11,
+                        variants: ['control', 'test'],
+                        variants_source: 'all_at_creation',
+                    },
+                },
+            ])
+            router.actions.push(urls.replayVisionScannerGoal('new'), { experiment: '7' })
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            expect(logic.values.linkedExperimentContext).toMatchObject({ experiment: { id: 7 } })
+
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({
+                    goal: 'how does the signup experiment do',
+                    spend: { monthlyCreditBudget: 2500 },
+                })
+            ).toFinishAllListeners()
+
+            expect(logic.values.scanner?.scope).toMatchObject({ experiment_id: 11 })
+            // Named after the draft, not the experiment the wizard was opened from.
+            expect(logic.values.scanner?.name).toBe('Signup drop-off')
+        })
+
         it('keeps the experiment the draft scoped, so the budget and the sweep agree', async () => {
             // The drafter sizes sampling and budget against the scoped experiment. Dropping the
             // scope here would sweep every session the filters match at that smaller rate.

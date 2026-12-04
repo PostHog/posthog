@@ -33,6 +33,7 @@ from products.replay_vision.backend.scanner_draft import (
     _MAX_BASELINE_EVENTS,
     _MAX_OUTPUT_TOKENS,
     DraftError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
     _build_user_content,
     _business_context,
@@ -1484,6 +1485,37 @@ class TestFinalizeExperimentsUnderScope:
             scope_enabled=True,
         )
 
+    def test_a_chosen_experiment_the_scope_cannot_hold_is_refused_rather_than_widened(self):
+        # The filter gave up its exposure clause for the scope to carry, so a dropped scope leaves
+        # nothing holding the scan to the experiment the person picked.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        with pytest.raises(UnrepresentableChosenScopeError) as refused:
+            _finalize(
+                _draft(filter_experiment="Wide"),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[wide],
+                pinned_experiment=wide,
+                scope_enabled=True,
+            )
+
+        assert refused.value.experiment_name == "Wide"
+
+    def test_an_experiment_the_model_chose_still_widens(self):
+        # Nobody asked for this one by name, so an unsavable wizard is the worse outcome.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[wide],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
     @parameterized.expand(
         [
             ("monitor", "monitor", {}),
@@ -1545,6 +1577,10 @@ class TestFinalizeExperimentsUnderScope:
             # A variant key comes from the flag's JSONB filters, where nothing bounds its length.
             ("key_too_long", ("control", "x" * 401)),
             ("too_many_variants", tuple(f"v{i}" for i in range(129))),
+            # The flag stores a key verbatim and the scope serializer trims it, so these save as a
+            # key the experiment does not define, or as blank.
+            ("padded_key", ("control", " test ")),
+            ("blank_key", ("control", "   ")),
         ]
     )
     def test_a_scope_the_api_would_refuse_widens_to_every_session(self, _name, variants):
