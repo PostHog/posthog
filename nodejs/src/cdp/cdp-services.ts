@@ -173,6 +173,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_VALKEY_READER_PORT'
         | 'CDP_VALKEY_TLS'
         | 'CDP_VALKEY_READ_FEATURES'
+        | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -504,7 +505,12 @@ export function createCdpCoreServices(
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
-    const hogFlowManager = new HogFlowManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hogFlowManager = new HogFlowManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+    )
 
     const hogWatcherConfig = {
         hogCostTimingLowerMs: config.CDP_WATCHER_HOG_COST_TIMING_LOWER_MS,

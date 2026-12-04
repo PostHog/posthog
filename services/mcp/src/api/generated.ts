@@ -32845,6 +32845,11 @@ export namespace Schemas {
       url: string;
       /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
       can_unlink: boolean;
+      /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         * @nullable
+         */
+      linked_at: string | null;
     }
 
     export interface Comment {
@@ -49097,7 +49102,10 @@ export namespace Schemas {
      * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
      */
     export interface ErrorTrackingPlatformAlertFilters {
-      /** Property filters on the exception event. Every filter must match. */
+      /**
+         * Property filters on the exception event. Every filter must match. At most 20 filters.
+         * @maxItems 20
+         */
       properties?: ErrorTrackingPlatformAlertFiltersPropertiesItem[];
     }
 
@@ -53147,6 +53155,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -53185,6 +53194,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
@@ -53258,6 +53268,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53294,6 +53305,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       StaleExperiment: 'stale_experiment',
       ZeroExposures: 'zero_exposures',
       TestAccountFilterRemovesExposures: 'test_account_filter_removes_exposures',
@@ -53344,6 +53356,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
        * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -53400,6 +53413,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53445,6 +53459,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53527,6 +53544,9 @@ export namespace Schemas {
       OnlyCountMaturedUsers: 'only_count_matured_users',
       PrimaryMetricCount: 'primary_metric_count',
       SecondaryMetricCount: 'secondary_metric_count',
+      SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+      StatsMethod: 'stats_method',
+      ConfidenceLevelPercentage: 'confidence_level_percentage',
       WaitingMetricCount: 'waiting_metric_count',
       MetricCount: 'metric_count',
       CompletedMetricCount: 'completed_metric_count',
@@ -53633,6 +53653,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53718,6 +53741,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53832,6 +53858,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -66095,6 +66122,8 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
+      /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+      adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
@@ -101568,6 +101597,7 @@ export namespace Schemas {
     /**
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years
      */
@@ -101577,6 +101607,7 @@ export namespace Schemas {
     export const SessionRecordingRetentionPeriodEnum = {
       '30d': '30d',
       '90d': '90d',
+      '6m': '6m',
       '1y': '1y',
       '5y': '5y',
     } as const;
@@ -102525,10 +102556,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -108302,6 +108334,26 @@ export namespace Schemas {
       condition: PlatformAlertEventCondition;
     }
 
+    export interface PlatformAlertSourceKindFacetValue {
+      /** The source kind, as `source_kind` takes it.
+       *
+       * * `logs` - Logs
+       * * `insight` - Insight
+       * * `warehouse_source` - Warehouse source
+       * * `warehouse_destination` - Warehouse destination
+       * * `metrics` - Metrics
+       * * `traces` - Traces
+       * * `error_tracking` - Error tracking */
+      value: PlatformAlertConfigurationSourceKindEnum;
+      /** How many alerts are of this source kind. */
+      count: number;
+    }
+
+    export interface PlatformAlertFacets {
+      /** Each source kind with at least one alert. */
+      source_kinds: PlatformAlertSourceKindFacetValue[];
+    }
+
     export interface PlatformAlertGroupSnooze {
       /**
          * Key of the group to snooze, as the grouping_key of one of the alert's instances.
@@ -109648,10 +109700,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -110523,10 +110576,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -150027,6 +150081,36 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsAiHandoffCountsRetrieveParams = {
+    /**
+     * Filter by assignee. Accepts a single value or a comma-separated list (matches any, max 100 entries). Each entry is `unassigned` (no assignee), `me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, e.g. `assignee=unassigned,user:123`.
+     */
+    assignee?: string;
+    /**
+     * Filter by the channel the ticket originated from.
+     */
+    channel_source?: ConversationsTicketsAiHandoffCountsRetrieveChannelSource;
+    /**
+     * Filter by priority. Accepts a single value or a comma-separated list (e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`.
+     */
+    priority?: string;
+    /**
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly; otherwise matches against the customer's name or email, the email subject, or message content (case-insensitive, partial match).
+     */
+    search?: string;
+    };
+
+    export type ConversationsTicketsAiHandoffCountsRetrieveChannelSource = typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource[keyof typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource];
+
+
+    export const ConversationsTicketsAiHandoffCountsRetrieveChannelSource = {
+      Email: 'email',
+      Github: 'github',
+      Slack: 'slack',
+      Teams: 'teams',
+      Widget: 'widget',
+    } as const;
+
     export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
     /**
      * ID of the integration to search.
@@ -164438,7 +164522,7 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */

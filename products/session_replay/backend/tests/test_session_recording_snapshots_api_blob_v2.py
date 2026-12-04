@@ -21,9 +21,9 @@ from posthog.session_recordings.queries.test.session_replay_sql import produce_r
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.session_replay.backend.api.session_recording_api import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
+from products.session_replay.backend.facade.contracts import RecordingDeletedError
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.recordings.errors import RecordingDeletedError
 from products.session_replay.backend.session_recording_v2_service import RecordingBlock, listing_cache_key
 
 

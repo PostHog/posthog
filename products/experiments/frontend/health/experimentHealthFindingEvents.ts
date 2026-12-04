@@ -58,6 +58,7 @@ export type ExperimentHealthFindingCode =
     | 'early_significance'
     | 'metrics_not_matured'
     | 'result_ready'
+    | 'secondary_significance'
     | 'flag_shared'
     | 'stale_experiment'
     | 'exposure_rows_left_out'
