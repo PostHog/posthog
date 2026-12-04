@@ -159,7 +159,8 @@ export function QuillEventsTable({
         [context, rows.length, allColumns, query]
     )
 
-    const getRowClassName = useCallback((row: DataTableRow) => rowClassName(row, eventIndex), [eventIndex])
+    const exceptionIndex = sourceFeatures.has(QueryFeature.highlightExceptionEventRows) ? eventIndex : -1
+    const getRowClassName = useCallback((row: DataTableRow) => rowClassName(row, exceptionIndex), [exceptionIndex])
 
     const empty = loading ? (
         <QuillTableSkeleton label="Loading events" />
@@ -214,8 +215,8 @@ export function QuillEventsTable({
     )
 }
 
-function rowClassName({ result }: DataTableRow, eventIndex: number): string {
-    const event = Array.isArray(result) && eventIndex >= 0 ? result[eventIndex] : null
+function rowClassName({ result }: DataTableRow, exceptionIndex: number): string {
+    const event = Array.isArray(result) && exceptionIndex >= 0 ? result[exceptionIndex] : null
     return event?.event === '$exception'
         ? 'group/row [&>td:first-child]:border-l-2 [&>td:first-child]:border-l-destructive-foreground'
         : 'group/row'
