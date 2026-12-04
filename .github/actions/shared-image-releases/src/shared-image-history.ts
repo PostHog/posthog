@@ -18,6 +18,7 @@ export interface Comparison {
 export class SourceHistory {
   private readonly prepared = new Map<string, Promise<Comparison>>()
   private readonly policies = new Map<string, Policy>()
+  private readonly aliases = new Map<string, Promise<string>>()
 
   constructor(readonly cwd: string, private readonly budgets: HistoryBudgets, private readonly deadline = Infinity, private readonly policyPath = POLICY_PATH) {}
 
@@ -31,16 +32,28 @@ export class SourceHistory {
     await assertCheckout(revision, args => this.git(args, deadline))
   }
 
-  async alias(revision: string, deadline = Date.now() + this.budgets.comparisonMs): Promise<string> {
-    if (!REVISION.test(revision)) throw new Error('Expected full source revision')
-    const ordinal = (await this.git(['rev-list', '--first-parent', '--count', revision], deadline)).trim()
+  alias(revision: string): Promise<string> {
+    if (!REVISION.test(revision)) return Promise.reject(new Error('Expected full source revision'))
+    let result = this.aliases.get(revision)
+    if (!result) {
+      result = this.computeAlias(revision).catch(error => {
+        this.aliases.delete(revision)
+        throw error
+      })
+      this.aliases.set(revision, result)
+    }
+    return result
+  }
+
+  private async computeAlias(revision: string): Promise<string> {
+    const ordinal = (await this.git(['rev-list', '--first-parent', '--count', revision])).trim()
     if (!/^[1-9][0-9]{0,11}$/.test(ordinal)) throw new Error('Source ordinal is out of range')
     return `r${ordinal.padStart(12, '0')}-${revision.slice(0, 6)}`
   }
 
   async relation(base: string, revision: string): Promise<'equal' | 'older' | 'newer'> {
     const deadline = Date.now() + this.budgets.comparisonMs
-    const newer = await this.alias(base, deadline) > await this.alias(revision, deadline) ? base : revision
+    const newer = await this.alias(base) > await this.alias(revision) ? base : revision
     const older = newer === base ? revision : base
     await assertFirstParent(older, newer, args => this.git(args, deadline))
     return base === revision ? 'equal' : newer === base ? 'older' : 'newer'
