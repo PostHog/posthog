@@ -12,7 +12,7 @@ And to select sessions from session_replay_event which don't have an embedding y
 """
 
 
-def SESSION_REPLAY_EMBEDDINGS_DATA_TABLE():
+def SESSION_REPLAY_EMBEDDINGS_DATA_TABLE() -> str:
     return "sharded_session_replay_embeddings"
 
 
@@ -32,11 +32,11 @@ CREATE TABLE IF NOT EXISTS {table_name} {on_cluster_clause}
 """
 
 
-def SESSION_REPLAY_EMBEDDINGS_DATA_TABLE_ENGINE():
+def SESSION_REPLAY_EMBEDDINGS_DATA_TABLE_ENGINE() -> MergeTreeEngine:
     return MergeTreeEngine("session_replay_embeddings", replication_scheme=ReplicationScheme.SHARDED)
 
 
-def SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster=True):
+def SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster: bool = True) -> str:
     return (
         SESSION_REPLAY_EMBEDDINGS_TABLE_BASE_SQL
         + """
@@ -62,7 +62,7 @@ SETTINGS index_granularity=512
 # This table is responsible for writing to sharded_session_replay_embeddings based on a sharding key.
 
 
-def WRITABLE_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster=True):
+def WRITABLE_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster: bool = True) -> str:
     return SESSION_REPLAY_EMBEDDINGS_TABLE_BASE_SQL.format(
         table_name="writable_session_replay_embeddings",
         on_cluster_clause=ON_CLUSTER_CLAUSE(on_cluster),
@@ -74,8 +74,8 @@ def WRITABLE_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster=True):
 
 
 # This table is responsible for reading from session_replay_embeddings on a cluster setting
-DISTRIBUTED_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL = lambda on_cluster=True: (
-    SESSION_REPLAY_EMBEDDINGS_TABLE_BASE_SQL.format(
+def DISTRIBUTED_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL(on_cluster: bool = True) -> str:
+    return SESSION_REPLAY_EMBEDDINGS_TABLE_BASE_SQL.format(
         table_name="session_replay_embeddings",
         on_cluster_clause=ON_CLUSTER_CLAUSE(on_cluster),
         engine=Distributed(
@@ -83,12 +83,11 @@ DISTRIBUTED_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL = lambda on_cluster=True: (
             sharding_key="sipHash64(session_id)",
         ),
     )
-)
 
 
-def DROP_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL():
+def DROP_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL() -> str:
     return f"DROP TABLE IF EXISTS {SESSION_REPLAY_EMBEDDINGS_DATA_TABLE()} {ON_CLUSTER_CLAUSE()}"
 
 
-def TRUNCATE_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL():
+def TRUNCATE_SESSION_REPLAY_EMBEDDINGS_TABLE_SQL() -> str:
     return f"TRUNCATE TABLE IF EXISTS {SESSION_REPLAY_EMBEDDINGS_DATA_TABLE()} {ON_CLUSTER_CLAUSE()}"

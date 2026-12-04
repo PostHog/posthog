@@ -6,13 +6,13 @@ from posthog.clickhouse.kafka_engine import (
     CONSUMER_GROUP_SESSION_REPLAY_FEATURES_WS,
     kafka_engine,
 )
-from posthog.clickhouse.table_engines import AggregatingMergeTree, Distributed, ReplicationScheme
+from posthog.clickhouse.table_engines import AggregatingMergeTree, Distributed, MergeTreeEngine, ReplicationScheme
 from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_FEATURES
 
 UNIQ_COMBINED_PRECISION = 12
 
 
-def SESSION_REPLAY_FEATURES_DATA_TABLE():
+def SESSION_REPLAY_FEATURES_DATA_TABLE() -> str:
     return "sharded_session_replay_features"
 
 
@@ -166,11 +166,11 @@ CREATE TABLE IF NOT EXISTS {table_name} {on_cluster_clause}
 """
 
 
-def SESSION_REPLAY_FEATURES_DATA_TABLE_ENGINE():
+def SESSION_REPLAY_FEATURES_DATA_TABLE_ENGINE() -> MergeTreeEngine:
     return AggregatingMergeTree("session_replay_features", replication_scheme=ReplicationScheme.SHARDED)
 
 
-def SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=True):
+def SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster: bool = True) -> str:
     return (
         SESSION_REPLAY_FEATURES_TABLE_BASE_SQL
         + """
@@ -186,7 +186,7 @@ SETTINGS index_granularity=512
     )
 
 
-def KAFKA_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=True):
+def KAFKA_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster: bool = True) -> str:
     return KAFKA_SESSION_REPLAY_FEATURES_TABLE_BASE_SQL.format(
         table_name="kafka_session_replay_features",
         uniq_combined_precision=UNIQ_COMBINED_PRECISION,
@@ -273,7 +273,7 @@ SESSION_REPLAY_FEATURES_MV_SELECT_SQL = _SESSION_REPLAY_FEATURES_MV_SELECT_SQL_T
 )
 
 
-def SESSION_REPLAY_FEATURES_TABLE_MV_SQL(on_cluster=True):
+def SESSION_REPLAY_FEATURES_TABLE_MV_SQL(on_cluster: bool = True) -> str:
     database = settings.CLICKHOUSE_DATABASE
     return f"""
 CREATE MATERIALIZED VIEW IF NOT EXISTS session_replay_features_mv {ON_CLUSTER_CLAUSE(on_cluster)}
@@ -284,7 +284,7 @@ GROUP BY session_id, team_id
 """
 
 
-def WRITABLE_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=False, cluster=None):
+def WRITABLE_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster: bool = False, cluster: str | None = None) -> str:
     return SESSION_REPLAY_FEATURES_TABLE_BASE_SQL.format(
         table_name="writable_session_replay_features",
         uniq_combined_precision=UNIQ_COMBINED_PRECISION,
@@ -297,7 +297,7 @@ def WRITABLE_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=False, cluster=None):
     )
 
 
-def DISTRIBUTED_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=False, cluster=None):
+def DISTRIBUTED_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster: bool = False, cluster: str | None = None) -> str:
     return SESSION_REPLAY_FEATURES_TABLE_BASE_SQL.format(
         table_name="session_replay_features",
         uniq_combined_precision=UNIQ_COMBINED_PRECISION,
@@ -310,19 +310,19 @@ def DISTRIBUTED_SESSION_REPLAY_FEATURES_TABLE_SQL(on_cluster=False, cluster=None
     )
 
 
-def DROP_SESSION_REPLAY_FEATURES_TABLE_SQL():
+def DROP_SESSION_REPLAY_FEATURES_TABLE_SQL() -> str:
     return f"DROP TABLE IF EXISTS {SESSION_REPLAY_FEATURES_DATA_TABLE()}"
 
 
-def DROP_KAFKA_SESSION_REPLAY_FEATURES_TABLE_SQL():
+def DROP_KAFKA_SESSION_REPLAY_FEATURES_TABLE_SQL() -> str:
     return "DROP TABLE IF EXISTS kafka_session_replay_features"
 
 
-def DROP_SESSION_REPLAY_FEATURES_TABLE_MV_SQL():
+def DROP_SESSION_REPLAY_FEATURES_TABLE_MV_SQL() -> str:
     return "DROP TABLE IF EXISTS session_replay_features_mv"
 
 
-def TRUNCATE_SESSION_REPLAY_FEATURES_TABLE_SQL():
+def TRUNCATE_SESSION_REPLAY_FEATURES_TABLE_SQL() -> str:
     return f"TRUNCATE TABLE IF EXISTS {SESSION_REPLAY_FEATURES_DATA_TABLE()}"
 
 
@@ -335,7 +335,7 @@ DROP_KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE_SQL = f"DROP TABLE IF EXISTS {KAFKA_
 DROP_SESSION_REPLAY_FEATURES_WS_MV_SQL = f"DROP TABLE IF EXISTS {SESSION_REPLAY_FEATURES_WS_MV}"
 
 
-def KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE_SQL(on_cluster=False):
+def KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE_SQL(on_cluster: bool = False) -> str:
     return KAFKA_SESSION_REPLAY_FEATURES_TABLE_BASE_SQL.format(
         table_name=KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE,
         uniq_combined_precision=UNIQ_COMBINED_PRECISION,
@@ -348,7 +348,7 @@ def KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE_SQL(on_cluster=False):
     )
 
 
-def SESSION_REPLAY_FEATURES_WS_MV_SQL(on_cluster=False):
+def SESSION_REPLAY_FEATURES_WS_MV_SQL(on_cluster: bool = False) -> str:
     database = settings.CLICKHOUSE_DATABASE
     return f"""
 CREATE MATERIALIZED VIEW IF NOT EXISTS {SESSION_REPLAY_FEATURES_WS_MV} {ON_CLUSTER_CLAUSE(on_cluster)}
