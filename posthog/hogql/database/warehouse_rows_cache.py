@@ -451,10 +451,7 @@ def _shadow(
     return rows
 
 
-type _FieldValues = tuple[tuple[str, Any], ...]
-
-
-def _field_values(row: Optional["Model"]) -> _FieldValues | None:
+def _field_values(row: Optional["Model"]) -> tuple[tuple[str, Any], ...] | None:
     if row is None:
         return None
     deferred = row.get_deferred_fields()
@@ -471,22 +468,21 @@ def _attached(row: "Model", relation: str) -> Optional["Model"]:
     return related
 
 
-def _snapshot_source(source: Optional["Model"]) -> tuple[_FieldValues | None, _FieldValues | None] | None:
-    if source is None:
-        return None
-    return _field_values(source), _field_values(_attached(source, "revenue_analytics_config"))
-
-
 def _snapshot_tables(tables: Iterable["DataWarehouseTable"]) -> list[Any]:
-    return [
-        (
-            _field_values(table),
-            _snapshot_source(_attached(table, "external_data_source")),
-            _field_values(_attached(table, "credential")),
-            [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
+    snapshot = []
+    for table in tables:
+        source = _attached(table, "external_data_source")
+        revenue_config = _attached(source, "revenue_analytics_config") if source is not None else None
+        snapshot.append(
+            (
+                _field_values(table),
+                _field_values(source),
+                _field_values(revenue_config),
+                _field_values(_attached(table, "credential")),
+                [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
+            )
         )
-        for table in tables
-    ]
+    return snapshot
 
 
 def _snapshot_saved_queries(saved_queries: Sequence["DataWarehouseSavedQuery"]) -> list[Any]:
