@@ -24,7 +24,7 @@ from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageError
 from posthog.utils import absolute_uri, validate_filters_override
 
-from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY, RENDERED_EXPORT_FORMATS
 from products.exports.backend.facade.exporters import DATASET_EXPORT_KIND as DATASET_EXPORT_KIND
 
 logger = structlog.get_logger(__name__)
@@ -61,10 +61,6 @@ class ExportedAssetManager(models.Manager):
     def get_queryset(self):
         # keep assets whose TTL has not passed or who have no TTL set
         return super().get_queryset().filter(Q(expires_after__gte=now()) | Q(expires_after__isnull=True))
-
-
-# Set by the server when the creating request's credential lacks a product read scope; never by a client.
-CREDENTIAL_DENIED_SCOPES_KEY = "credential_denied_scopes"
 
 
 class ExportedAsset(models.Model):
