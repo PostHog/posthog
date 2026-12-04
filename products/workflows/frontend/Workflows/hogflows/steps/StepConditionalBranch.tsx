@@ -132,7 +132,10 @@ export function StepConditionalBranchConfiguration({
     return (
         <div className="flex flex-col gap-3">
             <StepSchemaErrors />
-            <p className="mb-0 text-secondary">Conditions run from top to bottom. The first match sets the path.</p>
+            <p className="mb-0 text-secondary">
+                Conditions run from top to bottom. The first match sets the path. Event properties are read from the
+                event that triggered the workflow.
+            </p>
             {conditions.map((condition, index) => {
                 return (
                     <HogFlowBranchCard
