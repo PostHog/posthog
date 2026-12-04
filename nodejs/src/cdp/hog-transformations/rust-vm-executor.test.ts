@@ -76,7 +76,6 @@ const PRINT_30_TIMES = [
 ]
 const DIVIDE_BY_ZERO = ['_H', 1, 33, 0, 33, 1, 9, 38]
 const throwing = (message: string): unknown[] => ['_H', 1, 32, message, 2, 'Error', 1, 49]
-// ed25519Verify rejects a list as its encoding and prints it. All four arguments are that list.
 const printingInNativeError = (value: string): unknown[] => {
     const list = [32, value, 43, 1]
     return ['_H', 1, ...list, ...list, ...list, ...list, 2, 'ed25519Verify', 4, 38]

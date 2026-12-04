@@ -438,8 +438,7 @@ const RUST_DEBUG_SHORT_ESCAPES: Record<string, string> = {
     ' ': ' ',
 }
 
-// Rust's `Debug` spelling of a string. A Rust HogVM error that prints a value uses it, and it writes
-// control and invisible characters as `\u{b}` where JSON writes `\u000b`.
+// A Rust HogVM error prints a value with Rust's `Debug` escaping, which no other form here matches.
 const rustDebugEscape = (value: string): string =>
     value.replace(
         RUST_DEBUG_ESCAPED,
