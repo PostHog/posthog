@@ -14,6 +14,7 @@ export function useSnoozeReminderPreferences(): void {
     const host = useAuthStore((state) => state.host)
     const userId = useAuthStore((state) => state.user?.uuid)
     const signedIn = useAuthStore((state) => state.signedIn)
+    const account = useAuthStore((state) => state.activeAccountKey)
     const demo = useDemoMode((state) => state.enabled)
     const client = useQueryClient()
     const enabled = signedIn && !demo && Boolean(host && userId)
@@ -24,11 +25,11 @@ export function useSnoozeReminderPreferences(): void {
         staleTime: 30_000,
     })
     useEffect(() => {
-        if (enabled && dataUpdatedAt > 0 && data && !snoozeRemindersEnabled(data)) {
+        if (enabled && account && dataUpdatedAt > 0 && data && !snoozeRemindersEnabled(data)) {
             const generation = sessionGeneration()
-            void cancelScheduledSnoozeReminders(() => generation === sessionGeneration()).catch(captureError)
+            void cancelScheduledSnoozeReminders(account, () => generation === sessionGeneration()).catch(captureError)
         }
-    }, [enabled, data, dataUpdatedAt])
+    }, [enabled, account, data, dataUpdatedAt])
     useEffect(() => {
         if (!enabled) {
             return

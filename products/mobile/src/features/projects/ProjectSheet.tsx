@@ -1,10 +1,14 @@
-import { type ReactElement, type ReactNode, useEffect, useState } from 'react'
+import { type ReactElement, type ReactNode, useEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, Keyboard, ScrollView, Text, TextInput, View } from 'react-native'
 
 import { recentProjects } from '@/auth/account'
-import { type AuthProject, useAuthStore } from '@/auth/authStore'
+import { type AuthProject, type StoredAccount, useAuthStore } from '@/auth/authStore'
 import { DEMO_PROJECT_NAME } from '@/demo/briefings'
 import { useDemoMode } from '@/demo/demoMode'
+import { AddAccountButton } from '@/features/accounts/AddAccountButton'
+import { accountLabel } from '@/features/accounts/accountLabel'
+import { useAccountSwitch } from '@/features/accounts/useAccountSwitch'
+import { useOpenAddAccount } from '@/features/accounts/useOpenAddAccount'
 import { Avatar } from '@/ui/Avatar'
 import { FloatingCard } from '@/ui/FloatingCard'
 import { CheckIcon } from '@/ui/icons/CheckIcon'
@@ -15,11 +19,13 @@ import { SearchIcon } from '@/ui/icons/SearchIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors, useTheme } from '@/ui/theme'
 import { iconSizes, inputReset, radii, type } from '@/ui/tokens'
+import { useLiquidGlass } from '@/ui/useLiquidGlass'
 import { usePickerCardStyle } from '@/ui/usePickerCardStyle'
 import { useSceneDimensions } from '@/ui/useSceneDimensions'
-import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
-import { filterProjects } from './projectList'
+import { AccountSection } from './AccountSection'
+import { accountSections, filterProjects } from './projectList'
 
 interface ProjectSheetProps {
     visible: boolean
@@ -30,6 +36,8 @@ interface ProjectSheetProps {
 // Demo mode has no account, so the sheet lists the one sample project and keeps it selected.
 const DEMO_PROJECT: AuthProject = { id: 0, name: DEMO_PROJECT_NAME, organizationId: 'demo', organizationName: '' }
 const DEMO_PROJECTS = [DEMO_PROJECT]
+const CLOSE_SIZE = 44
+const ACTIONS_GAP = 8
 
 interface ProjectRowProps {
     compact: boolean
@@ -39,8 +47,9 @@ interface ProjectRowProps {
 }
 
 function ProjectRow({ compact, project, selected, onPress }: ProjectRowProps): ReactElement {
-    const styles = useStyles()
-    const colors = useColors()
+    const glass = useLiquidGlass()
+    const styles = useStyles(glass)
+    const colors = useColors(glass)
     return (
         <Pressable44
             onPress={onPress}
@@ -67,15 +76,29 @@ function ProjectRow({ compact, project, selected, onPress }: ProjectRowProps): R
     )
 }
 
+/**
+ * The project switcher. With two or more accounts on the phone it lists every account's projects under the account,
+ * and a project of another account switches to that account.
+ */
 export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps): ReactElement {
-    const styles = useStyles()
-    const { colors, scheme } = useTheme()
+    const glass = useLiquidGlass()
+    const styles = useStyles(glass)
+    const { colors, scheme } = useTheme(glass)
     const insets = useScreenInsets()
     const { height: windowHeight } = useSceneDimensions()
     const top = topOffset(insets, 120)
     const compact = windowHeight < 480
-    const cardStyle = usePickerCardStyle(top, Math.min(490, Math.max(300, windowHeight * 0.59)))
     const demo = useDemoMode((state) => state.enabled)
+    const accounts = useAuthStore((state) => state.accounts)
+    const activeKey = useAuthStore((state) => state.activeAccountKey)
+    const multi = !demo && accounts.length >= 2
+    // With several accounts the card reaches down to the bottom edge, so more than one account header stays in view.
+    const cardStyle = usePickerCardStyle(
+        top,
+        multi
+            ? Math.max(320, windowHeight - top - bottomOffset(insets, 40))
+            : Math.min(490, Math.max(300, windowHeight * 0.59))
+    )
     const storeProjects = useAuthStore((state) => state.projects)
     const storeProjectId = useAuthStore((state) => state.projectId)
     const history = useAuthStore((state) => state.recentProjectIds)
@@ -84,6 +107,9 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
     const accountError = useAuthStore((state) => state.accountError)
     const reloadAccount = useAuthStore((state) => state.reloadAccount)
     const [query, setQuery] = useState('')
+    const [actionsWidth, setActionsWidth] = useState<number | null>(null)
+    const accountSwitch = useAccountSwitch('nav_menu')
+    const openAddAccount = useOpenAddAccount()
 
     const [page, setPage] = useState<'recent' | 'organizations' | 'projects'>('recent')
     const [organizationId, setOrganizationId] = useState<string | null>(null)
@@ -144,12 +170,19 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
         listedProjects = filterProjects(projects, query)
     }
 
+    const list = useMemo(() => accountSections(accounts, activeKey, query), [accounts, activeKey, query])
+    const switching = accountSwitch.pending !== null
+
     const pick = (project: AuthProject): void => {
         if (project.id === projectId) {
             onClose()
             return
         }
         onSelect(project.id)
+    }
+    const addAccount = (reauth?: StoredAccount): void => {
+        onClose()
+        openAddAccount('project_card', reauth)
     }
 
     const retry = (
@@ -169,8 +202,65 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
         </Pressable44>
     )
 
+    const refreshError =
+        !demo && accountError && projects.length > 0 ? (
+            <View style={styles.footer} testID="project-refresh-error">
+                <Text style={styles.note}>Couldn't refresh the project list. {accountError}</Text>
+                {retry}
+            </View>
+        ) : null
+    // The compact title row shares its line with the search field, so it has no room for the label.
+    const addAccountRoom = compact ? 0 : actionsWidth === null ? null : actionsWidth - CLOSE_SIZE - ACTIONS_GAP
+
     let content: ReactNode
-    if (!demo && projects.length === 0 && accountLoading) {
+    if (multi) {
+        // The active account's state before it lists a project: loading, a load error, or no project to open.
+        const activeEmpty = accountLoading ? (
+            <ActivityIndicator color={colors.ink} style={styles.loading} accessibilityLabel="Loading projects" />
+        ) : accountError ? (
+            <View style={styles.loadError} testID="project-load-error">
+                <Text style={styles.empty}>Couldn't load your projects. {accountError}</Text>
+                {retry}
+            </View>
+        ) : (
+            <Text style={styles.empty}>
+                Your account has no projects you can open. Create one in PostHog on the web.
+            </Text>
+        )
+        content = (
+            <>
+                {list.sections.map((section, index) => (
+                    <View key={section.account.key} style={index > 0 ? styles.sectionDivider : undefined}>
+                        <AccountSection
+                            section={section}
+                            label={accountLabel(section.account, accounts)}
+                            compact={compact}
+                            selectedProjectId={storeProjectId}
+                            accountSwitch={accountSwitch}
+                            onPickActive={pick}
+                            onSignInAgain={addAccount}
+                            empty={
+                                section.active ? (
+                                    activeEmpty
+                                ) : (
+                                    <Text style={styles.note}>This account has no projects you can open.</Text>
+                                )
+                            }
+                        />
+                    </View>
+                ))}
+                {needle && list.matches === 0 ? <Text style={styles.empty}>No projects match your search.</Text> : null}
+                {list.skipped.map(({ account, state }) => (
+                    <Text key={account.key} style={styles.note} testID="project-sheet-skipped">
+                        {state === 'needs_sign_in'
+                            ? `Projects in ${accountLabel(account, accounts)} show after you sign in again.`
+                            : `Projects in ${accountLabel(account, accounts)} show after you switch to it.`}
+                    </Text>
+                ))}
+                {refreshError}
+            </>
+        )
+    } else if (!demo && projects.length === 0 && accountLoading) {
         content = <ActivityIndicator color={colors.ink} style={styles.loading} accessibilityLabel="Loading projects" />
     } else if (!demo && projects.length === 0 && accountError) {
         content = (
@@ -229,12 +319,9 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                     <Text style={styles.note}>
                         Demo mode shows sample reports. Turn it off in Settings to switch projects.
                     </Text>
-                ) : accountError ? (
-                    <View style={styles.footer} testID="project-refresh-error">
-                        <Text style={styles.note}>Couldn't refresh the project list. {accountError}</Text>
-                        {retry}
-                    </View>
-                ) : null}
+                ) : (
+                    refreshError
+                )}
             </>
         )
     }
@@ -246,6 +333,7 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
             accessibilityLabel={title}
             testID="project-sheet"
             style={[styles.card, compact && styles.cardCompact, cardStyle]}
+            glass={glass}
         >
             <View style={compact ? styles.controlsCompact : undefined}>
                 <View style={[styles.header, compact && styles.headerCompact]}>
@@ -257,14 +345,28 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                     <Text style={styles.title} numberOfLines={1}>
                         {title}
                     </Text>
-                    <Pressable44
-                        onPress={onClose}
-                        accessibilityLabel="Close"
-                        pressedBackground={colors.hairline}
-                        style={styles.close}
+                    <View
+                        style={[styles.headerActions, !compact && styles.headerActionsFill]}
+                        onLayout={(event) => setActionsWidth(event.nativeEvent.layout.width)}
+                        testID="project-sheet-header-actions"
                     >
-                        <CloseIcon size={iconSizes.control} />
-                    </Pressable44>
+                        {demo || page !== 'recent' ? null : (
+                            <AddAccountButton
+                                onPress={() => addAccount()}
+                                disabled={switching}
+                                room={addAccountRoom}
+                                testID="project-sheet-add-account"
+                            />
+                        )}
+                        <Pressable44
+                            onPress={onClose}
+                            accessibilityLabel="Close"
+                            pressedBackground={colors.hairline}
+                            style={styles.close}
+                        >
+                            <CloseIcon size={iconSizes.control} />
+                        </Pressable44>
+                    </View>
                 </View>
                 <View style={[styles.search, compact && styles.searchCompact]}>
                     <SearchIcon size={iconSizes.control} />
@@ -287,10 +389,11 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                 key={page}
                 style={[styles.list, compact && { marginTop: 2 }]}
                 keyboardShouldPersistTaps="handled"
+                testID="project-sheet-list"
             >
                 {content}
             </ScrollView>
-            {showingRecent && !demo && organizations.length > 0 ? (
+            {showingRecent && !demo && !multi && organizations.length > 0 ? (
                 <Pressable44
                     style={[styles.row, styles.browse]}
                     pressedBackground={colors.background}
@@ -341,10 +444,22 @@ const useStyles = createStyles(({ colors }) => ({
         ...type.sheetTitle,
         color: colors.ink,
     },
+    headerActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: ACTIONS_GAP,
+    },
+    // Takes the rest of the row, so its measured width is the room for Add account whatever the button shows.
+    // The minimum keeps the plus and the close button whole when large text widens the title.
+    headerActionsFill: {
+        flex: 1,
+        justifyContent: 'flex-end',
+        minWidth: CLOSE_SIZE * 2 + ACTIONS_GAP,
+    },
     close: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
+        width: CLOSE_SIZE,
+        height: CLOSE_SIZE,
+        borderRadius: CLOSE_SIZE / 2,
         backgroundColor: colors.sunken,
         alignItems: 'center',
         justifyContent: 'center',
@@ -371,6 +486,12 @@ const useStyles = createStyles(({ colors }) => ({
         marginTop: 8,
         flexGrow: 0,
         flexShrink: 1,
+    },
+    sectionDivider: {
+        marginTop: 10,
+        paddingTop: 4,
+        borderTopWidth: 1,
+        borderTopColor: colors.hairline,
     },
     organization: {
         color: colors.tertiary,

@@ -20,10 +20,17 @@ jest.mock('@/api/notificationPreferences', () => ({
     getNotificationPreferences: jest.fn(),
     setNotificationPreference: jest.fn(),
 }))
-jest.mock('@/auth/authStore', () => ({
-    useAuthStore: (select: (state: unknown) => unknown) =>
-        select({ signedIn: true, host: 'https://example.com', user: { uuid: 'user-1' } }),
-}))
+jest.mock('@/auth/authStore', () => {
+    const state = {
+        signedIn: true,
+        host: 'https://example.com',
+        user: { uuid: 'user-1' },
+        activeAccountKey: 'example-account',
+    }
+    return {
+        useAuthStore: Object.assign((select: (s: unknown) => unknown) => select(state), { getState: () => state }),
+    }
+})
 let mockMode = 'live'
 jest.mock('@/demo/demoMode', () => ({ useDataMode: () => mockMode }))
 
