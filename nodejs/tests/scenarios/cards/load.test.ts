@@ -124,6 +124,12 @@ describe('load', () => {
         ],
         ['a blank reason the card runs unpaired', { ...card, unpaired: ' ' }, undefined, 'unpaired: '],
         [
+            'a liveness probe with no timeout',
+            { ...card, liveness: { period: '10s', timeout: '0s', failures: 3 } },
+            undefined,
+            'liveness.timeout: at least 1s, as the kubelet requires',
+        ],
+        [
             'an unknown traffic kind',
             { ...card, drive: { ...card.drive, traffic: [{ name: 'event_sms' }] } },
             undefined,
@@ -337,6 +343,22 @@ describe('load', () => {
             },
             undefined,
             'valves.0.dose.share: ',
+        ],
+        [
+            'a pool exhaustion that waits longer than a timer can',
+            {
+                ...card,
+                valves: [
+                    {
+                        ...emailWorkerKill,
+                        valve: 'pg.read_pool_exhausted',
+                        target: 'reader',
+                        dose: { wait: '2147483648ms' },
+                    },
+                ],
+            },
+            undefined,
+            'valves.0.dose.wait: at most 2147483647ms, the longest a timer waits',
         ],
         [
             'a terminate armed on running_on_queue',

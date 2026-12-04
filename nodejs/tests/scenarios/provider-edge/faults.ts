@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 
-import { Duration, durationMs } from '../duration'
+import { Duration, MAX_TIMER_MS, durationMs } from '../duration'
 import type { HeldRead } from './postgres'
 
 const RecipientMatch = z.object({ recipient: z.string().optional() }).strict()
@@ -25,7 +25,14 @@ export const ReadThrottleParams = z
         message: 'throttled names more poolers than poolers holds',
     })
 
-export const ReadPoolExhaustedParams = z.object({ wait: Duration }).strict()
+export const ReadPoolExhaustedParams = z
+    .object({
+        wait: Duration.refine(
+            (wait) => durationMs(wait) <= MAX_TIMER_MS,
+            `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+        ),
+    })
+    .strict()
 
 const Dose = z.union([
     z.object({ count: z.number().int().min(1) }).strict(),
