@@ -1148,7 +1148,9 @@ describe('ToolExecutor', () => {
                 vendorClient: 'ClaudeCode',
                 includes: [
                     'PostHog project 7 has no events yet',
-                    'Run `hog --version`. If hog is missing, install it with `npm install -g hog`',
+                    'Run `hog --version`. If hog is missing, install it. On macOS and Linux, run `curl -fsSL https://posthog.com/install.sh | sh`.',
+                    'On Windows, run `irm https://posthog.com/install.ps1 | iex` in PowerShell.',
+                    'install hog with `npm install -g hog` or another method from https://github.com/PostHog/posthog/blob/master/hog/README.md#install',
                     hogSteps,
                     'also pass `--region us`',
                     'select project 7',
