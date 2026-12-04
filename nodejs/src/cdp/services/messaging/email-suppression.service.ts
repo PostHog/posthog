@@ -648,6 +648,7 @@ export class EmailSuppressionService {
         if (identifiers.length === 0) {
             return
         }
+        const deliveredAt = toTimestampPostgresAccepts(deliveryTimestamp)
 
         // Fail closed on a missing delivery timestamp: without one we can't prove the delivery is
         // newer than the last bounce, so leave the counter alone rather than risk erasing a fresh
@@ -670,7 +671,7 @@ export class EmailSuppressionService {
                     this.postgres.query(
                         PostgresUse.COMMON_WRITE,
                         query,
-                        [teamId, identifiers, deliveryTimestamp ?? null],
+                        [teamId, identifiers, deliveredAt],
                         'resetBounceCounts'
                     ),
                 this.deliveryRetry
@@ -713,7 +714,7 @@ export class EmailSuppressionService {
                      RETURNING entry.last_bounced_at < $2::timestamptz
                          AND (previous.last_delivered_at IS NULL OR previous.last_delivered_at <= previous.last_bounced_at)
                          AS cleared`,
-                        [identifiers, deliveryTimestamp ?? null],
+                        [identifiers, deliveredAt],
                         'clearGlobalHardBounces'
                     ),
                 this.deliveryRetry

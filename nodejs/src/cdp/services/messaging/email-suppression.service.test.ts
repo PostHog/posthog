@@ -130,6 +130,17 @@ describe('EmailSuppressionService', () => {
             expect((await readRow(email))?.transient_bounce_count).toBe(1)
         })
 
+        it('treats a timestamp Postgres cannot read as missing, so it fails no write', async () => {
+            // The cast error quotes the text, and "ECONNRESET" would read as a lost connection.
+            const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+            const email = 'unreadable-timestamp@example.com'
+            await svc.recordTransientBounces(team.id, [email], 'temp')
+
+            await svc.recordDeliveries(team.id, [email], 'ECONNRESET', { clearGlobal: true, throwOnFailure: true })
+
+            expect((await readRow(email))?.transient_bounce_count).toBe(1)
+        })
+
         it('ignores a delivery older than the last bounce (out-of-order events)', async () => {
             // Guards against SES delivery + bounce notifications for different sends arriving in any
             // order — a late delivery for an older send must not erase a fresh bounce.
