@@ -48,9 +48,9 @@ export const NO_PG_FAULTS: PgFaults = {
 export type HeldThrottle = { throttle: ReadThrottle; heldBack(): void }
 
 // The answers the proxy holds back for a moment: one wait in milliseconds per chunk the server sends.
-type Shaper = { waitMs(bytes: number): number; holding(): boolean }
+type Shaper = { waitMs(bytes: number): number; heldBy(): object | undefined }
 
-const UNSHAPED: Shaper = { waitMs: () => 0, holding: () => false }
+const UNSHAPED: Shaper = { waitMs: () => 0, heldBy: () => undefined }
 
 const HOLD_RECHECK_MS = 1000
 
@@ -203,9 +203,15 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
         waiting += 1
         from.pause()
         const dueAt = performance.now() + waitMs
+        const heldBy = shape.heldBy()
         after(async () => {
             // A timer counts from the time its event loop iteration started, so on a busy loop it fires early.
-            while (performance.now() < dueAt && shape.holding() && !gone.signal.aborted) {
+            while (
+                performance.now() < dueAt &&
+                heldBy !== undefined &&
+                shape.heldBy() === heldBy &&
+                !gone.signal.aborted
+            ) {
                 await sleep(Math.min(dueAt - performance.now(), HOLD_RECHECK_MS), undefined, {
                     signal: gone.signal,
                 }).catch(() => undefined)
@@ -225,10 +231,14 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
 // One link carries every connection of a proxy, so the throttle's rate holds across all of them.
 function shaperOf(throttle: () => HeldThrottle | undefined): Shaper {
     let linkFreeAt = 0
+    let shapedBy: ReadThrottle | undefined
     const waitMs = (bytes: number): number => {
         const held = throttle()
-        if (held === undefined) {
+        if (held?.throttle !== shapedBy) {
             linkFreeAt = 0
+            shapedBy = held?.throttle
+        }
+        if (held === undefined) {
             return 0
         }
         const { bytesPerSecond, latencyMs } = held.throttle
@@ -240,7 +250,7 @@ function shaperOf(throttle: () => HeldThrottle | undefined): Shaper {
         }
         return wait
     }
-    return { waitMs, holding: () => throttle() !== undefined }
+    return { waitMs, heldBy: () => throttle()?.throttle }
 }
 
 function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape: Shaper): void {
@@ -336,7 +346,7 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
     // A pooler answers a login itself, so only the answers after the first ReadyForQuery cross the throttled link.
     relay(server, client, fromServer, {
         waitMs: (bytes) => (ready ? shape.waitMs(bytes) : 0),
-        holding: () => shape.holding(),
+        heldBy: () => shape.heldBy(),
     })
 }
 
