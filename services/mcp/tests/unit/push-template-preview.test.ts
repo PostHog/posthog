@@ -115,6 +115,7 @@ describe('push template preview', () => {
                 'Channel: Firebase "my-app" (ID 13)',
                 'Channel: name not readable with this connection (ID 14)',
                 'Channel: not found in this project (ID 15)',
+                "Sensitive: no, PostHog keeps each send's title, body and image, and shows them in the push log",
             ])
         )
         expect(posts).toEqual([`/api/projects/42/messaging_templates/${TEMPLATE_ID}/make_transactional/`])
@@ -183,6 +184,12 @@ describe('push template preview', () => {
         template!.content.push.data = { url }
 
         expect((await prepare()).message).toContain(expected)
+    })
+
+    it('says when PostHog keeps no copy of what each send shows', async () => {
+        template!.sensitive = true
+
+        expect((await prepare()).message).toContain('Sensitive: yes, PostHog keeps no copy of what each send shows')
     })
 
     it('adds no link note to plain data', async () => {

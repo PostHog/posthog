@@ -101,6 +101,9 @@ const previewPushTemplate: ConfirmedActionPreviewLoader<{ id: string }> = async 
         `Image: ${showLink(push?.image)}`,
         ...describeData(push?.data ?? {}),
         ...(channels.length ? channels.map((channel) => `Channel: ${channel}`) : ['Channel: (none)']),
+        template.sensitive === true
+            ? 'Sensitive: yes, PostHog keeps no copy of what each send shows'
+            : "Sensitive: no, PostHog keeps each send's title, body and image, and shows them in the push log",
         ...(template.transactional_hog_flow_id
             ? ['Already sendable: its workflow sends it, and can hold settings that are not shown here.']
             : []),

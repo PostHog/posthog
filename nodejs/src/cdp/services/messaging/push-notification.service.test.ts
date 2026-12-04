@@ -919,6 +919,9 @@ describe('PushNotificationService', () => {
                 mockTrackedFetch.mockResolvedValue(ok())
                 const invocation = invocationNaming('named-user')
                 invocation.state.globals.event.event = eventName
+                if (eventName === '$transactional_push') {
+                    invocation.state.transactionalPush = true
+                }
 
                 const result = await service.executeSendPushNotification(invocation)
 
@@ -928,6 +931,19 @@ describe('PushNotificationService', () => {
                 )
             }
         )
+
+        it('reaches a named person from an event run that only carries the transactional push name', async () => {
+            personsManager.getCyclotronPerson.mockResolvedValue(
+                namedPerson({ [namedPersonKey]: encryptedFields.encrypt('named-person-token') })
+            )
+            mockTrackedFetch.mockResolvedValue(ok())
+            const invocation = invocationNaming('named-user')
+            invocation.state.globals.event.event = '$transactional_push'
+
+            await service.executeSendPushNotification(invocation)
+
+            expect(sentTokens()).toEqual(['named-person-token'])
+        })
 
         it('skips with a warning naming the input when it matches no person', async () => {
             // Falling back to the run person here would notify someone the step did not name.
@@ -991,6 +1007,7 @@ describe('PushNotificationService', () => {
                 const invocation = invocationNaming(distinctId)
                 invocation.state.globals.person!.properties = {}
                 invocation.state.globals.event.event = '$transactional_push'
+                invocation.state.transactionalPush = true
                 return invocation
             }
 
@@ -1046,9 +1063,8 @@ describe('PushNotificationService', () => {
                     false,
                 ],
                 [
-                    'the run was not started by the API',
-                    (invocation: CyclotronJobInvocationHogFunction) =>
-                        (invocation.state.globals.event.event = '$pageview'),
+                    'the run was not started by the API, even with the push event name',
+                    (invocation: CyclotronJobInvocationHogFunction) => delete invocation.state.transactionalPush,
                     false,
                 ],
                 ['it is a test send', () => {}, true],
