@@ -1,6 +1,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -50,6 +51,7 @@ class TestSupportBookingPopup(APIBaseTest):
         assert response.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
         assert not SupportBookingPopupImpression.objects.filter(organization=other_org).exists()
 
+    @time_machine.travel("2026-01-01", tick=False)
     @patch("products.growth.backend.support_booking_popup.get_feature_flag_or_none", return_value=True)
     def test_expired_reservation_can_be_claimed_again(self, get_flag: MagicMock) -> None:
         url = self._url(self.organization)
