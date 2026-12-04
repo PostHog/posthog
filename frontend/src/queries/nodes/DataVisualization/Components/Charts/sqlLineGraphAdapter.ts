@@ -296,7 +296,10 @@ export function withCategoryBarColors(
 export function buildSeries(
     yData: SqlLineYSeries[],
     visualizationType: ChartDisplayType,
-    showValuesOnSeries = false
+    {
+        showValuesOnSeries,
+        showLastPointAsIncomplete,
+    }: Pick<ChartSettings, 'showValuesOnSeries' | 'showLastPointAsIncomplete'> = {}
 ): Series<SqlLineSeriesMeta>[] {
     const onlyOptedIn = !showValuesOnSeries && yData.some(optsIntoValueLabels)
     return yData.map((series, index) => {
@@ -325,6 +328,9 @@ export function buildSeries(
                 : {}),
             ...(type !== 'bar' && isAreaSeries(visualizationType, settings)
                 ? { fill: { opacity: AREA_FILL_OPACITY } }
+                : {}),
+            ...(type !== 'bar' && showLastPointAsIncomplete
+                ? { stroke: { partial: { fromIndex: series.data.length - 1 } } }
                 : {}),
         }
     })
