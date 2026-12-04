@@ -145,7 +145,7 @@ type CacheEntry<T> = {
 
 export class LazyLoader<T> {
     private cache: Record<string, CacheEntry<T> | undefined>
-    private pendingLoads: Record<string, { promise: Promise<Record<string, T | null>>; since: number } | undefined>
+    private pendingLoads: Record<string, Promise<Record<string, T | null>> | undefined>
     private lastStaleServeWarnAt = 0
 
     private refreshAgeMs: number
@@ -366,7 +366,7 @@ export class LazyLoader<T> {
     ): Promise<Record<string, T | null>> {
         const reload = await awaitDependency(settleWithin(loading, serveStaleAfterMs))
         const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
-        const entries = transient && !this.reloadHung(keysToLoad) ? this.servableEntries(keys) : undefined
+        const entries = transient ? this.servableEntries(keys) : undefined
         if (entries) {
             const now = Date.now()
             const staleKeys = Array.from(keysToLoad).filter((key) => entries[key].cacheUntil <= now).length
@@ -400,11 +400,6 @@ export class LazyLoader<T> {
         })
     }
 
-    private reloadHung(keys: Set<string>): boolean {
-        const now = Date.now()
-        return Array.from(keys).some((key) => now - (this.pendingLoads[key]?.since ?? now) >= this.refreshAgeMs)
-    }
-
     private spanAttributes(keys: string[], keysToLoad: Set<string>, outcome: LazyLoaderSpanOutcome): Attributes {
         return {
             'lazyloader.name': this.options.name,
@@ -425,9 +420,9 @@ export class LazyLoader<T> {
         const keyPromises: Promise<Record<string, T | null>>[] = []
 
         for (const key of keys) {
-            const pending = this.pendingLoads[key]
-            if (pending) {
-                keyPromises.push(pending.promise)
+            let pendingLoad = this.pendingLoads[key]
+            if (pendingLoad) {
+                keyPromises.push(pendingLoad)
                 lazyLoaderQueuedCacheHits.labels({ name: this.options.name, hit: 'hit' }).inc()
                 continue
             }
@@ -441,11 +436,11 @@ export class LazyLoader<T> {
             }
 
             this.buffer.keys.add(key)
-            const promise = this.buffer.promise.finally(() => {
+            pendingLoad = this.buffer.promise.finally(() => {
                 delete this.pendingLoads[key]
             })
-            this.pendingLoads[key] = { promise, since: Date.now() }
-            keyPromises.push(promise)
+            this.pendingLoads[key] = pendingLoad
+            keyPromises.push(pendingLoad)
         }
 
         if (options?.flush) {

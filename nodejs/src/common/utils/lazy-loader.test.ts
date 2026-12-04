@@ -543,7 +543,7 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).rejects.toThrow('query_wait_timeout')
             })
 
-            it('waits on a reload that has run for a whole refresh age, also one a cache hit started', async () => {
+            it('serves a cached value while a reload a cache hit started hangs, and waits on it past the bound', async () => {
                 lazyLoader = new LazyLoader({
                     name: 'test',
                     loader,
@@ -565,6 +565,12 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
 
                 at(152)
+                let servedStale: string | null | undefined
+                void lazyLoader.get('key1').then((value) => (servedStale = value))
+                await jest.advanceTimersByTimeAsync(5)
+                expect(servedStale).toBe('value1')
+
+                at(241)
                 let served: string | null | undefined
                 void lazyLoader.get('key1').then((value) => (served = value))
                 await jest.advanceTimersByTimeAsync(20)
