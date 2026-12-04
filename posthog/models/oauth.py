@@ -889,10 +889,9 @@ class OAuthConnectionRevocation(models.Model):
     code exchange compares the code's issue time with this stamp instead.
     """
 
-    # Neither foreign key has a database constraint. Creating the table then takes no lock on
-    # posthog_user, and a disconnect's insert takes no key-share lock on the application row, which
-    # the code exchanges hold FOR UPDATE. The ORM still cascades a delete of either parent to these
-    # rows. The unique constraint's index leads with user_id, so that column needs no index of its own.
+    # Neither foreign key has a database constraint, so the migration locks no hot table and a disconnect takes
+    # no key-share lock on the app row that code exchanges hold FOR UPDATE. The ORM still cascades parent deletes.
+    # The unique constraint's index leads with user_id, so user_id needs no index of its own.
     user: "User" = models.ForeignKey(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         "posthog.User", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
     )

@@ -377,9 +377,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
             capture_provisioning_event("token_exchange", "non_stripe_app", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Authorization code was not issued for the Stripe Projects app")
 
-        # Take the connection lock, then the app row lock, before checking the code against the
-        # revoke stamps and minting, so this serializes with revoke_oauth_session and
-        # revoke_application_sessions.
+        # Both locks come before the check and the mint; auth_code_revocation says why.
         with transaction.atomic():
             lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk) if oauth_app else None
