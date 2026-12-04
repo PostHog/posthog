@@ -451,7 +451,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 `Switching removes ${dropped} from this step. The workspace and plain text message stay.`
             )
         ).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        fireEvent.click(screen.getByText('Switch'))
     }
 
     it('asks before a switch drops the channel, saves nothing until confirmed, then switches and saves the message', async () => {
@@ -487,7 +487,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
-        fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+        fireEvent.click(await screen.findByText('Cancel'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(savedWorkflows).toEqual([])
@@ -511,7 +511,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 >[1]
             )
         )
-        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        fireEvent.click(screen.getByText('Switch'))
         await confirmSwitch('Channel to post to')
         await jest.advanceTimersByTimeAsync(3500)
 
@@ -541,7 +541,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 >[1]
             )
         )
-        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
@@ -562,12 +562,12 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         fireEvent.click(sendToOption('Team member'))
         expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
         act(() => logic.actions.setSyncingExternalEdit(true))
-        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.getByText(/Switching removes Channel to post to/)).toBeInTheDocument()
         expect(savedWorkflows).toEqual([])
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        fireEvent.click(screen.getByText('Cancel'))
         await jest.advanceTimersByTimeAsync(3500)
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
         expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
@@ -602,7 +602,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 >[1]
             )
         )
-        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
