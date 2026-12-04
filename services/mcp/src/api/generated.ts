@@ -118431,6 +118431,11 @@ export namespace Schemas {
       permalink: string | null;
       short_id: string | null;
       first_seen: string | null;
+      last_seen?: string | null;
+      project_slug?: string | null;
+      project_name?: string | null;
+      event_count?: string | null;
+      user_count?: string | null;
     }
 
     export interface RollbarItemSignalExtra {
