@@ -1,5 +1,7 @@
+import { decode } from '@toon-format/toon'
 import { describe, expect, it, vi } from 'vitest'
 
+import { buildToolResultPayload, capResponseToBudget } from '@/lib/build-tool-result'
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
 import { GENERATED_TOOLS as BILLING_TOOLS } from '@/tools/generated/billing'
@@ -111,8 +113,8 @@ function createLogBody(index: number): string {
     return `GET /api/widgets/${index} 200 in ${20 + (index % 40)}ms`
 }
 
-function createLogRow(index: number): Record<string, unknown> {
-    const pod = index % POD_COUNT
+function createLogRow(index: number, podCount: number): Record<string, unknown> {
+    const pod = index % podCount
     const timestamp = new Date(Date.UTC(2026, 9, 1, 12, 0, 0) - index * 1500).toISOString()
     const isError = index % 20 === 0
     return {
@@ -141,10 +143,10 @@ function createLogRow(index: number): Record<string, unknown> {
     }
 }
 
-function createLogsQueryResponse(): Record<string, unknown> {
+function createLogsQueryResponse(podCount: number): Record<string, unknown> {
     return {
         query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' }, limit: LOG_ROW_COUNT },
-        results: Array.from({ length: LOG_ROW_COUNT }, (_, index) => createLogRow(index)),
+        results: Array.from({ length: LOG_ROW_COUNT }, (_, index) => createLogRow(index, podCount)),
         hasMore: true,
         nextCursor: 'eyJ0aW1lc3RhbXAiOiAiMjAyNi0xMC0wMVQxMTo1Nzo1MC41MDBaIn0=',
         maxExportableLogs: 5_000_000,
@@ -736,14 +738,27 @@ describe('tool response budgets', () => {
     describe('query-logs', () => {
         const tool = LOGS_TOOLS['query-logs']!()
 
-        async function shapeLogs(): Promise<Record<string, unknown>> {
+        async function shapeLogs(response = createLogsQueryResponse(POD_COUNT)): Promise<Record<string, unknown>> {
             const params = tool.schema.parse({
                 query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' } },
             })
-            return (await tool.handler(createMockContext(createLogsQueryResponse()), params)) as unknown as Record<
-                string,
-                unknown
-            >
+            return (await tool.handler(createMockContext(response), params)) as unknown as Record<string, unknown>
+        }
+
+        function capLogs(
+            shaped: Record<string, unknown>,
+            format: 'json' | 'toon',
+            maxTokens: number
+        ): { results: Record<string, any>[]; resources: Record<string, unknown> } {
+            const payload = buildToolResultPayload({
+                handlerResult: shaped,
+                toolName: 'query-logs',
+                params: format === 'json' ? { output_format: 'json' } : {},
+            })
+            const text = capResponseToBudget(payload, maxTokens)
+                .content.map((part) => part.text)
+                .join('')
+            return (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
         }
 
         it(`keeps a ${LOG_ROW_COUNT}-row page within the response budget`, async () => {
@@ -768,6 +783,43 @@ describe('tool response budgets', () => {
                     createResourceAttributes(index % POD_COUNT)
                 )
             }
+        })
+
+        it.each([
+            { podCount: POD_COUNT, format: 'json', maxTokens: 4_000 },
+            { podCount: POD_COUNT, format: 'toon', maxTokens: 4_000 },
+            { podCount: LOG_ROW_COUNT, format: 'json', maxTokens: 10_000 },
+            { podCount: LOG_ROW_COUNT, format: 'toon', maxTokens: 10_000 },
+        ] as const)(
+            'a $maxTokens-token cap keeps each row with its full resource ($podCount pods, $format)',
+            async ({ podCount, format, maxTokens }) => {
+                const capped = capLogs(await shapeLogs(createLogsQueryResponse(podCount)), format, maxTokens)
+
+                expect(capped.results.length).toBeGreaterThan(0)
+                expect(capped.results.length).toBeLessThan(LOG_ROW_COUNT)
+                expect(capped).not.toHaveProperty('nextCursor')
+                expect(Object.keys(capped.resources).sort()).toEqual(
+                    [...new Set(capped.results.map((row) => row.resource_fingerprint))].sort()
+                )
+                for (const row of capped.results) {
+                    const index = Number(row.uuid.split('-').at(-1))
+                    expect(capped.resources[row.resource_fingerprint]).toEqual(
+                        createResourceAttributes(index % podCount)
+                    )
+                }
+            }
+        )
+
+        it('shortens a row larger than the cap and keeps its full resource', async () => {
+            const response = createLogsQueryResponse(POD_COUNT)
+            const [first] = response.results as Record<string, unknown>[]
+            first!.body = 'Error: widget render failed\n'.repeat(4_000)
+
+            const capped = capLogs(await shapeLogs(response), 'json', 4_000)
+
+            expect(capped.results).toHaveLength(1)
+            expect(capped.results[0]!.body.length).toBeLessThan((first!.body as string).length)
+            expect(capped.resources).toEqual({ [first!.resource_fingerprint as string]: createResourceAttributes(0) })
         })
     })
 
