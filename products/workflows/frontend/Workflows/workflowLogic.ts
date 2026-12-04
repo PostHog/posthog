@@ -5832,7 +5832,6 @@ export const workflowLogic = kea<workflowLogicType>([
                 primaryButton: {
                     children: 'Switch',
                     onClick: () => {
-                        // A reload from another editor's save can still replace the step, so ask again after it.
                         const current = values.workflow.actions.find((action) => action.id === actionId)
                         if (!values.isSyncingExternalEdit && objectsEqual(current, step)) {
                             actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
