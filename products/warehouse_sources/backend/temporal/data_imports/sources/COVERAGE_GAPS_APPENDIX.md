@@ -210,14 +210,14 @@ Note: Parsed all collection GET operations in the official Adobe Swagger referen
 
 ## Adobe Commerce (Magento) — gaps
 
-Today (17): `carts`, `categories`, `countries`, `coupons`, `creditmemos`, `customer_groups`, `customers`, `invoices`, `orders`, `product_attributes`, `products`, `shipments`, `store_groups`, `store_views`, `tax_classes`, `transactions`, `websites`
+Today (21): `attribute_sets`, `carts`, `categories`, `companies`, `countries`, `coupons`, `creditmemos`, `customer_groups`, `customers`, `inventory_source_items`, `invoices`, `orders`, `product_attributes`, `products`, `sales_rules`, `shipments`, `store_groups`, `store_views`, `tax_classes`, `transactions`, `websites`
 
 Diffed against: <https://adobe-commerce.redoc.ly/2.4.7-admin/>
 
-- [ ] `Sales rules (GET /V1/salesRules/search)` — resolve coupon rule_id to promotion names, discount logic, and eligibility for campaign analysis (high)
-- [ ] `Attribute sets (GET /V1/products/attribute-sets/sets/list)` — resolve product attribute_set_id to named product groups and attribute structures (high)
-- [ ] `Companies (GET /V1/company/)` — resolve company IDs in B2B customer attributes and group sales by business account (high)
-- [ ] `Inventory source items (GET /V1/inventory/source-items)` — measure inventory quantity and availability by SKU and fulfillment source alongside sales (high)
+- [x] `Sales rules (GET /V1/salesRules/search)` — resolve coupon rule_id to promotion names, discount logic, and eligibility for campaign analysis (high)
+- [x] `Attribute sets (GET /V1/products/attribute-sets/sets/list)` — resolve product attribute_set_id to named product groups and attribute structures (high)
+- [x] `Companies (GET /V1/company/)` — resolve company IDs in B2B customer attributes and group sales by business account (high)
+- [x] `Inventory source items (GET /V1/inventory/source-items)` — measure inventory quantity and availability by SKU and fulfillment source alongside sales (high)
 - [ ] `Returns (GET /V1/returns)` — analyze return requests, reasons, and progress before refunds appear as credit memos (medium)
 - [ ] `Inventory sources and stocks (GET /V1/inventory/sources; GET /V1/inventory/stocks)` — identify fulfillment locations and sales channels when analyzing inventory across sources (medium)
 - [ ] `Company credit history (GET /V1/companyCredits/history)` — track B2B credit usage, repayments, and credit changes over time (medium)
@@ -7239,10 +7239,10 @@ Today (10): `account`, `audio_voices`, `avatar_groups`, `avatar_looks`, `lipsync
 Diffed against: <https://developers.heygen.com/openapi/external-api.json>
 
 - [x] `Lipsyncs (GET /v3/lipsyncs)` — track dubbing jobs, completion status, failures, and output duration alongside generated videos (high)
-- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium)
-- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium)
-- [ ] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
-- [ ] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
+- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [x] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
+- [x] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
 - [ ] `Proofread sessions (GET /v3/video-translations/proofreads)` — track subtitle review status before translated videos reach final generation (medium)
 - [ ] `Podcasts (GET /v3/podcasts)` — analyze podcast generation outcomes and output across the workspace (medium)
 - [ ] `Background removals (GET /v3/background-removals)` — measure background removal job volume, outcomes, and failures (medium)

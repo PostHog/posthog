@@ -150,27 +150,6 @@ class TestTokenPagination:
         assert result.queries[1]["organization_id"] == ("org-123",)
         assert result.saved_states[0] == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
 
-    def test_rejected_resumed_token_restarts_the_region(self) -> None:
-        responses = [
-            _response({"message": "invalid page token"}, status=400),
-            _response({"events": [{"id": "a"}], "next_page_token": None}),
-            _response({"events": [{"id": "z"}], "next_page_token": None}),
-        ]
-
-        result = _drive(
-            "audit_trail_events", responses, ScalewayResumeConfig(scope_index=0, page_token="stale", scope_key="fr-par")
-        )
-
-        assert result.raised is None
-        assert result.paths == [
-            "/audit-trail/v1alpha1/regions/fr-par/events",
-            "/audit-trail/v1alpha1/regions/fr-par/events",
-            "/audit-trail/v1alpha1/regions/nl-ams/events",
-        ]
-        assert result.queries[0]["page_token"] == ("stale",)
-        assert "page_token" not in result.queries[1]
-        assert [row["id"] for row in result.rows] == ["a", "z"]
-
     @parameterized.expand(
         [
             # (name, status, whether the failing token came from a fresh page or the saved state)
@@ -194,6 +173,32 @@ class TestTokenPagination:
         assert isinstance(result.raised, requests.HTTPError)
         assert result.raised.response.status_code == status
         assert len(result.requests) == len(responses)
+
+    def test_clears_resume_state_and_raises_when_a_resumed_page_token_is_rejected(self) -> None:
+        rejected = _response({}, status=400)
+        resume = ScalewayResumeConfig(scope_index=0, page_token="stale-tok", scope_key="fr-par")
+
+        result = _drive("audit_trail_events", [rejected], resume)
+
+        # A resumed full refresh appends instead of merging on the primary key, so retrying in
+        # place here would duplicate already-loaded rows. The saved cursor is dropped instead,
+        # so the next attempt is not a resume and overwrites the table cleanly.
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.final_state is None
+        assert len(result.requests) == 1
+
+    def test_a_fresh_token_rejected_mid_run_raises_without_clearing_state(self) -> None:
+        page1 = _response({"events": [{"id": "a"}], "next_page_token": "tok2"})
+        page2 = _response({"events": [{"id": "b"}], "next_page_token": "tok3"})
+        rejected = _response({}, status=400)
+
+        result = _drive("audit_trail_events", [page1, page2, rejected])
+
+        # Only a *resumed* cursor is treated as possibly stale. A token obtained earlier in this
+        # same run is not: rejecting it must raise normally and leave the saved cursor alone.
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 3
+        assert result.final_state == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
 
 
 class TestFanOut:
