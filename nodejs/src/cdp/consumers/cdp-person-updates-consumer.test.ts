@@ -87,7 +87,7 @@ describe('CDP Person Updates Consumer', () => {
         it.each([
             {
                 lookup: 'the team lookup',
-                spy: () => jest.spyOn(processor['batchTeamManager'], 'getTeam'),
+                spy: () => jest.spyOn(processor['deps'].teamManager, 'getTeam'),
             },
             {
                 lookup: 'the hog function lookup',

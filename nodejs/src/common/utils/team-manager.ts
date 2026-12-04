@@ -39,6 +39,7 @@ const idKey = (teamId: number | string): string => `${ID_KEY_PREFIX}${teamId}`
 const tokenKey = (token: string): string => `${TOKEN_KEY_PREFIX}${token}`
 
 export interface TeamManagerOptions {
+    name?: string
     /** Retry transient team-load failures (e.g. a Postgres pooler blip) instead of letting them propagate. */
     loaderRetry?: LoaderRetryOptions
     serveStaleAfterMs?: number
@@ -57,7 +58,7 @@ export class TeamManager {
         options?: TeamManagerOptions
     ) {
         this.lazyLoader = new LazyLoader({
-            name: 'TeamManager',
+            name: options?.name ?? 'TeamManager',
             refreshAgeMs: 2 * 60 * 1000, // 2 minute
             refreshJitterMs: 30 * 1000, // 30 seconds
             loaderRetry: options?.loaderRetry,
