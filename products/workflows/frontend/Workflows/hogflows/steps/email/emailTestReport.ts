@@ -12,13 +12,6 @@ export interface EmailTestContext {
     source?: string
 }
 
-function contextProperties(context: EmailTestContext | undefined): Partial<EmailTestContext> {
-    if (!context) {
-        return {}
-    }
-    return context.source ? { surface: context.surface, source: context.source } : { surface: context.surface }
-}
-
 export function reportEmailTest(
     workflow: HogFlow,
     actionId: string | null,
@@ -29,9 +22,9 @@ export function reportEmailTest(
     if (!isEmailStep(action) || result.mocked) {
         return
     }
-    const where = contextProperties(context)
     const onSandbox = action.type === 'email_sandbox'
     const sandboxOutcome = onSandbox ? sandboxTestOutcome(result) : null
+    const where = context ? { surface: context.surface, ...(context.source ? { source: context.source } : {}) } : {}
     if (sandboxOutcome) {
         // pinned: analytics event name and properties, renaming breaks dashboards
         posthog.capture('workflows sandbox test sent', {
