@@ -12892,7 +12892,7 @@ Note: Parsed llms.txt from developer.sage.com (the OpenAPI JSON URL is behind a 
 
 ## SageHR — gaps
 
-Today (15): `compensations`, `document_categories`, `documents`, `employees`, `individual_allowances`, `leave_balances`, `leave_policies`, `leave_requests`, `offboarding_categories`, `onboarding_categories`, `positions`, `recruitment_applicants`, `teams`, `terminated_employees`, `termination_reasons`
+Today (17): `compensations`, `document_categories`, `documents`, `employees`, `individual_allowances`, `leave_balances`, `leave_policies`, `leave_requests`, `offboarding_categories`, `onboarding_categories`, `positions`, `recruitment_applicant_actions`, `recruitment_applicants`, `recruitment_positions`, `teams`, `terminated_employees`, `termination_reasons`
 
 Diffed against: <https://jsapi.apiary.io/apis/sagehr.apib>
 

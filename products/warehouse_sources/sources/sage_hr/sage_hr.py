@@ -367,6 +367,7 @@ def _get_nested_fan_out_rows(
 
     outer_page = resume.outer_page if resume is not None and resume.outer_page is not None else 1
     is_resumed_page = resume is not None
+    walked = 0
 
     while True:
         outers, next_outer_page = _fetch_page(
@@ -377,7 +378,9 @@ def _get_nested_fan_out_rows(
         first_resume: SageHRResumeConfig | None = None
         if is_resumed_page and resume is not None:
             # As in the one-level walk, the saved parent state applies only to the grandparent with
-            # the saved id. A grandparent that is gone restarts at its saved index.
+            # the saved id. A grandparent that is gone restarts at its saved index from its first
+            # parent page. Rows that an earlier attempt already wrote for that grandparent are then
+            # read again, so a full refresh can hold duplicate keys until the next clean sync.
             first_index = resume.outer_index or 0
             for candidate_index, candidate in enumerate(outers):
                 if resume.outer_id is not None and candidate.get("id") == resume.outer_id:
@@ -409,6 +412,8 @@ def _get_nested_fan_out_rows(
                 exhausted_state=next_outer,
                 extra_columns={outer.parent_key: outer_id},
             )
+            walked += 1
+            logger.info(f"Sage HR: {config.name} finished {walked} items of {outer.parent_path} in this attempt")
 
         is_resumed_page = False
         if not has_next_outer_page or next_outer_page is None:

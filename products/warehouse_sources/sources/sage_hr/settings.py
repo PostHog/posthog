@@ -32,6 +32,9 @@ class SageHREndpointConfig:
 
 _PER_EMPLOYEE = SageHRFanOut(parent_path="/employees", parent_key="employee_id")
 _PER_RECRUITMENT_POSITION = SageHRFanOut(parent_path="/recruitment/positions", parent_key="position_id")
+# A full walk makes one applicants request per position page and one actions request per applicant
+# page, in sequence. An account with a few thousand applicants makes a few thousand requests, and
+# Sage HR publishes no rate limits, so the walk logs its progress after each position.
 _PER_RECRUITMENT_APPLICANT = SageHRFanOut(
     parent_path="/recruitment/positions/{id}/applicants",
     parent_key="applicant_id",
