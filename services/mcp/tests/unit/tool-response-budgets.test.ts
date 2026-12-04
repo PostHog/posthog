@@ -906,17 +906,20 @@ describe('tool response budgets', () => {
             return { ...resource, fingerprint }
         }
 
-        it('shortens a first row with a long body and keeps its message start and full resource', async () => {
+        it('shortens a first row with a long body, keeps its message start and full resource, and keeps filling', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
             const [first] = response.results as Record<string, any>[]
             first!.body = 'Error: widget render failed\n'.repeat(4_000)
 
-            const capped = capLogs(await shapeLogs(response), 'json', 4_000)
+            const capped = capLogs(await shapeLogs(response), 'json', 10_000)
 
-            expect(capped.results).toHaveLength(1)
+            expect(capped.results.length).toBeGreaterThan(1)
             expect(capped.results[0]!.body).toMatch(/^Error: widget render failed\n/)
             expect(capped.results[0]!.body.length).toBeLessThan(first!.body.length)
-            expect(capped.resources).toEqual({ [first!.resource_fingerprint]: createResourceAttributes(0) })
+            for (const row of capped.results) {
+                const index = Number(row.uuid.split('-').at(-1))
+                expect(capped.resources[row.resource_fingerprint]).toEqual(createResourceAttributes(index % POD_COUNT))
+            }
         })
 
         it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
