@@ -43,6 +43,7 @@ const ProcessDueSchedulesResponseSchema = z.object({
     processed: z.array(z.string()),
     initialized: z.array(z.string()),
     failed: z.array(z.string()),
+    retrying: z.array(z.string()).default([]),
 })
 
 export class HogFlowScheduleService {
@@ -150,6 +151,14 @@ export class HogFlowScheduleService {
                 logger.error('HogFlowScheduleService: schedules failed to process', {
                     count: data.failed.length,
                     scheduleIds: data.failed,
+                })
+            }
+
+            if (data.retrying.length > 0) {
+                schedulerFailedCounter.inc({ stage: 'retry' }, data.retrying.length)
+                logger.warn('HogFlowScheduleService: schedules returned to due, retrying on the next poll', {
+                    count: data.retrying.length,
+                    scheduleIds: data.retrying,
                 })
             }
 
