@@ -461,6 +461,19 @@ describe('the edge in front of the main read database', () => {
         expect((await query).rows).toEqual([{ one: 1 }])
     })
 
+    test('starts a new throttle on a free link, though the one before it left a backlog', async () => {
+        const first = throttle({ bytesPerSecond: ROW_BYTES / 100 })
+        const backlog = timedRead(reader)
+        expect(await first.observed()).toBe(true)
+
+        await first.release()
+        const releasedAt = performance.now()
+        throttle({ bytesPerSecond: 10 ** 9 })
+        await backlog
+
+        expect(performance.now() - releasedAt).toBeLessThan(1500)
+    })
+
     test('stops observing a throttle once it is released, though no read reached it', async () => {
         const held = throttle({ bytesPerSecond: 10 ** 9 })
         const observed = held.observed()
