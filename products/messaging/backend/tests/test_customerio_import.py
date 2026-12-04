@@ -518,7 +518,12 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             for step in run.steps:
                 if step == "push_devices":
                     # Ingestion creates the new people before the run's workflow starts the next step.
-                    for distinct_id in ("new@example.com", "noid@example.com", "blank@example.com"):
+                    for distinct_id in (
+                        "new@example.com",
+                        "noid@example.com",
+                        "blank@example.com",
+                        "push-off-new@example.com",
+                    ):
                         _create_person(team=self.team, distinct_ids=[distinct_id])
                     flush_persons_and_events()
                 runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -538,7 +543,12 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         Integration.objects.create(team=self.team, kind="apns", config={"bundle_id": "com.example.app"})
         Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
         _create_person(team=self.team, distinct_ids=["app-id"], properties={"email": "ada@example.com"})
+        _create_person(
+            team=self.team, distinct_ids=["left-id", "left-old-id"], properties={"email": "left@example.com"}
+        )
+        _create_person(team=self.team, distinct_ids=["push-off-id"], properties={"email": "push-off@example.com"})
         flush_persons_and_events()
+        push_off = {"cio_subscription_preferences": json.dumps({"channels": {"push": False}})}
         self.workspace.people = [
             person(
                 1,
@@ -557,6 +567,9 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")]),
             person(7, "quiet@example.com", devices=[device(FCM_TOKEN + "-7", push_enabled="false")]),
             person(8, "blank@example.com", cio_subscription_preferences=" ", devices=[device(FCM_TOKEN + "-8")]),
+            person(9, "push-off@example.com", **push_off, devices=[device(FCM_TOKEN + "-9")]),
+            # Their PostHog ID is their email, so an opt-out from push alone would stop marketing email too.
+            person(10, "push-off-new@example.com", **push_off, devices=[device(FCM_TOKEN + "-10")]),
         ]
         self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
 
@@ -564,29 +577,47 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
 
         progress = run.progress["push_devices"]
         assert progress["status"] == "completed", progress
-        assert self._stored() == {
+        stored = self._stored()
+        # Contacts matches the person by email and may pick either of their IDs.
+        left = stored.pop("left-id", set()) | stored.pop("left-old-id", set())
+        assert left == {(device_subscription_key("example-project", FCM_TOKEN + "-6"), FCM_TOKEN + "-6")}
+        assert stored == {
             "app-id": {(device_subscription_key("com.example.app", APNS_TOKEN), APNS_TOKEN)},
             "new@example.com": {(device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN)},
             "noid@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-2"), FCM_TOKEN + "-2")},
             "blank@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-8"), FCM_TOKEN + "-8")},
+            "push-off-id": {(device_subscription_key("example-project", FCM_TOKEN + "-9"), FCM_TOKEN + "-9")},
         }
         assert progress["counts"] == {
-            "imported": 4,
-            "people_checked": 8,
+            "imported": 6,
+            "people_checked": 10,
             "fid": 1,
             "other_app": 1,
             "no_person": 1,
-            "unsubscribed": 1,
             "disabled": 1,
+            "marketing_opt_outs": 2,
+            "push_off_email_id": 1,
         }
         assert "com.other.app" in " ".join(progress["warnings"])
+        preferences = self._preferences()
+        assert {
+            identifier: preferences.get(identifier)
+            for identifier in ("left-id", "left-old-id", "push-off-id", "push-off-new@example.com")
+        } == {
+            "left-id": {"$all": "OPTED_OUT"},
+            "left-old-id": {"$all": "OPTED_OUT"},
+            "push-off-id": {"$all": "OPTED_OUT"},
+            "push-off-new@example.com": None,
+        }
 
         stored = self._stored()
         self.captured.clear()
 
-        self._run()
+        rerun = self._run()
 
         assert self._stored() == stored
+        assert "marketing_opt_outs" not in rerun.progress["push_devices"]["counts"]
+        assert self._preferences() == preferences
 
     def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
         self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]

@@ -5,7 +5,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from products.messaging.backend.provider_imports.push_devices import ImportedPushDevice, PushTokenKind
+from products.messaging.backend.provider_imports.push_devices import ImportedPushDevice, PushOptOut, PushTokenKind
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
 from products.workflows.backend.facade.people_import import StagedContact
 
@@ -63,23 +63,39 @@ def _customers(client: CustomerIOClient, ids: list[str], id_type: Literal["id", 
             time.sleep(RATE_LIMIT_BACKOFF_SECONDS * 2 ** (attempt - 1))
 
 
-def _opted_out_of_push(customer: dict[str, Any]) -> bool:
-    """Customer.io's `unsubscribed` stops every message, and a person can also turn off the push channel alone."""
+def _opted_out_of_push(customer: dict[str, Any]) -> PushOptOut:
+    """Customer.io's `unsubscribed` stops every message, and a person can also turn off the push channel alone.
+
+    Matches what the contacts step reads from the same values, which opts the person's email out of marketing when
+    this returns `ALL`.
+    """
     if _is_off(customer.get("unsubscribed"), off=("true", "1")):
-        return True
+        return PushOptOut.ALL
     attributes = customer.get("attributes")
     preferences: Any = attributes.get("cio_subscription_preferences") if isinstance(attributes, dict) else None
-    if isinstance(preferences, str) and preferences.strip():
+    if isinstance(preferences, str):
+        if not preferences.strip():
+            return PushOptOut.NONE
         try:
             preferences = json.loads(preferences)
         except ValueError:
-            # What they chose can't be read, so they get no push.
-            return True
-    channels = preferences.get("channels") if isinstance(preferences, dict) else None
-    return isinstance(channels, dict) and _is_off(channels.get("push"))
+            preferences = None
+    elif preferences is None:
+        return PushOptOut.NONE
+    topics, channels = (
+        (preferences.get("topics") or {}, preferences.get("channels") or {})
+        if isinstance(preferences, dict)
+        else (None, None)
+    )
+    if not isinstance(topics, dict) or not isinstance(channels, dict):
+        # What they chose can't be read, so they get no marketing.
+        return PushOptOut.ALL
+    if _is_off(channels.get("email")) and _is_off(channels.get("push")):
+        return PushOptOut.ALL
+    return PushOptOut.PUSH if _is_off(channels.get("push")) else PushOptOut.NONE
 
 
-def _device(distinct_id: str, device: Any, *, opted_out: bool) -> ImportedPushDevice | None:
+def _device(distinct_id: str, device: Any, *, opted_out: PushOptOut) -> ImportedPushDevice | None:
     if not isinstance(device, dict) or not isinstance(device.get("id"), str) or not device["id"].strip():
         return None
     attributes = device.get("attributes")

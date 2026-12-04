@@ -21,8 +21,10 @@ from posthog.api.integration_push_tokens import (
 )
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team.team import Team
 
+from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.provider_imports.base import (
     ImportContext,
     ImportPage,
@@ -30,6 +32,7 @@ from products.messaging.backend.provider_imports.base import (
     SavedPage,
     StepCheckpoint,
 )
+from products.messaging.backend.services.imported_data import import_opt_outs_changed
 from products.workflows.backend.facade.people_import import StagedContact, read_staged_contacts
 
 PUSH_DEVICES_STEP = "push_devices"
@@ -39,13 +42,23 @@ _PUSH_KINDS = ("apns", "firebase")
 _APNS_TOKEN = re.compile(r"^(?:[0-9a-fA-F]{2}){32,}$")
 # A page names this many apps it skipped devices of, so one odd workspace can't fill the step's warnings.
 MAX_NAMED_APPS = 10
+# A person merged many times can have thousands of IDs. Their opt-out goes on this many of them.
+MAX_OPT_OUT_IDS_PER_PERSON = 100
 NO_PEOPLE_MESSAGE = "Contacts sent no people to PostHog, so there were no devices to add."
 
 PUSH_DEVICE_COUNT_LABELS = (
     ("imported", "Devices added to people"),
     ("people_checked", "People checked for devices"),
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
-    ("unsubscribed", "Skipped because the person unsubscribed from all messages or from push"),
+    (
+        "marketing_opt_outs",
+        "People opted out of marketing push because they unsubscribed. Their devices still get transactional push",
+    ),
+    (
+        "push_off_email_id",
+        "Skipped because the person turned off only push and one of their PostHog IDs is an email address. Opting "
+        "them out of push would stop marketing email too",
+    ),
     ("disabled", "Skipped because push is turned off on the device"),
     ("no_channel", "Skipped because PostHog has no push channel for this kind of device"),
     ("other_app", "Skipped because they belong to an app no push channel is for"),
@@ -54,6 +67,12 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("no_person", "Skipped because the person isn't in PostHog"),
     ("not_stored", "Didn't reach PostHog"),
 )
+
+
+class PushOptOut(StrEnum):
+    NONE = ""
+    ALL = "all"
+    PUSH = "push"
 
 
 class PushTokenKind(StrEnum):
@@ -72,7 +91,7 @@ class ImportedPushDevice:
     # The app's bundle ID, which an Apple device must match on an Apple channel. An app name doesn't match.
     app_identifier: str = ""
     enabled: bool = True
-    opted_out: bool = False
+    opted_out: PushOptOut = PushOptOut.NONE
 
 
 @frozen
@@ -100,7 +119,8 @@ def push_devices_step(provider_label: str) -> ImportStepSpec:
         description=(
             f"Adds the mobile devices of each person Contacts imported to their person in PostHog, so workflows can "
             f"send them push notifications. Needs a Firebase or Apple push channel in PostHog with the same "
-            f"Firebase project or Apple push key you use in {provider_label}, and Contacts selected too. Devices "
+            f"Firebase project or Apple push key you use in {provider_label}, and Contacts selected too. People who "
+            f"unsubscribed are opted out of marketing push, and their devices still get transactional push. Devices "
             f"PostHog can't send to are skipped and counted."
         ),
         count_labels=PUSH_DEVICE_COUNT_LABELS,
@@ -167,8 +187,6 @@ def route_device(device: ImportedPushDevice, channels: PushChannels) -> _Routed:
     """The channel a device goes to, or why it goes to none."""
     if device.kind == PushTokenKind.FID:
         return _Routed(channel=None, skipped="fid")
-    if device.opted_out:
-        return _Routed(channel=None, skipped="unsubscribed")
     if not device.enabled:
         return _Routed(channel=None, skipped="disabled")
     if _APNS_TOKEN.match(device.token):
@@ -199,6 +217,9 @@ def save_push_devices(
     people_checked: int,
 ) -> SavedPage:
     counts: Counter[str] = Counter(people_checked=people_checked)
+    opt_outs = _opt_outs(context.team_id, devices)
+    # Before any device is stored, so no device can get marketing push its person refused.
+    counts["marketing_opt_outs"] = _import_opt_outs(context, opt_outs)
     other_apps: set[str] = set()
     by_channel: dict[str, tuple[IntegrationRecord, list[dict[str, str]]]] = {}
     seen: set[tuple[str, str]] = set()
@@ -206,6 +227,9 @@ def save_push_devices(
         if (device.distinct_id, device.token) in seen:
             continue
         seen.add((device.distinct_id, device.token))
+        if opt_outs.get(device.distinct_id) == ():
+            counts["push_off_email_id"] += 1
+            continue
         routed = route_device(device, channels)
         if routed.channel is None:
             counts[routed.skipped] += 1
@@ -236,6 +260,40 @@ def save_push_devices(
         counts={key: count for key, count in counts.items() if count},
         warnings=_other_app_warnings(other_apps, channels),
     )
+
+
+def _opt_outs(team_id: int, devices: Sequence[ImportedPushDevice]) -> dict[str, tuple[str, ...]]:
+    """By distinct ID of each person who unsubscribed, every ID of theirs to opt out of marketing push.
+
+    A push step finds the opt-out under whichever of the person's IDs its run has. An empty tuple means the person
+    turned off only push and has an email address as an ID, which marketing email would find too.
+    """
+    chosen: dict[str, PushOptOut] = {}
+    for device in devices:
+        if device.opted_out == PushOptOut.ALL or (device.opted_out and device.distinct_id not in chosen):
+            chosen[device.distinct_id] = device.opted_out
+    if not chosen:
+        return {}
+    all_ids: dict[str, tuple[str, ...]] = {}
+    for person in get_persons_by_distinct_ids(team_id, list(chosen), distinct_id_limit=MAX_OPT_OUT_IDS_PER_PERSON):
+        ids = tuple(person.distinct_ids)
+        for distinct_id in ids:
+            all_ids[distinct_id] = ids
+    opt_outs: dict[str, tuple[str, ...]] = {}
+    for distinct_id, opted_out in chosen.items():
+        ids = tuple(dict.fromkeys((distinct_id, *all_ids.get(distinct_id, ()))))
+        opt_outs[distinct_id] = () if opted_out == PushOptOut.PUSH and any("@" in i for i in ids) else ids
+    return opt_outs
+
+
+def _import_opt_outs(context: ImportContext, opt_outs: Mapping[str, tuple[str, ...]]) -> int:
+    """Opts each person out of all marketing messages under their IDs, and returns how many people gained it."""
+    changed = import_opt_outs_changed(
+        context.team_id,
+        {identifier: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for ids in opt_outs.values() for identifier in ids},
+        context.created_by_id,
+    )
+    return sum(1 for ids in opt_outs.values() if changed.intersection(ids))
 
 
 _FAILURE_COUNTS: Mapping[PushTokenImportFailureReason, str] = defaultdict(
