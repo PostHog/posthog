@@ -9,7 +9,7 @@ import { lineHeight, radii, space } from '@/ui/tokens'
 import { isCompareSeries } from './chartSeries'
 import { LEGEND_ALL_VISIBLE, type LegendChange, type LegendState, soloSeries, toggleSeries } from './legendState'
 import { useChartSelectionScope } from './selection/ChartSelectionProvider'
-import type { ChartSeries } from './types'
+import type { ChartSeries, ChartTrackingContext } from './types'
 
 /** Inline legends show this many series, then "+N". */
 const INLINE_MAX_ITEMS = 3
@@ -24,6 +24,7 @@ interface ChartLegendProps {
     onPressMore?: () => void
     /** The paired chart's `selectionId`, so legend taps keep its tooltip open. */
     selectionId?: string
+    trackingContext?: ChartTrackingContext
     testID?: string
 }
 
@@ -41,6 +42,7 @@ export function ChartLegend({
     variant = 'inline',
     onPressMore,
     selectionId,
+    trackingContext,
     testID,
 }: ChartLegendProps): ReactElement {
     const { colors } = useTheme()
@@ -52,9 +54,12 @@ export function ChartLegend({
                 return
             }
             onChange(change.state)
-            track('mobile_chart_legend_toggled', { action: change.action })
+            track('mobile_chart_legend_toggled', {
+                action: change.action,
+                ...(trackingContext && { context: trackingContext }),
+            })
         },
-        [onChange]
+        [onChange, trackingContext]
     )
     const rows = variant === 'fullscreen'
     const shown = rows ? series : series.slice(0, INLINE_MAX_ITEMS)

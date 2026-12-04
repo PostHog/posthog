@@ -4,6 +4,7 @@ import { PersonDisplay } from 'products/persons/frontend/components/PersonDispla
 
 import type { PersonListItemApi } from '../../../generated/api.schemas'
 import { SetupState } from '../../shared/components/SetupState'
+import { examplePeople } from '../../shared/examplePeople'
 import { formatCostUsd } from '../../shared/formatCost'
 import { HomeSection } from './HomeSection'
 import { HomeSectionMessage } from './HomeSectionMessage'
@@ -24,27 +25,6 @@ export interface ExpensivePeopleSectionProps {
 }
 
 const SKELETON_ROWS = 5
-
-function examplePerson(email: string, cost: number): PersonListItemApi {
-    return {
-        id: email,
-        person: { distinctId: email, label: email },
-        anonymous: false,
-        sessionCount: 4,
-        traceCount: 12,
-        cost,
-        firstSeenInRange: '2026-01-01T00:00:00Z',
-        lastSeen: '2026-01-07T00:00:00Z',
-    }
-}
-
-const EXAMPLE_PEOPLE: PersonListItemApi[] = [
-    examplePerson('ada@example.com', 12.4),
-    examplePerson('grace@example.com', 9.85),
-    examplePerson('alan@example.com', 6.1),
-    examplePerson('katherine@example.com', 4.75),
-    examplePerson('linus@example.com', 3.2),
-]
 
 function PersonRow({
     person,
@@ -143,7 +123,7 @@ function Body({
         return (
             <SetupState
                 title="See which users cost the most"
-                description="Identify your users to add up the cost of each person's traces."
+                description="Identify your users to add up the cost of each person's traces. Your most expensive users show here."
                 primaryAction={{
                     label: 'Identify your users',
                     to: docsUrl,
@@ -151,7 +131,7 @@ function Body({
                     // pinned: data-attrs feed autocapture; dashboards and tests find the setup link by this value
                     'data-attr': 'home-expensive-people-not-set-up',
                 }}
-                example={<PeopleRows people={EXAMPLE_PEOPLE} href={null} />}
+                example={<PeopleRows people={examplePeople()} href={null} />}
             />
         )
     }

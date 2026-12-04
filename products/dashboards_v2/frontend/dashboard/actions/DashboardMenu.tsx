@@ -5,7 +5,8 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '
 
 import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
-import { showAction } from '../../tiles/menu/appearanceActions'
+import { useAppearance } from '../../panels/core/appearance'
+import { colorThemeAction, showAction } from '../../tiles/menu/appearanceActions'
 import { useDashboard } from '../core/dashboardContext'
 import { gridTabs } from '../document/dashboardTypes'
 import { contentTilesInOrder, everyTile } from '../document/tileTree'
@@ -31,6 +32,7 @@ function useDashboardActions(): MenuAction[] {
         showSlideshow,
         showLockFilters,
     } = useDashboard()
+    const colorThemes = useAppearance().themes
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
     const hasFilters = (dashboard.filters ?? []).length > 0
@@ -78,6 +80,17 @@ function useDashboardActions(): MenuAction[] {
         if (appearance) {
             actions.push(appearance)
         }
+        const colorTheme = colorThemeAction({
+            menu: { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-color-theme' },
+            themes: colorThemes,
+            current: dashboard.colorTheme,
+            defaultLabel: 'Default',
+            disabledReason: disabledReasonFor('setColorTheme'),
+            onPick: (themeId) => onEdit({ edit: 'setColorTheme', themeId }),
+        })
+        if (colorTheme) {
+            actions.push(colorTheme)
+        }
         if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',
@@ -121,6 +134,8 @@ function useDashboardActions(): MenuAction[] {
         showFilterBar,
         hasFilters,
         showLockFilters,
+        colorThemes,
+        dashboard.colorTheme,
     ])
 }
 

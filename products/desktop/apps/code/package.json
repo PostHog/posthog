@@ -45,7 +45,7 @@
   "license": "MIT",
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@posthog/rollup-plugin": "^1.6.4",
+    "@posthog/rollup-plugin": "^1.8.0",
     "@storybook/addon-a11y": "10.6.8",
     "@storybook/addon-docs": "10.6.8",
     "@storybook/react-vite": "10.6.8",
@@ -128,7 +128,7 @@
     "node-addon-api": "^8.9.2",
     "node-machine-id": "^1.1.12",
     "node-pty": "1.1.0",
-    "posthog-node": "^6.3.0",
+    "posthog-node": "^6.4.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "react-grab": "^0.2.0",

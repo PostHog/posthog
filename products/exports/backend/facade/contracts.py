@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
@@ -43,3 +45,12 @@ class AssetRenderEvent:
 
     event: str
     properties: dict[str, JsonValue]
+
+
+class SourceAccess(StrEnum):
+    """Whether a user may view the source an export renders, as the source's own product decides."""
+
+    ALLOWED = "allowed"
+    DENIED = "denied"
+    # The product has no record to check the user against, such as a recording not yet saved as a row.
+    UNKNOWN = "unknown"

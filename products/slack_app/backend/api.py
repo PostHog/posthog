@@ -44,7 +44,7 @@ from posthog.slack.block_actions import BlockActionHandler, block_action_handler
 from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.client import sync_connect
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_instance_region
+from posthog.utils import get_instance_region, safe_cache_delete, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.commands.backend.facade import api as commands_api
@@ -135,6 +135,7 @@ from products.slack_app.backend.services import (
 )
 from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
 from products.slack_app.backend.services.channel_settings import (
+    channel_untagged_question_mode,
     may_answer_untagged_question,
     resolve_channel_untagged_question_mode,
 )
@@ -261,6 +262,11 @@ NOT_SNOOZABLE_FROM_SLACK = "This alert couldn't be snoozed from Slack. Snooze it
 EDITED_MENTION_WINDOW_SECONDS = 60 * 60
 # Outlives the window, because an expired marker would let an edit start a second run.
 MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
+
+# Outlives Slack's retry window (3 retries over about 5 minutes), so the last retry can still claim the marker.
+EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
+# Outlives the slowest routing attempt, and expires if the worker dies mid-attempt so a later retry is dropped.
+EVENT_IN_FLIGHT_MARKER_TTL_SECONDS = 60
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
 ROUTE_PROXIED = "proxied"
@@ -796,7 +802,8 @@ def _proxy_request_headers(request: HttpRequest) -> dict[str, str]:
     # Drop Host plus the host-identifying forwarded headers so the receiver computes its own
     # host from the new TCP connection rather than mirroring the sender's edge. X-Forwarded-For
     # is intentionally preserved so the original Slack client IP survives the inter-region hop.
-    stripped = {"host", "x-forwarded-host", "forwarded"}
+    # The receiver drops every request with Slack retry headers, so a replayed retry must arrive without them.
+    stripped = {"host", "x-forwarded-host", "forwarded", "x-slack-retry-num", "x-slack-retry-reason"}
     headers = {key: value for key, value in request.headers.items() if key.lower() not in stripped}
     headers[REGION_PROXY_HEADER] = "1"
     return headers
@@ -1587,7 +1594,7 @@ def _mark_message_handled(slack_team_id: str, event: dict[str, Any], handled_as:
         cache.set(cache_key, handled_as, timeout=MESSAGE_HANDLED_MARKER_TTL_SECONDS)
 
 
-def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> str | None:
+def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str, *, replayed: bool = False) -> str | None:
     """Why an edited ``app_mention`` must start nothing, or None when it must start a run.
 
     The marker claim is atomic and comes last, so a second edit of the same message stops here.
@@ -1608,7 +1615,10 @@ def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> s
     if time.time() - posted_at > EDITED_MENTION_WINDOW_SECONDS:
         return "too_old"
     if not claim_message_handled(slack_team_id, event, "edited_mention"):
-        return f"handled_as_{cache.get(cache_key) or 'unknown'}"
+        handled_as = cache.get(cache_key)
+        if replayed and handled_as == "edited_mention":
+            return None
+        return f"handled_as_{handled_as or 'unknown'}"
     return None
 
 
@@ -2872,6 +2882,7 @@ def route_posthog_code_event_to_relevant_region(
     event_id: str | None = None,
     *,
     is_ext_shared_channel: bool = False,
+    replayed: bool = False,
 ) -> str:
     event_type = event.get("type")
     incoming_host = request.get_host()
@@ -2967,6 +2978,7 @@ def route_posthog_code_event_to_relevant_region(
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared_channel,
+                write_events=not replayed,
             )
             # The emit sees only this region's connections, and the drops below end a top-level post
             # before the pipeline's region gate could forward it. For a channel trigger, every
@@ -2976,19 +2988,21 @@ def route_posthog_code_event_to_relevant_region(
             if not proxied and cross_region_routing_enabled():
                 if should_try_other_region:
                     return _proxy_event_and_return_route(request, other_domain)
-                _mirror_message_event_to_other_region(
-                    request,
-                    event,
-                    slack_team_id=slack_team_id,
-                    incoming_host=incoming_host,
-                    other_domain=other_domain,
-                )
+                # The first attempt of a replay already queued the mirror before its route failed.
+                if not replayed:
+                    _mirror_message_event_to_other_region(
+                        request,
+                        event,
+                        slack_team_id=slack_team_id,
+                        incoming_host=incoming_host,
+                        other_domain=other_domain,
+                    )
 
         if event_type == "app_mention":
             ignore_reason = _app_mention_ignore_reason(event)
             drop_context: dict[str, Any] = {}
             if ignore_reason == "edit":
-                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id)
+                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id, replayed=replayed)
                 if edit_ignore_cause is None:
                     ignore_reason = None
                     logger.info(
@@ -4171,6 +4185,37 @@ def _post_untagged_question_prompt(
 
     home_tab_url = app_home_url(integration)
     home_tab_label = f"<{home_tab_url}|PostHog app Home tab>" if home_tab_url else "PostHog app Home tab"
+    # The author's own setting cannot stop offers in a channel with its own mode, so the turn-off button is left out.
+    channel_decides = channel_untagged_question_mode(integration, channel) is not None
+    actions: list[dict[str, Any]] = [
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_RUN,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Yes, answer it"},
+            "value": context_token,
+        },
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
+            "text": {"type": "plain_text", "text": "No thanks"},
+            "value": context_token,
+        },
+    ]
+    if not channel_decides:
+        actions.append(
+            {
+                "type": "button",
+                "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
+                "text": {"type": "plain_text", "text": "Only when I tag you"},
+                "value": context_token,
+            }
+        )
+    footer = (
+        "The settings of this channel decide when PostHog offers an answer. A project admin can change them in PostHog."
+        if channel_decides
+        else f"You can change this in the {home_tab_label}."
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
@@ -4186,31 +4231,11 @@ def _post_untagged_question_prompt(
         {
             "type": "actions",
             "block_id": f"{UNTAGGED_QUESTION_BLOCK_ID_PREFIX}_actions:{context_token}",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_RUN,
-                    "style": "primary",
-                    "text": {"type": "plain_text", "text": "Yes, answer it"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
-                    "text": {"type": "plain_text", "text": "No thanks"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
-                    "text": {"type": "plain_text", "text": "Only when I tag you"},
-                    "value": context_token,
-                },
-            ],
+            "elements": actions,
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"You can change this in the {home_tab_label}."}],
+            "elements": [{"type": "mrkdwn", "text": footer}],
         },
     ]
 
@@ -4342,16 +4367,19 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
         source="unprompted_offer",
         value=UntaggedFollowupMode.NEVER.value,
     )
-    inbox_interactivity.post_response_url(
-        response_url,
-        {
-            "replace_original": True,
-            "text": (
-                "Got it. I'll only answer your questions in channels when you tag me. "
-                "You can change this in the PostHog app Home tab."
-            ),
-        },
+    # An offer posted before the channel got its own mode still has the button, and the channel mode wins there.
+    event_channel = (context.get("event") or {}).get("channel")
+    channel_mode = channel_untagged_question_mode(
+        integration, event_channel if isinstance(event_channel, str) else None
     )
+    text = (
+        "Got it. In other channels, I answer your questions only when you tag me. This channel has its own "
+        "setting, and that setting applies here. You can change your setting in the PostHog app Home tab."
+        if channel_mode is not None
+        else "Got it. I'll only answer your questions in channels when you tag me. "
+        "You can change this in the PostHog app Home tab."
+    )
+    inbox_interactivity.post_response_url(response_url, {"replace_original": True, "text": text})
     return HttpResponse(status=200)
 
 
@@ -5459,6 +5487,118 @@ def _decode_picker_context(context_token: str) -> dict[str, Any] | None:
     return None
 
 
+def _event_marker_key(marker: Literal["event_route_failed", "event_in_flight"], event_id: str) -> str:
+    return f"slack_app:{marker}:v1:{event_id}"
+
+
+def _claim_event_route_failed_marker(event_id: str) -> bool:
+    # delete() is the atomic claim: when two retries arrive together, only one of them deletes the key.
+    try:
+        return bool(cache.delete(_event_marker_key("event_route_failed", event_id)))
+    except Exception:
+        logger.warning("slack_app_event_route_failed_marker_claim_failed", event_id=event_id, exc_info=True)
+        return False
+
+
+def _parse_event_body(body: bytes) -> dict[str, Any] | None:
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _slack_event_id(data: dict[str, Any] | None) -> str | None:
+    event_id = data.get("event_id") if data else None
+    return event_id if isinstance(event_id, str) and event_id else None
+
+
+def _event_attempt_in_flight(event_id: str) -> bool:
+    # A plain read, because get_safe_cache deletes the key on a read error and would end a live attempt's marker.
+    try:
+        return cache.get(_event_marker_key("event_in_flight", event_id)) is not None
+    except Exception:
+        logger.warning("slack_app_event_in_flight_marker_read_failed", event_id=event_id, exc_info=True)
+        return False
+
+
+RetryDisposition = Literal["first_delivery", "replay", "in_flight", "drop"]
+_RETRY_DISPOSITION_STATUS: dict[RetryDisposition, int] = {"in_flight": 503, "drop": 200}
+_RETRY_DISPOSITION_LOG_EVENT: dict[RetryDisposition, str] = {
+    "replay": "slack_app_event_retry_replayed",
+    "in_flight": "slack_app_event_retry_deferred",
+    "drop": "slack_app_event_retry",
+}
+
+
+def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDisposition:
+    retry_num = request.headers.get("X-Slack-Retry-Num")
+    if not retry_num:
+        return "first_delivery"
+    # Only an event we answered with 502 replays, because a slow first attempt can succeed after Slack gave up on it.
+    # In-flight is read first: an attempt writes its failed marker before clearing in-flight, so no retry misses both.
+    disposition: RetryDisposition = "drop"
+    if event_id:
+        if _event_attempt_in_flight(event_id):
+            disposition = "in_flight"
+        elif _claim_event_route_failed_marker(event_id):
+            disposition = "replay"
+    logger.info(
+        _RETRY_DISPOSITION_LOG_EVENT[disposition],
+        retry_num=retry_num,
+        retry_reason=request.headers.get("X-Slack-Retry-Reason"),
+        event_id=event_id,
+    )
+    return disposition
+
+
+def _route_and_mark_failure(
+    request: HttpRequest,
+    event: dict[str, Any],
+    slack_team_id: str,
+    *,
+    event_id: str | None,
+    is_ext_shared_channel: bool,
+    replayed: bool,
+) -> str:
+    route = functools.partial(
+        route_posthog_code_event_to_relevant_region,
+        request,
+        event,
+        slack_team_id,
+        event_id=event_id,
+        is_ext_shared_channel=is_ext_shared_channel,
+        replayed=replayed,
+    )
+    # Only an attempt that can forward to the other region can return ROUTE_PROXY_FAILED, so only it pays for markers.
+    if not event_id or was_proxied(request) or not cross_region_routing_enabled():
+        return route()
+    # The marker covers the whole attempt, because integration lookups before any forward can also outlast Slack's
+    # 3s deadline.
+    in_flight_key = _event_marker_key("event_in_flight", event_id)
+    mark_failed = functools.partial(
+        safe_cache_set,
+        _event_marker_key("event_route_failed", event_id),
+        True,
+        timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS,
+    )
+    safe_cache_set(in_flight_key, True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
+    try:
+        result = route()
+    except Exception:
+        # The replay consumed the failed marker, so it is restored to keep Slack's next retry replayable.
+        if replayed:
+            mark_failed()
+        raise
+    else:
+        if result == ROUTE_PROXY_FAILED:
+            mark_failed()
+        return result
+    finally:
+        # Deleted after the failed marker is written, so a retry always finds one of the two markers.
+        safe_cache_delete(in_flight_key)
+
+
 @csrf_exempt
 def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
@@ -5471,14 +5611,13 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         logger.warning("slack_app_event_invalid_request", error=str(e))
         return HttpResponse("Invalid request", status=403)
 
-    retry_num = request.headers.get("X-Slack-Retry-Num")
-    if retry_num:
-        logger.info("slack_app_event_retry", retry_num=retry_num)
-        return HttpResponse(status=200)
+    data = _parse_event_body(request.body)
+    event_id = _slack_event_id(data)
+    retry_disposition = _retry_disposition(request, event_id)
+    if retry_status := _RETRY_DISPOSITION_STATUS.get(retry_disposition):
+        return HttpResponse(status=retry_status)
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
+    if data is None:
         return HttpResponse("Invalid JSON", status=400)
 
     event_type = data.get("type")
@@ -5490,7 +5629,6 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if event_type == "event_callback":
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
-        event_id = data.get("event_id")
         tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
@@ -5510,12 +5648,13 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                     resources=_link_shared_resource_refs(event),
                 )
             is_ext_shared = bool(raw_is_ext_shared_channel)
-            result = route_posthog_code_event_to_relevant_region(
+            result = _route_and_mark_failure(
                 request,
                 event,
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared,
+                replayed=retry_disposition == "replay",
             )
             logger.info(
                 "slack_app_event_dispatch_result",

@@ -354,6 +354,18 @@ def is_transient_delta_log_listing_race(error: BaseException) -> bool:
     )
 
 
+# Kept separate from DELTA_LOG_LISTING_RACE_ERRORS, which feeds
+# DeltaTableRef._capture_unless_transient: that helper runs ahead of _open_delta_table's own
+# wipe-and-resync for this exact message (table.py). Folding this needle in there would raise
+# TransientObjectStoreError before the wipe runs, silently disabling the self-heal for a
+# genuinely orphaned table.
+PARENT_SNAPSHOT_LOG_SEGMENT_RACE_NEEDLE = "No files in log segment"
+
+
+def is_transient_parent_snapshot_log_race(error: BaseException) -> bool:
+    return isinstance(error, deltalake.exceptions.DeltaError) and PARENT_SNAPSHOT_LOG_SEGMENT_RACE_NEEDLE in str(error)
+
+
 # `optimize.compact` bins files to rewrite by their on-disk (compressed) size, targeting
 # `target_size` bytes per bin, then reads every file in a bin into memory as Arrow batches before
 # writing them back out as one file. `Batcher` (pipelines/core/batcher.py) already keeps each

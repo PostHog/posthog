@@ -6,13 +6,17 @@ from posthog.models.utils import UUIDModel
 class ClusteringAnalysisLevel(models.TextChoices):
     TRACE = "trace", "trace"
     GENERATION = "generation", "generation"
-    EVALUATION = "evaluation", "evaluation"
+
+
+class ClusteringJobQuerySet(models.QuerySet):
+    def supported(self) -> "ClusteringJobQuerySet":
+        return self.filter(analysis_level__in=ClusteringAnalysisLevel.values)
 
 
 class ClusteringJob(UUIDModel):
     """A named clustering configuration for a team.
 
-    Each job defines one analysis level (trace, generation, or evaluation) and one set of
+    Each job defines one analysis level (trace or generation) and one set of
     event filters.  A team may have up to MAX_JOBS_PER_TEAM jobs (see api.clustering_job).
     """
 
@@ -31,6 +35,8 @@ class ClusteringJob(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = ClusteringJobQuerySet.as_manager()
+
     class Meta:
         db_table = "llm_analytics_clusteringjob"
         constraints = [
@@ -45,7 +51,6 @@ class ClusteringJob(UUIDModel):
 
 
 DEFAULT_LEVEL_SPECS = (
-    ("Default - traces", "trace"),
-    ("Default - generations", "generation"),
-    ("Default - evaluations", "evaluation"),
+    ("Default - traces", ClusteringAnalysisLevel.TRACE),
+    ("Default - generations", ClusteringAnalysisLevel.GENERATION),
 )

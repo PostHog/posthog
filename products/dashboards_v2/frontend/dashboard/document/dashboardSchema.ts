@@ -4,6 +4,7 @@ import { AccessControlLevel } from '~/types'
 
 import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
+    colorThemeIdSchema,
     contentPanelPartsSchema,
     contentPanelSchema,
     sharedPanelSchema,
@@ -136,6 +137,8 @@ export const dashboardSchema = z.object({
      */
     showFilterBar: z.boolean().optional(),
     filters: z.array(dashboardFilterSchema).optional(),
+    /** The saved color theme every chart draws with, unless its tile or section picks its own. */
+    colorTheme: colorThemeIdSchema.optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 

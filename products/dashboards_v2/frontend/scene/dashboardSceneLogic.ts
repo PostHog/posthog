@@ -14,7 +14,6 @@ import {
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
-import { ApiConfig } from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -23,15 +22,14 @@ import { urls } from 'scenes/urls'
 import { SIDE_PANEL_CONTEXT_KEY, type SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
 import { ActivityScope } from '~/types'
 
-import { dashboardV2BoardsCreate } from 'products/dashboards/frontend/generated/api'
-
 import type { DashboardAction } from '../dashboard/core/dashboardContext'
 import { type Dashboard, type GridTab, activeGridTab } from '../dashboard/document/dashboardTypes'
-import { saveDashboard } from '../dashboard/document/sharedPanels'
 import type { DashboardEdit, View } from '../dashboard/edits/dashboardEdits'
 import type { Board } from '../dashboard/saved/boardApi'
+import { createBoard } from '../dashboard/saved/createBoard'
 import { type SavedDashboardLogicProps, savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { withFilterValue } from '../filters/filtersContext'
+import { isPresetFilter } from '../filters/presets/filterPresets'
 import { kitchenSinkContents } from '../fixtures/custom/kitchenSinkContents'
 import { kitchenSinkDashboard } from '../fixtures/kitchenSinkDashboard'
 import { createCustomPanel } from '../panels/custom/createCustomPanel'
@@ -46,7 +44,6 @@ export interface DashboardSceneLogicProps {
 export const KITCHEN_SINK_CUSTOM_PANEL = createCustomPanel({ packages: [kitchenSinkContents] })
 
 /** Sizes tiles for edits the same way as the scene's grid. The scene's own chart panel runs queries but sizes alike. */
-const BOARD_CREATION_TIMEOUT_MS = 30_000
 
 const SCENE_PANEL_SIZES = [...DEFAULT_PANELS, KITCHEN_SINK_CUSTOM_PANEL]
 
@@ -287,23 +284,17 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             cache.boardCreationRequest = request
             const pathname = router.values.location.pathname
             const teamId = values.currentTeamId
-            const { user_access_level: _, ...spec } = saveDashboard(values.dashboard!)
             actions.setBoardCreationStatus('creating')
             posthog.capture('dashboard v2 board creation', { status: 'started' })
             try {
-                // Boards live on the root project, so a child environment's team id would 404.
-                const board = await dashboardV2BoardsCreate(
-                    String(ApiConfig.getCurrentProjectId()),
-                    { spec },
-                    { signal: AbortSignal.timeout(BOARD_CREATION_TIMEOUT_MS) }
-                )
+                const uid = await createBoard(values.dashboard!)
                 posthog.capture('dashboard v2 board creation', { status: 'succeeded' })
                 if (cache.boardCreationRequest !== request) {
                     return
                 }
                 actions.setBoardCreationStatus('idle')
                 if (router.values.location.pathname === pathname && values.currentTeamId === teamId) {
-                    router.actions.push(urls.dashboardV2(board.uid), { tab: values.activeTabId ?? undefined })
+                    router.actions.push(urls.dashboardV2(uid), { tab: values.activeTabId ?? undefined })
                 }
             } catch {
                 posthog.capture('dashboard v2 board creation', { status: 'failed' })
@@ -347,7 +338,8 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             const parked: Record<string, unknown> = (cache.parkedFilterValues ??= {})
             let next = values.filterValues
             for (const [id, value] of Object.entries(values.filterValues)) {
-                if (!ids.has(id)) {
+                // A preset's own filter is never on the board, so its value stays.
+                if (!ids.has(id) && !isPresetFilter(id)) {
                     parked[id] = value
                     next = withFilterValue(next, id, undefined)
                 }

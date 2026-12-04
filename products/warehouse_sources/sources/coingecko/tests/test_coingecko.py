@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.coingecko.coingecko import (
     DEMO_BASE_URL,
     NO_COINS_ERROR,
     NO_EXCHANGES_ERROR,
+    NO_SUPPLY_BREAKDOWN_ERROR,
     PLAN_DEMO,
     PLAN_PRO,
     PRO_BASE_URL,
@@ -465,6 +466,93 @@ class TestChartWindows:
         assert result.paths == ["/api/v3/coins/bitcoin/ohlc/range", "/api/v3/coins/ethereum/ohlc/range"]
 
 
+class TestSupplyBreakdown:
+    def test_lifts_the_supply_totals_and_skips_a_coin_without_a_breakdown(self) -> None:
+        wallets = [
+            {
+                "address": "0xabc",
+                "label": "Treasury",
+                "balance": 100.0,
+                "percentage_of_total_supply": 10.0,
+                "anomaly": False,
+                "last_updated": "2026-06-14T12:10:34.565Z",
+            }
+        ]
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,uniswap").run(
+            "coins_supply_breakdown",
+            [
+                ScriptedResponse(status=404, json={"error": "coin not found"}),
+                ScriptedResponse(
+                    json={
+                        "id": "uniswap",
+                        "symbol": "uni",
+                        "name": "Uniswap",
+                        "supply_data": {
+                            "total_supply": 1000.0,
+                            "circulating_supply": 900.0,
+                            "outstanding_supply": 0,
+                            "non_circulating_supply": 100.0,
+                            "last_updated": "2026-06-15T04:23:07.552Z",
+                        },
+                        "non_circulating_wallets": wallets,
+                    }
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v3/coins/bitcoin/supply_breakdown", "/api/v3/coins/uniswap/supply_breakdown"]
+        assert result.rows == [
+            {
+                "coin_id": "uniswap",
+                "id": "uniswap",
+                "symbol": "uni",
+                "name": "Uniswap",
+                "total_supply": 1000.0,
+                "circulating_supply": 900.0,
+                "outstanding_supply": 0,
+                "non_circulating_supply": 100.0,
+                "last_updated": "2026-06-15T04:23:07.552Z",
+                "non_circulating_wallets": wallets,
+            }
+        ]
+        assert result.saved_states == [CoinGeckoResumeConfig(coin_index=1), CoinGeckoResumeConfig(coin_index=2)]
+
+    def test_resumes_at_the_saved_coin(self) -> None:
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,ethereum").run(
+            "coins_supply_breakdown",
+            [ScriptedResponse(json={"id": "ethereum", "supply_data": {}, "non_circulating_wallets": []})],
+            resume_state=CoinGeckoResumeConfig(coin_index=1),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v3/coins/ethereum/supply_breakdown"]
+        assert [row["coin_id"] for row in result.rows] == ["ethereum"]
+
+    @parameterized.expand(
+        [
+            ("fresh run", None, True),
+            # Rows for the earlier coins already landed in an earlier attempt of the same run.
+            ("resumed run", CoinGeckoResumeConfig(coin_index=1), False),
+        ]
+    )
+    def test_no_breakdown_for_any_coin_fails_a_fresh_run(
+        self, _name: str, resume_state: CoinGeckoResumeConfig | None, should_fail: bool
+    ) -> None:
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,ethereum").run(
+            "coins_supply_breakdown",
+            [ScriptedResponse(status=404, json={"error": "coin not found"}) for _ in range(2)],
+            resume_state=resume_state,
+        )
+
+        assert result.rows == []
+        if should_fail:
+            assert isinstance(result.raised, ValueError)
+            assert NO_SUPPLY_BREAKDOWN_ERROR in str(result.raised)
+        else:
+            assert result.raised is None
+
+
 class TestExchangeRates:
     def test_flattens_the_rates_object_into_a_row_per_currency(self) -> None:
         # The body is keyed by currency code rather than being a row list, so without the flattening
@@ -573,6 +661,20 @@ class TestReshapedEndpointsFailLoud:
             ),
             ("supported currencies, non-string code", "supported_vs_currencies", [{"id": "usd"}], "currency codes"),
             ("exchange volume chart, object point", "exchanges_volume_chart", [{"volume": 1}], "volume chart array"),
+            ("supply breakdown, array body", "coins_supply_breakdown", [1, 2], "coins_supply_breakdown object"),
+            ("supply breakdown, empty body", "coins_supply_breakdown", [], "coins_supply_breakdown object"),
+            (
+                "supply breakdown, no supply_data",
+                "coins_supply_breakdown",
+                {"error": "unavailable"},
+                "supply_data and non_circulating_wallets",
+            ),
+            (
+                "supply breakdown, wallets not a list",
+                "coins_supply_breakdown",
+                {"supply_data": {}, "non_circulating_wallets": {}},
+                "supply_data and non_circulating_wallets",
+            ),
             (
                 "fear and greed, wrong inner type",
                 "global_fear_and_greed_chart",
@@ -585,7 +687,10 @@ class TestReshapedEndpointsFailLoud:
         # These bodies are reshaped rather than yielded as rows, so a changed shape must fail rather
         # than silently syncing zero rows or one garbage row.
         result = _driver(
-            plan=PLAN_PRO, exchange_ids="binance", start_date=(_today() - timedelta(days=5)).isoformat()
+            plan=PLAN_PRO,
+            coin_ids="bitcoin",
+            exchange_ids="binance",
+            start_date=(_today() - timedelta(days=5)).isoformat(),
         ).run(endpoint, [ScriptedResponse(json=body)])
 
         assert isinstance(result.raised, ValueError)

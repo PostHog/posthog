@@ -615,6 +615,11 @@
     "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "error-tracking-auto-resolve",
+    "product": "error_tracking",
+    "task_queues": "ERROR_TRACKING_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "error-tracking-built-in-filters-refresh",
     "product": "error_tracking",
     "task_queues": "ERROR_TRACKING_TASK_QUEUE"
@@ -835,6 +840,11 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "knowledge-writer-docs-queue",
+    "product": "knowledge_writer",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "knowledge-writer-merge-check",
     "product": "knowledge_writer",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -886,26 +896,6 @@
   },
   {
     "temporal_workflow_type": "llma-evaluation-backfill",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-clustering",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-clustering-coordinator",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-sampler",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-sampler-coordinator",
     "product": "temporal/ai_observability",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
   },
@@ -1538,6 +1528,11 @@
     "temporal_workflow_type": "warehouse-suggestions",
     "product": "warehouse_suggestions",
     "task_queues": "DATA_MODELING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "web-analytics-cache-warming",
+    "product": "web_analytics",
+    "task_queues": "WEB_ANALYTICS_WARMING_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "weekly-digest",

@@ -251,6 +251,7 @@ class AccountRequestsView(StripeProvisioningAPIView):
                 handle_existing_user(
                     request_id,
                     existing_user,
+                    email,
                     scopes,
                     partner_account_id,
                     region,

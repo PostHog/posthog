@@ -17,9 +17,10 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.harmonic.limiter import HARMONIC_ACCOUNT_KEY, HARMONIC_WINDOW_SECONDS
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
-from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
+from posthog.rate_budgets.backends import LimitsBackend
+from posthog.rate_budgets.limiter import RateBudgetLimiter
 
 from ee.billing.salesforce_enrichment.constants import (
     HARMONIC_ACCOUNT_ENRICHMENT_QUERY,
@@ -448,7 +449,7 @@ def test_bulk_pacing_leaves_room_for_limiter_calls_that_drift_from_the_schedule(
     # A complete fake, so the storage timer thread never reads a bare mock while the patch goes in.
     with patch("limits.storage.memory.time", new=SimpleNamespace(time=lambda: clock)):
         backend._redis = SlidingWindowCounterRateLimiter(MemoryStorage())
-        limiter = OutboundRateLimiter(backend)
+        limiter = OutboundRateLimiter(RateBudgetLimiter(backend))
         interval = (
             limiter.admission_interval_seconds(HARMONIC_ACCOUNT_KEY, priority=Priority.BATCH) / _ENRICH_BUDGET_FRACTION
         )

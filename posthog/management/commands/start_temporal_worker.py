@@ -445,6 +445,13 @@ class Command(BaseCommand):
         # import the vendor SDKs, so they keep their fast startup.
         if workflows_include_data_import_syncs(workflows):
             preload_data_import_sources()
+            LOGGER.info(
+                "warehouse_sources_reader_database_url",
+                task_queue=task_queue,
+                separate_reader_configured=(
+                    settings.WAREHOUSE_SOURCES_READER_DATABASE_URL != settings.WAREHOUSE_SOURCES_DATABASE_URL
+                ),
+            )
 
         # Temporal keeps workflow tasks and activity tasks apart even on one queue name, so a workflows
         # worker and an activities worker on the same queue split its work between them. This runs after

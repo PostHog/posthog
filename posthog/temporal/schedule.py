@@ -32,10 +32,6 @@ from posthog.temporal.ai_observability.eval_reports.schedule import (
     create_count_trigger_schedule,
     create_eval_reports_schedule,
 )
-from posthog.temporal.ai_observability.evaluation_clustering.schedule import (
-    create_evaluation_clustering_schedule,
-    create_evaluation_sampler_schedule,
-)
 from posthog.temporal.ai_observability.trace_clustering import constants as trace_clustering_constants
 from posthog.temporal.ai_observability.trace_clustering.schedule import (
     create_generation_clustering_coordinator_schedule,
@@ -82,7 +78,6 @@ logger = structlog.get_logger(__name__)
 
 
 async def _delete_retired_schedules(client: Client, schedule_ids: list[str]) -> None:
-    """Delete schedules whose workflows are gone. Any in-flight run ends on its own execution timeout."""
     for schedule_id in schedule_ids:
         if await a_schedule_exists(client, schedule_id):
             await a_delete_schedule(client, schedule_id)
@@ -112,6 +107,12 @@ async def cleanup_retired_replay_vision_schedules(client: Client):
 
 async def cleanup_retired_logs_alert_check_schedule(client: Client):
     await _delete_retired_schedules(client, ["logs-alert-check-schedule"])
+
+
+async def cleanup_retired_evaluation_clustering_schedules(client: Client) -> None:
+    await _delete_retired_schedules(
+        client, ["llma-evaluation-sampler-schedule", "llma-evaluation-clustering-coordinator-schedule"]
+    )
 
 
 async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> None:
@@ -731,8 +732,7 @@ schedules = [
     create_intent_clustering_coordinator_schedule,
     create_eval_reports_schedule,
     create_count_trigger_schedule,
-    create_evaluation_sampler_schedule,
-    create_evaluation_clustering_schedule,
+    cleanup_retired_evaluation_clustering_schedules,
     create_ducklake_compaction_schedule,
     cleanup_cohort_calculation_schedules,
     cleanup_non_cloud_ai_observability_schedules,

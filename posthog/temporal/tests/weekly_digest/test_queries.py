@@ -9,13 +9,13 @@ from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.models.session_recording_playlist import (
-    SessionRecordingPlaylist,
-    SessionRecordingPlaylistViewed,
-)
 from posthog.temporal.weekly_digest.queries import query_new_error_issues, query_saved_filters, query_teams_for_digest
 
 from products.error_tracking.backend.facade.testing import create_issue
+from products.session_replay.backend.models.session_recording_playlist import (
+    SessionRecordingPlaylist,
+    SessionRecordingPlaylistViewed,
+)
 
 pytestmark = pytest.mark.django_db
 
