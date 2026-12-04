@@ -16,7 +16,8 @@ from posthog.ph_client import feature_enabled_or_false
 from posthog.tasks import exporter
 from posthog.utils import wait_for_parallel_celery_group
 
-from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY
+from products.exports.backend.models.exported_asset import ExportedAsset
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import SharedInsightImage
 from products.subscriptions.backend.logic.auto_disable import get_assets_owner_disable_reason

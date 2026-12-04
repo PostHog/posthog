@@ -4,6 +4,9 @@ from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 
+# Set by the server when the creating request's credential lacks a product read scope; never by a client.
+CREDENTIAL_DENIED_SCOPES_KEY = "credential_denied_scopes"
+
 # The export formats a registered renderer produces, with the ffmpeg output format each one renders to.
 RENDERED_EXPORT_FORMATS: dict[str, str] = {
     "video/mp4": "mp4",
