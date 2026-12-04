@@ -15760,6 +15760,47 @@
             "validators": []
         }
     },
+    "data-catalog-join-candidates-create": {
+        "name": "data-catalog-join-candidates-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/data_catalog/join_candidates/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "source_id",
+                    "key": "source_id"
+                },
+                {
+                    "param": "candidates",
+                    "key": "candidates"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "data-catalog-metric-create": {
         "name": "data-catalog-metric-create",
         "kind": "http",

@@ -28,6 +28,8 @@ import type {
     DataCatalogRelationshipProposalApi,
     DataCatalogRelationshipProposalsListParams,
     DataCatalogUsageSuggestedMetricsRetrieveParams,
+    JoinCandidatesRequestApi,
+    JoinCandidatesResponseApi,
     MetricAvailabilityApi,
     MetricUsageApi,
     PaginatedDataCatalogCertificationListApi,
@@ -200,6 +202,27 @@ export const dataCatalogCertificationsDeprecateCreate = async (
     return apiMutator<DataCatalogCertificationApi>(getDataCatalogCertificationsDeprecateCreateUrl(projectId, id), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getDataCatalogJoinCandidatesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_catalog/join_candidates/`
+}
+
+/**
+ * Stores joins that an agent took from the project's source code, for the tables of a warehouse source: a relation the database does not enforce, a column that stores another source's id, or the column the code passes to PostHog identify. Each candidate names its tables and columns the way the sources list them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and the ones that pass become relationship proposals. The call stores nothing when any candidate names a table or column that its source does not have.
+ * @summary Send joins taken from the project's code
+ */
+export const dataCatalogJoinCandidatesCreate = async (
+    projectId: string,
+    joinCandidatesRequestApi: JoinCandidatesRequestApi,
+    options?: RequestInit
+): Promise<JoinCandidatesResponseApi> => {
+    return apiMutator<JoinCandidatesResponseApi>(getDataCatalogJoinCandidatesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(joinCandidatesRequestApi),
     })
 }
 

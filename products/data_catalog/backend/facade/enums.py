@@ -52,6 +52,29 @@ class RelationshipStatus(StrEnum):
     REJECTED = "rejected"
 
 
+class JoinCandidateTargetKind(LabeledStrEnum):
+    """What a join candidate joins its column to."""
+
+    TABLE = "table", "Table"
+    PERSONS = "persons", "Persons"
+
+
+class JoinCandidateOrigin(LabeledStrEnum):
+    """Where in the project's source code an agent found a join candidate."""
+
+    ORM = "orm", "ORM relation"
+    VENDOR_ID = "vendor_id", "Vendor id"
+    IDENTIFY = "identify", "Identify call"
+
+
+class JoinCandidateStatus(LabeledStrEnum):
+    """Where a join candidate is on its way to a relationship proposal."""
+
+    PENDING = "pending", "Pending"
+    PROPOSED = "proposed", "Proposed"
+    DROPPED = "dropped", "Dropped"
+
+
 # Gates every catalog usage surface. While it is off, the usage endpoints answer 404.
 USAGE_FLAG_KEY = "data-catalog-usage"
 EFFECTIVENESS_FLAG_KEY = "data-catalog-effectiveness"

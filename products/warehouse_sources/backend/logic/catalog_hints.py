@@ -7,7 +7,7 @@ credential-shaped text.
 """
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
@@ -23,9 +23,14 @@ from posthog.models.utils import (
     SECRET_API_TOKEN_PREFIX,
 )
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
 
 MAX_HINTS_PER_CALL = 500
@@ -211,16 +216,54 @@ def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) 
         )
 
 
+def listed_source_tables(
+    team_id: int, names: Mapping[UUID, Collection[str]], *, subject: Subject | None
+) -> dict[UUID, dict[str, SourceTable]]:
+    """The tables that the given names can refer to in each given source, keyed by every name a table answers to.
+
+    The result holds only the team's live sources and the tables that the subject may view. So a caller cannot
+    tell a source or table without access from one that does not exist. ``subject=None`` means the request's user.
+    """
+    sources = list(ExternalDataSource.objects.filter(team_id=team_id, id__in=list(names)).exclude(deleted=True))
+    visible = {source.id for source in _viewable(sources, subject)}
+    schemas = _listed_schemas(team_id, visible, {name for source_id in visible for name in names[source_id]})
+    # A table has its own access rules once it has synced. Before that, the source's rules cover it.
+    synced = [schema.table for schema in schemas if schema.table is not None]
+    hidden = {table.id for table in synced} - {table.id for table in _viewable(synced, subject)}
+    by_source: dict[UUID, list[ExternalDataSchema]] = {source_id: [] for source_id in visible}
+    for schema in schemas:
+        if schema.table_id not in hidden:
+            by_source[schema.source_id].append(schema)
+    return {source_id: _tables_by_name(listed) for source_id, listed in by_source.items()}
+
+
+def _viewable[M: (ExternalDataSource, DataWarehouseTable)](objects: Sequence[M], subject: Subject | None) -> list[M]:
+    allowed = authorization.check(
+        [CheckRequest(resource=resource_for_object(obj), action=Action.VIEW, subject=subject) for obj in objects]
+    )
+    return [obj for obj, is_allowed in zip(objects, allowed) if is_allowed]
+
+
 def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:
+    return _tables_by_name(_listed_schemas(team_id, {source_id}, names))
+
+
+def _listed_schemas(team_id: int, source_ids: Collection[UUID], names: set[str]) -> list[ExternalDataSchema]:
+    return list(
+        ExternalDataSchema.objects.select_related("table").filter(
+            team_id=team_id, source_id__in=source_ids, deleted=False, name__in=candidate_table_names(names)
+        )
+    )
+
+
+def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTable]:
     # Function-local because the `common.sql` package pulls dlt, temporalio and pyarrow into the import path.
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.metadata import (  # noqa: PLC0415
         extract_available_column_names,
     )
 
     tables: dict[str, SourceTable] = {}
-    for schema in ExternalDataSchema.objects.filter(
-        team_id=team_id, source_id=source_id, deleted=False, name__in=candidate_table_names(names)
-    ).only("name", "sync_type_config"):
+    for schema in schemas:
         columns = extract_available_column_names(schema.schema_metadata)
         table = SourceTable(name=schema.name, columns=frozenset(columns) if columns else None)
         tables[schema.name] = table

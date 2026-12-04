@@ -20,6 +20,15 @@ from ..logic.certifications import (
 )
 from ..logic.drift import compute_drift
 from ..logic.execution import MAX_METRIC_RUN_PAGES, run_metric
+from ..logic.join_candidates import (
+    MAX_CANDIDATES_PER_CALL,
+    JoinCandidateSpec,
+    JoinCandidatesRefused,
+    SourceNotFound,
+    TooManyJoinCandidates,
+    can_view_source,
+    save_join_candidates,
+)
 from ..logic.metric_reads import (
     get_metric_summary,
     live_metric_ids,
@@ -85,6 +94,7 @@ from .models import Metric, RelationshipProposal, TableCertification
 __all__ = [
     "AIConsentMissing",
     "CatalogAttention",
+    "can_view_source",
     "catalog_attention",
     "BULK_SKIP_NOT_FOUND",
     "DESCRIPTION_TOO_LONG_MESSAGE",
@@ -99,6 +109,11 @@ __all__ = [
     "SHOWN_SUGGESTED_METRICS",
     "search_catalog",
     "HogQLMetricDefinition",
+    "JoinCandidateSpec",
+    "JoinCandidatesRefused",
+    "MAX_CANDIDATES_PER_CALL",
+    "SourceNotFound",
+    "TooManyJoinCandidates",
     "Metric",
     "MetricBulkSkip",
     "MetricListFilters",
@@ -146,6 +161,7 @@ __all__ = [
     "relationships_for_team",
     "revoke_certification",
     "run_metric",
+    "save_join_candidates",
     "soft_delete_metric",
     "start_usage_scan",
     "suggested_metrics_page",

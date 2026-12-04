@@ -168,6 +168,85 @@ export interface CertificationCreateApi {
     proposed_status?: ProposedStatusEnumApi
 }
 
+/**
+ * * `table` - Table
+ * * `persons` - Persons
+ */
+export type JoinCandidateTargetKindEnumApi =
+    (typeof JoinCandidateTargetKindEnumApi)[keyof typeof JoinCandidateTargetKindEnumApi]
+
+export const JoinCandidateTargetKindEnumApi = {
+    Table: 'table',
+    Persons: 'persons',
+} as const
+
+/**
+ * * `orm` - ORM relation
+ * * `vendor_id` - Vendor id
+ * * `identify` - Identify call
+ */
+export type JoinCandidateOriginEnumApi = (typeof JoinCandidateOriginEnumApi)[keyof typeof JoinCandidateOriginEnumApi]
+
+export const JoinCandidateOriginEnumApi = {
+    Orm: 'orm',
+    VendorId: 'vendor_id',
+    Identify: 'identify',
+} as const
+
+export interface JoinCandidateApi {
+    /**
+     * The table the join starts from, named exactly as external-data-sources-db-schema lists it for source_id.
+     * @maxLength 400
+     */
+    table_name: string
+    /**
+     * The column of that table that holds the join key, named exactly as the source lists it.
+     * @maxLength 400
+     */
+    column_name: string
+    /** table: the column holds a key of a table in a warehouse source of this project, which can be source_id itself. persons: the column holds the distinct_id that the code passes to PostHog identify.
+     *
+     * * `table` - Table
+     * * `persons` - Persons */
+    target_kind: JoinCandidateTargetKindEnumApi
+    /**
+     * The warehouse source of the target table. Required for target_kind table. Leave it empty for persons.
+     * @nullable
+     */
+    target_source_id?: string | null
+    /**
+     * The target table, named exactly as external-data-sources-db-schema lists it for target_source_id. Required for target_kind table. Leave it empty for persons.
+     * @maxLength 400
+     */
+    target_table_name?: string
+    /**
+     * The target column that holds the join key. Required for target_kind table. Leave it empty for persons, which join on distinct_id.
+     * @maxLength 400
+     */
+    target_column_name?: string
+    /** Where the code states the join. orm: an ORM relation that the database does not enforce, such as ForeignKey(db_constraint=False) or a bare id column. vendor_id: a column that stores a third-party id, such as stripe_customer_id. identify: the column whose value the code passes to PostHog identify, which needs target_kind persons.
+     *
+     * * `orm` - ORM relation
+     * * `vendor_id` - Vendor id
+     * * `identify` - Identify call */
+    origin: JoinCandidateOriginEnumApi
+}
+
+export interface JoinCandidatesRequestApi {
+    /** The warehouse source that holds the tables the joins start from, such as the app database. */
+    source_id: string
+    /**
+     * Up to 200 joins that the code states. A join that is already stored for this source stays stored once.
+     * @maxItems 200
+     */
+    candidates: JoinCandidateApi[]
+}
+
+export interface JoinCandidatesResponseApi {
+    /** How many join candidates the call stored. */
+    saved: number
+}
+
 export interface MetricAvailabilityApi {
     /** Whether the project has any live metric, counted before per-table access checks. */
     has_metrics: boolean

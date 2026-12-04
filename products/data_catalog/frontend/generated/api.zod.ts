@@ -32,6 +32,81 @@ export const DataCatalogCertificationsCreateBody = /* @__PURE__ */ zod
     .describe('Input for proposing a certification: address the target by id or (convenience) by name.')
 
 /**
+ * Stores joins that an agent took from the project's source code, for the tables of a warehouse source: a relation the database does not enforce, a column that stores another source's id, or the column the code passes to PostHog identify. Each candidate names its tables and columns the way the sources list them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and the ones that pass become relationship proposals. The call stores nothing when any candidate names a table or column that its source does not have.
+ * @summary Send joins taken from the project's code
+ */
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemTableNameMax = 400
+
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemColumnNameMax = 400
+
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetTableNameDefault = ``
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetTableNameMax = 400
+
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetColumnNameDefault = ``
+export const dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetColumnNameMax = 400
+
+export const dataCatalogJoinCandidatesCreateBodyCandidatesMax = 200
+
+export const DataCatalogJoinCandidatesCreateBody = /* @__PURE__ */ zod.object({
+    source_id: zod
+        .uuid()
+        .describe('The warehouse source that holds the tables the joins start from, such as the app database.'),
+    candidates: zod
+        .array(
+            zod.object({
+                table_name: zod
+                    .string()
+                    .max(dataCatalogJoinCandidatesCreateBodyCandidatesItemTableNameMax)
+                    .describe(
+                        'The table the join starts from, named exactly as external-data-sources-db-schema lists it for source_id.'
+                    ),
+                column_name: zod
+                    .string()
+                    .max(dataCatalogJoinCandidatesCreateBodyCandidatesItemColumnNameMax)
+                    .describe(
+                        'The column of that table that holds the join key, named exactly as the source lists it.'
+                    ),
+                target_kind: zod
+                    .enum(['table', 'persons'])
+                    .describe('\* `table` - Table\n\* `persons` - Persons')
+                    .describe(
+                        'table: the column holds a key of a table in a warehouse source of this project, which can be source_id itself. persons: the column holds the distinct_id that the code passes to PostHog identify.\n\n\* `table` - Table\n\* `persons` - Persons'
+                    ),
+                target_source_id: zod
+                    .uuid()
+                    .nullish()
+                    .describe(
+                        'The warehouse source of the target table. Required for target_kind table. Leave it empty for persons.'
+                    ),
+                target_table_name: zod
+                    .string()
+                    .max(dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetTableNameMax)
+                    .default(dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetTableNameDefault)
+                    .describe(
+                        'The target table, named exactly as external-data-sources-db-schema lists it for target_source_id. Required for target_kind table. Leave it empty for persons.'
+                    ),
+                target_column_name: zod
+                    .string()
+                    .max(dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetColumnNameMax)
+                    .default(dataCatalogJoinCandidatesCreateBodyCandidatesItemTargetColumnNameDefault)
+                    .describe(
+                        'The target column that holds the join key. Required for target_kind table. Leave it empty for persons, which join on distinct_id.'
+                    ),
+                origin: zod
+                    .enum(['orm', 'vendor_id', 'identify'])
+                    .describe('\* `orm` - ORM relation\n\* `vendor_id` - Vendor id\n\* `identify` - Identify call')
+                    .describe(
+                        'Where the code states the join. orm: an ORM relation that the database does not enforce, such as ForeignKey(db_constraint=False) or a bare id column. vendor_id: a column that stores a third-party id, such as stripe_customer_id. identify: the column whose value the code passes to PostHog identify, which needs target_kind persons.\n\n\* `orm` - ORM relation\n\* `vendor_id` - Vendor id\n\* `identify` - Identify call'
+                    ),
+            })
+        )
+        .max(dataCatalogJoinCandidatesCreateBodyCandidatesMax)
+        .describe(
+            'Up to 200 joins that the code states. A join that is already stored for this source stays stored once.'
+        ),
+})
+
+/**
  * Create a metric. When a live metric already holds the name, returns 409 unless overwrite is true, in which case the existing metric is refined with the fields sent.
  */
 export const dataCatalogMetricsCreateBodyNameMax = 128

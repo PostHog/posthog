@@ -15,6 +15,7 @@ import { certificationsLogic } from './certificationsLogic'
 import {
     CERTIFICATION_TOOLS,
     dataCatalogAgentSyncLogic,
+    JOIN_CANDIDATE_TOOLS,
     METRIC_TOOLS,
     READ_TOOLS,
     RELATIONSHIP_TOOLS,
@@ -150,7 +151,13 @@ describe('dataCatalogAgentSyncLogic', () => {
     })
 
     it('classifies every enabled tool that can mutate or read a metric result', () => {
-        const routedTools = [...METRIC_TOOLS, ...RELATIONSHIP_TOOLS, ...CERTIFICATION_TOOLS, ...READ_TOOLS]
+        const routedTools = [
+            ...METRIC_TOOLS,
+            ...RELATIONSHIP_TOOLS,
+            ...CERTIFICATION_TOOLS,
+            ...READ_TOOLS,
+            ...JOIN_CANDIDATE_TOOLS,
+        ]
         // tools.yaml is the source the MCP build reads, so a newly enabled tool fails here until
         // the sync logic routes it. A confirmed action only reaches the page through -execute.
         const toolsFile = parseYaml(fs.readFileSync(TOOLS_YAML_PATH, 'utf8')) as {

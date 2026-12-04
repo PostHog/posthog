@@ -1,0 +1,65 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "candidates": {
+            "description": "Up to 200 joins that the code states. A join that is already stored for this source stays stored once.",
+            "items": {
+                "properties": {
+                    "column_name": {
+                        "description": "The column of that table that holds the join key, named exactly as the source lists it.",
+                        "maxLength": 400,
+                        "type": "string"
+                    },
+                    "origin": {
+                        "description": "Where the code states the join. orm: an ORM relation that the database does not enforce, such as ForeignKey(db_constraint=False) or a bare id column. vendor_id: a column that stores a third-party id, such as stripe_customer_id. identify: the column whose value the code passes to PostHog identify, which needs target_kind persons.\n\n* `orm` - ORM relation\n* `vendor_id` - Vendor id\n* `identify` - Identify call",
+                        "enum": ["orm", "vendor_id", "identify"],
+                        "type": "string"
+                    },
+                    "table_name": {
+                        "description": "The table the join starts from, named exactly as external-data-sources-db-schema lists it for source_id.",
+                        "maxLength": 400,
+                        "type": "string"
+                    },
+                    "target_column_name": {
+                        "default": "",
+                        "description": "The target column that holds the join key. Required for target_kind table. Leave it empty for persons, which join on distinct_id.",
+                        "maxLength": 400,
+                        "type": "string"
+                    },
+                    "target_kind": {
+                        "description": "table: the column holds a key of a table in a warehouse source of this project, which can be source_id itself. persons: the column holds the distinct_id that the code passes to PostHog identify.\n\n* `table` - Table\n* `persons` - Persons",
+                        "enum": ["table", "persons"],
+                        "type": "string"
+                    },
+                    "target_source_id": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "The warehouse source of the target table. Required for target_kind table. Leave it empty for persons."
+                    },
+                    "target_table_name": {
+                        "default": "",
+                        "description": "The target table, named exactly as external-data-sources-db-schema lists it for target_source_id. Required for target_kind table. Leave it empty for persons.",
+                        "maxLength": 400,
+                        "type": "string"
+                    }
+                },
+                "required": ["table_name", "column_name", "target_kind", "origin"],
+                "type": "object"
+            },
+            "maxItems": 200,
+            "type": "array"
+        },
+        "source_id": {
+            "description": "The warehouse source that holds the tables the joins start from, such as the app database.",
+            "type": "string"
+        }
+    },
+    "required": ["source_id", "candidates"],
+    "type": "object"
+}

@@ -9,6 +9,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
+from posthog.api.fields import BatchListField
 from posthog.api.shared import UserBasicSerializer
 from posthog.models import User
 from posthog.schema_enums import IntervalType
@@ -16,11 +17,20 @@ from posthog.schema_enums import IntervalType
 from ..facade import api
 from ..facade.api import (
     DESCRIPTION_TOO_LONG_MESSAGE,
+    MAX_CANDIDATES_PER_CALL,
     MAX_DESCRIPTION_LENGTH,
     MAX_METRIC_RUN_PAGES,
     METRIC_NAME_MAX_LENGTH,
 )
-from ..facade.enums import CreatedSource, JudgeRelation, ShapeOutcome, UsageSection, UsageSnapshotStatus
+from ..facade.enums import (
+    CreatedSource,
+    JoinCandidateOrigin,
+    JoinCandidateTargetKind,
+    JudgeRelation,
+    ShapeOutcome,
+    UsageSection,
+    UsageSnapshotStatus,
+)
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 
 
@@ -515,6 +525,82 @@ class RelationshipRejectSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Why the proposal is rejected. Persisted so it is never re-proposed.",
     )
+
+
+class JoinCandidateSerializer(serializers.Serializer):
+    table_name = serializers.CharField(
+        max_length=400,
+        trim_whitespace=False,
+        help_text="The table the join starts from, named exactly as external-data-sources-db-schema lists it for source_id.",
+    )
+    column_name = serializers.CharField(
+        max_length=400,
+        trim_whitespace=False,
+        help_text="The column of that table that holds the join key, named exactly as the source lists it.",
+    )
+    target_kind = serializers.ChoiceField(
+        choices=JoinCandidateTargetKind.choices,
+        help_text=(
+            "table: the column holds a key of a table in a warehouse source of this project, which can be source_id "
+            "itself. persons: the column holds the distinct_id that the code passes to PostHog identify."
+        ),
+    )
+    target_source_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="The warehouse source of the target table. Required for target_kind table. Leave it empty for persons.",
+    )
+    target_table_name = serializers.CharField(
+        max_length=400,
+        trim_whitespace=False,
+        required=False,
+        allow_blank=True,
+        default="",
+        help_text=(
+            "The target table, named exactly as external-data-sources-db-schema lists it for target_source_id. "
+            "Required for target_kind table. Leave it empty for persons."
+        ),
+    )
+    target_column_name = serializers.CharField(
+        max_length=400,
+        trim_whitespace=False,
+        required=False,
+        allow_blank=True,
+        default="",
+        help_text=(
+            "The target column that holds the join key. Required for target_kind table. Leave it empty for persons, "
+            "which join on distinct_id."
+        ),
+    )
+    origin = serializers.ChoiceField(
+        choices=JoinCandidateOrigin.choices,
+        help_text=(
+            "Where the code states the join. orm: an ORM relation that the database does not enforce, such as "
+            "ForeignKey(db_constraint=False) or a bare id column. vendor_id: a column that stores a third-party id, "
+            "such as stripe_customer_id. identify: the column whose value the code passes to PostHog identify, which "
+            "needs target_kind persons."
+        ),
+    )
+
+
+class JoinCandidatesRequestSerializer(serializers.Serializer):
+    source_id = serializers.UUIDField(
+        help_text="The warehouse source that holds the tables the joins start from, such as the app database."
+    )
+    candidates = BatchListField(
+        child=JoinCandidateSerializer(),
+        allow_empty=False,
+        max_length=MAX_CANDIDATES_PER_CALL,
+        help_text=(
+            f"Up to {MAX_CANDIDATES_PER_CALL} joins that the code states. A join that is already stored for this "
+            "source stays stored once."
+        ),
+    )
+
+
+class JoinCandidatesResponseSerializer(serializers.Serializer):
+    saved = serializers.IntegerField(help_text="How many join candidates the call stored.")
 
 
 class MetricRunCountsSerializer(serializers.Serializer):

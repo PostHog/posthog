@@ -4,6 +4,7 @@ Thin: validate via the serializer, call the facade, serialize the result. Domain
 (name uniqueness, upsert, rename, validation, drift, approval) live in the logic layer behind the facade.
 """
 
+from collections import Counter
 from functools import reduce
 from operator import or_
 from typing import Any, cast
@@ -16,23 +17,26 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action as drf_action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
-from rest_framework.throttling import BaseThrottle
+from rest_framework.throttling import BaseThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
+from posthog.api.fields import refused_items_message
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
-from posthog.event_usage import get_request_analytics_properties
+from posthog.event_usage import get_request_analytics_properties, report_user_action
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
+from posthog.permissions import request_subject
 from posthog.rate_limit import (
+    BurstRateThrottle,
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
     HogQLQueryThrottle,
@@ -40,15 +44,25 @@ from posthog.rate_limit import (
     MetricSearchSustainedRateThrottle,
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
+    PersonalApiKeyRateThrottle,
+    SustainedRateThrottle,
 )
 
 from ..facade import api
-from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
+from ..facade.enums import (
+    HOGQL_DEFINITION_KIND,
+    INSIGHT_DEFINITION_KINDS,
+    NODE_DEFINITION_KINDS,
+    JoinCandidateOrigin,
+    JoinCandidateTargetKind,
+)
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 from .serializers import (
     CatalogAttentionSerializer,
     CertificationCreateSerializer,
     CertificationSerializer,
+    JoinCandidatesRequestSerializer,
+    JoinCandidatesResponseSerializer,
     MetricApproveRequestSerializer,
     MetricAvailabilitySerializer,
     MetricBulkApproveResponseSerializer,
@@ -100,6 +114,23 @@ def _require_usage_enabled(request: Request, team: Team) -> None:
 
 _NO_USAGE_SCAN = "No usage scan has finished for this project yet."
 _USAGE_404 = OpenApiResponse(description="Usage is not enabled for this project, or no scan has finished.")
+
+
+JOIN_CANDIDATES_SAVED_EVENT = "data catalog join candidates saved"
+
+
+class JoinCandidatesSourceThrottle(SimpleRateThrottle):
+    """One bucket per source, because each call can store joins that a later probe runs queries for."""
+
+    scope = "data_catalog_join_candidates_source"
+    rate = "30/hour"
+
+    def get_cache_key(self, request: Request, view: APIView) -> str | None:
+        # The project in the key keeps a caller from charging another project's source. The validated id gives every
+        # spelling of it the same bucket, also a JSON integer, which the serializer accepts.
+        source_id = cast(ValidatedRequest, request).validated_data["source_id"]
+        team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
+        return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
 
 
 class CatalogSearchFilter(SearchFilter):
@@ -747,6 +778,73 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def metric_availability(self, request: Request, **kwargs) -> Response:
         """Whether the project has any live metric. Skips the list's per-table access checks, which build the whole HogQL schema."""
         return Response(MetricAvailabilitySerializer({"has_metrics": api.metrics_for_team(self.team).exists()}).data)
+
+    @validated_request(
+        request_serializer=JoinCandidatesRequestSerializer,
+        responses={
+            200: OpenApiResponse(response=JoinCandidatesResponseSerializer, description="The candidates are stored."),
+            404: OpenApiResponse(description="This project has no live warehouse source with this id."),
+        },
+        summary="Send joins taken from the project's code",
+        description=(
+            "Stores joins that an agent took from the project's source code, for the tables of a warehouse source: "
+            "a relation the database does not enforce, a column that stores another source's id, or the column the "
+            "code passes to PostHog identify. Each candidate names its tables and columns the way the sources list "
+            "them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and "
+            "the ones that pass become relationship proposals. The call stores nothing when any candidate names a "
+            "table or column that its source does not have."
+        ),
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        required_scopes=["data_catalog:write", "external_data_source:read"],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
+    )
+    def join_candidates(self, request: ValidatedRequest, **kwargs) -> Response:
+        # AccessControlPermission checks only the data_catalog resource, and the candidates name warehouse tables. A
+        # source without access answers like a missing one, so the call cannot probe its tables.
+        subject = request_subject(request)
+        source_id = request.validated_data["source_id"]
+        if not api.can_view_source(team_id=self.team_id, source_id=source_id, subject=subject):
+            raise NotFound("This project has no live warehouse source with this id.")
+        # DRF runs `throttle_classes` before the access check above, so a caller without access could use up the
+        # bucket that the source's other callers share.
+        throttle = JoinCandidatesSourceThrottle()
+        if not throttle.allow_request(request, self):
+            raise Throttled(wait=throttle.wait())
+        candidates = [
+            api.JoinCandidateSpec(
+                **{
+                    **candidate,
+                    "target_kind": JoinCandidateTargetKind(candidate["target_kind"]),
+                    "origin": JoinCandidateOrigin(candidate["origin"]),
+                }
+            )
+            for candidate in request.validated_data["candidates"]
+        ]
+        try:
+            saved = api.save_join_candidates(
+                team_id=self.team_id,
+                source_id=source_id,
+                candidates=candidates,
+                user=cast(User, request.user),
+                subject=subject,
+            )
+        except api.SourceNotFound:
+            raise NotFound("This project has no live warehouse source with this id.")
+        except api.JoinCandidatesRefused as refused:
+            raise ValidationError({"candidates": [refused_items_message("candidates", refused.reasons)]})
+        except api.TooManyJoinCandidates as error:
+            raise ValidationError({"candidates": [str(error)]})
+        report_user_action(
+            cast(User, request.user),
+            JOIN_CANDIDATES_SAVED_EVENT,
+            {"candidates": saved, "origins": dict(Counter(candidate.origin.value for candidate in candidates))},
+            team=self.team,
+            request=request,
+        )
+        return Response(JoinCandidatesResponseSerializer({"saved": saved}).data)
 
 
 class CatalogAttentionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
