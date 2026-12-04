@@ -180,6 +180,14 @@ def build_parent_query(parent: SpaceliftParentConfig) -> str:
 
 def build_child_query(config: SpaceliftEndpointConfig) -> str:
     assert config.parent is not None
+    if config.child_is_list:
+        return f"""
+query ListChildren($id: ID!) {{
+    {config.parent.lookup_field}(id: $id) {{
+        {config.graphql_field} {{ {config.node_selection} }}
+    }}
+}}
+"""
     return f"""
 query SearchChildren($id: ID!, $input: SearchInput!) {{
     {config.parent.lookup_field}(id: $id) {{
@@ -496,6 +504,14 @@ def _iter_child_pages(
     """Yield `(rows, cursor of the next child page or None)` for each child page of one parent."""
     assert endpoint_config.parent is not None
     query = build_child_query(endpoint_config)
+
+    if endpoint_config.child_is_list:
+        data = client.execute(query, {"id": parent_id})
+        # A parent deleted after it was listed resolves to null.
+        nodes = (data.get(endpoint_config.parent.lookup_field) or {}).get(endpoint_config.graphql_field) or []
+        yield [{**node, endpoint_config.parent.id_column: parent_id} for node in nodes if node is not None], None
+        return
+
     search_input = _build_search_input(endpoint_config)
     if after:
         search_input["after"] = after

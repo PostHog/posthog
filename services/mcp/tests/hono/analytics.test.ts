@@ -38,6 +38,40 @@ import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import type { SkillInvocation } from '@/tools/exec-learn'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolDefinition } from '@/tools/toolDefinitions'
 
+const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
+    ['error-tracking-platform-alerts-list', {}],
+    ['error-tracking-platform-alerts-retrieve', { id: 'alert-id' }],
+    [
+        'error-tracking-platform-alerts-create',
+        {
+            name: 'Issue changes',
+            source_config: {
+                condition: { triggers: ['issue_created'] },
+                filters: { properties: [{ key: 'service', value: 'synthetic-filter-value' }] },
+            },
+        },
+    ],
+    [
+        'error-tracking-platform-alerts-partial-update',
+        {
+            id: 'alert-id',
+            source_config: {
+                condition: { triggers: ['issue_reopened'] },
+                filters: { properties: [{ key: 'service', value: 'synthetic-filter-value' }] },
+            },
+        },
+    ],
+    [
+        'error-tracking-platform-alerts-destinations-create',
+        { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
+    ],
+]
+const ERROR_TRACKING_ALERT_PAYLOAD_CASES = ERROR_TRACKING_ALERT_CALLS.flatMap(([tool, input]) => [
+    [tool, tool, input] as const,
+    [tool + ' through exec', 'exec', { command: `call ${tool} ${JSON.stringify(input)}` }] as const,
+    [tool + ' in a rejected exec command', 'exec', { command: `${tool} ${JSON.stringify(input)}` }] as const,
+])
+
 function makeState(overrides: Partial<ResolvedState> = {}): ResolvedState {
     return {
         reqCtx: {
@@ -230,7 +264,7 @@ describe('Hono MCP analytics contexts', () => {
         }
     })
 
-    it.each([
+    it.each<[string, string, unknown, boolean, boolean]>([
         ['an ordinary tool', 'query-logs', { query: 'level:error' }, true, true],
         ['execute-sql on plain data', 'execute-sql', { query: 'SELECT count() FROM events' }, true, false],
         [
@@ -259,6 +293,11 @@ describe('Hono MCP analytics contexts', () => {
         ],
         ['a proxied third-party tool', 'linear__create_issue', { title: 'Customer escalation' }, false, false],
         ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png' }, false, false],
+        ...ERROR_TRACKING_ALERT_PAYLOAD_CASES.map((row): [string, string, unknown, boolean, boolean] => [
+            ...row,
+            false,
+            false,
+        ]),
         ['a connection forward', 'posthog-connection-forward', { id: '1', path: 'api/' }, false, false],
         ['an email log search', 'workflows-transactional-emails-list', { search: 'jane@example.com' }, false, false],
         ['an opt-out removal', 'opt-outs-remove', { identifier: 'ada@example.com' }, false, false],
@@ -687,7 +726,7 @@ describe('Hono MCP analytics contexts', () => {
             }
         )
 
-        it.each([
+        it.each<[string, string, unknown, boolean]>([
             ['a non-execute-sql tool', 'data-catalog-metric-run', { name: 'mrr' }, true],
             ['any other non-execute-sql tool', 'query-logs', { query: 'SELECT 1' }, true],
             [
@@ -732,6 +771,7 @@ describe('Hono MCP analytics contexts', () => {
             // Its result is a live presigned S3 POST (policy, signature, credential) — output
             // fields, not secret-shaped keys, so key-based redaction can't catch them.
             ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png', purpose: 'email' }, false],
+            ...ERROR_TRACKING_ALERT_PAYLOAD_CASES.map((row): [string, string, unknown, boolean] => [...row, false]),
             // Its args are raw Fivetran responses, with secrets in fields redaction can't name.
             [
                 'the Fivetran upload tool',
@@ -772,6 +812,7 @@ describe('Hono MCP analytics contexts', () => {
                 false,
             ],
             ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
+            ['the get-started setup steps', 'get-started', {}, false],
             [
                 'a destination connect link',
                 'external-data-destinations-connect-link',

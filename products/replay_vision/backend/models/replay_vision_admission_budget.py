@@ -2,9 +2,6 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import models
-from django.db.models import OuterRef, Subquery
-
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 
 
 class ReplayVisionAdmissionBudget(models.Model):
@@ -30,7 +27,7 @@ class ReplayVisionAdmissionBudget(models.Model):
         null=True,
         help_text="The scanner's or the organization's credit limit at the last refresh, null when none is set.",
     )
-    # Signed like the scanner column it copies, so a copy can never fail on a value that column accepts.
+    # Signed like the retired scanner column that migration 0168 copied from, so that backfill could not fail on a value the column held.
     credits_used = models.IntegerField(
         help_text="Credits counted against the limit at the last refresh: settled receipts plus in-flight reservations.",
     )
@@ -51,17 +48,6 @@ class ReplayVisionAdmissionBudget(models.Model):
                 name="rv_admission_budget_unique_org_row",
             ),
         ]
-
-
-def copy_admission_budget_to_scanner(scanner_id: UUID) -> None:
-    """Copy the budget row onto the scanner's cache columns, which a pod on the previous release still admits against."""
-    budget = ReplayVisionAdmissionBudget.objects.filter(scanner_id=OuterRef("pk"))
-    ReplayScanner.all_origins.filter(pk=scanner_id).update(
-        admission_budget_period_start=Subquery(budget.values("period_start")[:1]),
-        admission_budget_used=Subquery(budget.values("credits_used")[:1]),
-        admission_credits_since_refresh=Subquery(budget.values("credits_since_refresh")[:1]),
-        admission_budget_refreshed_at=Subquery(budget.values("refreshed_at")[:1]),
-    )
 
 
 def write_scanner_admission_budget(

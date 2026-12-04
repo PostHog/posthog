@@ -14,6 +14,7 @@ Three lanes, one per subpackage:
 
 This is _outbound_ egress: what PostHog sends.
 It is unrelated to `posthog.rate_limit`, which throttles _inbound_ DRF requests from clients.
+The egress limiter is for calls to third-party APIs; internal throttling, such as Kafka produce rates or sends to internal services like capture, uses `posthog/token_bucket.py` or the `limits` library directly.
 
 All three lanes are domain-free.
 Each third-party API is a domain under its own subpackage, and that subpackage's `README.md` holds the facts about the API: its identity, budget, lanes and callers, rate-limit headers, and auth.

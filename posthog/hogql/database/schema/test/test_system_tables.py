@@ -202,6 +202,9 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alerts.team_id",
     ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
+    # Usage rows read from ClickHouse's app_metrics2, which carries the guard
+    "event_definition_usage": "app_metrics2.team_id",
+    "property_definition_usage": "app_metrics2.team_id",
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
     "_account_resource_notebooks": "system__accounts.team_id",
@@ -295,6 +298,9 @@ class TestSystemTablesTeamScoping(BaseTest):
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed usage rows of the definitions; covered by test_definition_usage.py.
+            "event_definition_usage",
+            "property_definition_usage",
         }
 
         untested = all_tables - tested_tables - excluded_tables
@@ -947,13 +953,13 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from posthog.models import SessionRecording
+    from products.session_replay.backend.models import SessionRecording
 
     return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from posthog.models import SessionRecordingPlaylist
+    from products.session_replay.backend.models import SessionRecordingPlaylist
 
     return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
 
