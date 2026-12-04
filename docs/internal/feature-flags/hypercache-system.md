@@ -271,6 +271,7 @@ Models that invalidate the flags cache:
 - `Cohort` - Cohort properties changed
 - `FeatureFlagEvaluationTag` - Evaluation tags changed
 - `Tag` - Tag renamed
+- `Team` - Timezone saved (a full save, or `update_fields` with `timezone`)
 
 Deleting a `Team` clears its flags, local evaluation and team metadata entries from Redis and S3 after the deletion commits.
 Celery tasks run the clears, because the process that deletes the team can lack `FLAGS_REDIS_URL`.
