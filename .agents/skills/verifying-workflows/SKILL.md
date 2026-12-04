@@ -1,0 +1,105 @@
+---
+name: verifying-workflows
+description: >
+  Launch the local Workflows stack and drive it the way a user does, to prove a change to Workflows works:
+  workflows, broadcasts, transactional email, templates, channels, recipients and the email send path.
+  Starts with the PostHog test sender, whose proof is an email that arrives in maildev and a broken delivery that the check catches.
+  Use when you verify, prove or QA a Workflows change on a running stack, or when a proof needs evidence that an email arrived.
+---
+
+# Verifying Workflows
+
+This skill drives the real Workflows product on a local stack and keeps the evidence.
+`scripts/control` is its control CLI; `scripts/control --help` and `scripts/control <command> --help` are the reference for every flag.
+[`features/README.md`](features/README.md) is the feature map: match the change to one or more feature files, then drive every entry point the matching file lists.
+Run every command from the repository root.
+
+## Launch
+
+Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
+Nothing else may hold ports 8000, 6738, 6760 or 4566: stop another stack with `hogli down` first.
+
+```bash
+.agents/skills/verifying-workflows/scripts/control launch
+```
+
+`launch` does four things, and refuses to start when the ports are taken:
+
+1. Writes this run's phrocs config with `hogli dev:apply workflows debug_tools` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron; `debug_tools` brings maildev.
+2. Adds two units: `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without these two the test sender skips or fails.
+3. Starts the stack with `bin/start -d --custom <config>` and the settings in `SANDBOX_ENV` (`scripts/control_workflows.py`), so Django, Celery, the CDP API and both Node workers agree:
+   - the test sender's switches, with `PERSISTED_FEATURE_FLAGS=workflows-sandbox-sender` turning the flag on without seeding it
+   - `SES_ENDPOINT` for Node and `AWS_ENDPOINT_URL_SESV2` for Django, both at the stand-in
+   - `UV_THREADPOOL_SIZE=64`, because the dev Node process's Kafka consumers otherwise starve its Postgres logins
+4. Waits until Django, the CDP API, the email-sandbox worker, the SES stand-in and maildev answer, and until Celery's tenant sync has called the stand-in once. Then it prints `stack ready` and exits 0.
+
+A cold box spends most of the wait on migrations: Django answers 503 until `migrate-postgres` finishes.
+The control CLI reaches Django through the dev proxy on 8010, because Django itself may bind an address other than 127.0.0.1.
+The run id is the UTC launch time. `~/.local/state/verify-workflows/current` points at the run in progress.
+
+## Doctor
+
+```bash
+.agents/skills/verifying-workflows/scripts/control doctor
+```
+
+One read-only check: is this stack worth driving? Run it before the first drive and again after any failed step.
+It checks the five health URLs, that Celery read the SES tenant in the last five minutes (`tenant-sync`), that phrocs runs this run's config (`stack-owner`), that the checkout is unchanged since launch (`freshness`), and, once seeded, that the test sender is on with its local from address and an integration (`test-sender`).
+It exits 1 when any check fails, and saves its table as `doctor-<time>.json`.
+A failed `freshness` means the code changed under the stack: Django and Node reload source edits, but restart (`cleanup`, then `launch`) after a dependency, migration or env change, and before a run you report.
+
+## Drive
+
+Read [`features/README.md`](features/README.md) for the conventions, then the feature file that matches the change.
+Only [`features/test-sender.md`](features/test-sender.md) has a proven drive today. It is the recipe every later journey copies:
+
+```bash
+C=.agents/skills/verifying-workflows/scripts/control
+$C seed               # new workspace, verified recipient, test sender, workflow with a test sender step
+$C send && $C check   # DELIVERED, exit 0
+$C delivery break     # SES still accepts, nothing reaches maildev
+$C send && $C check   # SUBMITTED_NOT_DELIVERED, exit 1
+$C delivery restore
+```
+
+`send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
+`check` waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`send` exits 0 whenever the API answers 200, even when the step did not send; on `NOT_SUBMITTED`, read `execResult` in the `send-<subject>.json` evidence and match its `reason` in the test sender's Gotchas.
+
+## Evidence
+
+Every artifact goes to `~/.local/state/verify-workflows/runs/<run id>/evidence/`, and cleanup keeps it.
+
+| File                                        | Shows                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `doctor-<time>.json`                        | The stack's health at that moment                                                                      |
+| `seed-provision.json`, `seed-workflow.json` | The test sender and the workflow the run drove                                                         |
+| `send-<subject>.json`                       | The submission: the API request's status and the test result, logs included                            |
+| `ses-standin.jsonl`                         | Every SES `SendEmail` the stand-in accepted: message id, mode, whether it relayed, recipients, subject |
+| `check-<subject>.json`                      | The verdict, joining the submission, the SES acceptance and the maildev message by subject             |
+| `mail-<subject>.eml`                        | The delivered message as maildev stored it, with its `X-SES-Message-ID` header                         |
+| `delivery-<action>-<time>.json`             | When delivery was broken or restored                                                                   |
+
+Proof standards:
+
+- Drive the user path: the API calls the UI makes, never an internal setter. Seeding is the exception, and the feature file names each seeded precondition.
+- A send proof shows both sides: the submission that succeeded and the message that arrived, matched by a unique subject. A 200 from the API alone proves nothing about delivery.
+- A delivery check must be able to fail: run it once with delivery broken and keep the `SUBMITTED_NOT_DELIVERED` result beside the `DELIVERED` one.
+- The SES stand-in sits at the production boundary, where SES is. Everything in front of it, from the API to the email-sandbox worker, is the real code.
+- Record the feature file and entry point with each artifact you cite.
+
+## Cleanup
+
+```bash
+.agents/skills/verifying-workflows/scripts/control cleanup
+```
+
+It archives the run's workflow, stops phrocs when it runs this run's config, drops the API key from the run state, and lists the evidence it kept.
+Docker services stay up, as after `hogli down`; they are shared across worktrees.
+Run it after every failed attempt too, so the next `launch` finds the ports free.
+
+## Helpers
+
+- `scripts/control`: runs `control_workflows.py` inside Flox, so `hogli` and the repository's Python are on the path.
+- `scripts/control_workflows.py`: the CLI behind `control`; `SANDBOX_ENV`, the ports and the payloads live here.
+- `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant. `GET /_standin/health` and `POST /_standin/mode` drive it; `control delivery` wraps the second.

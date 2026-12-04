@@ -9,3 +9,6 @@ rules:
           - '/ingestion-*/'
           - '/building-on-capture-v1/'
       owners: team-ingestion
+    - match:
+          - '/verifying-workflows/'
+      owners: team-workflows

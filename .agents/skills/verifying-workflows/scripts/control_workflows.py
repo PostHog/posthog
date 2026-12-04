@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+# ruff: noqa: T201 allow print statements
+"""Drive the local Workflows stack for verification: launch, doctor, seed, send, check, cleanup.
+
+Run it through `scripts/control`, which puts it in the repository's Flox environment.
+`control --help` and `control <command> --help` are the reference for every flag.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import json
+import time
+import uuid
+import shutil
+import argparse
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib import (
+    error as urlerror,
+    request as urlrequest,
+)
+
+import yaml
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parents[3]
+STATE_HOME = Path(os.environ.get("VERIFY_WORKFLOWS_HOME", Path.home() / ".local/state/verify-workflows"))
+CURRENT = STATE_HOME / "current"
+
+DJANGO = "http://127.0.0.1:8010"
+CDP_API = "http://127.0.0.1:6738"
+SANDBOX_WORKER_PORT = 6760
+SANDBOX_WORKER = f"http://127.0.0.1:{SANDBOX_WORKER_PORT}"
+SES_STANDIN_PORT = 4566
+SES_STANDIN = f"http://127.0.0.1:{SES_STANDIN_PORT}"
+# The worker refuses to send when its tenant mirror is older than this (TENANT_MAX_AGE_MS in Node).
+TENANT_MAX_AGE_S = 300
+MAILDEV = "http://127.0.0.1:1080"
+INTENTS = ("workflows", "debug_tools")
+TEST_SENDER_ADDRESS = "test-sender@example.com"
+
+# Every process of the stack inherits these, so Django, the CDP API and both Node workers agree.
+SANDBOX_ENV = {
+    "PERSISTED_FEATURE_FLAGS": "workflows-sandbox-sender",
+    "WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED": "true",
+    "WORKFLOWS_SANDBOX_SENDER_ENABLED": "true",
+    "SES_ENDPOINT": SES_STANDIN,
+    # Django's SES v2 clients take no endpoint setting, but boto3 reads this one. The tenant mirror the
+    # worker checks before every send is filled by a Celery task that calls GetTenant through them.
+    "AWS_ENDPOINT_URL_SESV2": SES_STANDIN,
+    "SES_SANDBOX_FROM_ADDRESS": TEST_SENDER_ADDRESS,
+    "SES_SANDBOX_CONFIGURATION_SET": "local-test-sender",
+    "SES_SANDBOX_TENANT_NAME": "local-test-sender",
+    "WORKFLOWS_SANDBOX_DAILY_TEAM_CAP": "200",
+    "WORKFLOWS_SANDBOX_DAILY_RECIPIENT_CAP": "50",
+    "WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST": "127.0.0.1",
+    "WORKFLOWS_SANDBOX_EMAIL_TEST_URL": SANDBOX_WORKER,
+    "WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET": "local-only-test-sender-jwt-secret",
+    # The dev Node process runs many Kafka consumers whose consume calls hold libuv's default 4 threads.
+    # Postgres SCRAM logins then wait seconds for a thread, and the test sender's 2 s read deadline fails
+    # every send with authorization_unavailable.
+    "UV_THREADPOOL_SIZE": "64",
+}
+
+
+class ControlError(Exception):
+    pass
+
+
+def now() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def run_dir() -> Path:
+    if not CURRENT.exists():
+        raise ControlError("No current run. Start one with `control launch`.")
+    return CURRENT.resolve()
+
+
+def evidence_dir() -> Path:
+    path = run_dir() / "evidence"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def load_state() -> dict[str, Any]:
+    path = run_dir() / "state.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def save_state(state: dict[str, Any]) -> None:
+    path = run_dir() / "state.json"
+    path.write_text(json.dumps(state, indent=2))
+    path.chmod(0o600)
+
+
+def write_evidence(name: str, payload: Any) -> Path:
+    path = evidence_dir() / name
+    path.write_text(json.dumps(payload, indent=2, default=str) if not isinstance(payload, str) else payload)
+    return path
+
+
+def http(method: str, url: str, body: Any = None, token: str | None = None, timeout: float = 30) -> tuple[int, Any]:
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urlrequest.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urlrequest.urlopen(req, timeout=timeout) as response:
+            raw = response.read()
+            status = response.status
+    except urlerror.HTTPError as http_error:
+        raw = http_error.read()
+        status = http_error.code
+    except (urlerror.URLError, OSError) as connection_error:
+        return 0, {"error": str(connection_error)}
+    try:
+        return status, json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        return status, raw.decode(errors="replace")[:2000]
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def checkout_fingerprint() -> dict[str, str]:
+    return {"head": git("rev-parse", "HEAD"), "dirty": git("status", "--porcelain", "--untracked-files=no")}
+
+
+def listening(port: int) -> bool:
+    out = subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout
+    return bool(out.strip())
+
+
+# --- launch -------------------------------------------------------------------------------------
+
+
+def extra_procs() -> dict[str, Any]:
+    evidence = "$VERIFY_WORKFLOWS_EVIDENCE"
+    return {
+        "ses-standin": {
+            "shell": f'python3 {SCRIPTS_DIR / "ses_standin.py"} --port {SES_STANDIN_PORT} --evidence-dir "{evidence}"',
+            "autorestart": True,
+            "ready_pattern": "ses-standin listening",
+            "groups": {"layer": "Tools", "tech": "Python"},
+        },
+        "email-sandbox-worker": {
+            "shell": (
+                "bin/wait-for-docker && "
+                f"PLUGIN_SERVER_MODE=cdp-cyclotron-worker-email-sandbox HTTP_SERVER_PORT={SANDBOX_WORKER_PORT} "
+                "./bin/posthog-node"
+            ),
+            "ready_pattern": "All systems go",
+            "groups": {"layer": "Processing", "tech": "Node"},
+            "depends_on": ["docker-compose"],
+        },
+    }
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT):
+        if listening(port):
+            raise ControlError(
+                f"Port {port} is already in use. Another stack runs here: stop it (`hogli down`) or drive it "
+                "only if this skill started it (`control doctor`)."
+            )
+    run_id = now()
+    directory = STATE_HOME / "runs" / run_id
+    (directory / "evidence").mkdir(parents=True)
+    if CURRENT.is_symlink() or CURRENT.exists():
+        CURRENT.unlink()
+    CURRENT.symlink_to(directory)
+
+    config_path = directory / "phrocs.yaml"
+    env = {**os.environ, "HOGLI_MPROCS_PATH": str(config_path)}
+    subprocess.run(["hogli", "dev:apply", *INTENTS], cwd=REPO_ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
+    config = yaml.safe_load(config_path.read_text())
+    config["procs"].update(extra_procs())
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
+
+    save_state({"run_id": run_id, "launched_at": now(), "checkout": checkout_fingerprint(), "sends": []})
+    stack_env = {**os.environ, **SANDBOX_ENV, "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence")}
+    log = (directory / "launch.log").open("w")
+    print(f"run {run_id}: starting the stack, log in {directory / 'launch.log'}")
+    subprocess.run(
+        ["bin/start", "-d", "--custom", str(config_path)],
+        cwd=REPO_ROOT,
+        env=stack_env,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    return wait_ready(args.timeout)
+
+
+def tenant_read_age() -> int | None:
+    """Seconds since the Celery tenant sync last called GetTenant on the stand-in, or None."""
+    status, body = http("GET", f"{SES_STANDIN}/_standin/health", timeout=5)
+    return body.get("tenant_read_age_s") if status == 200 else None
+
+
+def wait_ready(timeout: int) -> int:
+    deadline = time.monotonic() + timeout
+    probes = {
+        "django": f"{DJANGO}/_health",
+        "cdp-api": f"{CDP_API}/_health",
+        "email-sandbox-worker": f"{SANDBOX_WORKER}/_health",
+        "ses-standin": f"{SES_STANDIN}/_standin/health",
+        "maildev": f"{MAILDEV}/email",
+    }
+    pending = dict(probes)
+    while pending and time.monotonic() < deadline:
+        for name, url in list(pending.items()):
+            if http("GET", url, timeout=5)[0] == 200:
+                print(f"ready: {name}")
+                del pending[name]
+        if pending:
+            time.sleep(10)
+    while not pending and tenant_read_age() is None and time.monotonic() < deadline:
+        time.sleep(10)
+    if not pending:
+        if tenant_read_age() is None:
+            pending["tenant-sync"] = "GetTenant on the SES stand-in"
+        else:
+            print("ready: tenant-sync")
+    if pending:
+        print(f"not ready after {timeout}s: {', '.join(pending)}. Run `control doctor` and read `phrocs` logs.")
+        return 1
+    print("stack ready")
+    return 0
+
+
+# --- doctor -------------------------------------------------------------------------------------
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    state = load_state()
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, ok: bool, detail: str) -> None:
+        checks.append({"check": name, "ok": ok, "detail": detail})
+
+    for name, url in (
+        ("django", f"{DJANGO}/_health"),
+        ("cdp-api", f"{CDP_API}/_health"),
+        ("email-sandbox-worker", f"{SANDBOX_WORKER}/_health"),
+        ("maildev", f"{MAILDEV}/email"),
+    ):
+        status, _ = http("GET", url, timeout=5)
+        check(name, status == 200, f"GET {url} -> {status}")
+
+    status, body = http("GET", f"{SES_STANDIN}/_standin/health", timeout=5)
+    check("ses-standin", status == 200, f"mode {body.get('mode')}" if status == 200 else f"-> {status}")
+    age = body.get("tenant_read_age_s") if status == 200 else None
+    check(
+        "tenant-sync",
+        age is not None and age <= TENANT_MAX_AGE_S,
+        f"Celery read the tenant {age} s ago" if age is not None else "Celery never read the tenant from the stand-in",
+    )
+
+    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
+    ours = str(run_dir() / "phrocs.yaml")
+    check("stack-owner", ours in phrocs, f"phrocs runs {'this run' if ours in phrocs else 'another config'}: {ours}")
+
+    launched = state.get("checkout", {})
+    current = checkout_fingerprint()
+    fresh = launched == current
+    check(
+        "freshness",
+        fresh,
+        "checkout unchanged since launch"
+        if fresh
+        else f"checkout changed since launch ({launched.get('head', '?')[:12]} -> {current['head'][:12]}): "
+        "Django and Node reload on file changes, but restart (`control cleanup`, `control launch`) "
+        "before you trust a run after a dependency, migration or env change",
+    )
+
+    if state.get("team_id"):
+        status, body = http(
+            "GET", f"{DJANGO}/api/projects/{state['team_id']}/workflow_email_sandbox/status/", token=state["api_key"]
+        )
+        ok = (
+            status == 200
+            and body.get("adoption_enabled") is True
+            and body.get("from_address") == TEST_SENDER_ADDRESS
+            and bool(body.get("integration_id"))
+        )
+        check("test-sender", ok, f"status -> {status}: {json.dumps(body)[:300]}")
+    else:
+        check("test-sender", True, "not seeded yet: run `control seed`")
+
+    path = write_evidence(f"doctor-{now()}.json", checks)
+    for item in checks:
+        print(f"{'ok  ' if item['ok'] else 'FAIL'} {item['check']}: {item['detail']}")
+    print(f"evidence: {path}")
+    return 0 if all(item["ok"] for item in checks) else 1
+
+
+# --- seed ---------------------------------------------------------------------------------------
+
+
+def sandbox_action(action_id: str, subject: str) -> dict[str, Any]:
+    return {
+        "id": action_id,
+        "type": "email_sandbox",
+        "name": "Test sender email",
+        "description": "",
+        "on_error": "continue",
+        "config": {
+            "message_category_type": "transactional",
+            "inputs": {
+                "email": {
+                    "templating": "liquid",
+                    "value": {
+                        "to": {"email": "{{ person.properties.email }}", "name": ""},
+                        "subject": subject,
+                        "preheader": "",
+                        "text": f"{subject}\n\nSent by the verifying-workflows skill.",
+                        "html": f"<p>{subject}</p><p>Sent by the verifying-workflows skill.</p>",
+                        "design": {},
+                    },
+                }
+            },
+        },
+    }
+
+
+def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
+    return {
+        "name": f"verify-workflows {load_state()['run_id']}",
+        "status": "draft",
+        "actions": [
+            {
+                "id": "trigger_node",
+                "type": "trigger",
+                "name": "Trigger",
+                "description": "",
+                "config": {
+                    "type": "manual",
+                    "template_id": "template-source-webhook",
+                    "inputs": {
+                        "event": {"value": "$workflow_triggered"},
+                        "distinct_id": {"value": "{request.body.user_id}"},
+                    },
+                },
+            },
+            sandbox_action(action_id, subject),
+            {
+                "id": "exit_node",
+                "type": "exit",
+                "name": "Exit",
+                "description": "",
+                "config": {"reason": "Default exit"},
+            },
+        ],
+        "edges": [
+            {"from": "trigger_node", "to": action_id, "type": "continue"},
+            {"from": action_id, "to": "exit_node", "type": "continue"},
+        ],
+    }
+
+
+def django_shell(code: str) -> str:
+    result = subprocess.run(
+        ["python", "manage.py", "shell", "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300
+    )
+    if result.returncode != 0:
+        raise ControlError(f"manage.py shell failed: {result.stderr[-2000:]}")
+    return result.stdout.strip()
+
+
+def cmd_seed(args: argparse.Namespace) -> int:
+    state = load_state()
+    status, body = http(
+        "POST",
+        f"{DJANGO}/api/setup_test/organization_with_team/",
+        {"skip_onboarding": True, "use_current_time": True},
+        timeout=120,
+    )
+    if status != 200:
+        raise ControlError(f"setup_test failed: {status} {body}")
+    workspace = body["result"]
+    state.update(
+        team_id=workspace["team_id"],
+        organization_id=workspace["organization_id"],
+        user_email=workspace["user_email"],
+        api_key=workspace["personal_api_key"],
+    )
+    save_state(state)
+    print(f"workspace: team {state['team_id']}, user {state['user_email']}")
+
+    # The test sender mails only verified organization members. Setting the flag stands in for
+    # clicking the verification link; it is the one step here that does not go through the API.
+    updated = django_shell(
+        "from posthog.models import User; "
+        f"print(User.objects.filter(email={state['user_email']!r}).update(is_email_verified=True))"
+    )
+    if updated.splitlines()[-1] != "1":
+        raise ControlError(f"could not mark {state['user_email']} verified: {updated}")
+
+    team = state["team_id"]
+    token = state["api_key"]
+    status, body = http("POST", f"{DJANGO}/api/projects/{team}/workflow_email_sandbox/provision/", {}, token)
+    write_evidence("seed-provision.json", {"status": status, "body": body})
+    if status not in (200, 201):
+        raise ControlError(f"setting up the test sender failed: {status} {body}")
+
+    action_id = f"action_email_sandbox_{uuid.uuid4()}"
+    status, body = http("POST", f"{DJANGO}/api/projects/{team}/hog_flows/", workflow_body(action_id, "seed"), token)
+    write_evidence("seed-workflow.json", {"status": status, "body": body})
+    if status not in (200, 201):
+        raise ControlError(f"creating the workflow failed: {status} {json.dumps(body)[:1500]}")
+    state.update(workflow_id=body["id"], action_id=action_id)
+    save_state(state)
+    print(f"workflow {state['workflow_id']} with test sender step {action_id}")
+    return 0
+
+
+# --- send and check -----------------------------------------------------------------------------
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    state = load_state()
+    if not state.get("workflow_id"):
+        raise ControlError("Not seeded: run `control seed` first.")
+    subject = args.subject or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
+    team = state["team_id"]
+    status, workflow = http(
+        "GET", f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/", token=state["api_key"]
+    )
+    if status != 200:
+        raise ControlError(f"reading the workflow failed: {status}")
+    actions = [
+        sandbox_action(state["action_id"], subject) if action["id"] == state["action_id"] else action
+        for action in workflow["actions"]
+    ]
+    payload = {
+        "configuration": {
+            **{key: workflow[key] for key in ("name", "trigger", "edges") if key in workflow},
+            "actions": actions,
+        },
+        "globals": {
+            "event": {
+                "uuid": str(uuid.uuid4()),
+                "distinct_id": str(uuid.uuid4()),
+                "timestamp": datetime.now(UTC).isoformat(),
+                "elements_chain": "",
+                "url": f"{DJANGO}/project/{team}",
+                "event": "$pageview",
+                "properties": {},
+            },
+            "person": {
+                "id": str(uuid.uuid4()),
+                "properties": {"email": state["user_email"]},
+                "name": "Verification recipient",
+                "url": f"{DJANGO}/project/{team}",
+            },
+            "groups": {},
+            "project": {"id": team, "name": "Default project", "url": f"{DJANGO}/project/{team}"},
+            "source": {"name": workflow["name"], "url": f"{DJANGO}/project/{team}"},
+            "variables": {},
+        },
+        "mock_async_functions": False,
+        "current_action_id": state["action_id"],
+    }
+    sent_at = datetime.now(UTC).isoformat()
+    status, body = http(
+        "POST",
+        f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/invocations/",
+        payload,
+        state["api_key"],
+        timeout=120,
+    )
+    record = {"subject": subject, "sent_at": sent_at, "status": status, "response": body}
+    slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
+    path = write_evidence(f"send-{slug}.json", record)
+    state["sends"].append({"subject": subject, "sent_at": sent_at, "status": status, "evidence": str(path)})
+    save_state(state)
+    print(
+        f"submitted '{subject}': HTTP {status}, response status {body.get('status') if isinstance(body, dict) else '?'}"
+    )
+    print(f"evidence: {path}")
+    return 0 if status == 200 else 2
+
+
+def standin_records(subject: str) -> list[dict[str, Any]]:
+    log = evidence_dir() / "ses-standin.jsonl"
+    if not log.exists():
+        return []
+    records = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    return [record for record in records if record["subject"] == subject]
+
+
+def maildev_messages(subject: str) -> list[dict[str, Any]]:
+    status, body = http("GET", f"{MAILDEV}/email", timeout=10)
+    if status != 200 or not isinstance(body, list):
+        raise ControlError(f"maildev is not answering: {status}")
+    return [message for message in body if message.get("subject") == subject]
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    state = load_state()
+    if args.subject:
+        subject = args.subject
+    elif state.get("sends"):
+        subject = state["sends"][-1]["subject"]
+    else:
+        raise ControlError("Nothing sent yet: run `control send` first.")
+    send = next((item for item in reversed(state.get("sends", [])) if item["subject"] == subject), None)
+    deadline = time.monotonic() + args.wait
+    accepted: list[dict[str, Any]] = []
+    delivered: list[dict[str, Any]] = []
+    while True:
+        accepted = standin_records(subject)
+        delivered = maildev_messages(subject)
+        if delivered or time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+
+    submitted = bool(send and send["status"] == 200)
+    if delivered:
+        verdict, code = "DELIVERED", 0
+    elif accepted:
+        verdict, code = "SUBMITTED_NOT_DELIVERED", 1
+    else:
+        verdict, code = "NOT_SUBMITTED", 2
+    result = {
+        "verdict": verdict,
+        "subject": subject,
+        "submission": {"api_status": send["status"] if send else None, "ok": submitted},
+        "ses_accepted": [
+            {key: record[key] for key in ("message_id", "mode", "relayed", "received_at", "to")} for record in accepted
+        ],
+        "maildev": [
+            {
+                "id": message.get("id"),
+                "to": [recipient.get("address") for recipient in message.get("to", [])],
+                "from": [sender.get("address") for sender in message.get("from", [])],
+                "date": message.get("date"),
+                "ses_message_id": (message.get("headers") or {}).get("x-ses-message-id"),
+            }
+            for message in delivered
+        ],
+        "checked_at": datetime.now(UTC).isoformat(),
+    }
+    slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
+    path = write_evidence(f"check-{slug}.json", result)
+    if delivered:
+        status, raw = http("GET", f"{MAILDEV}/email/{delivered[0]['id']}/source", timeout=10)
+        if status == 200:
+            write_evidence(f"mail-{slug}.eml", raw if isinstance(raw, str) else json.dumps(raw))
+    print(f"{verdict}: '{subject}'")
+    print(f"  submitted: HTTP {result['submission']['api_status']}")
+    print(f"  accepted by SES stand-in: {len(accepted)} (relayed: {[record['relayed'] for record in accepted]})")
+    print(f"  in maildev: {len(delivered)}")
+    print(f"evidence: {path}")
+    return code
+
+
+def cmd_delivery(args: argparse.Namespace) -> int:
+    mode = {"break": "drop", "restore": "relay"}[args.action]
+    status, body = http("POST", f"{SES_STANDIN}/_standin/mode", {"mode": mode})
+    write_evidence(f"delivery-{args.action}-{now()}.json", {"status": status, "body": body})
+    print(f"SES stand-in mode: {body.get('mode') if isinstance(body, dict) else body} (HTTP {status})")
+    return 0 if status == 200 else 1
+
+
+# --- cleanup ------------------------------------------------------------------------------------
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    directory = run_dir()
+    state = load_state()
+    if state.get("workflow_id"):
+        status, _ = http(
+            "PATCH",
+            f"{DJANGO}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
+            {"status": "archived"},
+            state["api_key"],
+        )
+        print(f"workflow archived: HTTP {status}")
+    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
+    if str(directory / "phrocs.yaml") in phrocs:
+        subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
+        print("stack stopped")
+    else:
+        print("phrocs is not running this run's config: left alone")
+    state.pop("api_key", None)
+    save_state(state)
+    evidence = directory / "evidence"
+    files = sorted(path.name for path in evidence.iterdir()) if evidence.exists() else []
+    print(f"evidence kept in {evidence}: {len(files)} files")
+    for name in files:
+        print(f"  {name}")
+    return 0 if files else 1
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="control", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    launch = sub.add_parser("launch", help="Start the Workflows stack with the test sender wired to maildev.")
+    launch.add_argument("--timeout", type=int, default=1200, help="Seconds to wait for readiness.")
+    launch.set_defaults(func=cmd_launch)
+    sub.add_parser("doctor", help="Read-only: is this stack worth driving?").set_defaults(func=cmd_doctor)
+    sub.add_parser("seed", help="New workspace, verified recipient, test sender, workflow.").set_defaults(func=cmd_seed)
+    send = sub.add_parser("send", help="Send a test email from the workflow's test sender step.")
+    send.add_argument("--subject", help="Subject; unique per send by default.")
+    send.set_defaults(func=cmd_send)
+    check = sub.add_parser("check", help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent.")
+    check.add_argument("--subject", help="Subject to look for; the last send by default.")
+    check.add_argument("--wait", type=int, default=30, help="Seconds to wait for the mail to arrive.")
+    check.set_defaults(func=cmd_check)
+    delivery = sub.add_parser("delivery", help="Break or restore delivery behind a successful SES submission.")
+    delivery.add_argument("action", choices=("break", "restore"))
+    delivery.set_defaults(func=cmd_delivery)
+    sub.add_parser("cleanup", help="Archive the workflow, stop the stack, keep the evidence.").set_defaults(
+        func=cmd_cleanup
+    )
+    args = parser.parse_args()
+    if shutil.which("hogli") is None and args.command == "launch":
+        raise SystemExit("hogli is not on PATH: run through scripts/control, which enters Flox.")
+    try:
+        sys.exit(args.func(args))
+    except ControlError as control_error:
+        print(f"error: {control_error}", file=sys.stderr)
+        sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()
