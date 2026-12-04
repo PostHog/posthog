@@ -71,7 +71,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Off until every produced event carries the event name header and
     // cdp_events_unmatched_event_name_invoked stays at zero.
     CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: boolean
-    // How long the events consumer retries a workflow enqueue that Cyclotron refused. 0 fails the batch at once.
     CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: number
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean

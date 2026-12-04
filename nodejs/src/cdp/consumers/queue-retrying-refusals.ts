@@ -7,30 +7,23 @@ import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
 const MAX_RETRY_DELAY_MS = 2_000
+const LAST_ATTEMPT_HEADROOM_MS = 50
 
 export type RetryingEnqueue = {
     queue: (invocations: CyclotronJobInvocation[]) => Promise<void>
     chunkSize: number
     parallel: boolean
     budgetMs: number
-    /** No chunk retries once it is aborted. An abort during the call fails the call at once. */
     fence: AbortSignal
-    /** Read before every attempt after a chunk's first. */
-    stopped: () => boolean
-    /** Runs at the first failure, before any other chunk can start an attempt. */
+    consumerFailed: () => boolean
     onFailure: (error: unknown) => void
 }
 
 export type EnqueueFailure = {
     error: unknown
-    /** Runs whose chunk may have written. Every other run was refused, or never sent. */
     mayBeQueued: CyclotronJobInvocation[]
 }
 
-/**
- * Queues chunk by chunk and retries a chunk only after a definite refusal, within the budget and while nothing has
- * stopped the retries. Resolves at the first chunk that fails, without waiting for chunks still mid-insert.
- */
 export async function queueRetryingRefusals(
     invocations: CyclotronJobInvocation[],
     options: RetryingEnqueue
@@ -51,12 +44,11 @@ export async function queueRetryingRefusals(
         options.onFailure(error)
         settleFailure(failure)
     }
-    // A fence that is already down blocks retries only, so a replay still makes its first attempts.
     const failOnFence = (): void => fail(options.fence.reason)
     options.fence.addEventListener('abort', failOnFence, { once: true })
 
-    const mayRetryAfter = (delayMs: number): boolean =>
-        !failure && !options.fence.aborted && !options.stopped() && performance.now() + delayMs < deadline
+    const retriesStopped = (): boolean => failure !== null || options.fence.aborted || options.consumerFailed()
+    const timeLeft = (): number => deadline - performance.now()
 
     const queueChunk = async (c: (typeof chunks)[number]): Promise<void> => {
         for (let delayMs = FIRST_RETRY_DELAY_MS; !failure; delayMs = Math.min(delayMs * 2, MAX_RETRY_DELAY_MS)) {
@@ -69,11 +61,11 @@ export async function queueRetryingRefusals(
                     return fail(error)
                 }
                 c.mayHaveWritten = false
-                if (!mayRetryAfter(delayMs)) {
+                if (retriesStopped() || timeLeft() <= LAST_ATTEMPT_HEADROOM_MS) {
                     return fail(error)
                 }
-                await sleep(delayMs)
-                if (!mayRetryAfter(0)) {
+                await sleep(Math.min(delayMs, timeLeft() - LAST_ATTEMPT_HEADROOM_MS))
+                if (retriesStopped() || timeLeft() <= 0) {
                     return fail(error)
                 }
             }

@@ -69,7 +69,6 @@ export class CdpEventsConsumer<
     private messageByGlobals = new WeakMap<HogFunctionInvocationGlobals, Message>()
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
-    // A failed batch exits the consumer, and the replay queues its runs again, so no batch may retry after one fails.
     private readonly retryFence = new AbortController()
 
     constructor(
@@ -195,16 +194,16 @@ export class CdpEventsConsumer<
                         this.invocationResultsService.invocationResultsRowsService.flush()
                     )
                 ),
-            ]).catch(async (error: unknown) => {
-                if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0) {
-                    // Kafka can hand the partition to another consumer once this rejects, so the masking claims of
-                    // refused runs must be released first, or the replay there masks them.
-                    await queueHogFlows.catch(() => {})
-                }
-                throw error
-            }),
+            ]).catch((error: unknown) => this.failAfterReleasingRefusedClaims(error, queueHogFlows)),
             invocations: [...hogInvocations, ...hogflowInvocations],
         }
+    }
+
+    private async failAfterReleasingRefusedClaims(error: unknown, queueHogFlows: Promise<void>): Promise<never> {
+        if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0) {
+            await queueHogFlows.catch(() => {})
+        }
+        throw error
     }
 
     private failsTheBatch<T>(task: Promise<T>): Promise<T> {
@@ -228,13 +227,12 @@ export class CdpEventsConsumer<
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs,
             fence: this.retryFence.signal,
-            stopped: () => this.kafkaConsumer.hasFailed(),
+            consumerFailed: () => this.kafkaConsumer.hasFailed(),
             onFailure: (error) => this.retryFence.abort(error),
         })
         if (!failure) {
             return
         }
-        // The replay builds these runs again. A claim left on a run that was never queued would mask it there.
         await releaseMaskingClaims(failure.mayBeQueued)
         throw failure.error
     }
@@ -458,6 +456,7 @@ export class CdpEventsConsumer<
 
     public override async stop(): Promise<void> {
         logger.info('💤', 'Stopping consumer...')
+        this.retryFence.abort(new Error('consumer stopping'))
         await this.kafkaConsumer.disconnect()
         logger.info('💤', 'Stopping job queues...')
         await this.stopQueueProducers()

@@ -200,17 +200,26 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             name: 'a refused enqueue',
             events: 1,
             chunkSize: 100,
+            retryBudgetMs: LONG_BUDGET_MS,
             refuses: (enqueue: number) => enqueue === 0,
         },
         {
             name: 'a refused chunk of a batch whose other chunks committed',
             events: 6,
             chunkSize: 2,
+            retryBudgetMs: LONG_BUDGET_MS,
             refuses: (enqueue: number) => enqueue === 1,
         },
-    ])('queues each run exactly once after $name', async ({ events, chunkSize, refuses }) => {
+        {
+            name: 'a refusal that clears shorter than the next backoff before the deadline',
+            events: 1,
+            chunkSize: 100,
+            retryBudgetMs: SHORT_BUDGET_MS,
+            refuses: (enqueue: number) => enqueue < 4,
+        },
+    ])('queues each run exactly once after $name', async ({ events, chunkSize, retryBudgetMs, refuses }) => {
         await insertEventFlow()
-        const consumer = await startConsumer({ chunkSize, retryBudgetMs: LONG_BUDGET_MS })
+        const consumer = await startConsumer({ chunkSize, retryBudgetMs })
         plan = { refuses, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(events))
@@ -266,6 +275,16 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             },
         },
         {
+            name: 'the consumer is stopping',
+            retryBudgetMs: LONG_BUDGET_MS,
+            atRefusal: 2,
+            failure: { message: 'consumer stopping' },
+            stop: (consumer: CdpEventsConsumer) => {
+                processor = undefined
+                return consumer.stop()
+            },
+        },
+        {
             name: 'the event loop stalled past the budget during a backoff',
             retryBudgetMs: SHORT_BUDGET_MS,
             atRefusal: 1,
@@ -282,13 +301,15 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         await insertEventFlow()
         const consumer = await startConsumer({ retryBudgetMs })
         plan = { refuses: () => true, lostCommitReplies: 0 }
+        let stopping: unknown
         onRefusalAnswered = (refusals) => {
             if (refusals === atRefusal) {
-                stop(consumer)
+                stopping = stop(consumer)
             }
         }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+        await stopping
 
         expect(batch.failure).toMatchObject(failure)
         expect(enqueuesSeen).toBe(atRefusal)
