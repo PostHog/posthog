@@ -98,6 +98,9 @@ _BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_form
 _STALE_MESSAGE_ERROR_CODES = frozenset(
     {"message_not_found", "cant_update_message", "edit_window_closed", "channel_not_found", "is_inactive"}
 )
+# chat.postMessage answers with one of these when the thread a note replies in is gone. The note
+# then posts as a new message, as it does for a report with no stored message.
+_STALE_THREAD_ERROR_CODES = _STALE_MESSAGE_ERROR_CODES | {"thread_not_found"}
 # Slack does not say how far over its markdown budget a rejected message went, so the resend keeps
 # half of the budget.
 _SHORTENED_MARKDOWN_TEXT_MAX_LEN = SLACK_MARKDOWN_TEXT_MAX_LEN // 2
@@ -561,15 +564,37 @@ def build_scout_report_thread_slack_messages(
 
 
 def build_scout_report_note_slack_message(
-    report: SignalReport, run: SignalScoutRun, note: str
+    report: SignalReport, run: SignalScoutRun, note: str, *, in_thread: bool = False
 ) -> tuple[list[dict], str]:
     """Render an edit that added to a report — a note, fresh evidence, or both — as the addition itself.
 
     Such an edit leaves the title and summary the report message shows unchanged, so re-sending
     `build_scout_report_slack_message` would post a message identical to the one already in the
-    channel. The addition is what's new, so that's what gets delivered."""
+    channel. The addition is what's new, so that's what gets delivered.
+
+    `in_thread` renders a reply under the report's own message. The reply has no header block and no
+    report link, because the message it replies to already shows both."""
     scout_name = _scout_name(run)
     header = _report_header(report)
+    note_text = strip_chart_references(note.strip())
+    rendered_note = prepare_slack_markdown(note_text)
+    if in_thread:
+        reply_blocks: list[dict] = [
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* · Update to {escape_slack_mrkdwn(header)}",
+                    }
+                ],
+            }
+        ]
+        if rendered_note:
+            reply_blocks.append(slack_markdown_block(rendered_note))
+        fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: update to {escape_slack_mrkdwn(header[:200])}"
+        return reply_blocks, fallback
+
     blocks: list[dict] = [
         {
             "type": "context",
@@ -583,8 +608,6 @@ def build_scout_report_note_slack_message(
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
-    note_text = strip_chart_references(note.strip())
-    rendered_note = prepare_slack_markdown(note_text)
     if rendered_note:
         blocks.append(slack_markdown_block(rendered_note))
 
@@ -714,10 +737,12 @@ def _post_scout_report_lead_message(
     blocks: list[dict],
     fallback: str,
     update_ts: str | None = None,
+    thread_ts: str | None = None,
 ) -> SlackResponse:
     """Post the report's channel message, and post it again without the charts if Slack refuses them.
 
-    With `update_ts`, update that message in `channel_id` instead of posting a new one.
+    With `update_ts`, update that message in `channel_id` instead of posting a new one. With
+    `thread_ts`, post the message as a reply in that thread.
 
     A chart Slack cannot fetch takes the whole message down, so on any deployment Slack cannot reach
     a chart-bearing report would never arrive. The prose and the report link are the message; the
@@ -727,6 +752,16 @@ def _post_scout_report_lead_message(
     def _post(message_blocks: list[dict]) -> SlackResponse:
         if update_ts is not None:
             return client.chat_update(channel=channel_id, ts=update_ts, blocks=message_blocks, text=fallback)
+        if thread_ts is not None:
+            return client.chat_postMessage(
+                channel=channel_id,
+                thread_ts=thread_ts,
+                blocks=message_blocks,
+                text=fallback,
+                client_msg_id=delivery_id,
+                unfurl_links=False,
+                unfurl_media=False,
+            )
         return client.chat_postMessage(
             channel=channel_id,
             blocks=message_blocks,
@@ -859,20 +894,40 @@ def post_scout_report_to_slack(
         *_scout_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id),
     ]
     # A full delivery of a report already in this destination updates that message in place, so an
-    # edit does not post the whole report again. A note-only edit is new content and always posts.
-    existing = (
-        scout_report_slack_message(
-            team_id=report.team_id,
-            report_id=str(report.id),
-            slack_workspace_id=integration.integration_id or "",
-            target=channel_id,
-        )
-        if edit_note is None
-        else None
+    # edit does not post the whole report again. A note-only edit is new content, so it replies in
+    # that message's thread instead, and posts a new message only when the report has none here.
+    existing = scout_report_slack_message(
+        team_id=report.team_id,
+        report_id=str(report.id),
+        slack_workspace_id=integration.integration_id or "",
+        target=channel_id,
     )
+    note_parent = existing if edit_note is not None else None
+    if edit_note is not None:
+        existing = None
     try:
         _ensure_dm_recipient_eligible(slack, channel_id)
         response = None
+        if note_parent is not None and edit_note is not None:
+            reply_blocks, reply_fallback = build_scout_report_note_slack_message(report, run, edit_note, in_thread=True)
+            try:
+                response = _post_scout_report_lead_message(
+                    client,
+                    channel_id=note_parent.channel,
+                    delivery_id=delivery_id,
+                    blocks=reply_blocks,
+                    fallback=reply_fallback,
+                    thread_ts=note_parent.thread_ts,
+                )
+            except SlackApiError as exc:
+                if slack_api_error_code(exc) not in _STALE_THREAD_ERROR_CODES:
+                    raise
+                logger.info(
+                    "signals_scout.slack_report_note_thread_gone",
+                    report_id=str(report.id),
+                    error_code=slack_api_error_code(exc),
+                )
+                note_parent = None
         if existing is not None:
             try:
                 response = _post_scout_report_lead_message(
@@ -914,7 +969,12 @@ def post_scout_report_to_slack(
         report_id=str(report.id),
         delivery_id=delivery_id,
         updated_in_place=existing is not None,
+        note_in_thread=note_parent is not None,
     )
+
+    # The reply lives in the report's recorded thread, which already resolves back to the report.
+    if note_parent is not None:
+        return
 
     if existing is not None:
         thread_ts: object = existing.thread_ts

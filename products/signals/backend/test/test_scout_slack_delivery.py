@@ -418,7 +418,17 @@ class TestScoutSlackDelivery(BaseTest):
         assert update["ts"] == "1785418710.000100"
         assert "Edited draft with a new date." in update["blocks"][2]["text"]
 
-    def test_note_only_edit_delivers_the_note_instead_of_the_report(self) -> None:
+    @parameterized.expand(
+        [
+            ("no_stored_message", False, None, False),
+            ("stored_message", True, None, True),
+            # The report's message was deleted in Slack, so the note posts as a new message.
+            ("thread_gone", True, "thread_not_found", False),
+        ]
+    )
+    def test_note_only_edit_delivers_the_note_instead_of_the_report(
+        self, _name, stored_message, reply_error, in_thread
+    ) -> None:
         # Without the edit_note branch a note-only edit re-posts the full report message, which is
         # byte-identical to the one already in the channel and reads as a duplicate.
         emission = self._make_emission()
@@ -428,9 +438,28 @@ class TestScoutSlackDelivery(BaseTest):
             title="Checkout failures",
             summary="**Checkout** failed for many users",
         )
-        integration = Integration.objects.create(team=self.team, kind=Integration.IntegrationKind.SLACK)
+        integration = Integration.objects.create(
+            team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
+        )
+        if stored_message:
+            SignalReportSlackThread.objects.for_team(self.team.id).create(
+                team=self.team,
+                report=report,
+                integration=integration,
+                slack_workspace_id="T_SCOUTS",
+                channel="CSCOUTS",
+                thread_ts="1785418710.000100",
+                kind=SignalReportSlackThread.Kind.SCOUT_REPORT,
+                target="CSCOUTS",
+                reply_ts=["1785418710.000150"],
+            )
         fake_client = MagicMock()
-        fake_client.chat_postMessage.return_value = {"ts": "1785418710.000300"}
+        posted = {"ts": "1785418710.000300", "channel": "CSCOUTS"}
+        fake_client.chat_postMessage.side_effect = (
+            [SlackApiError(message=reply_error, response=FakeSlackResponse({"error": reply_error})), posted]
+            if reply_error
+            else [posted]
+        )
         delivery_id = "0198f2a1-4c31-7a52-9f1e-3c5d6e7f8a9b"
 
         with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
@@ -446,20 +475,36 @@ class TestScoutSlackDelivery(BaseTest):
                 "Re-checked after the fix: **error rate** is back to baseline <!channel>",
             )
 
-        call = fake_client.chat_postMessage.call_args_list[0].kwargs
+        call = fake_client.chat_postMessage.call_args_list[-1].kwargs
         assert call["client_msg_id"] == delivery_id
-        context = call["blocks"][0]["elements"][0]["text"]
-        assert "posted an update on an existing report" in context
-        assert call["blocks"][1]["text"]["text"] == "Checkout failures"
-        markdown = call["blocks"][2]["text"]
+        note_rows = SignalReportSlackThread.objects.for_team(self.team.id).filter(
+            report=report, kind=SignalReportSlackThread.Kind.SCOUT_REPORT_NOTE
+        )
+        if in_thread:
+            assert fake_client.chat_postMessage.call_count == 1
+            assert call["channel"] == "CSCOUTS"
+            assert call["thread_ts"] == "1785418710.000100"
+            assert all(block["type"] != "header" for block in call["blocks"])
+            assert "Update to Checkout failures" in call["blocks"][0]["elements"][0]["text"]
+            markdown = call["blocks"][1]["text"]
+            # The note joins the report's thread, so the report's own replies stay in place.
+            fake_client.chat_delete.assert_not_called()
+            assert not note_rows.exists()
+        else:
+            assert "thread_ts" not in call
+            context = call["blocks"][0]["elements"][0]["text"]
+            assert "posted an update on an existing report" in context
+            assert call["blocks"][1]["text"]["text"] == "Checkout failures"
+            markdown = call["blocks"][2]["text"]
+            actions_block = next(block for block in call["blocks"] if block["type"] == "actions")
+            assert actions_block["elements"][0]["url"] == (
+                f"{settings.SITE_URL}/project/{self.team.id}/inbox/reports/{report.id}?link_source=slack_scout"
+            )
+            assert note_rows.filter(thread_ts="1785418710.000300").exists()
         assert "**error rate**" in markdown
         assert "<!channel>" not in markdown
         assert "&lt;!channel&gt;" in markdown
         assert "failed for many users" not in markdown
-        actions_block = next(block for block in call["blocks"] if block["type"] == "actions")
-        assert actions_block["elements"][0]["url"] == (
-            f"{settings.SITE_URL}/project/{self.team.id}/inbox/reports/{report.id}?link_source=slack_scout"
-        )
 
     def test_enqueue_omits_edit_note_kwarg_when_unset(self) -> None:
         # A worker still running the previous task signature rejects an unknown kwarg, so every
