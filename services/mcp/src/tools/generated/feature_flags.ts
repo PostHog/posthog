@@ -24,11 +24,11 @@ import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 const CreateFeatureFlagSchema = () => {
     const FeatureFlagsCreateBody = orvalSchemas.FeatureFlagsCreateBody()
     return FeatureFlagsCreateBody.omit({
-        archived: true,
         replicate_to: true,
         replicated_parts: true,
         take_over_existing_flags: true,
         condition_ids: true,
+        archived: true,
     }).extend({
         filters: FeatureFlagsCreateBody.shape['filters'].describe(
             "Feature flag targeting configuration. If a save is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow `cohorts-set-realtime`."
@@ -110,6 +110,10 @@ const DeleteFeatureFlagSchema = () => {
                     ask_rollback_reason: true,
                     rollback_reason: true,
                     rollback_reason_note: true,
+                    replicate_to: true,
+                    replicated_parts: true,
+                    take_over_existing_flags: true,
+                    condition_ids: true,
                     key: true,
                     name: true,
                     filters: true,
@@ -121,10 +125,6 @@ const DeleteFeatureFlagSchema = () => {
                     ensure_experience_continuity: true,
                     evaluation_runtime: true,
                     bucketing_identifier: true,
-                    replicate_to: true,
-                    replicated_parts: true,
-                    take_over_existing_flags: true,
-                    condition_ids: true,
                 }).shape
             )
             .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })
@@ -535,6 +535,10 @@ const FeatureFlagRestoreSchema = () => {
                     ask_rollback_reason: true,
                     rollback_reason: true,
                     rollback_reason_note: true,
+                    replicate_to: true,
+                    replicated_parts: true,
+                    take_over_existing_flags: true,
+                    condition_ids: true,
                     key: true,
                     name: true,
                     filters: true,
@@ -547,10 +551,6 @@ const FeatureFlagRestoreSchema = () => {
                     evaluation_runtime: true,
                     bucketing_identifier: true,
                     version: true,
-                    replicate_to: true,
-                    replicated_parts: true,
-                    take_over_existing_flags: true,
-                    condition_ids: true,
                 }).shape
             )
             .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })
@@ -766,6 +766,7 @@ const FeatureFlagSetReplicationSchema = () => {
                     ask_rollback_reason: true,
                     rollback_reason: true,
                     rollback_reason_note: true,
+                    condition_ids: true,
                     key: true,
                     name: true,
                     filters: true,
@@ -778,7 +779,6 @@ const FeatureFlagSetReplicationSchema = () => {
                     evaluation_runtime: true,
                     bucketing_identifier: true,
                     version: true,
-                    condition_ids: true,
                 }).shape
             )
             .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })

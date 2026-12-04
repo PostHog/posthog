@@ -1899,7 +1899,20 @@ CONDITION_IDS_HELP = (
 REPLICATION_REQUEST_FIELDS = ("replicate_to", "replicated_parts", "take_over_existing_flags")
 
 
-class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
+class FeatureFlagReplicationRequestSchemaSerializer(serializers.Serializer):
+    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
+    replicated_parts = serializers.ListField(
+        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
+        required=False,
+        help_text=REPLICATED_PARTS_HELP,
+    )
+    take_over_existing_flags = serializers.BooleanField(required=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP)
+    condition_ids = serializers.ListField(
+        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
+    )
+
+
+class FeatureFlagCreateRequestSchemaSerializer(FeatureFlagReplicationRequestSchemaSerializer):
     key = serializers.CharField(required=False, help_text="Feature flag key.")
     name = serializers.CharField(
         required=False,
@@ -1948,17 +1961,6 @@ class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
         "(user ID, the default) or 'device_id'. Using 'device_id' is incompatible with ensure_experience_continuity=True.",
     )
 
-    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
-    replicated_parts = serializers.ListField(
-        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
-        required=False,
-        help_text=REPLICATED_PARTS_HELP,
-    )
-    take_over_existing_flags = serializers.BooleanField(required=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP)
-    condition_ids = serializers.ListField(
-        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
-    )
-
 
 ROLLBACK_REASON_FIELDS = frozenset({"ask_rollback_reason", "rollback_reason", "rollback_reason_note"})
 
@@ -1993,7 +1995,9 @@ class FeatureFlagRollbackReasonSerializer(serializers.Serializer):
         return attrs
 
 
-class FeatureFlagPartialUpdateRequestSchemaSerializer(FeatureFlagRollbackReasonSerializer):
+class FeatureFlagPartialUpdateRequestSchemaSerializer(
+    FeatureFlagRollbackReasonSerializer, FeatureFlagReplicationRequestSchemaSerializer
+):
     key = serializers.CharField(required=False, help_text="Feature flag key.")
     name = serializers.CharField(
         required=False,
@@ -2049,16 +2053,6 @@ class FeatureFlagPartialUpdateRequestSchemaSerializer(FeatureFlagRollbackReasonS
             "2: the update is then refused with 409 if anyone else changed the flag after that version. Other flags "
             "do not check it."
         ),
-    )
-    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
-    replicated_parts = serializers.ListField(
-        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
-        required=False,
-        help_text=REPLICATED_PARTS_HELP,
-    )
-    take_over_existing_flags = serializers.BooleanField(required=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP)
-    condition_ids = serializers.ListField(
-        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
     )
 
 
