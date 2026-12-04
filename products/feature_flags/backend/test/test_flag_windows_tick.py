@@ -271,9 +271,12 @@ class TestScoreTeam(_FlagEdits):
             patch(f"products.feature_flags.backend.flag_windows.scoring.{query}", side_effect=side_effect),
         ):
             score = score_team(self.team.pk, SCORED_AT)
-
         window = self._window()
+        with _read_counts(_window_data(0)):
+            score_team(self.team.pk, SCORED_AT + timedelta(minutes=15))
+
         assert (score.failed, window.state, window.scored_until) == (1, "open", None)
+        assert self._window().scored_until == EDITED_AT + 13 * HOUR
 
     def test_a_window_whose_queries_run_out_of_time_leaves_the_other_windows_of_its_chunk(self) -> None:
         other = self._flag(10, key="new-search")
