@@ -12,6 +12,9 @@ from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.alerts.backend.facade.api import list_errored_alerts
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.product_analytics.backend.facade.models import Insight
 from products.pulse.backend.config import MAX_ITEMS_PER_DETECTOR, STUCK_REFRESH_ATTEMPTS
 from products.pulse.backend.models import BriefConfig
@@ -133,8 +136,10 @@ class ResourceHealthSource:
         self, team: Team, lookback_days: int, user_access_control: UserAccessControl
     ) -> list[SourceItem]:
         # Current-state, not period-bounded (like _errored_alerts): a stuck refresh is still stuck now.
-        viewable_insights = user_access_control.filter_queryset_by_access_level(
-            Insight.objects.filter(team=team, deleted=False)
+        viewable_insights = filter_queryset(
+            Insight.objects.filter(team=team, deleted=False),
+            resource=Resource(type=ResourceType.INSIGHT, project_id=team.id),
+            subject=Subject(user_id=user_access_control.user.pk),
         )
         rows = (
             viewable_insights.annotate(

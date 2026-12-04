@@ -36,8 +36,10 @@ ALLOWED_LIST_ORDERINGS = frozenset(
 def list_queryset(
     *, team: Team, user_access_control: UserAccessControl, params: dict[str, Any], query_params: QueryDict
 ) -> QuerySet[LLMSkill]:
-    queryset = user_access_control.filter_queryset_by_access_level(
-        get_active_skill_queryset(team), resource="llm_skill"
+    queryset = filter_queryset(
+        get_active_skill_queryset(team),
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        subject=Subject(user_id=user_access_control.user.pk),
     ).filter(is_latest=True)
 
     search = params.get("search", "").strip()

@@ -15,8 +15,12 @@ from rest_framework.response import Response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.models import User
-from posthog.permissions import _FORCE_ENABLED_FLAGS, get_organization_from_view
+from posthog.permissions import _FORCE_ENABLED_FLAGS, get_organization_from_view, request_subject
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..models.community_skills import CommunitySkill, CommunitySkillFile, CommunitySkillVote
 from .community_skill_serializers import (
@@ -199,7 +203,11 @@ class CommunitySkillViewSet(
         # membership — enforce skill-write access imperatively here. Catalog reads (list/retrieve)
         # stay global and unaffected, and we avoid object-level AC checks against CommunitySkill
         # (which has no team and is not an LLMSkill).
-        if not self.user_access_control.check_access_level_for_resource("llm_skill", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=self.team_id),
+            action=Action.EDIT,
+            subject=request_subject(request),
+        ):
             raise PermissionDenied("You do not have permission to install skills in this project.")
 
         payload = CommunitySkillInstallSerializer(data=request.data)
@@ -339,7 +347,11 @@ class CommunitySkillViewSet(
         # A vote mutates instance-global catalog state (it feeds default ordering for every team), so
         # it takes the same skill-write access as install rather than the project membership that
         # scope_object="INTERNAL" alone would check.
-        if not self.user_access_control.check_access_level_for_resource("llm_skill", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=self.team_id),
+            action=Action.EDIT,
+            subject=request_subject(request),
+        ):
             raise PermissionDenied("You do not have permission to vote on community skills.")
 
         try:

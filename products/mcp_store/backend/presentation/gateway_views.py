@@ -42,7 +42,11 @@ from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.models import User
 from posthog.models.organization import OrganizationMembership
-from posthog.permissions import DenyMCPBuiltInAgentOAuth
+from posthog.permissions import DenyMCPBuiltInAgentOAuth, request_subject
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 
 from ..agents import (
     BUILT_IN_AGENTS,
@@ -173,11 +177,12 @@ class GatewayAdminMixin:
     """
 
     def _is_project_admin(self) -> bool:
-        if self.user_access_control.is_organization_admin:  # type: ignore[attr-defined]
-            return True
-        return bool(
-            self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True)  # type: ignore[attr-defined]
-        )
+        view = cast(TeamAndOrgViewSetMixin, self)
+        team = view.team
+        subject = request_subject(view.request)
+        return authorization.check(
+            resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=subject
+        ) or authorization.check(resource=Resource.project(team.pk), action=Action.MANAGE_ACCESS, subject=subject)
 
     def _require_project_admin(self) -> None:
         if not self._is_project_admin():

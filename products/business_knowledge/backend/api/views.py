@@ -25,9 +25,13 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.event_usage import groups
 from posthog.models.user import User
-from posthog.permissions import APIScopePermission, get_authenticator_client
+from posthog.permissions import APIScopePermission, get_authenticator_client, request_subject
 from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 from posthog.temporal.common.client import sync_connect
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from .. import libraries, logic
 from ..constants import (
@@ -71,7 +75,7 @@ from .serializers import (
     UpdateTextSourceSerializer,
     UpdateUrlSourceSerializer,
 )
-from .settings import CanonicalTeamTokenPermission, canonical_user_access_control
+from .settings import CanonicalTeamTokenPermission
 from .throttles import KNOWLEDGE_THROTTLES, NotionSourceCreateThrottle
 
 logger = structlog.get_logger(__name__)
@@ -82,11 +86,24 @@ def _ensure_user_managed_source(source: KnowledgeSource) -> None:
         raise exceptions.PermissionDenied(detail="Generated sources are read-only.")
 
 
-def _can_read_parent_knowledge(view: TeamAndOrgViewSetMixin, request: Request) -> bool:
+def _can_read_knowledge(
+    view: TeamAndOrgViewSetMixin, request: Request, *, require_resource_access: bool = False
+) -> bool:
+    subject = request_subject(request)
+    if require_resource_access and not authorization.check(
+        resource=Resource(type=ResourceType.BUSINESS_KNOWLEDGE, project_id=view.team_id),
+        action=Action.VIEW,
+        subject=subject,
+    ):
+        return False
     # Sources live on the parent project, so a child environment's own token scope and grant are not enough.
     return not view.team.parent_team_id or (
         CanonicalTeamTokenPermission().has_permission(request, view)
-        and canonical_user_access_control(view).check_access_level_for_resource("business_knowledge", "viewer")
+        and authorization.check(
+            resource=Resource(type=ResourceType.BUSINESS_KNOWLEDGE, project_id=view.team.parent_team_id),
+            action=Action.VIEW,
+            subject=subject,
+        )
     )
 
 
@@ -395,7 +412,13 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # Libraries belong to the parent project, so a grant on one source or one environment is not enough.
         if "library_ids" in request.data and not (
             CanonicalTeamTokenPermission().has_permission(request, self)
-            and canonical_user_access_control(self).check_access_level_for_resource("business_knowledge", "editor")
+            and authorization.check(
+                resource=Resource(
+                    type=ResourceType.BUSINESS_KNOWLEDGE, project_id=self.team.parent_team_id or self.team_id
+                ),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
         ):
             raise exceptions.PermissionDenied(
                 detail="You need editor access to business knowledge to change libraries."
@@ -532,10 +555,7 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def availability(self, request: Request, **kwargs) -> Response:
         # A grant on one source passes this viewset's permissions, but these flags describe the whole resource.
-        if not (
-            self.user_access_control.check_access_level_for_resource("business_knowledge", "viewer")
-            and _can_read_parent_knowledge(self, request)
-        ):
+        if not _can_read_knowledge(self, request, require_resource_access=True):
             raise exceptions.PermissionDenied(detail="You need access to business knowledge in this project.")
         return Response(
             KnowledgeAvailabilitySerializer(
@@ -563,10 +583,7 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def usage(self, request: Request, **kwargs) -> Response:
         # A grant on one source passes this viewset's permissions, but usage describes the whole resource.
-        if not (
-            self.user_access_control.check_access_level_for_resource("business_knowledge", "viewer")
-            and _can_read_parent_knowledge(self, request)
-        ):
+        if not _can_read_knowledge(self, request, require_resource_access=True):
             raise exceptions.PermissionDenied(detail="You need access to business knowledge in this project.")
         query = KnowledgeUsageQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
@@ -855,7 +872,7 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 {"query": f"Ensure this field has no more than {BK_SEARCH_MAX_QUERY_CHARS} characters."}
             )
         limit = max(1, min(limit, BK_SEARCH_MAX_LIMIT))
-        if not _can_read_parent_knowledge(self, request):
+        if not _can_read_knowledge(self, request):
             raise exceptions.PermissionDenied(
                 detail="You need access to business knowledge in this project to search it."
             )
