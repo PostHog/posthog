@@ -76,6 +76,8 @@ overrides:
     ultimate-express>uWebSockets.js: '-'
     fast-xml-parser@^4: '>=4.5.4'
     fast-xml-parser@^5: '>=5.3.5'
+    # miniflare pins an exact undici 7 release, so a lockfile update alone leaves the old one.
+    undici@^7: ^7.30.1
     jest-playwright-preset>playwright-core: 1.60.0
     '@smithy/node-http-handler': 4.4.9
     '@smithy/core': 3.24.6

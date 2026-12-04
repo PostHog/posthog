@@ -18,6 +18,7 @@ import structlog
 from clickhouse_driver import Client as SyncClient
 from opentelemetry import trace
 from prometheus_client import Counter
+from sqlparse.exceptions import SQLParseError
 
 from posthog.hogql import query_stats
 
@@ -768,7 +769,12 @@ def _prepare_query(
     # per-character scan only runs when a marker exists somewhere in the SQL.
     if ("--" in rendered_sql or "/*" in rendered_sql) and _has_comment_marker_outside_strings(rendered_sql):
         # This can take a very long time with e.g. large funnel queries
-        formatted_sql = sqlparse.format(rendered_sql, strip_comments=True)
+        try:
+            formatted_sql = sqlparse.format(rendered_sql, strip_comments=True)
+        except SQLParseError:
+            # sqlparse refuses statements past its grouping limits, such as a wide SELECT. The comments only
+            # make the query harder to copy from system.query_log, so send the query with them.
+            formatted_sql = rendered_sql
     else:
         formatted_sql = rendered_sql
     annotated_sql, tags = _annotate_tagged_query(formatted_sql, workload)
@@ -795,8 +801,11 @@ def _annotate_tagged_query(query, workload: Workload) -> tuple[str, QueryTags]:
     return query, tags
 
 
-def format_sql(rendered_sql, colorize=True):
-    formatted_sql = sqlparse.format(rendered_sql, reindent_aligned=True)
+def format_sql(rendered_sql: str, colorize: bool = True) -> str:
+    try:
+        formatted_sql = sqlparse.format(rendered_sql, reindent_aligned=True)
+    except SQLParseError:
+        formatted_sql = rendered_sql
     if colorize:
         try:
             import pygments.lexers
