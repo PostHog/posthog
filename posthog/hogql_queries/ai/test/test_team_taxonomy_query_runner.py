@@ -17,7 +17,7 @@ from posthog.schema import CachedTeamTaxonomyQueryResponse, TeamTaxonomyQuery
 
 from posthog.hogql_queries.ai.team_taxonomy_query_runner import WELL_KNOWN_EVENT_NAMES, TeamTaxonomyQueryRunner
 
-from products.event_definitions.backend.models.event_definition import EventDefinition
+from products.event_definitions.backend.facade.testing import create_event_definition
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -307,8 +307,8 @@ class TestTeamTaxonomyQueryRunner(ClickhouseTestMixin, APIBaseTest):
         flush_persons_and_events()
 
         def define(name: str, last_seen_at: datetime | None) -> None:
-            EventDefinition.objects.create(
-                team=self.team, project_id=self.team.project_id, name=name, last_seen_at=last_seen_at
+            create_event_definition(
+                team_id=self.team.pk, project_id=self.team.project_id, name=name, last_seen_at=last_seen_at
             )
 
         for i in range(6):

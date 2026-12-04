@@ -1,6 +1,5 @@
 from datetime import timedelta
 
-from django.db.models import F, Q
 from django.utils import timezone
 
 from posthog.schema import (
@@ -19,7 +18,7 @@ from posthog.hogql_queries.ai.utils import TaxonomyCacheMixin
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 
-from products.event_definitions.backend.models.event_definition import EventDefinition
+from products.event_definitions.backend.facade import api as event_definitions_api
 
 try:
     from posthog.taxonomy.taxonomy import (
@@ -114,20 +113,15 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
         }
 
     def _event_names_not_seen_recently(self, listed_events: set[str]) -> list[str]:
-        # Filter on `last_seen_at` instead of on the counted names: on a later page, `listed_events`
-        # holds that page alone, so an event that an earlier page counted is not in it. Ingestion sets
-        # `last_seen_at` when it receives an event, so a definition seen before the cutoff has no event
-        # in the window. The cap keeps a project with many dormant definitions from turning the last
-        # page into an unbounded one, and the order keeps the most recently seen definitions.
-        cutoff = timezone.now() - timedelta(days=LOOKBACK_DAYS)
-        names = (
-            EventDefinition.objects.filter(team_id=self.team.pk)
-            .filter(Q(last_seen_at__isnull=True) | Q(last_seen_at__lt=cutoff))
-            .exclude(name__in=IGNORED_EVENT_NAMES)
-            .order_by(F("last_seen_at").desc(nulls_last=True), "name")
-            .values_list("name", flat=True)[: self.paginator.limit + len(listed_events)]
+        # Select by last seen time instead of by the counted names: on a later page, `listed_events`
+        # holds that page alone, so an event that an earlier page counted is not in it. The limit keeps
+        # a project with many dormant definitions from turning the last page into an unbounded one.
+        return event_definitions_api.get_event_names_not_seen_since(
+            team_id=self.team.pk,
+            cutoff=timezone.now() - timedelta(days=LOOKBACK_DAYS),
+            exclude_names=[*IGNORED_EVENT_NAMES, *listed_events],
+            limit=self.paginator.limit,
         )
-        return [name for name in names if name not in listed_events][: self.paginator.limit]
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         query = parse_select(
