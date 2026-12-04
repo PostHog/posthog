@@ -9,6 +9,48 @@
  */
 import * as zod from 'zod'
 
+/**
+ * ViewSet for managing external references to session recordings.
+ * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
+ */
+export const SessionRecordingExternalReferencesCreateBody = /* @__PURE__ */ zod
+    .object({
+        integration_id: zod.number(),
+        config: zod.unknown(),
+        session_recording_id: zod.string(),
+    })
+    .describe(
+        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
+    )
+
+/**
+ * ViewSet for managing external references to session recordings.
+ * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
+ */
+export const SessionRecordingExternalReferencesUpdateBody = /* @__PURE__ */ zod
+    .object({
+        integration_id: zod.number(),
+        config: zod.unknown(),
+        session_recording_id: zod.string(),
+    })
+    .describe(
+        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
+    )
+
+/**
+ * ViewSet for managing external references to session recordings.
+ * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
+ */
+export const SessionRecordingExternalReferencesPartialUpdateBody = /* @__PURE__ */ zod
+    .object({
+        integration_id: zod.number().optional(),
+        config: zod.unknown().optional(),
+        session_recording_id: zod.string().optional(),
+    })
+    .describe(
+        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
+    )
+
 export const sessionRecordingPlaylistsCreateBodyNameMax = 400
 
 export const sessionRecordingPlaylistsCreateBodyDerivedNameMax = 400

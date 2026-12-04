@@ -30,6 +30,10 @@ from products.experiments.backend.health.metric_windows import has_metric_window
 from products.experiments.backend.health.pause_history import load_pause_history
 from products.experiments.backend.health.primary_metric import load_primary_metric
 from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS, evaluate, not_checked_health
+from products.experiments.backend.health.secondary_metrics import (
+    load_secondary_metrics,
+    secondary_significance_disabled,
+)
 from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.hogql_queries.cuped_config import activation_blocks_cuped, metric_supports_cuped
 from products.experiments.backend.hogql_queries.utils import FrequentistSettings
@@ -255,11 +259,14 @@ def _health_context(
     )
     traffic = load_condition_set_traffic(experiment, context, reader_access=reader_access)
     latest_calculation = load_latest_calculation(experiment, team_config=team_config)
+    secondary_disabled = secondary_significance_disabled(experiment)
     return replace(
         context,
         condition_set_traffic=traffic,
         pause_history=load_pause_history(experiment, reader_access=reader_access),
         primary_metric=load_primary_metric(experiment, team_config=team_config),
+        secondary_metrics=None if secondary_disabled else load_secondary_metrics(experiment, team_config=team_config),
+        secondary_significance_disabled=secondary_disabled,
         primary_metric_windows=load_primary_metric_windows(
             experiment,
             # The launch time reads the activity log, so only an experiment that has metric windows pays for it.
