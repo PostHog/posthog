@@ -216,4 +216,32 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "query": "SQL query that decides who the badge is granted to, for custom badges.",
         },
     },
+    "user_badges": {
+        "description": "One row per badge granted to a member, with when it was granted. Join badge_id to the badges table for the badge's name and type.",
+        "docs_url": "https://docs.discourse.org/#tag/Badges/operation/listUserBadges",
+        "columns": {
+            "id": "Unique identifier for the badge grant.",
+            "user_id": "id of the user who holds the badge.",
+            "username": "Username of the user who holds the badge.",
+            "badge_id": "id of the badge that was granted.",
+            "granted_at": "When the badge was granted.",
+            "granted_by_id": "id of the user who granted the badge. The system user for automatic grants.",
+            "grouping_position": "Display order of the badge's grouping on the user's badge page.",
+            "post_number": "Position within its topic of the post the badge was granted for, if any.",
+            "topic_id": "id of the topic that holds the post the badge was granted for, if any.",
+            "is_favorite": "Whether the user has marked the badge as a favourite on their profile.",
+        },
+    },
+    "tag_groups": {
+        "description": "A named group of tags. Tag groups organize the tags table and control which categories and user groups can use each tag.",
+        "docs_url": "https://docs.discourse.org/#tag/Tags/operation/listTagGroups",
+        "columns": {
+            "id": "Unique identifier for the tag group.",
+            "name": "Display name of the tag group.",
+            "tags": "Tags in the group, each with its id, name and slug.",
+            "parent_tag": "The tag that must be on a topic before tags from this group can be added, if one is set.",
+            "one_per_topic": "Whether a topic can carry only one tag from this group.",
+            "permissions": "Map of user group id to permission type (1 full, 3 see only). Group 0 means everyone.",
+        },
+    },
 }

@@ -304,6 +304,38 @@ class TestUserActions:
         assert result.paths == ["/admin/users.json", "/user_actions.json", "/admin/users.json"]
 
 
+class TestUserBadges:
+    def test_tags_grants_with_their_user_drops_topic_titles_and_skips_unreadable_users(self) -> None:
+        grant = {"id": 501, "badge_id": 3, "granted_at": "2026-01-02T00:00:00.000Z", "topic_id": 9}
+        result = _driver().run(
+            "user_badges",
+            [
+                ScriptedResponse(json=[{"id": 7, "username": "alice"}, {"id": 8, "username": "gone"}]),
+                ScriptedResponse(json={"user_badges": [{**grant, "topic_title": "Private message title"}]}),
+                ScriptedResponse(status=404, json={"errors": ["nope"]}),
+                ScriptedResponse(json=[]),
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{**grant, "user_id": 7, "username": "alice"}]
+        assert result.paths == [
+            "/admin/users.json",
+            "/user-badges/alice.json",
+            "/user-badges/gone.json",
+            "/admin/users.json",
+        ]
+
+
+class TestTagGroups:
+    def test_reads_the_whole_list_in_one_request(self) -> None:
+        # The endpoint ignores paging params, so a second request would read the same groups again.
+        group = {"id": 1, "name": "Products", "tags": [{"id": 4, "name": "ios", "slug": "ios"}]}
+        result = _driver().run("tag_groups", always(ScriptedResponse(json={"tag_groups": [group]})))
+        assert result.raised is None
+        assert result.rows == [group]
+        assert len(result.requests) == 1
+
+
 class TestErrorHandling:
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("unavailable", 503)])
     def test_retryable_statuses_are_retried_then_succeed(self, _name: str, status: int) -> None:

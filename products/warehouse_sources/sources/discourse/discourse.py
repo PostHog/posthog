@@ -243,6 +243,14 @@ def _without_post_content(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _without_topic_title(row: dict[str, Any]) -> dict[str, Any]:
+    """Discourse shows the admin identity the title of the post's topic on every grant, also for
+    a private message or a restricted category. `topic_id` stays, so the title joins from topics.
+    """
+    row.pop("topic_title", None)
+    return row
+
+
 def _coerce_incremental_cursor(value: Any) -> Optional[int]:
     if value is None:
         return None
@@ -369,6 +377,8 @@ def discourse_source(
         resource = build_resource()
         if endpoint == "user_actions":
             resource.add_filter(_is_public_activity).add_map(_without_post_content)
+        elif endpoint == "user_badges":
+            resource.add_map(_without_topic_title)
         return resource
 
     return SourceResponse(

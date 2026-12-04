@@ -109,6 +109,20 @@ USER_ACTIONS_FANOUT = DependentEndpointConfig(
     child_response_actions=[{"status_code": 404, "action": "ignore"}],
 )
 
+# `/user-badges/{username}.json` returns one user's grants, so it is also fetched once per user.
+USER_BADGES_FANOUT = DependentEndpointConfig(
+    parent_name="admin_users",
+    resolve_param="username",
+    resolve_field="username",
+    # The grant rows carry no user reference of their own.
+    include_from_parent=["id", "username"],
+    parent_field_renames={"id": "user_id", "username": "username"},
+    parent_params=dict(ADMIN_USERS_PARAMS),
+    # Discourse answers 404 when badges are turned off on the site, and for a user deleted between
+    # the listing and this fetch.
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
+
 
 # Discourse Admin API endpoints. Only `posts` and `user_actions` have a reliable incremental
 # cursor, because both are returned newest-first and are walked back only as far as the watermark.
@@ -225,6 +239,23 @@ DISCOURSE_ENDPOINTS: dict[str, DiscourseEndpointConfig] = {
         name="badges",
         path="/admin/badges.json",
         data_selector="badges",
+        paginated=False,
+    ),
+    "user_badges": DiscourseEndpointConfig(
+        name="user_badges",
+        path="/user-badges/{username}.json",
+        # The endpoint returns every grant in one response. `badges` and `granted_bies` beside it
+        # are lookups that the badges and admin_users tables already hold.
+        data_selector="user_badges",
+        primary_keys=["user_id", "id"],
+        paginated=False,
+        partition_key="granted_at",
+        fanout=USER_BADGES_FANOUT,
+    ),
+    "tag_groups": DiscourseEndpointConfig(
+        name="tag_groups",
+        path="/tag_groups.json",
+        data_selector="tag_groups",
         paginated=False,
     ),
 }
