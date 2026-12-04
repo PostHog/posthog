@@ -502,7 +502,6 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 
 def django_shell(code: str) -> str:
-    refuse_local_database_settings()
     env = pinned_env({**os.environ, **SANDBOX_ENV})
     env = {name: value for name, value in env.items() if not is_database_setting(name)}
     result = subprocess.run(
@@ -520,7 +519,7 @@ def django_shell(code: str) -> str:
 
 def cmd_seed(args: argparse.Namespace) -> int:
     state = load_state()
-    if state.get("user_id") and not state.get("api_keys_revoked"):
+    if state.get("user_id"):
         raise ControlError(
             f"This run already seeded team {state.get('team_id')}: send against it, or run `control cleanup` "
             "and launch a new run."
