@@ -1,8 +1,9 @@
 import logging
 from typing import Union, cast
+from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Prefetch, QuerySet
+from django.db.models import QuerySet
 
 from django_scim import constants
 from django_scim.adapters import SCIMGroup
@@ -45,36 +46,34 @@ class PostHogSCIMGroup(SCIMGroup):
 
     @staticmethod
     def _readable_memberships() -> QuerySet[RoleMembership]:
-        return (
-            RoleMembership.objects.valid_for_authorization()
-            .filter(user__in=User.objects.humans())
-            .select_related("user")
-            # User.from_db reads is_active while loading the related user.
-            .only("role_id", "user_id", "user__email", "user__is_active")
-        )
+        return RoleMembership.objects.valid_for_authorization().filter(user__in=User.objects.humans())
+
+    @staticmethod
+    def _member_dict(user_id: int, email: str, config: IdentityProviderConfig) -> dict:
+        member_id = str(user_id)
+        return {"value": member_id, "$ref": f"/scim/v2/{config.scim_slug}/Users/{member_id}", "display": email}
 
     @classmethod
-    def with_members(cls, queryset: QuerySet[Role]) -> QuerySet[Role]:
-        return queryset.prefetch_related(
-            Prefetch("roles", queryset=cls._readable_memberships(), to_attr="_scim_role_memberships")
+    def serialize_page(cls, queryset: QuerySet[Role], config: IdentityProviderConfig) -> list[dict]:
+        roles = list(queryset)
+        members_by_role: dict[UUID, list[dict]] = {role.id: [] for role in roles}
+        memberships = (
+            cls._readable_memberships()
+            .filter(role_id__in=members_by_role)
+            .values_list("role_id", "user_id", "user__email")
+            .iterator()
         )
+        for role_id, user_id, email in memberships:
+            members_by_role[role_id].append(cls._member_dict(user_id, email, config))
+        return [cls(role, config).to_dict(members=members_by_role[role.id]) for role in roles]
 
     @property
     def members(self) -> list[dict]:
         """
         Return list of group members in SCIM format.
         """
-        role_memberships = getattr(self.obj, "_scim_role_memberships", None)
-        if role_memberships is None:
-            role_memberships = self._readable_memberships().filter(role=self.obj)
-        return [
-            {
-                "value": str(rm.user_id),
-                "$ref": f"/scim/v2/{self._config.scim_slug}/Users/{rm.user_id}",
-                "display": rm.user.email,
-            }
-            for rm in role_memberships
-        ]
+        memberships = self._readable_memberships().filter(role=self.obj).values_list("user_id", "user__email")
+        return [self._member_dict(user_id, email, self._config) for user_id, email in memberships]
 
     def __init__(self, obj: Role, config: IdentityProviderConfig):
         super().__init__(obj)
@@ -89,7 +88,7 @@ class PostHogSCIMGroup(SCIMGroup):
             "schema": constants.SchemaURI.GROUP,
         }
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, members: list[dict] | None = None) -> dict:
         """
         Convert Role to SCIM Group format.
         """
@@ -97,7 +96,7 @@ class PostHogSCIMGroup(SCIMGroup):
             "schemas": [constants.SchemaURI.GROUP],
             "id": self.id,
             "displayName": self.display_name,
-            "members": self.members,
+            "members": self.members if members is None else members,
             "meta": {
                 "resourceType": self.resource_type,
                 "location": f"/scim/v2/{self._config.scim_slug}/Groups/{self.id}",
