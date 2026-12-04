@@ -205,16 +205,17 @@ unless_triggered = ["schema"]
 why = "the selector's subset runs; the queue runs the rest"
 
 [[stages.after_full_pass]]
-# A schema change blocks the full-run waiver, and a lib that core imports keeps the product matrix whole.
+# Only the selector's full-run request is waived: a product cascade runs again after a full pass, as in
+# turbo-discover.js. A schema change blocks the waiver, and a lib that core imports keeps the product matrix whole.
 groups = ["units"]
-kinds = ["selector_full", "unit_cascade", "model_cascade"]
+kinds = ["selector_full"]
 later = "queue"
 unless_triggered = ["schema", "libs"]
 why = "a full run already passed on this PR; the queue runs everything again"
 
 [[stages.after_full_pass]]
 groups = ["django"]
-kinds = ["selector_full", "unit_cascade", "model_cascade"]
+kinds = ["selector_full"]
 later = "queue"
 unless_triggered = ["schema"]
 why = "a full run already passed on this PR; the queue runs everything again"
