@@ -582,6 +582,9 @@ gc_check() { # $1 = label, $2 = rest of ~/.gitconfig, $3 = sandboxed command, $4
     fi
 }
 gc_from_root='echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git config --get gc.top'
+gc_check "an include that an empty global config does not fix is kept" \
+    '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' 'unset ' GIT_CONFIG_SYSTEM="$gc_home/dotfiles/x.gitconfig"
 gc_check "an unreadable include gives sandboxed git an empty global config" \
     '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' \
     'echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git --version >/dev/null && git config --list | grep -c "^gc\."; echo "${PIPESTATUS[0]}"' \
