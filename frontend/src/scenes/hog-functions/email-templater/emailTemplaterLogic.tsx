@@ -1323,11 +1323,6 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             // A transactional template's sender and reply-to belong to its own sends, so applying it keeps the
             // email's current ones.
             const { from: _from, replyTo: _replyTo, ...emailTemplateContent } = template.content.email
-            // Reads in flight hold the email the template replaces. A text-only template leaves the old canvas behind,
-            // so only a new edit may read it again.
-            cache.pendingDesignEdit = false
-            cache.baselineConfirmedBy = null
-            cache.editSession.lastReadHandedOver = ++cache.editSession.readsStarted
             // The values merge into the current email, so a body field the template omits is cleared to keep the
             // previous email's html or design from being sent.
             actions.setEmailTemplateValues({
@@ -1343,6 +1338,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 // editor reports the load before loadDesign returns, so the flag only covers this load.
                 cache.templateApplied = true
                 cache.lastEditorDesign = design
+                cache.baselineConfirmedBy = null
                 values.emailEditorRef?.editor?.loadDesign(
                     design,
                     emailTemplateContent.html,
