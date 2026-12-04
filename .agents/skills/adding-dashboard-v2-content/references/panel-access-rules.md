@@ -19,6 +19,7 @@ A member can be an editor of a board and have no access to a product one of its 
 | Layer      | What it refuses                                                | Where                                                                                           |
 | ---------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Board save | A create, update or restore that adds or changes a gated panel | `check_panel_access`, matching a rule's panel types and any of its query kinds inside the panel |
+| Tile query | A query of a gated kind in the board query batch               | `resource_for_query_kind`, called from `query_batch.py`                                         |
 | Frontend   | Showing or adding the tile                                     | The panel's `canView` option: a no-access message in the tile, and no entry in the add menu     |
 
 The frontend is for the person, not a control. The API takes any document and any query from anyone who can call it.
@@ -46,6 +47,9 @@ A product gated there needs no board-specific query check.
 A product not gated there stays readable through `/query` and HogQL targets, whatever the board save gate refuses.
 Before adding a product's tables there, find the queries that other products run as the signed-in user against those tables, because they fail for a member without access.
 
+Session replay is not gated there. A member without replay access can read recordings through `/query` or a HogQL target that selects from `session_replay_events`.
+Adding replay tables to `PRODUCT_RESOURCE_TABLES` would break the events list, error tracking issue events and the sessions timeline, which read those tables to find recordings. Until those handle a member without access, the board query batch refuses `RecordingsQuery` itself.
+
 ## Rules for the checks
 
 - Use `products.authorization.backend.facade.api.check` with an explicit `Subject`. Semgrep's `authorization-through-sdk` rule fails CI on a new direct `UserAccessControl` call.
@@ -57,5 +61,6 @@ Before adding a product's tables there, find the queries that other products run
 Extend the existing cases rather than adding files:
 
 - `test_saving_a_gated_panel_needs_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
+- `test_a_gated_query_runs_only_with_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_query_batch.py`: denied and allowed.
 
 Run each new case against the code without the gate and watch it fail.

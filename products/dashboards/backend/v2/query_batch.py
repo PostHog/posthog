@@ -61,6 +61,9 @@ from posthog.query_cache.results import decoded_size, prefetched_size
 from posthog.renderers import SafeJSONRenderer
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.contracts import QueryBatchBusy, QueryBatchInput
 from products.dashboards.backend.facade.enums import (
     QueryBatchEngine,
@@ -71,6 +74,7 @@ from products.dashboards.backend.facade.enums import (
 from products.dashboards.backend.v2 import observability
 from products.dashboards.backend.v2.cached_tiles import planned_cache_reads
 from products.dashboards.backend.v2.frames import frames_for, shape_kind
+from products.dashboards.backend.v2.panel_access import resource_for_query_kind
 from products.dashboards.backend.v2.telemetry import (
     TelemetryTargetError,
     assert_can_read_logs,
@@ -941,6 +945,18 @@ class QueryBatch:
                 continue
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
+        # TODO(2026-12-04): Gate each rule's product in HogQL through PRODUCT_RESOURCE_TABLES, as logs and tracing are,
+        # and drop this check. It sees only the top-level query kind, so a HogQL target that selects a product's tables
+        # directly still reads its data, and `/query` runs a gated kind such as RecordingsQuery with no product check.
+        for index, query in list(resolved.items()):
+            resource = resource_for_query_kind(query.query["kind"])
+            if resource and not authorization.check(
+                resource=Resource(type=ResourceType(resource), project_id=self._team.pk),
+                action=Action.VIEW,
+                subject=Subject(user_id=self._user.pk),
+            ):
+                self._add_ready(_error_line(index, UserAccessControlError(resource, "viewer"), team=self._team))
+                del resolved[index]
         if logql:
             try:
                 assert_can_read_logs(self._team, self._user, user_access_control)
