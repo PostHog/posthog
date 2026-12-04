@@ -7296,10 +7296,10 @@ Note: PostHog exposes only employees (POST /v1/people/search) and tasks (GET /v1
 
 Re-audited 2026-11-19 against: <https://apidocs.hibob.com/reference/llms.txt>
 
-- [ ] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high)
-- [ ] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high)
-- [ ] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium)
-- [ ] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium)
+- [x] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high). Added as `job_openings`, archived openings included, full refresh.
+- [x] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high). Added as `employee_work`, full refresh like the other bulk history tables.
+- [x] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium). Added as `interviews`, full refresh.
+- [x] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium). Added as `offers`, full refresh.
 - [ ] `Evaluations (POST /hiring/evaluations/search)` — Candidate scorecard evaluations tied to applications and interviews (medium)
 - [ ] `Goal cycles and goal types (POST /goals/goal-cycles/search; POST /goals/goal-types/search)` — Lookups that resolve the cycle and type ids on the goals we sync (medium)
 - [ ] `Employee field metadata (GET /company/people/fields)` — Field ids, names and types, to read the raw field ids returned on employee rows (medium)
@@ -14063,7 +14063,7 @@ Note: Only 3 static tables against a GraphQL Query type with 114 root fields plu
 
 ## Spacelift — gaps
 
-Today (12): `audit_trail_entries`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stacks`, `worker_pools`
+Today (15): `audit_trail_entries`, `blueprints`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stack_dependencies`, `stacks`, `worker_pools`, `workers`
 
 Diffed against: <https://docs.spacelift.io/integrations/api>
 
@@ -14071,10 +14071,10 @@ Diffed against: <https://docs.spacelift.io/integrations/api>
 - [x] `run.changesV (per-run resource changes)` — add/change/delete deltas per resource for each run - the core IaC change metric; runs are synced but their change breakdown is not (high)
 - [x] `searchEvaluationRecords` — policy evaluation records per run; joins to the policies table we already sync and shows which decisions actually fired (high)
 - [x] `searchModuleVersions` — module registry version history with test results and consumers; modules are synced but their versions are not (high)
-- [ ] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
-- [ ] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
-- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium)
-- [ ] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
+- [x] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
+- [x] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
+- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium) Skipped: searchRuns already returns tasks (type TASK), so the runs table covers them.
+- [x] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
 - [ ] `searchTemplates (and template deployments/versions)` — template catalog and deployment records, the newer provisioning surface (medium)
 - [ ] `stack.attachedContexts / attachedPolicies` — attachment join tables linking stacks to the contexts and policies already synced (medium)
 - [ ] `users (spacelift_user)` — account users and their space/role assignments; lets runs and audit entries be attributed to people (medium)

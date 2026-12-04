@@ -4136,8 +4136,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should correctly apply properties_to_set when updating person',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should correctly apply properties_to_set when updating person',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4170,7 +4170,6 @@ describe.each([
             })
 
             // Second event: Update the person with new properties via $identify
-            // This is where the bug manifests - properties_to_set is not applied in ASSERT_VERSION mode
             await ingester.handleKafkaBatch(
                 createKafkaMessages(
                     [
@@ -4187,8 +4186,6 @@ describe.each([
             )
 
             // Verify the properties were updated in the database
-            // BUG: With ASSERT_VERSION mode, properties_to_set is not merged into properties
-            // before writing to database, so only the original properties are written
             await waitForExpect(async () => {
                 const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
@@ -4219,8 +4216,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should correctly apply $set_once for new properties',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should correctly apply $set_once for new properties',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4282,8 +4279,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should preserve $set_once semantics across multiple events',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should preserve $set_once semantics across multiple events',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4373,79 +4370,75 @@ describe.each([
         }
     )
 
-    testWithTeamIngester(
-        'ASSERT_VERSION mode should correctly apply $unset operations',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
-        async ({ ingester, infra, team, token }) => {
-            const distinctId = new UUIDT().toString()
-            const timestamp = DateTime.now().toMillis()
+    testWithTeamIngester('should correctly apply $unset operations', {}, async ({ ingester, infra, team, token }) => {
+        const distinctId = new UUIDT().toString()
+        const timestamp = DateTime.now().toMillis()
 
-            // First event: Create a person with properties
-            await ingester.handleKafkaBatch(
-                createKafkaMessages(
-                    [
-                        new EventBuilder(team, distinctId)
-                            .withEvent('$identify')
-                            .withProperties({
-                                $set: {
-                                    name: 'Test User',
-                                    email: 'test@example.com',
-                                    to_remove: 'will be removed',
-                                },
-                            })
-                            .withTimestamp(timestamp)
-                            .build(),
-                    ],
-                    token
-                )
+        // First event: Create a person with properties
+        await ingester.handleKafkaBatch(
+            createKafkaMessages(
+                [
+                    new EventBuilder(team, distinctId)
+                        .withEvent('$identify')
+                        .withProperties({
+                            $set: {
+                                name: 'Test User',
+                                email: 'test@example.com',
+                                to_remove: 'will be removed',
+                            },
+                        })
+                        .withTimestamp(timestamp)
+                        .build(),
+                ],
+                token
             )
+        )
 
-            await waitForExpect(async () => {
-                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
-                expect(person).toBeDefined()
-                expect(person!.properties).toEqual(
-                    expect.objectContaining({
-                        name: 'Test User',
-                        email: 'test@example.com',
-                        to_remove: 'will be removed',
-                    })
-                )
-            })
-
-            // Second event: Unset a property
-            await ingester.handleKafkaBatch(
-                createKafkaMessages(
-                    [
-                        new EventBuilder(team, distinctId)
-                            .withEvent('$identify')
-                            .withProperties({
-                                $unset: ['to_remove'],
-                            })
-                            .withTimestamp(timestamp + 1)
-                            .build(),
-                    ],
-                    token
-                )
+        await waitForExpect(async () => {
+            const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
+            expect(person).toBeDefined()
+            expect(person!.properties).toEqual(
+                expect.objectContaining({
+                    name: 'Test User',
+                    email: 'test@example.com',
+                    to_remove: 'will be removed',
+                })
             )
+        })
 
-            // Verify the property was removed
-            await waitForExpect(async () => {
-                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
-                expect(person).toBeDefined()
-                expect(person!.properties).toEqual(
-                    expect.objectContaining({
-                        name: 'Test User',
-                        email: 'test@example.com',
-                    })
-                )
-                expect(person!.properties).not.toHaveProperty('to_remove')
-            })
-        }
-    )
+        // Second event: Unset a property
+        await ingester.handleKafkaBatch(
+            createKafkaMessages(
+                [
+                    new EventBuilder(team, distinctId)
+                        .withEvent('$identify')
+                        .withProperties({
+                            $unset: ['to_remove'],
+                        })
+                        .withTimestamp(timestamp + 1)
+                        .build(),
+                ],
+                token
+            )
+        )
+
+        // Verify the property was removed
+        await waitForExpect(async () => {
+            const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
+            expect(person).toBeDefined()
+            expect(person!.properties).toEqual(
+                expect.objectContaining({
+                    name: 'Test User',
+                    email: 'test@example.com',
+                })
+            )
+            expect(person!.properties).not.toHaveProperty('to_remove')
+        })
+    })
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should correctly apply properties after person merge',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should correctly apply properties after person merge',
+        {},
         async ({ ingester, infra, team, token }) => {
             const anonDistinctId = new UUIDT().toString()
             const identifiedDistinctId = new UUIDT().toString()
@@ -4510,8 +4503,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should correctly apply properties from multiple events in same batch',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should correctly apply properties from multiple events in same batch',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4584,8 +4577,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should handle combined $set and $unset in same event',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should handle combined $set and $unset in same event',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4650,8 +4643,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should handle $unset overlaps within a batch',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should handle $unset overlaps within a batch',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4737,8 +4730,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should preserve $set_once semantics within same batch',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should preserve $set_once semantics within same batch',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()
@@ -4793,8 +4786,8 @@ describe.each([
     )
 
     testWithTeamIngester(
-        'ASSERT_VERSION mode should handle combined $set and $unset within same batch',
-        { pluginServerConfig: { PERSON_BATCH_WRITING_DB_WRITE_MODE: 'ASSERT_VERSION' } },
+        'should handle combined $set and $unset within same batch',
+        {},
         async ({ ingester, infra, team, token }) => {
             const distinctId = new UUIDT().toString()
             const timestamp = DateTime.now().toMillis()

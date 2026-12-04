@@ -214,6 +214,24 @@ describe('healthCheckValues', () => {
         expect(healthRuleReadings({ status, values: { p_value: 0.71 } }, SRM_RULE, 'users')).toEqual(expected)
     })
 
+    it('healthRuleReadings: the pre-exposure test reads like the sample ratio test', () => {
+        const rule: HealthCheckRule = {
+            value: 'pre_exposure_p_value',
+            threshold: 0.001,
+            warns: 'below',
+            test: 'welch',
+            minimum: null,
+        }
+
+        expect(
+            healthRuleReadings({ status: 'finding', values: { pre_exposure_p_value: 0.00002 } }, rule, 'users')
+        ).toEqual([
+            { label: 'Test', text: "Welch's test, each variant's mean before exposure against the control's" },
+            { label: 'Result', text: 'p = 0.00002' },
+            { label: 'Warns when', text: 'p is below 0.001' },
+        ])
+    })
+
     it('healthRuleReadings: no exposure at all reads as none', () => {
         const rule: HealthCheckRule = {
             value: 'exposed_count',

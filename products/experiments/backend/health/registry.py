@@ -106,6 +106,12 @@ from products.experiments.backend.health.checks.new_flag_no_traffic import (
     new_flag_no_traffic_values,
 )
 from products.experiments.backend.health.checks.no_metric import no_metric, no_metric_values
+from products.experiments.backend.health.checks.pre_exposure_difference import (
+    PRE_EXPOSURE_P_VALUE,
+    pre_exposure_difference,
+    pre_exposure_difference_rows,
+    pre_exposure_difference_values,
+)
 from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
 from products.experiments.backend.health.checks.secondary_significance import (
     secondary_significance,
@@ -344,6 +350,25 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         run=early_significance,
         read=early_significance_values,
         read_rows=early_significance_rows,
+    ),
+    HealthCheck(
+        key=ExperimentHealthCheckKey.PRE_EXPOSURE_DIFFERENCE,
+        name="Variants that differed before exposure",
+        description=(
+            "Compares the variants on the primary metric before each user's first exposure, from the pre-exposure "
+            "values that CUPED reads. Random assignment gives variants whose users behave the same before exposure, "
+            "so a difference means that the assignment or the exposure tracking favors one variant, which biases the "
+            "results and the CUPED adjustment."
+        ),
+        run=pre_exposure_difference,
+        read=pre_exposure_difference_values,
+        read_rows=pre_exposure_difference_rows,
+        rule=ExperimentHealthCheckRule(
+            value=ExperimentHealthValueKey.PRE_EXPOSURE_P_VALUE,
+            threshold=PRE_EXPOSURE_P_VALUE,
+            warns=ExperimentHealthRuleSide.BELOW,
+            test=ExperimentHealthRuleTest.WELCH,
+        ),
     ),
     HealthCheck(
         key=ExperimentHealthCheckKey.METRICS_NOT_MATURED,

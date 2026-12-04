@@ -26,6 +26,7 @@ from products.experiments.backend.health.checks.early_significance import early_
 from products.experiments.backend.health.checks.exposure_filters import exposure_filters
 from products.experiments.backend.health.checks.forced_variant import forced_variant_release_condition
 from products.experiments.backend.health.checks.metrics_not_matured import window_open_for_first_users
+from products.experiments.backend.health.checks.pre_exposure_difference import pre_exposure_difference
 from products.experiments.backend.health.checks.split_changed import split_changed_mid_run
 from products.experiments.backend.health.context import HealthContext, PrimaryMetric
 from products.experiments.backend.health.skips import (
@@ -68,6 +69,7 @@ _BIAS_CHECKS = (
     release_conditions_changed_mid_run,
     forced_variant_release_condition,
     exposure_filters,
+    pre_exposure_difference,
 )
 
 

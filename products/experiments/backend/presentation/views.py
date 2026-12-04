@@ -985,8 +985,8 @@ class EnterpriseExperimentsViewSet(
         not read an input.
 
         Each check's `as_of` is the end of the data it read. `metric_calculation_failed` and
-        `metric_all_zero` read the latest calculation. `early_significance` and `result_ready` read
-        the primary metric's current result, and `split_changed_mid_run` reads the people that this
+        `metric_all_zero` read the latest calculation. `early_significance`, `pre_exposure_difference`
+        and `result_ready` read the primary metric's current result, and `split_changed_mid_run` reads the people that this
         result counts when the split changed. The `as_of` of these checks can be a day or more before
         the request when the results are out of date. A check that reads the flag's calls by release
         condition reads a scan that is cached for up to a day. A check that reads only settings gives
@@ -1168,6 +1168,14 @@ class EnterpriseExperimentsViewSet(
         (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
         confidence level divided across those comparisons, which no significant result passed. It
         needs a current result for every secondary metric.
+
+        A launched experiment whose first primary metric ran with CUPED gets the warning
+        `pre_exposure_difference` when a variant's mean of that metric in the CUPED lookback
+        before each user's first exposure differs from the control's (Welch's test, p below
+        0.001, at least 100 users in each). It reads the CUPED covariate of the metric's current
+        stored result, and `evidence` names the variant, both means and the percentage points
+        that the CUPED adjustment adds to the variant's difference. With no CUPED covariate, or
+        when no user had a value before exposure, the check doesn't apply.
 
         A running experiment with `only_count_matured_users` on gets the info
         `metrics_not_matured` while it is younger than the conversion or retention window of
