@@ -355,7 +355,18 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
     def test_hides_what_the_user_cannot_see(self, _name, denied, expected_outcomes):
         run_id = self._run_id(NOW - timedelta(hours=1))
         other_team = Team.objects.create(organization=self.organization)
-        self._sent(run_id, "welcome", NOW - timedelta(minutes=30), team=other_team if denied == "other_team" else None)
+        logged_under = (
+            create_batch_job_for_test(team_id=self.team.id, workflow_id=self.workflow_id)
+            if denied == "broadcast"
+            else self.workflow_id
+        )
+        self._sent(
+            run_id,
+            "welcome",
+            NOW - timedelta(minutes=30),
+            team=other_team if denied == "other_team" else None,
+            workflow_id=logged_under,
+        )
         flush_persons_and_events()
         if denied != "other_team":
             self.organization.available_product_features = [
