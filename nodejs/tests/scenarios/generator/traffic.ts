@@ -353,6 +353,7 @@ async function uploadAttachment(
         if (slot.status === 'upload') {
             signal.throwIfAborted()
             const put = await internalFetch(slot.url, { method: slot.method, headers: slot.headers, body: bytes })
+            await put.dump()
             if (put.status < 200 || put.status >= 300) {
                 return { accepted: false, status: put.status, outcome: 'attachment_upload_failed' }
             }
