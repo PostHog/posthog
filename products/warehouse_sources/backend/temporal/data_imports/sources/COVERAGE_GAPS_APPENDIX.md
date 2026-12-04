@@ -3402,9 +3402,9 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/Clarifai/clari
 - [x] `Deployments (ListDeployments, GET /v2/users/{user_id}/deployments)` — Model deployments on compute, to see what is serving and where (medium)
 - [x] `Compute clusters (ListComputeClusters, GET /v2/users/{user_id}/compute_clusters)` — Compute infrastructure the user owns, parent for nodepools and deployments (low)
 - [x] `Nodepools (ListNodepools, GET /v2/users/{user_id}/compute_clusters/{compute_cluster_id}/nodepools)` — Nodepool capacity and config per cluster, fan-out under compute clusters (low)
-- [ ] `Label orders (ListLabelOrders, GET /v2/users/{user_id}/apps/{app_id}/label_orders)` — Outsourced labeling orders and their status, to track labeling spend and progress (low)
+- [x] `Label orders (ListLabelOrders, GET /v2/users/{user_id}/apps/{app_id}/label_orders)` — Outsourced labeling orders and their status, to track labeling spend and progress (low)
 - [x] `Saved searches (ListSearches, GET /v2/users/{user_id}/apps/{app_id}/searches)` — Saved search definitions in the app (low)
-- [ ] `Status codes (ListStatusCodes, GET /v2/status_codes)` — Lookup that resolves the numeric status codes carried on inputs, annotations and model versions we sync (low)
+- [x] `Status codes (ListStatusCodes, GET /v2/status_codes)` — Lookup that resolves the numeric status codes carried on inputs, annotations and model versions we sync (low)
 
 Note (2026-11-19): The Swagger and docs hosts were not used. I decoded the serialized service descriptor in the official Python gRPC package and listed every List and Get method plus its HTTP path. Existing appendix items are all built and were not repeated. Excluded keys, secrets, scopes, uploads, streams, predict and output endpoints, logs, and model type or license catalogs. Most routes need parent IDs; apps and the user-level infra routes need only user_id. I did not confirm each response field list, only the method names and paths.
 
@@ -5253,11 +5253,11 @@ Diffed against: <https://api.elasticemail.com/public/v4/swagger>
 - [x] `/statistics/campaigns (Load Campaigns Stats)` — per-campaign delivery/engagement aggregates (sent, opened, clicked, bounced, unsubscribed) — the headline metric for the campaigns we already sync (high)
 - [x] `/lists/{listname}/contacts (Load Contacts in List)` — list membership join table linking the contacts and lists we already sync (high)
 - [x] `/statistics (Load Statistics)` — account-level delivery stats over a date range, the top-level deliverability rollup (high)
-- [ ] `/statistics/channels + /statistics/channels/{name}` — per-channel send stats for attributing volume across sending channels (medium)
-- [ ] `/subaccounts` — lookup resolving the sub-account that owns campaigns, events and statistics rows (medium)
+- [x] `/statistics/channels + /statistics/channels/{name}` — per-channel send stats for attributing volume across sending channels (medium)
+- [x] `/subaccounts` — lookup resolving the sub-account that owns campaigns, events and statistics rows (medium)
 - [x] `/verifications (Get Emails Verification Results)` — email verification outcomes per address, useful for list hygiene analysis (medium)
-- [ ] `/events/channels/{name} (Load Channel Events)` — channel-scoped event stream for splitting engagement events by sending channel (low)
-- [ ] `/suppressions/bounces, /suppressions/complaints, /suppressions/unsubscribes` — typed suppression sub-lists; only worth adding if the generic /suppressions payload does not carry the suppression type (low)
+- [ ] `/events/channels/{name} (Load Channel Events)` — channel-scoped event stream for splitting engagement events by sending channel (low) Skipped: every `/events` row already carries ChannelName, so this is a filtered copy of the events table.
+- [x] `/suppressions/bounces, /suppressions/complaints, /suppressions/unsubscribes` — typed suppression sub-lists; only worth adding if the generic /suppressions payload does not carry the suppression type (low)
 
 Note: The docs page at elasticemail.com/developers/api-documentation/rest-api is a Redoc shell; the real spec it links is https://api.elasticemail.com/public/v4/swagger (Elastic Email REST API 4.0.0, 74 paths). Source uses a static endpoint list in settings.py — no dynamic table discovery.
 
@@ -6297,7 +6297,7 @@ Note: Fulcrum's REST reference nav lists 182 pages. PostHog covers nearly every 
 
 ## FullStory — **thin**
 
-Today (4): `events`, `segments`, `sessions`, `users`
+Today (5): `datasets`, `events`, `segments`, `sessions`, `users`
 
 Diffed against: <https://developer.fullstory.com/server/sessions/introduction/>
 
@@ -6305,8 +6305,8 @@ Diffed against: <https://developer.fullstory.com/server/sessions/introduction/>
 - [x] `v2 sessions/{uid} (list sessions per user)` — session replay URLs and session metadata joined to the users already synced; drivable by iterating the users table (high). Added as `sessions` (fan-out over identified `users`). The endpoint is unpaginated and returns each user's most recent sessions only.
 - [x] `v1 segments (list segments)` — lookup naming each segment, and the handle needed to scope any export (high). Added as `segments`.
 - [ ] `v2 sessions/{id}/events (get session events)` — per-session event detail for funnel and rage-click analysis (medium). Skipped: Fullstory documents the real-time Sessions API as not intended for data export, it would need a second fan-out level (one request per session), and `events` already carries the same events in bulk.
-- [ ] `v2 datasets (list datasets)` — lookup describing the exportable datasets available to the account (medium)
-- [ ] `v1 exports/get-user-events` — per-user event history, an alternative to the segment export for smaller pulls (medium)
+- [x] `v2 datasets (list datasets)` — lookup describing the exportable datasets available to the account (medium). Added as `datasets` from the beta `GET /v2beta/datasets` listing (unpaginated, full refresh).
+- [ ] `v1 exports/get-user-events` — per-user event history, an alternative to the segment export for smaller pulls (medium) Skipped: the legacy raw export returns the same indexed events as the `events` segment export, one file per user, and needs an Architect-level key.
 
 Note: `events` uses the v1 segment-export / operations workflow, which is async but resumable. The v2 /sessions list endpoint is per-user (requires uid, email or session_uid) and is not paginated, so `sessions` is driven off the identified users listing rather than listed directly.
 
@@ -7296,10 +7296,10 @@ Note: PostHog exposes only employees (POST /v1/people/search) and tasks (GET /v1
 
 Re-audited 2026-11-19 against: <https://apidocs.hibob.com/reference/llms.txt>
 
-- [ ] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high)
-- [ ] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high)
-- [ ] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium)
-- [ ] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium)
+- [x] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high). Added as `job_openings`, archived openings included, full refresh.
+- [x] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high). Added as `employee_work`, full refresh like the other bulk history tables.
+- [x] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium). Added as `interviews`, full refresh.
+- [x] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium). Added as `offers`, full refresh.
 - [ ] `Evaluations (POST /hiring/evaluations/search)` — Candidate scorecard evaluations tied to applications and interviews (medium)
 - [ ] `Goal cycles and goal types (POST /goals/goal-cycles/search; POST /goals/goal-types/search)` — Lookups that resolve the cycle and type ids on the goals we sync (medium)
 - [ ] `Employee field metadata (GET /company/people/fields)` — Field ids, names and types, to read the raw field ids returned on employee rows (medium)
@@ -9079,7 +9079,7 @@ Re-audited 2026-11-19 against <https://docs.linkrunner.io/api-reference/data-api
 
 ## Linode — gaps
 
-Today (20): `account_transfer`, `database_types`, `databases`, `domains`, `events`, `images`, `invoice_items`, `invoices`, `linode_monthly_transfer`, `linode_types`, `linodes`, `lke_clusters`, `lke_node_pools`, `nodebalancers`, `payments`, `regions`, `users`, `volume_quota_usage`, `volume_quotas`, `volumes`
+Today (27): `account_transfer`, `database_types`, `databases`, `domains`, `events`, `images`, `invoice_items`, `invoices`, `linode_monthly_transfer`, `linode_types`, `linodes`, `lke_clusters`, `lke_node_pools`, `maintenances`, `nodebalancer_configs`, `nodebalancer_nodes`, `nodebalancers`, `object_storage_buckets`, `object_storage_transfer`, `payments`, `regions`, `support_ticket_replies`, `support_tickets`, `users`, `volume_quota_usage`, `volume_quotas`, `volumes`
 
 Diffed against: <https://raw.githubusercontent.com/linode/linode-api-openapi/main/openapi.json>
 
@@ -9091,10 +9091,10 @@ Diffed against: <https://raw.githubusercontent.com/linode/linode-api-openapi/mai
 - [x] `images` — custom and recovery images with size and expiry; a billed resource with no coverage today (medium)
 - [x] `databases/instances (plus databases/types)` — managed database inventory, a billed service class entirely absent from the current tables (medium)
 - [x] `lke/clusters/{clusterId}/pools` — node pool composition and autoscaling settings - the breakdown of the LKE clusters we already sync (medium)
-- [ ] `nodebalancers/{nodeBalancerId}/configs (+ /nodes)` — backend node membership per nodebalancer, resolving which instances sit behind each load balancer (medium)
-- [ ] `object-storage/buckets (+ object-storage/transfer, quotas usage)` — per-bucket size and object count plus transfer usage for storage cost attribution (medium)
-- [ ] `support/tickets (+ /{ticketId}/replies)` — support ticket volume and response history (medium)
-- [ ] `account/maintenance` — scheduled and completed host maintenance events per entity - explains reboots seen in the events table (medium)
+- [x] `nodebalancers/{nodeBalancerId}/configs (+ /nodes)` — backend node membership per nodebalancer, resolving which instances sit behind each load balancer (medium). Added as `nodebalancer_configs` (fan-out over `nodebalancers`) and `nodebalancer_nodes` (walks NodeBalancers, then configs, then nodes), both full refresh.
+- [x] `object-storage/buckets (+ object-storage/transfer, quotas usage)` — per-bucket size and object count plus transfer usage for storage cost attribution (medium). Added as `object_storage_buckets` and `object_storage_transfer` (one row), both full refresh. Object Storage quotas and their usage are not built yet.
+- [x] `support/tickets (+ /{ticketId}/replies)` — support ticket volume and response history (medium). Added as `support_tickets` (incremental on `updated` via X-Filter) and `support_ticket_replies` (fan-out over `support_tickets`, full refresh).
+- [x] `account/maintenance` — scheduled and completed host maintenance events per entity - explains reboots seen in the events table (medium). Added as `maintenances` (full refresh, no primary key: records have no id).
 - [x] `volumes/quotas (+ /volumes/quotas/{quotaId}/usage)` — Block Storage quota limits and current usage per region (medium). Added as `volume_quotas` and `volume_quota_usage` (fan-out over `volume_quotas`, full refresh). Quotas without usage data return 404 and get no usage row.
 
 Note: The Akamai/Linode techdocs site serves no spec directly; the authoritative OpenAPI is linode/linode-api-openapi on GitHub (openapi.json, spec version 4.229.1, 249 GET paths). Also unsynced but lower value: account/logins, tags, placement/groups, vpcs/subnets, networking/firewalls, longview, managed services and stackscripts.
@@ -14063,7 +14063,7 @@ Note: Only 3 static tables against a GraphQL Query type with 114 root fields plu
 
 ## Spacelift — gaps
 
-Today (12): `audit_trail_entries`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stacks`, `worker_pools`
+Today (15): `audit_trail_entries`, `blueprints`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stack_dependencies`, `stacks`, `worker_pools`, `workers`
 
 Diffed against: <https://docs.spacelift.io/integrations/api>
 
@@ -14071,10 +14071,10 @@ Diffed against: <https://docs.spacelift.io/integrations/api>
 - [x] `run.changesV (per-run resource changes)` — add/change/delete deltas per resource for each run - the core IaC change metric; runs are synced but their change breakdown is not (high)
 - [x] `searchEvaluationRecords` — policy evaluation records per run; joins to the policies table we already sync and shows which decisions actually fired (high)
 - [x] `searchModuleVersions` — module registry version history with test results and consumers; modules are synced but their versions are not (high)
-- [ ] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
-- [ ] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
-- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium)
-- [ ] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
+- [x] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
+- [x] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
+- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium) Skipped: searchRuns already returns tasks (type TASK), so the runs table covers them.
+- [x] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
 - [ ] `searchTemplates (and template deployments/versions)` — template catalog and deployment records, the newer provisioning surface (medium)
 - [ ] `stack.attachedContexts / attachedPolicies` — attachment join tables linking stacks to the contexts and policies already synced (medium)
 - [ ] `users (spacelift_user)` — account users and their space/role assignments; lets runs and audit entries be attributed to people (medium)

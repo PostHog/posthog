@@ -45725,7 +45725,7 @@ export namespace Schemas {
       /** When the email reached its current status. */
       status_at: string;
       /**
-         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have `transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
          * @nullable
          */
       reason: string | null;
@@ -53150,6 +53150,7 @@ export namespace Schemas {
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum = typeof ExperimentHealthFindingCodeEnum[keyof typeof ExperimentHealthFindingCodeEnum];
 
@@ -53187,6 +53188,7 @@ export namespace Schemas {
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53266,6 +53268,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum = typeof ExperimentHealthCheckKeyEnum[keyof typeof ExperimentHealthCheckKeyEnum];
 
@@ -53301,6 +53304,7 @@ export namespace Schemas {
       EventsBillingLimit: 'events_billing_limit',
       FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53342,7 +53346,8 @@ export namespace Schemas {
        * * `result_ready` - Result Ready
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       code: ExperimentHealthFindingCodeEnum;
       /**
          * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -53404,7 +53409,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       check: ExperimentHealthCheckKeyEnum;
     }
 
@@ -53498,6 +53504,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum = typeof ExperimentHealthValueKeyEnum[keyof typeof ExperimentHealthValueKeyEnum];
 
@@ -53576,6 +53586,10 @@ export namespace Schemas {
       LeftOutRowCount: 'left_out_row_count',
       UnknownVariantRowCount: 'unknown_variant_row_count',
       EmptyIdRowCount: 'empty_id_row_count',
+      PreExposureDays: 'pre_exposure_days',
+      PreExposureDifferencePercentage: 'pre_exposure_difference_percentage',
+      PreExposurePValue: 'pre_exposure_p_value',
+      CupedShiftPercentage: 'cuped_shift_percentage',
     } as const;
 
     /**
@@ -53592,12 +53606,14 @@ export namespace Schemas {
 
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
     export type ExperimentHealthRuleTestEnum = typeof ExperimentHealthRuleTestEnum[keyof typeof ExperimentHealthRuleTestEnum];
 
 
     export const ExperimentHealthRuleTestEnum = {
       ChiSquared: 'chi_squared',
+      Welch: 'welch',
     } as const;
 
     export interface ExperimentHealthRuleMinimum {
@@ -53675,7 +53691,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The value that the key must reach. Below it, the check reports no finding. */
       threshold: number;
@@ -53756,7 +53776,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The threshold, in the unit that the suffix of the key gives. */
       threshold: number;
@@ -53767,7 +53791,8 @@ export namespace Schemas {
       warns: ExperimentHealthRuleSideEnum;
       /** The statistical test that computes the value, for example chi_squared. Null for a count or a share.
        *
-       * * `chi_squared` - Chi-squared goodness-of-fit test */
+       * * `chi_squared` - Chi-squared goodness-of-fit test
+       * * `welch` - Welch's test of two means */
       test: ExperimentHealthRuleTestEnum | null;
       /** What the check needs before it judges. Null when the check judges from the first value. */
       minimum: ExperimentHealthRuleMinimum | null;
@@ -53816,7 +53841,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       key: ExperimentHealthCheckKeyEnum;
       /** The problem the check looks for, for example 'Metrics not set up'. */
       name: string;
