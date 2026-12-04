@@ -732,6 +732,14 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "system_table_read_through_a_join_mirrored_from_persons",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                joins=(("persons", "system.support_tickets"),),
+                denied=True,
+            ),
+            param(
                 "upstream_copy_edited_after_its_build",
                 "none",
                 "SELECT name FROM spans_src",
