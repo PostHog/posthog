@@ -725,8 +725,7 @@ class SavedQuery(Table):
         """A view whose `query` is loaded on first read. A team can store hundreds of MB of view SQL,
         and a query reads only the views it names, so a database build should not hold all of it."""
         view = cls(query="", **data)
-        # A missing field falls through to __getattr__, which loads it. Kept in __dict__ like
-        # TableNode's caches, so copies and pickles carry the loader without a pydantic field.
+        # Reading a field missing from __dict__ falls through to __getattr__, which loads it.
         del view.__dict__["query"]
         view.__dict__[_QUERY_LOADER_KEY] = load_queries
         return view
@@ -749,11 +748,9 @@ class SavedQuery(Table):
                 if query is None:
                     continue
                 view.__dict__["query"] = query
-                # Not `del`: another thread reading the same view, or the same view passed twice, may have dropped it.
                 view.__dict__.pop(_QUERY_LOADER_KEY, None)
 
-    # Defined at runtime only, as pydantic does with its own, because mypy types every unknown
-    # attribute of a class with a __getattr__ as Any, which hides misspelt attribute names.
+    # Hidden from mypy, as pydantic hides its own, so misspelt attribute names still fail type checking.
     if not TYPE_CHECKING:
 
         def __getattr__(self, name: str) -> Any:

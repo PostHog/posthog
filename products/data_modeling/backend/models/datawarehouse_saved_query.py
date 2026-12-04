@@ -699,7 +699,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
         return fields
 
 
-def _bound_sql(sql: Any) -> str:
+def _bound_sql(sql: str | None) -> str:
     if sql is None:
         raise Exception("Saved query is missing a query definition")
     return bind_window_start_sql(sql)

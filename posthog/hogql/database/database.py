@@ -2616,9 +2616,9 @@ class Database(BaseModel):
                         .order_by("name")
                         # credential attached in bulk below, not joined per row; the access-control
                         # creator check compares created_by_id, so created_by is not joined either
-                        .select_related("table", "managed_viewset")
                         .defer("query")
                         .annotate(**view_engine_annotations())
+                        .select_related("table", "managed_viewset")
                     )
                     all_saved_queries = list(queryset)
                     saved_queries = [
