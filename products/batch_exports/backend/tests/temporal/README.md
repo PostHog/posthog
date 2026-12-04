@@ -168,6 +168,114 @@ DEBUG=1 SNOWFLAKE_WAREHOUSE='your-warehouse' SNOWFLAKE_USERNAME='your-username' 
 
 Replace the `SNOWFLAKE_*` environment variables with the values obtained from the setup steps.
 
+### Snowflake CI setup
+
+The CI job uses a GitHub OIDC token to sign in as a Snowflake bootstrap user.
+Snowflake grants the bootstrap user access to two procedures in the CI account.
+Those procedures create and drop a separate service user for each run attempt.
+The runner keeps the private key in its temporary directory and passes it to pytest.
+The test step removes the OIDC request credentials from its environment before it starts pytest.
+GitHub grants OIDC permission to the whole job, including other code that runs in that job.
+
+#### GitHub environment and claims
+
+Create the `warehouse-destinations-snowflake-ci` GitHub environment and add these variables.
+
+| Variable                                               | Value                                                                                   |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT`             | The existing CI account identifier for the Python connector, for example `org-account`. |
+| `WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE`           | `WAREHOUSE_DESTINATIONS_CI_WH`.                                                         |
+| `WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_PR_SUBJECT`     | The exact `sub` from an eligible pull request job.                                      |
+| `WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_MANUAL_SUBJECT` | The exact `sub` from the manual job.                                                    |
+
+Run the workflow for each event with its subject variable unset to read the claims.
+For the manual probe, select the branch with these changes in the workflow dispatch menu.
+The mint step reports only selected claims and stops before connecting to Snowflake when the subject is unset.
+Use the reported values to set the variables and configure Snowflake.
+Keep the repository OIDC subject template in place because existing AWS roles depend on it.
+[GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc)
+
+Snowflake checks the GitHub issuer, the exact subject, the audience, and the token signature and lifetime.
+With GitHub's default subject format, both events use the repository and environment in `sub`.
+Other workflows in the repository that can use this environment and request OIDC tokens can use a shared subject.
+The account-specific audience limits token reuse across Snowflake accounts.
+It does not restrict which workflow can request a token.
+The helper checks the workflow path, event, repository, and environment as diagnostics.
+Snowflake enforces those details only when they are part of the configured subject.
+Have Team Security review the observed subjects and the GitHub environment's deployment rules before enabling the identity.
+[Snowflake workload identity federation](https://docs.snowflake.com/en/user-guide/workload-identity-federation)
+
+#### Snowflake administrator setup
+
+Run the [admin SQL](../../../../../.github/scripts/warehouse_destinations_snowflake_admin.sql) in the dedicated CI account.
+It transfers ownership of `WAREHOUSE_DESTINATIONS_CI_ROLE` to the procedure owner and copies existing grants.
+Ownership lets the procedure grant this role without the global `MANAGE GRANTS` privilege.
+The bootstrap role has procedure access and usage on the existing capped warehouse.
+Keep the existing warehouse and its resource monitor.
+[Snowflake role-grant privileges](https://docs.snowflake.com/en/sql-reference/sql/grant-role)
+
+Create the bootstrap identity after you confirm the claims.
+Replace the subject and audience placeholders with the values from GitHub.
+The audience has the form `https://<lowercase-account-identifier>.snowflakecomputing.com`.
+
+```sql
+USE ROLE ACCOUNTADMIN;
+CREATE USER WAREHOUSE_DESTINATIONS_CI_BOOTSTRAP
+    TYPE = SERVICE
+    DEFAULT_ROLE = 'WAREHOUSE_DESTINATIONS_CI_BOOTSTRAP_ROLE'
+    DEFAULT_SECONDARY_ROLES = ()
+    WORKLOAD_IDENTITY = (
+        TYPE = OIDC
+        ISSUER = 'https://token.actions.githubusercontent.com'
+        SUBJECT = '<observed PR subject>'
+        OIDC_AUDIENCE_LIST = ('<observed account-specific audience>')
+    );
+GRANT ROLE WAREHOUSE_DESTINATIONS_CI_BOOTSTRAP_ROLE TO USER WAREHOUSE_DESTINATIONS_CI_BOOTSTRAP;
+```
+
+If the manual job uses a different subject, register it on the same user.
+
+```sql
+ALTER USER WAREHOUSE_DESTINATIONS_CI_BOOTSTRAP ADD WORKLOAD IDENTITY MANUAL
+    TYPE = OIDC
+    ISSUER = 'https://token.actions.githubusercontent.com'
+    SUBJECT = '<observed manual subject>'
+    OIDC_AUDIENCE_LIST = ('<observed account-specific audience>');
+```
+
+The workflow uses the pinned Python connector's `WORKLOAD_IDENTITY` authenticator with provider `OIDC`.
+[Snowflake custom OIDC provider setup](https://docs.snowflake.com/en/user-guide/workload-identity-federation#authenticate-using-a-custom-openid-connect-oidc-provider)
+
+#### Validate expiry and cutover
+
+Snowflake sets `DAYS_TO_EXPIRY = 1` when it creates the run user.
+The mint procedure checks the expiry timestamp before it grants the test role.
+The test role grant also expires after one hour.
+Both limits apply when a run stops before cleanup.
+Manual runs sweep expired run users and test objects left by earlier runs.
+[Snowflake user expiry](https://docs.snowflake.com/en/sql-reference/sql/create-user)
+
+Before cutover, validate idle expiry in the CI account with an admin-controlled key.
+
+1. On a secure workstation, generate an RSA key and select a fresh name of the form
+   `WAREHOUSE_DESTINATIONS_CI_RUN_0_1_<32 uppercase hex digits>`.
+   As `ACCOUNTADMIN`, select the capped CI warehouse and call `MINT_RUN_USER`.
+   Pass the name, the base64-encoded DER public key, and the lowercase SHA-256 hex digest of a random cleanup token.
+2. Use the private key to open a fresh connector session with `authenticator="SNOWFLAKE_JWT"` and `role="PUBLIC"`.
+   Confirm that the connection works and close it.
+   Using `PUBLIC` isolates the login test from the timed grant on the CI role.
+3. Leave the user and key in place to simulate a canceled runner.
+   As the procedure owner, use `SHOW USERS` to record the user's `expires_at_time`.
+   After that time, confirm the user still exists and retry a fresh login with the same key.
+   Check the Snowflake login history to confirm the expiry caused the rejection.
+4. Drop the probe user and delete its local key after the check.
+   Keep the key on the workstation throughout the probe.
+
+Verify a successful same-repository PR run and a successful manual dispatch from `master` after merge.
+Check that both runs clean up their run user and that the manual sweep preserves live users and unrelated objects.
+Keep the six existing `WAREHOUSE_DESTINATIONS_SNOWFLAKE_*` organization secrets and the old key until these checks pass.
+The repository owner handles secret deletion and key retirement after cutover.
+
 ## Testing Azure Blob Storage batch exports
 
 Azure Blob Storage batch exports are tested against the [Azurite](https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azurite) emulator available in the local development stack. This allows running tests without requiring real Azure credentials.

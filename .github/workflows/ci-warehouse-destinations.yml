@@ -1,25 +1,10 @@
-# Runs the warehouse destination tests against the real vendor, one matrix row per warehouse destination.
-# The tests live under products/batch_exports/. Today the only row is Snowflake. To add a destination, extend the PR paths filter and add a matrix row,
-# mark its tests `requires_vendor_credentials(vendor="<destination>")`, and add a test step and a cleanup step
-# for it that map its own secrets by name. Its secrets use the same prefix, for example WAREHOUSE_DESTINATIONS_BIGQUERY_*.
+# Runs the warehouse destination tests under products/batch_exports/ against the real vendor.
+# Keep other vendors in separate jobs because OIDC permission applies to every row of the Snowflake job.
 #
-# The Snowflake steps read these org-level Actions secrets, shared with PostHog/posthog only
-# (key-pair auth only, no password):
-#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT, WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME,
-#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE, WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE,
-#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key, base64 on one line),
-#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
-# Every workflow in this repo can read org secrets, so only the two Snowflake steps below name them.
-#
-# They point at a CI-only Snowflake account with no production data:
-#   service user WAREHOUSE_DESTINATIONS_CI_USER (TYPE = SERVICE, RSA key only),
-#   role WAREHOUSE_DESTINATIONS_CI_ROLE (CREATE DATABASE, CREATE USER, CREATE ROLE on the account, and USAGE on the warehouse),
-#   warehouse WAREHOUSE_DESTINATIONS_CI_WH (XSMALL, AUTO_SUSPEND 60),
-#   resource monitor WAREHOUSE_DESTINATIONS_CI_RM (20 credits a month, suspends at 100%).
-# The role and warehouse secrets must hold these exact uppercase names, because the test fixtures quote them.
+# Snowflake OIDC setup is in products/batch_exports/backend/tests/temporal/README.md.
 #
 # This check is intentionally not required: a vendor outage must not block merges.
-# It runs on GitHub-hosted runners, so the secrets never reach a Depot runner and Depot needs no egress rule.
+# GitHub-hosted runners can reach Snowflake without a Depot egress rule.
 name: Warehouse destinations CI
 
 on:
@@ -30,7 +15,10 @@ on:
             - '.github/workflows/ci-warehouse-destinations.yml'
             - '.github/scripts/warehouse_destinations_drop_test_databases.py'
             - '.github/scripts/warehouse-destinations-snowflake-credentials.sh'
+            - '.github/scripts/warehouse_destinations_snowflake_identity.py'
+            - '.github/scripts/warehouse_destinations_snowflake_admin.sql'
             - '.github/scripts/test_warehouse_destinations_drop_test_databases.py'
+            - '.github/scripts/test_warehouse_destinations_snowflake_identity.py'
             - '.github/actions/temporal-test-servers/action.yml'
             - 'posthog/test/temporal_test_servers.py'
             - 'posthog/models/integration/snowflake.py'
@@ -103,19 +91,25 @@ env:
 jobs:
     warehouse-destination-tests:
         name: Warehouse destination tests (${{ matrix.destination }})
-        # Fork PRs get no secrets, so they skip. Drafts skip too, and so does the merge queue, whose PRs
-        # open as drafts: every run costs vendor credits.
+        # Skip forks, drafts, and queue runs to limit vendor credit use.
         if: >-
             !cancelled()
+            && github.repository == 'PostHog/posthog'
             && ((github.event_name == 'pull_request'
                 && github.event.pull_request.head.repo.full_name == github.repository
                 && github.event.pull_request.draft != true
                 && !startsWith(github.head_ref, 'trunk-merge/'))
-                || (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog'))
+                || github.event_name == 'workflow_dispatch')
         runs-on: ubuntu-24.04
         timeout-minutes: 45
+        environment: warehouse-destinations-snowflake-ci
         permissions:
             contents: read
+            id-token: write
+        env:
+            SNOWFLAKE_ACCOUNT: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
+            SNOWFLAKE_WAREHOUSE: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE }}
+            SNOWFLAKE_ROLE: WAREHOUSE_DESTINATIONS_CI_ROLE
         strategy:
             fail-fast: false
             matrix:
@@ -330,10 +324,23 @@ jobs:
                   rm server.tar.gz
                   echo "dir=$server_dir" >> "$GITHUB_OUTPUT"
 
-            # Secrets stay in this step's env. GitHub masks secret values in logs, but not lines derived from them,
-            # so each line of the decoded key is masked before use. No artifact is uploaded: GitHub does not mask them.
-            # The tests also hold the key decrypted in memory, which no mask covers, so never add --showlocals here.
-            # The fixtures read the SNOWFLAKE_* names, so this step maps the prefixed org secrets onto them.
+            - name: Check Snowflake credential helpers
+              if: matrix.destination == 'snowflake'
+              run: |
+                  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+                  exec python -m pytest -q -c /dev/null -p no:cacheprovider --noconftest \
+                      .github/scripts/test_warehouse_destinations_snowflake_identity.py \
+                      .github/scripts/test_warehouse_destinations_drop_test_databases.py
+
+            - name: Mint a Snowflake run user
+              id: snowflake-mint
+              if: matrix.destination == 'snowflake'
+              env:
+                  SNOWFLAKE_OIDC_PR_SUBJECT: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_PR_SUBJECT }}
+                  SNOWFLAKE_OIDC_MANUAL_SUBJECT: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_MANUAL_SUBJECT }}
+              run: python .github/scripts/warehouse_destinations_snowflake_identity.py mint
+
+            # pytest holds the private key in memory, so keep --showlocals off.
             - name: Run Snowflake destination tests
               id: snowflake-tests
               if: matrix.destination == 'snowflake'
@@ -341,12 +348,6 @@ jobs:
                   POSTHOG_TEMPORAL_TEST_SERVER_DIR: ${{ steps.temporal-binaries.outputs.dir }}
                   POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
                   TEST_PATHS: ${{ matrix.test_paths }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
                   : "${POSTHOG_TEMPORAL_TEST_SERVER_DIR:?Verified Temporal test servers are required}"
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
@@ -356,7 +357,7 @@ jobs:
                   export ENCRYPTION_SALT_KEYS
                   read -r -a test_targets <<< "$TEST_PATHS"
                   # The JUnit report stays in RUNNER_TEMP and is never uploaded; the next step only summarizes it.
-                  pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5 \
+                  exec pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5 \
                       --junitxml="$RUNNER_TEMP/warehouse-destinations-junit.xml"
 
             # Annotations show the counts and failing tests on the PR. They pass through the same secret masking
@@ -398,24 +399,23 @@ jobs:
                   PY
 
             - name: Drop this run's Snowflake test objects
-              # always() so a cancelled or failed test run still cleans up; it needs the Python install.
-              if: always() && matrix.destination == 'snowflake' && steps.install-python.outcome == 'success'
-              env:
-                  EVENT_NAME: ${{ github.event_name }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+              if: always() && steps.snowflake-mint.outcome == 'success'
               run: |
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
                   args=(--run-id "$GITHUB_RUN_ID")
                   # Manual runs sweep objects left by cancelled jobs.
-                  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+                  if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
                       args+=(--older-than-hours 24)
                   fi
                   python .github/scripts/warehouse_destinations_drop_test_databases.py "${args[@]}"
+
+            - name: Drop the Snowflake run user
+              # A failed mint can still have created the user before losing its connection.
+              if: always() && steps.snowflake-mint.outcome != 'skipped' && steps.snowflake-mint.outcome != ''
+              env:
+                  SNOWFLAKE_OIDC_PR_SUBJECT: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_PR_SUBJECT }}
+                  SNOWFLAKE_OIDC_MANUAL_SUBJECT: ${{ vars.WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_MANUAL_SUBJECT }}
+              run: python .github/scripts/warehouse_destinations_snowflake_identity.py drop
 
     # Collates the matrix into one check, so it can be made required later. It is not required today.
     warehouse_destination_tests_pass:

@@ -102,6 +102,9 @@ rules:
           - '/scripts/warehouse_destinations_drop_test_databases.py'
           - '/scripts/test_warehouse_destinations_drop_test_databases.py'
           - '/scripts/warehouse-destinations-snowflake-credentials.sh'
+          - '/scripts/warehouse_destinations_snowflake_admin.sql'
+          - '/scripts/warehouse_destinations_snowflake_identity.py'
+          - '/scripts/test_warehouse_destinations_snowflake_identity.py'
       owners: [team-devex, batch-exports]
     - match:
           - '/workflows/ci-agent-proxy.yml'
