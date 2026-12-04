@@ -807,14 +807,7 @@ function buildMergedSubmissionsSubquery(
         'uuid AS event_uuid',
         'timestamp',
         'person_id',
-        ...(includeRespondentMetadata
-            ? [
-                  'distinct_id',
-                  'properties.`$session_id` AS session_id',
-                  'properties AS event_properties',
-                  'person.properties AS person_properties',
-              ]
-            : []),
+        ...(includeRespondentMetadata ? ['distinct_id', 'properties.`$session_id` AS session_id'] : []),
         // Read only when the user adds its column, because an unconditional read costs every
         // responses query one more property read and one more argMax. The metadata columns above
         // always reach a caller, so they stay unconditional.
@@ -836,8 +829,6 @@ function buildMergedSubmissionsSubquery(
             ? [
                   'argMax(distinct_id, tuple(timestamp, event_uuid)) AS distinct_id',
                   'argMax(session_id, tuple(timestamp, event_uuid)) AS session_id',
-                  'argMax(event_properties, tuple(timestamp, event_uuid)) AS event_properties',
-                  'argMax(person_properties, tuple(timestamp, event_uuid)) AS person_properties',
                   'argMax(event, tuple(timestamp, event_uuid)) AS latest_event',
               ]
             : []),
@@ -1029,6 +1020,16 @@ export function buildSurveyResponsesQuery(
         includeRespondentMetadata: true,
         propertyReads,
     })
+    // HogQL rejects an aggregate over a whole properties column, so the merge cannot carry the
+    // event and person properties. The survey filters are not repeated here, because the join
+    // already keeps only those events and the filters would parse every event's properties again.
+    // LIMIT 1 BY drops the extra copies an event can have until ClickHouse merges duplicate rows.
+    const withProperties = `SELECT merged.*, properties AS event_properties, person.properties AS person_properties
+        FROM events
+        INNER JOIN (${merged}) AS merged ON events.uuid = merged.uuid
+        WHERE event IN ('${SurveyEventName.SENT}', '${SurveyEventName.DISMISSED}', '${SurveyEventName.ABANDONED}')
+            ${filters.timestampFilter}
+        LIMIT 1 BY events.uuid`
     const answers = survey.questions.map((question, index) =>
         question.type !== SurveyQuestionType.Link ? mergedAnswerAlias(index) : 'NULL'
     )
@@ -1047,7 +1048,7 @@ export function buildSurveyResponsesQuery(
         // Last, so the row actions stay in the rightmost column.
         'uuid AS actions',
     ]
-    return `SELECT ${columns.join(',\n')} FROM (${merged}) ORDER BY submitted_at DESC`
+    return `SELECT ${columns.join(',\n')} FROM (${withProperties}) ORDER BY submitted_at DESC`
 }
 
 /**
@@ -1080,12 +1081,19 @@ export function buildSurveyResponsesExportQuery(
     const { chosen, propertyReads } = chooseColumns(responseColumns)
     const merged = buildMergedSubmissionsSubquery(survey, filters, questions, {
         includeRespondentMetadata: true,
-        propertyReads,
+        propertyReads: [
+            ...propertyReads,
+            {
+                alias: 'respondent_email',
+                expression:
+                    "coalesce(nullIf(JSONExtractString(person.properties, '$email'), ''), nullIf(JSONExtractString(person.properties, 'email'), ''), '')",
+            },
+        ],
     })
     const columns = ['Respondent ID', 'Email', 'Submitted at (UTC)', 'Status']
     const expressions = [
         'distinct_id',
-        "coalesce(nullIf(JSONExtractString(person_properties, '$email'), ''), nullIf(JSONExtractString(person_properties, 'email'), ''), '')",
+        'respondent_email',
         "formatDateTime(submitted_at, '%Y-%m-%d %H:%i:%S', 'UTC')",
         "multiIf(outcome = 'completed', 'Completed', outcome = 'dismissed', 'Dismissed', 'Abandoned')",
     ]
