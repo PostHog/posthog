@@ -87,6 +87,7 @@ from products.messaging.backend.models.transactional_email_key import lock_team_
 from products.messaging.backend.services.code_email_source import source_detection_enabled
 from products.messaging.backend.services.html_text import text_from_html
 from products.messaging.backend.services.push_digest import push_digest
+from products.messaging.backend.services.refused_send_status import record_refused_sends
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
 from products.messaging.backend.tasks import detect_code_email_source_task
 from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
@@ -631,13 +632,28 @@ def _sendable_workflow_id(team_id: int, template: TransactionalTemplate) -> UUID
     return template.transactional_hog_flow_id
 
 
+class _InactiveWorkflow(TransactionalEmailPaused):
+    def __init__(self, hog_flow_id: UUID) -> None:
+        super().__init__("This email's workflow isn't active. Turn it back on to send.")
+        self.hog_flow_id = hog_flow_id
+
+
 def _require_active(team_id: int, hog_flow_id: UUID) -> None:
     try:
         workflow = get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id))
     except WorkflowNotFound as e:
         raise TransactionalEmailPaused("This email's workflow no longer exists.") from e
     if workflow.status != "active":
-        raise TransactionalEmailPaused("This email's workflow isn't active. Turn it back on to send.")
+        raise _InactiveWorkflow(hog_flow_id)
+
+
+@contextmanager
+def _logged_when_inactive(team_id: int, to: str) -> Iterator[None]:
+    try:
+        yield
+    except _InactiveWorkflow as e:
+        record_refused_sends(team_id, e.hog_flow_id, [to], e.code)
+        raise
 
 
 def _code_email_workflow_id(team_id: int, key: str, sensitive: bool | None) -> UUID:
@@ -673,6 +689,16 @@ def _template_for_key(team_id: int, key: str) -> MessageTemplate | None:
 
 def known_key(team_id: int, key: str) -> TransactionalEmailKey | None:
     return TransactionalEmailKey.objects.for_team(team_id, canonical=True).filter(key=key).first()
+
+
+def _existing_key_workflow_id(team_id: int, key: str) -> UUID | None:
+    template = _template_for_key(team_id, key)
+    if template is not None:
+        hog_flow_id = template.transactional_hog_flow_id if template.type == "email" else None
+    else:
+        known = known_key(team_id, key)
+        hog_flow_id = known.hog_flow_id if known is not None else None
+    return hog_flow_id if hog_flow_id is not None and _workflow_exists(team_id, hog_flow_id) else None
 
 
 def _key_workflow_id(team_id: int, key: str) -> UUID | None:
@@ -760,11 +786,12 @@ def send_transactional_email(
     _check_send_request(to, idempotency_key)
     with transactional_email_stage("workflow_lookup"):
         # A template passed in must be one of the team's templates that is not deleted, as this lookup returns.
-        if isinstance(template, UUID):
-            model = MessageTemplate.objects.get(team_id=team.id, id=template, deleted=False)
-            hog_flow_id = _transactional_workflow_id(team.id, model)
-        else:
-            hog_flow_id = _transactional_workflow_id(team.id, template)
+        with _logged_when_inactive(team.id, to):
+            if isinstance(template, UUID):
+                model = MessageTemplate.objects.get(team_id=team.id, id=template, deleted=False)
+                hog_flow_id = _transactional_workflow_id(team.id, model)
+            else:
+                hog_flow_id = _transactional_workflow_id(team.id, template)
     payload = _send_payload(to, distinct_id, message_data, idempotency_key, scheduled_at=scheduled_at)
     return _queue(team.id, hog_flow_id, payload, run_transactional_workflow, timeout=timeout)
 
@@ -780,8 +807,9 @@ def send_code_email(
 ) -> QueuedEmail:
     _check_send_request(to, idempotency_key, (*email.cc, *email.bcc))
     with transactional_email_stage("workflow_lookup"):
-        accepted_send, sandbox_warning = _accepted_send(team, email)
-        hog_flow_id = _code_email_workflow_id(team.id, email.key, email.sensitive)
+        accepted_send, sandbox_warning = _refused_unless_sendable(team, email, [to])
+        with _logged_when_inactive(team.id, to):
+            hog_flow_id = _code_email_workflow_id(team.id, email.key, email.sensitive)
     payload = {**_send_payload(to, distinct_id, {}, idempotency_key, scheduled_at=scheduled_at), "send": accepted_send}
     return _queue(team.id, hog_flow_id, payload, send_accepted_transactional_email, sandbox_warning=sandbox_warning)
 
@@ -811,7 +839,9 @@ def send_email_batch(
 
 def send_code_email_batch(team: Team, email: CodeEmail, recipients: Sequence[BatchRecipient]) -> EmailBatchSent:
     with transactional_email_stage("workflow_lookup"):
-        accepted_send, fallback_warning = _accepted_send(team, email)
+        accepted_send, fallback_warning = _refused_unless_sendable(
+            team, email, [recipient.to for recipient in recipients if recipient.refusal is None]
+        )
         hog_flow_id = _code_workflow_id(team.id, email.key, email.sensitive)
     return _queue_batch(
         team.id,
@@ -877,6 +907,26 @@ def _send_payload(
     if scheduled_at is not None:
         payload["scheduled_at"] = scheduled_at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     return payload
+
+
+def _refused_unless_sendable(
+    team: Team, email: CodeEmail, recipients: Sequence[str]
+) -> tuple[dict[str, Any], SendWarning | None]:
+    try:
+        return _accepted_send(team, email)
+    except SenderNotVerified:
+        _record_sender_refusal(team.id, email.key, recipients)
+        raise
+
+
+def _record_sender_refusal(team_id: int, key: str, recipients: Sequence[str]) -> None:
+    try:
+        hog_flow_id = _existing_key_workflow_id(team_id, key)
+    except Exception as e:
+        logger.warning("transactional_email_refused_send_lookup_failed", team_id=team_id, error=type(e).__name__)
+        return
+    if hog_flow_id is not None:
+        record_refused_sends(team_id, hog_flow_id, recipients, SenderNotVerified.code)
 
 
 def _accepted_send(team: Team, email: CodeEmail) -> tuple[dict[str, Any], SendWarning | None]:
