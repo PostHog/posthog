@@ -20,19 +20,19 @@ export interface Look {
     profile: number[]
 }
 
-const profile = (heightAt: (u: number, index: number) => number): number[] =>
+export const profile = (heightAt: (u: number, index: number) => number): number[] =>
     Array.from({ length: PROFILE_POINTS }, (_, index) => heightAt(index / (PROFILE_POINTS - 1), index))
 
-const flat = (): number[] => profile(() => GROUND_Y + 40)
+export const flat = (): number[] => profile(() => GROUND_Y + 40)
 
-const hills = (seed: number, base: number, amplitude: number): number[] => {
+export const hills = (seed: number, base: number, amplitude: number): number[] => {
     const random = seeded(seed)
     const a = random() * 6
     const b = random() * 6
     return profile((u) => base - amplitude * (0.65 * Math.sin(u * 5.3 + a) + 0.35 * Math.sin(u * 11.7 + b)))
 }
 
-const jagged = (seed: number, base: number, amplitude: number): number[] => {
+export const jagged = (seed: number, base: number, amplitude: number): number[] => {
     const random = seeded(seed)
     return profile(
         (u, index) => base - amplitude * (0.5 * Math.sin(u * 4.1 + seed) + (index % 2 ? 0.2 : 0.75) * random())

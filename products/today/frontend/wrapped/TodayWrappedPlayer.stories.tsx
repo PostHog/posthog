@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { Textarea } from '@posthog/quill'
 
-import { type Script, sampleScript } from 'products/today/packages/canvas-player/src/index'
+import { type Script, type ThemeName, sampleScript } from 'products/today/packages/canvas-player/src/index'
 
 import { TodayWrappedPlayer } from './TodayWrappedPlayer'
 
@@ -23,7 +23,7 @@ function parseScript(source: string): Script | string {
 }
 
 /** Edit the script on the left and the player on the right restarts with it. */
-function WrappedPlayground(): JSX.Element {
+function WrappedPlayground({ theme }: { theme: ThemeName }): JSX.Element {
     const [source, setSource] = useState(() => JSON.stringify(sampleScript, null, 2))
     const [script, setScript] = useState<Script>(sampleScript)
     const [problem, setProblem] = useState<string | null>(null)
@@ -56,7 +56,13 @@ function WrappedPlayground(): JSX.Element {
                 </p>
             </div>
             <div className="shrink-0">
-                <TodayWrappedPlayer script={script} loadClip={noClips} onProgress={() => {}} onCompleted={() => {}} />
+                <TodayWrappedPlayer
+                    script={script}
+                    theme={theme}
+                    loadClip={noClips}
+                    onProgress={() => {}}
+                    onCompleted={() => {}}
+                />
             </div>
         </main>
     )
@@ -69,10 +75,13 @@ const meta = {
         // The picture moves with the clock, so no two snapshots of it would match.
         testOptions: { snapshotBrowsers: [] },
     },
-    render: () => <WrappedPlayground />,
 } satisfies Meta
 
 export default meta
 type Story = StoryObj<{}>
 
-export const Playground: Story = {}
+/** The drawn landscapes, with the vector hedgehog. */
+export const Playground: Story = { render: () => <WrappedPlayground theme="nature" /> }
+
+/** The same script as flat brand posters, where the landscape is the chart and one illustrated hedgehog guides. */
+export const Poster: Story = { render: () => <WrappedPlayground theme="poster" /> }

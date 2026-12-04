@@ -31,33 +31,39 @@ export interface SceneContext {
     look: Look
 }
 
-type Pose = (timeMs: number) => Shapes
+export type Pose = (timeMs: number) => Shapes
 
 export const ENTER_BEFORE_MS = 300
 export const EXIT_AFTER_MS = 1600
 
 /** Content fades in just before the camera arrives and out as it leaves. */
-const visibility = ({ place }: SceneContext, timeMs: number): number =>
+export const visibility = ({ place }: SceneContext, timeMs: number): number =>
     clamp01((timeMs - (place.arriveMs - ENTER_BEFORE_MS)) / 900) *
     clamp01((place.leaveMs + EXIT_AFTER_MS - timeMs) / 800)
 
-const entrance = ({ place }: SceneContext, timeMs: number, delayMs = 0, durationMs = 700): number =>
+export const entrance = ({ place }: SceneContext, timeMs: number, delayMs = 0, durationMs = 700): number =>
     EASINGS.easeOut(clamp01((timeMs - place.arriveMs - 400 - delayMs) / durationMs))
 
 /** A linear fade, for shapes whose eased entrance would otherwise jump in opacity between two samples. */
-const fadeIn = ({ place }: SceneContext, timeMs: number, delayMs: number, durationMs = 250): number =>
+export const fadeIn = ({ place }: SceneContext, timeMs: number, delayMs: number, durationMs = 250): number =>
     clamp01((timeMs - place.arriveMs - 400 - delayMs) / durationMs)
 
-const points = (scene: ScriptScene): SeriesChart['points'] => (scene.chart.kind === 'series' ? scene.chart.points : [])
+export const points = (scene: ScriptScene): SeriesChart['points'] =>
+    scene.chart.kind === 'series' ? scene.chart.points : []
 
 /**
  * A band that fills the frame also runs on past the next slot, so the camera never reaches its edge while
  * the band is still fading out behind it.
  */
-const full = (x0: number): [number, number] => [x0 - BLEED, WIDTH + BLEED * 2 + SLOT]
+export const full = (x0: number): [number, number] => [x0 - BLEED, WIDTH + BLEED * 2 + SLOT]
 
 /** Points across a full band at an even pitch, so a wave keeps its shape whatever the band's width. */
-const across = (left: number, width: number, pitch: number, heightAt: (step: number) => number): [number, number][] =>
+export const across = (
+    left: number,
+    width: number,
+    pitch: number,
+    heightAt: (step: number) => number
+): [number, number][] =>
     Array.from({ length: Math.ceil(width / pitch) + 1 }, (_, step) => [left + step * pitch, heightAt(step)])
 
 function headline(context: SceneContext, timeMs: number): Shapes {
@@ -604,7 +610,7 @@ function constellation(context: SceneContext): Pose {
     }
 }
 
-const LANDSCAPES: Record<ScriptScene['type'], (context: SceneContext) => Pose> = {
+export const LANDSCAPES: Record<ScriptScene['type'], (context: SceneContext) => Pose> = {
     ridge,
     river,
     flags,
@@ -642,7 +648,8 @@ export function closingPose(
     x0: number,
     place: Place,
     ink: string,
-    card: { title: string; value: string; caption: string }
+    card: { title: string; value: string; caption: string },
+    valueFill: string = BRAND
 ): Pose {
     const centre = x0 + WIDTH / 2
     return (timeMs) => {
@@ -658,7 +665,7 @@ export function closingPose(
                 fontWeight: 800,
                 translateY: title.rise,
             }),
-            'closing-value': text(61, card.value, centre, 800, 310, BRAND, value.opacity, {
+            'closing-value': text(61, card.value, centre, 800, 310, valueFill, value.opacity, {
                 align: 'center',
                 fontWeight: 800,
                 translateY: value.rise,

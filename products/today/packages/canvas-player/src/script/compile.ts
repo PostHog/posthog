@@ -1,9 +1,11 @@
 import type { Camera, PathCommand, Reel, ReelScene, Shapes } from '../types'
 import { closingPose, ENTER_BEFORE_MS, EXIT_AFTER_MS, isPlayable, scenePose } from './content'
-import { BLEED, circle, GROUND_Y, HEIGHT, path, PROFILE_POINTS, rect, seeded, STEP_MS, WIDTH } from './kit'
+import { BLEED, BRAND, circle, GROUND_Y, HEIGHT, path, PROFILE_POINTS, rect, seeded, STEP_MS, WIDTH } from './kit'
 import { lookFor, mixLook, openingLook, type Look } from './looks'
 import { narratorPose } from './narrator'
+import { posterTheme } from './poster'
 import { sampleTracks, type Track } from './sampler'
+import type { Theme, ThemeName } from './theme'
 import { cameraX, glide, locate, planScript, type Cue, type Place, type Plan } from './timing'
 import type { Script } from './types'
 
@@ -41,7 +43,7 @@ function grassCommands(worldWidth: number): PathCommand[] {
 }
 
 /** The backdrop every scene shares. Its colours and land blend between neighbours, which is the transition. */
-function backdropTrack(plan: Plan, looks: Look[]): Track {
+function backdropTrack(plan: Plan, looks: Look[], grassy: boolean): Track {
     const random = seeded(2026)
     const stars = Array.from({ length: 36 }, () => ({
         x: random() * WIDTH,
@@ -73,7 +75,9 @@ function backdropTrack(plan: Plan, looks: Look[]): Track {
                 sun: circle(3, left + look.sunX, look.sunY, look.sunRadius, look.sunFill),
                 land: path(10, land, look.land),
                 ground: rect(70, left - BLEED, GROUND_Y, WIDTH + BLEED * 2, HEIGHT - GROUND_Y + BLEED, look.ground),
-                grass: path(69, grass, look.ground, 0.55),
+            }
+            if (grassy) {
+                shapes.grass = path(69, grass, look.ground, 0.55)
             }
             stars.forEach((star, index) => {
                 shapes[`star-${index}`] = circle(
@@ -90,25 +94,44 @@ function backdropTrack(plan: Plan, looks: Look[]): Track {
     }
 }
 
+const natureTheme: Theme = {
+    lookFor,
+    opening: openingLook,
+    scenePose,
+    narrator: 'drawn',
+    grass: true,
+    closingValue: BRAND,
+}
+
 /**
  * Compiles a script into a reel by sampling. Every slot in space and time comes from the index among the
  * scenes actually shown, so any scene can be left out and its neighbours still meet cleanly.
  */
-export function compileScript(script: Script): CompiledScript {
+export function compileScript(script: Script, options: { theme?: ThemeName } = {}): CompiledScript {
+    const theme = options.theme === 'poster' ? posterTheme : natureTheme
     const scenes = script.scenes.filter(isPlayable)
     const plan = planScript(script, scenes)
-    const sceneLooks = scenes.map(lookFor)
+    const sceneLooks = scenes.map(theme.lookFor)
     const lastLook = sceneLooks[sceneLooks.length - 1]
-    // One look per place: the opening has no landscape yet, and the closing card keeps the last scene's look.
-    const looks = [openingLook(sceneLooks[0]), ...sceneLooks, lastLook ?? openingLook(undefined)]
+    // One look per place: the opening has no landscape yet, and the closing card keeps the last scene's look
+    // unless the theme gives it one of its own.
+    const looks = [
+        theme.opening(sceneLooks[0]),
+        ...sceneLooks,
+        theme.closing?.(lastLook) ?? lastLook ?? theme.opening(undefined),
+    ]
 
-    const tracks: Track[] = [backdropTrack(plan, looks)]
+    const tracks: Track[] = [backdropTrack(plan, looks, theme.grass)]
+    if (theme.coverPose) {
+        const opening = plan.places[0]
+        tracks.push({ startMs: 0, endMs: opening.leaveMs + EXIT_AFTER_MS, pose: theme.coverPose(opening, script) })
+    }
     scenes.forEach((scene, index) => {
         const place = plan.places[index + 1]
         tracks.push({
             startMs: Math.max(0, place.arriveMs - ENTER_BEFORE_MS),
             endMs: place.leaveMs + EXIT_AFTER_MS,
-            pose: scenePose({ key: `s${index}`, x0: place.slotX, place, scene, look: sceneLooks[index] }),
+            pose: theme.scenePose({ key: `s${index}`, x0: place.slotX, place, scene, look: sceneLooks[index] }),
         })
     })
     const closing = plan.places[plan.places.length - 1]
@@ -116,9 +139,9 @@ export function compileScript(script: Script): CompiledScript {
     tracks.push({
         startMs: Math.max(0, closing.arriveMs - ENTER_BEFORE_MS),
         endMs: plan.durationMs,
-        pose: closingPose(closing.slotX, closing, looks[closing.index].ink, card),
+        pose: closingPose(closing.slotX, closing, looks[closing.index].ink, card, theme.closingValue),
     })
-    tracks.push({ startMs: 0, endMs: plan.durationMs, pose: (timeMs) => narratorPose(plan, timeMs) })
+    tracks.push({ startMs: 0, endMs: plan.durationMs, pose: (timeMs) => narratorPose(plan, timeMs, theme.narrator) })
 
     const cameraAt = (timeMs: number): Camera => {
         const location = locate(plan, timeMs)

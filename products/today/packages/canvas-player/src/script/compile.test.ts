@@ -2,6 +2,7 @@ import { buildTimeline } from '../timeline'
 import { validateTimeline } from '../validate'
 import { compileScript } from './compile'
 import { sampleScript } from './sampleScript'
+import type { ThemeName } from './theme'
 import type { Script, ScriptScene } from './types'
 
 const { scenes } = sampleScript
@@ -15,15 +16,26 @@ const pairs = scenes.flatMap((first, index) =>
         .map((second): [string, Script] => [`${first.type} then ${second.type}`, only([first, second])])
 )
 
-describe('compileScript', () => {
-    it.each<[string, Script]>([['no scenes', only([])], ['every scene', sampleScript], ...alone, ...pairs])(
-        'plays %s without a pop, a camera jump or a shape that appears from nowhere',
-        (_, script) => {
-            const timeline = buildTimeline(compileScript(script).reel)
+// The poster theme shares the plan and the camera, so it only needs its own scenes checked, not every pairing again.
+const poster = [['every scene', sampleScript] as [string, Script], ...alone].map(
+    ([name, script]): [string, Script, ThemeName] => [`${name} as a poster`, script, 'poster']
+)
 
-            expect(validateTimeline(timeline)).toEqual([])
-        }
-    )
+describe('compileScript', () => {
+    // Every row names its theme: with a row one value short, jest would take the last parameter for a done callback.
+    it.each<[string, Script, ThemeName]>([
+        ...[
+            ['no scenes', only([])] as [string, Script],
+            ['every scene', sampleScript] as [string, Script],
+            ...alone,
+            ...pairs,
+        ].map(([name, script]): [string, Script, ThemeName] => [name, script, 'nature']),
+        ...poster,
+    ])('plays %s without a pop, a camera jump or a shape that appears from nowhere', (_, script, theme) => {
+        const timeline = buildTimeline(compileScript(script, { theme }).reel)
+
+        expect(validateTimeline(timeline)).toEqual([])
+    })
 
     it('gives every scene shown its own stop and speaks its lead-in on the way there', () => {
         const { places, cues, reel } = compileScript(only([scenes[3], scenes[0]]))

@@ -2,12 +2,15 @@ import './TodayWrappedPlayer.scss'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { src as guideSrc } from '@posthog/brand/hoggies/png/doctor-1'
 import { IconFastForward, IconPauseFilled, IconPlayFilled, IconRewind } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import {
+    GUIDE_IMAGE,
     Player,
     type Script,
+    type ThemeName,
     buildTimeline,
     compileScript,
     renderFrame,
@@ -17,6 +20,8 @@ import { WrappedVoiceover } from './wrappedVoiceover'
 
 interface TodayWrappedPlayerProps {
     script: Script
+    /** `nature` is the drawn landscapes. `poster` is flat brand grounds with an illustrated guide. */
+    theme?: ThemeName
     loadClip: (line: string) => Promise<Blob>
     onProgress: (progress: number) => void
     onCompleted: () => void
@@ -24,11 +29,12 @@ interface TodayWrappedPlayerProps {
 
 export function TodayWrappedPlayer({
     script,
+    theme = 'nature',
     loadClip,
     onProgress,
     onCompleted,
 }: TodayWrappedPlayerProps): JSX.Element {
-    const compiled = useMemo(() => compileScript(script), [script])
+    const compiled = useMemo(() => compileScript(script, { theme }), [script, theme])
     const timeline = useMemo(() => buildTimeline(compiled.reel), [compiled])
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const barRef = useRef<HTMLInputElement>(null)
@@ -48,13 +54,21 @@ export function TodayWrappedPlayer({
             return
         }
         const voice = new WrappedVoiceover(compiled.cues, loadClip)
+        // The poster's guide is an illustration. Until it has loaded the walk plays without it, then it is drawn in.
+        const images: Record<string, CanvasImageSource> = {}
+        const guide = new Image()
+        guide.onload = () => {
+            images[GUIDE_IMAGE] = guide
+            playerRef.current?.redraw()
+        }
+        guide.src = guideSrc
         const player = new Player({
             timeline,
             draw: (timeMs) => {
                 // The backing store follows the element's size, so the picture stays sharp on dense displays.
                 const scale = canvas.width / timeline.width
                 context.setTransform(scale, 0, 0, scale, 0, 0)
-                renderFrame(context, timeline, timeMs)
+                renderFrame(context, timeline, timeMs, { images })
             },
         })
         const resize = new ResizeObserver(() => {
@@ -85,6 +99,7 @@ export function TodayWrappedPlayer({
         player.play()
 
         return () => {
+            guide.onload = null
             unsubscribe()
             resize.disconnect()
             player.destroy()

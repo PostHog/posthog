@@ -174,7 +174,13 @@ const BLINK_EVERY_MS = 3700
 const BLINK_MS = 260
 
 /** The narrator and its speech bubble: one character for the whole piece, posed from the plan alone. */
-export function narratorPose(plan: Plan, timeMs: number): Shapes {
+/** `drawn` is the vector hedgehog with an outlined bubble. `poster` is an illustration the host supplies, with a soft bubble. */
+export type NarratorStyle = 'drawn' | 'poster'
+
+/** The key under which the host hands the poster guide's illustration to the renderer. */
+export const GUIDE_IMAGE = 'guide'
+
+export function narratorPose(plan: Plan, timeMs: number, style: NarratorStyle = 'drawn'): Shapes {
     const location = locate(plan, timeMs)
     const x = cameraX(location) + STAND_X
 
@@ -211,7 +217,9 @@ export function narratorPose(plan: Plan, timeMs: number): Shapes {
     const bubble = bubbleAt(plan.cues, timeMs)
     const cameraLeft = x - STAND_X
     const left = cameraLeft + Math.max(30, Math.min(200, WIDTH - 30 - bubble.width))
-    const top = BUBBLE_BOTTOM - bubble.height
+    // The illustrated guide stands taller than the drawn one, so its bubble sits higher.
+    const bottom = style === 'poster' ? 1408 : BUBBLE_BOTTOM
+    const top = bottom - bubble.height
     const lines = bubble.cue?.text.split('\n') ?? []
     const centre = left + bubble.width / 2
     const word = (index: number): Shapes[string] =>
@@ -229,6 +237,37 @@ export function narratorPose(plan: Plan, timeMs: number): Shapes {
             }
         )
     const tailX = x + 38
+
+    if (style === 'poster') {
+        return {
+            'guide-shadow': path(80, SHADOW, 'rgba(0, 0, 0, 0.2)', 1, { translateX: x, translateY: STAND_Y }),
+            guide: {
+                type: 'image',
+                layer: 84,
+                props: {
+                    src: GUIDE_IMAGE,
+                    x: -228,
+                    y: -408,
+                    width: 424,
+                    height: 424,
+                    opacity: 1,
+                    translateX: x,
+                    // The illustration cannot move its limbs, so it sways on the walk and lifts a little as it talks.
+                    translateY: y - 5 * talk,
+                    rotation: 2.5 * stride * walking,
+                    originX: 0,
+                    originY: 0,
+                },
+            },
+            'bubble-shadow': rect(89, left, top + 10, bubble.width, bubble.height, 'rgba(0, 0, 0, 0.16)', bubble.open, {
+                radius: 34,
+            }),
+            'bubble-box': rect(90, left, top, bubble.width, bubble.height, '#ffffff', bubble.open, { radius: 34 }),
+            'bubble-tail': path(91, TAIL, '#ffffff', bubble.open, { translateX: tailX, translateY: bottom - 2 }),
+            'bubble-line-1': word(0),
+            'bubble-line-2': word(1),
+        }
+    }
 
     return {
         'max-shadow': path(80, SHADOW, '#c9c9c9', 1, { translateX: x, translateY: STAND_Y }),
