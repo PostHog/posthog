@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
@@ -214,7 +214,7 @@ def _refine(metric: Metric, fields: dict) -> None:
     metric.save()
 
 
-def _denied_tables(team: Team, user: User, user_access_control: UserAccessControl) -> set[str]:
+def denied_tables_for_user(team: Team, user: User, user_access_control: UserAccessControl) -> set[str]:
     if user_access_control.is_organization_admin:
         return {f"system.{name}" for name in system_table_denials(team, user, user_access_control)}
     return denied_table_names(team, user, user_access_control)
@@ -230,24 +230,26 @@ def cached_denied_tables(
     user: User,
     user_access_control: UserAccessControl,
     *,
-    referenced_tables_by_metric: dict[str, list[str]],
+    kind: Literal["metrics", "relationships"],
+    referenced_tables_by_id: dict[str, list[str]],
 ) -> set[str]:
     level = "admin" if user_access_control.is_organization_admin else "member"
-    key = f"data_catalog:denied_tables_for_metrics:{team.id}:{user.id}:{level}"
+    # Each kind has its own entry, because an entry answers only for the items it was built with.
+    key = f"data_catalog:denied_tables_for_{kind}:{team.id}:{user.id}:{level}"
     cached = get_safe_cache(key)
-    if cached is not None and _already_judged(cached["referenced_tables_by_metric"], referenced_tables_by_metric):
+    if cached is not None and _already_judged(cached.get("referenced_tables_by_id", {}), referenced_tables_by_id):
         return set(cached["denied"])
-    denied = sorted(_denied_tables(team, user, user_access_control))
+    denied = sorted(denied_tables_for_user(team, user, user_access_control))
     safe_cache_set(
         key,
-        {"denied": denied, "referenced_tables_by_metric": referenced_tables_by_metric},
+        {"denied": denied, "referenced_tables_by_id": referenced_tables_by_id},
         DENIED_TABLES_CACHE_TTL_SECONDS,
     )
     return set(denied)
 
 
-def _already_judged(judged_tables_by_metric: dict[str, list[str]], tables_by_metric: dict[str, list[str]]) -> bool:
-    return all(judged_tables_by_metric.get(metric_id) == tables for metric_id, tables in tables_by_metric.items())
+def _already_judged(judged_tables_by_id: dict[str, list[str]], tables_by_id: dict[str, list[str]]) -> bool:
+    return all(judged_tables_by_id.get(item_id) == tables for item_id, tables in tables_by_id.items())
 
 
 def _live_metric_reads_tables(team: Team, name: str) -> bool:
@@ -362,14 +364,14 @@ def upsert_metric(
     # row lock, and only when the name is held by a metric that reads tables.
     denied_tables: set[str] | None = None
     if user is not None and user_access_control is not None and _live_metric_reads_tables(team, name):
-        denied_tables = _denied_tables(team, user, user_access_control)
+        denied_tables = denied_tables_for_user(team, user, user_access_control)
 
     def refuse_taken_name(existing: Metric) -> None:
         nonlocal denied_tables
         if user is not None and user_access_control is not None and existing.referenced_table_names:
             if denied_tables is None:
                 # A concurrent write gave the row its table references after the read above.
-                denied_tables = _denied_tables(team, user, user_access_control)
+                denied_tables = denied_tables_for_user(team, user, user_access_control)
             if references_denied_table(existing.referenced_table_names, denied_tables):
                 raise _name_conflict(existing, visible=False, team=team, user=user, request=request)
         if not overwrite:
@@ -754,7 +756,7 @@ def metrics_visible_to_user(
     filters: MetricListFilters | None = None,
     *,
     denied_tables: set[str] | None = None,
-    load_denied_tables: DeniedTablesLoader = _denied_tables,
+    load_denied_tables: DeniedTablesLoader = denied_tables_for_user,
 ) -> QuerySet[Metric]:
     """Live metrics whose definitions do not disclose a warehouse table the caller cannot read.
 

@@ -14,7 +14,7 @@ from django.db import (
     connection as db_connection,
     transaction,
 )
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -24,6 +24,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoin
+from posthog.hogql.database.schema.information_schema import references_denied_table
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
 from posthog.hogql.errors import (
@@ -38,11 +39,12 @@ from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 from ..facade.enums import RelationshipStatus
 from ..metrics import DatabaseBuildTrigger, record_relationship_probe, relationship_probe_outcome_for
-from ..models import RelationshipProposal
+from ..models import JoinCandidate, RelationshipProposal
 from .analytics import (
     RELATIONSHIP_ACCEPTED_EVENT,
     RELATIONSHIP_PROPOSED_EVENT,
@@ -50,12 +52,13 @@ from .analytics import (
     capture_relationship_event,
 )
 from .exceptions import CatalogConflict
+from .metrics import cached_denied_tables, denied_tables_for_user
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
 
 
-def _fingerprint(source_name: str, source_key: str, joining_name: str, joining_key: str) -> str:
+def relationship_fingerprint(source_name: str, source_key: str, joining_name: str, joining_key: str) -> str:
     endpoints = sorted(
         [
             [source_name, _canonicalize_join_key(source_key)],
@@ -95,8 +98,37 @@ def propose_relationship(
 ) -> RelationshipProposal:
     # Propose-time existence check so hallucinated/typo'd tables never reach the review queue.
     _validate_tables_exist(team, user, source_table_name, joining_table_name)
+    proposal = create_proposal(
+        team=team,
+        user=user,
+        source_table_name=source_table_name,
+        source_table_key=source_table_key,
+        joining_table_name=joining_table_name,
+        joining_table_key=joining_table_key,
+        field_name=field_name,
+        configuration=configuration,
+        reasoning=reasoning,
+        evidence=evidence,
+    )
+    capture_relationship_event(RELATIONSHIP_PROPOSED_EVENT, proposal, team=team, user=user, request=request)
+    return proposal
 
-    fingerprint = _fingerprint(source_table_name, source_table_key, joining_table_name, joining_table_key)
+
+def create_proposal(
+    *,
+    team: Team,
+    user: Optional[User],
+    source_table_name: str,
+    source_table_key: str,
+    joining_table_name: str,
+    joining_table_key: str,
+    field_name: str,
+    configuration: Optional[dict] = None,
+    reasoning: str = "",
+    evidence: Optional[dict] = None,
+) -> RelationshipProposal:
+    """Store a proposal between two tables that the caller knows to exist. The caller reports the event."""
+    fingerprint = relationship_fingerprint(source_table_name, source_table_key, joining_table_name, joining_table_key)
     existing = RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).first()
     if existing is not None:
         raise CatalogConflict(
@@ -105,19 +137,20 @@ def propose_relationship(
         )
 
     try:
-        proposal = RelationshipProposal.objects.for_team(team.id).create(
-            team=team,
-            source_table_name=source_table_name,
-            source_table_key=source_table_key,
-            joining_table_name=joining_table_name,
-            joining_table_key=joining_table_key,
-            field_name=field_name,
-            configuration=configuration or {},
-            reasoning=reasoning,
-            evidence=evidence or {},
-            undirected_fingerprint=fingerprint,
-            created_by=user,
-        )
+        with transaction.atomic():
+            proposal = RelationshipProposal.objects.for_team(team.id).create(
+                team=team,
+                source_table_name=source_table_name,
+                source_table_key=source_table_key,
+                joining_table_name=joining_table_name,
+                joining_table_key=joining_table_key,
+                field_name=field_name,
+                configuration=configuration or {},
+                reasoning=reasoning,
+                evidence=evidence or {},
+                undirected_fingerprint=fingerprint,
+                created_by=user,
+            )
     except IntegrityError:
         # A concurrent reverse-orientation proposal won the fingerprint (the DB constraint kills the
         # race the logic check alone cannot).
@@ -127,7 +160,6 @@ def propose_relationship(
             extra={"proposal_id": str(existing.id) if existing else None},
         )
 
-    capture_relationship_event(RELATIONSHIP_PROPOSED_EVENT, proposal, team=team, user=user, request=request)
     return proposal
 
 
@@ -299,6 +331,34 @@ def reject_proposal(
         extra={"has_rejection_reason": bool(reason)},
     )
     return proposal
+
+
+def relationships_visible_to_user(
+    team: Team, user: User, user_access_control: UserAccessControl, *, use_cache: bool = True
+) -> QuerySet[RelationshipProposal]:
+    """The team's proposals, without the ones whose match counts come from a table that the user cannot read.
+
+    With ``use_cache``, it can be up to ten minutes behind an access change.
+    """
+    measured = RelationshipProposal.objects.for_team(team.id).filter(
+        id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
+    )
+    tables_by_id = {
+        str(proposal_id): tables
+        for proposal_id, *tables in measured.values_list("id", "source_table_name", "joining_table_name")
+    }
+    denied: set[str] = set()
+    if tables_by_id and use_cache:
+        denied = cached_denied_tables(
+            team, user, user_access_control, kind="relationships", referenced_tables_by_id=tables_by_id
+        )
+    elif tables_by_id:
+        denied = denied_tables_for_user(team, user, user_access_control)
+    readable = [
+        proposal_id for proposal_id, tables in tables_by_id.items() if not references_denied_table(tables, denied)
+    ]
+    # The returned query runs later. A proposal that the check stores until then has no access decision, so it stays out.
+    return relationships_for_team(team).filter(~Q(id__in=measured.values("id")) | Q(id__in=readable))
 
 
 def relationships_for_team(team: Team) -> QuerySet[RelationshipProposal]:

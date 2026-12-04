@@ -1,14 +1,15 @@
 """Store the joins that an agent finds in a project's source code, before the tables they name exist.
 
 The setup agent connects an app database as a warehouse source and reads its ORM models in the same run,
-which is before the first sync. So a candidate names its tables the way the source lists them, and a later
-step probes each candidate after its tables sync and proposes the ones that pass.
+which is before the first sync. So a candidate names its tables the way the source lists them, and a background
+task checks each candidate against the synced data a few minutes later and proposes the ones that match.
 """
 
 import json
 import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from uuid import UUID
 
 from django.db import connection, transaction
@@ -22,9 +23,13 @@ from products.warehouse_sources.backend.facade.catalog_hints import SourceTable,
 
 from ..facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
 from ..models import JoinCandidate
+from ..tasks.tasks import probe_join_candidates_task
 
 MAX_CANDIDATES_PER_CALL = 200
 MAX_CANDIDATES_PER_SOURCE = 1000
+
+# The setup agent sends joins right after it connects the source, and nearly every table syncs within minutes.
+PROBE_DELAY = timedelta(minutes=5)
 
 
 @frozen
@@ -250,7 +255,7 @@ def save_join_candidates(
                 "the tables that people query most."
             )
         # The first sender stays the row's creator. A re-sent candidate keeps its status, so a proposed one keeps
-        # its proposal, except that a dropped one is pending again and the next probe tries it once more.
+        # its proposal, except that a dropped one is pending again, which checks it once more.
         JoinCandidate.objects.for_team(team_id).bulk_create(
             list(rows.values()),
             update_conflicts=True,
@@ -260,4 +265,19 @@ def save_join_candidates(
         stored.filter(fingerprint__in=list(rows), status=JoinCandidateStatus.DROPPED).update(
             status=JoinCandidateStatus.PENDING, drop_reason=""
         )
+        pending = [
+            str(candidate_id)
+            for candidate_id in stored.filter(
+                fingerprint__in=list(rows), status=JoinCandidateStatus.PENDING
+            ).values_list("id", flat=True)
+        ]
+        if pending and user is not None:
+            user_id = user.id
+            # The task reads the source's own environment, which can be a child of the project.
+            # Not robust: when the broker is down, the call fails and the agent sends the batch again.
+            transaction.on_commit(
+                lambda: probe_join_candidates_task.apply_async(
+                    args=[team_id, str(source_id), pending, user_id], countdown=PROBE_DELAY.total_seconds()
+                )
+            )
     return len(rows)

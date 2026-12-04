@@ -75,6 +75,17 @@ class JoinCandidateStatus(LabeledStrEnum):
     DROPPED = "dropped", "Dropped"
 
 
+class JoinCandidateDropReason(LabeledStrEnum):
+    """Why a join candidate did not become a relationship proposal."""
+
+    ALREADY_JOINED = "already_joined", "Already joined"
+    FIELD_NAME_TAKEN = "field_name_taken", "Field name taken"
+    KEY_NOT_UNIQUE = "key_not_unique", "Key not unique"
+    TOO_FEW_KEYS = "too_few_keys", "Too few keys"
+    LOW_MATCH_RATE = "low_match_rate", "Low match rate"
+    PROBE_FAILED = "probe_failed", "Probe failed"
+
+
 # Gates every catalog usage surface. While it is off, the usage endpoints answer 404.
 USAGE_FLAG_KEY = "data-catalog-usage"
 EFFECTIVENESS_FLAG_KEY = "data-catalog-effectiveness"

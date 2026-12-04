@@ -10,8 +10,8 @@ class JoinCandidate(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, U
     """A join that a project's source code states, named the way a warehouse source lists its tables.
 
     An agent sends candidates right after it connects a source, before the first sync, so the tables may not
-    exist yet. A later step probes each pending candidate after its tables sync and turns a passing one into a
-    ``RelationshipProposal``. A candidate is stored once per source: ``fingerprint`` covers every field that
+    exist yet. A background task checks each candidate once against the synced data and turns a matching one into
+    a ``RelationshipProposal``. A candidate is stored once per source: ``fingerprint`` covers every field that
     names the join, so a later send of the same join updates the stored row.
     """
 

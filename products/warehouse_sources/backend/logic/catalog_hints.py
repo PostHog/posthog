@@ -30,7 +30,9 @@ from products.authorization.backend.presentation.resources import resource_for_o
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.external_table_definitions import get_hogql_column_name_mapping
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
 
 MAX_HINTS_PER_CALL = 500
@@ -95,6 +97,22 @@ class SourceTable:
 
     name: str
     columns: frozenset[str] | None
+
+
+@frozen
+class SyncedSourceTable:
+    """A source table whose first sync is complete, in the names that a HogQL query writes."""
+
+    queryable_key: str
+    visible_columns: frozenset[str]
+    visible_by_stored: Mapping[str, str]
+
+    def column(self, source_column: str) -> str | None:
+        """The queryable name of a source column, or None when the sync did not keep the column."""
+        # The sync stores each source column in snake case, and a curated source renames some of them.
+        stored = NamingConvention.normalize_identifier(source_column)
+        name = self.visible_by_stored.get(stored, stored)
+        return name if name in self.visible_columns else None
 
 
 class HintsRefused(Exception):
@@ -254,6 +272,40 @@ def _listed_schemas(team_id: int, source_ids: Collection[UUID], names: set[str])
             team_id=team_id, source_id__in=source_ids, deleted=False, name__in=candidate_table_names(names)
         )
     )
+
+
+def synced_source_tables(
+    team_id: int, names: Mapping[UUID, Collection[str]]
+) -> dict[UUID, dict[str, SyncedSourceTable]]:
+    """The named tables of each source whose first sync is complete, keyed by the name the source stores them under."""
+    from posthog.hogql.database.database import (  # noqa: PLC0415 -- keeps the HogQL database off this module's import path
+        get_data_warehouse_table_name,
+    )
+
+    schemas = (
+        ExternalDataSchema.objects.filter(
+            team_id=team_id,
+            source_id__in=list(names),
+            name__in={name for listed in names.values() for name in listed},
+            deleted=False,
+            initial_sync_complete=True,
+            table__isnull=False,
+        )
+        .exclude(table__deleted=True)
+        .exclude(source__deleted=True)
+        .select_related("table__external_data_source")
+    )
+    tables: dict[UUID, dict[str, SyncedSourceTable]] = {source_id: {} for source_id in names}
+    for schema in schemas:
+        table = schema.table
+        if table is None or schema.name not in names[schema.source_id]:
+            continue
+        tables[schema.source_id][schema.name] = SyncedSourceTable(
+            queryable_key=get_data_warehouse_table_name(table.external_data_source, table.name),
+            visible_columns=frozenset(column["name"] for column in table.get_user_facing_columns()),
+            visible_by_stored=get_hogql_column_name_mapping(table.table_name_without_prefix()),
+        )
+    return tables
 
 
 def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTable]:

@@ -144,18 +144,22 @@ def capture_relationship_event(
 ) -> None:
     _report(
         event,
-        {
-            "proposal_id": str(proposal.id),
-            "status": proposal.status,
-            "source_table": proposal.source_table_name,
-            "joining_table": proposal.joining_table_name,
-            "has_evidence": bool(proposal.evidence),
-            **(extra or {}),
-        },
+        {**relationship_event_properties(proposal), **(extra or {})},
         team=team,
         user=user,
         request=request,
     )
+
+
+def relationship_event_properties(proposal: "RelationshipProposal") -> dict[str, Any]:
+    return {
+        "proposal_id": str(proposal.id),
+        "status": proposal.status,
+        "source_table": proposal.source_table_name,
+        "joining_table": proposal.joining_table_name,
+        "has_evidence": bool(proposal.evidence),
+        "origin": proposal.evidence.get("origin") if isinstance(proposal.evidence, dict) else None,
+    }
 
 
 def _report(

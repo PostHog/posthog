@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import APIBaseTest, BaseTest, NonAtomicBaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.db import IntegrityError, close_old_connections, transaction
 
 from parameterized import parameterized
@@ -18,11 +20,11 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import HogQLQueryThrottle
 
-from products.data_catalog.backend.facade.enums import RelationshipStatus
-from products.data_catalog.backend.logic import relationships
+from products.data_catalog.backend.facade.enums import JoinCandidateOrigin, JoinCandidateTargetKind, RelationshipStatus
+from products.data_catalog.backend.logic import metrics, relationships
 from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
-from products.data_catalog.backend.models import RelationshipProposal
+from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 # events and persons always exist in the HogQL database, so propose-time existence checks pass.
@@ -351,6 +353,33 @@ class TestRelationshipAPI(APIBaseTest):
         ):
             response = self.client.post(f"{self.url}{proposal.id}/accept/")
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+    def test_a_member_without_table_access_cannot_reach_a_proposal_with_match_counts(self) -> None:
+        proposal = propose_relationship(team=self.team, user=self.user, **_JOIN)
+        JoinCandidate.objects.for_team(self.team.id).create(
+            team=self.team,
+            source_id=uuid4(),
+            table_name="users",
+            column_name="id",
+            target_kind=JoinCandidateTargetKind.PERSONS,
+            origin=JoinCandidateOrigin.IDENTIFY,
+            fingerprint="users.id",
+            proposal=proposal,
+        )
+        assert len(self.client.get(self.url).json()["results"]) == 1
+
+        # The list still has the old answer in its cache. A review decision checks the access again.
+        with patch.object(relationships, "denied_tables_for_user", return_value={"persons"}):
+            accepted = self.client.post(f"{self.url}{proposal.id}/accept/")
+            rejected = self.client.post(f"{self.url}{proposal.id}/reject/")
+        cache.clear()
+        with patch.object(metrics, "denied_tables_for_user", return_value={"persons"}):
+            listed = self.client.get(self.url).json()["results"]
+
+        assert listed == []
+        assert accepted.status_code == rejected.status_code == status.HTTP_404_NOT_FOUND
+        proposal.refresh_from_db()
+        assert proposal.status == RelationshipStatus.PROPOSED
 
     def test_reject_via_api(self) -> None:
         proposal = propose_relationship(team=self.team, user=self.user, **_JOIN)

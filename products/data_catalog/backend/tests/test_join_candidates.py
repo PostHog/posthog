@@ -294,10 +294,15 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         [
             ("catalog scope only", ["data_catalog:write"], status.HTTP_403_FORBIDDEN),
             ("source scope only", ["external_data_source:read"], status.HTTP_403_FORBIDDEN),
-            ("catalog and source scopes", ["data_catalog:write", "external_data_source:read"], status.HTTP_200_OK),
+            ("no query scope", ["data_catalog:write", "external_data_source:read"], status.HTTP_403_FORBIDDEN),
+            (
+                "every scope",
+                ["data_catalog:write", "external_data_source:read", "query:read"],
+                status.HTTP_200_OK,
+            ),
         ]
     )
-    def test_a_key_needs_the_catalog_write_and_source_read_scopes(
+    def test_a_key_needs_the_catalog_source_and_query_scopes(
         self, _name: str, scopes: list[str], expected: int
     ) -> None:
         key = generate_random_token_personal()
@@ -312,6 +317,10 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         )
 
         assert response.status_code == expected, response.content
+
+    def test_a_member_without_query_access_cannot_send(self) -> None:
+        self._limit_member("query", None)
+        assert self._post([self._orm()])["status"] == status.HTTP_403_FORBIDDEN
 
     def _limit_member(self, resource: str, resource_id: str | None) -> None:
         self.organization.available_product_features = [

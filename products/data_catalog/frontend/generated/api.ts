@@ -210,7 +210,7 @@ export const getDataCatalogJoinCandidatesCreateUrl = (projectId: string) => {
 }
 
 /**
- * Stores joins that an agent took from the project's source code, for the tables of a warehouse source: a relation the database does not enforce, a column that stores another source's id, or the column the code passes to PostHog identify. Each candidate names its tables and columns the way the sources list them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and the ones that pass become relationship proposals. The call stores nothing when any candidate names a table or column that its source does not have.
+ * Stores joins that an agent took from the project's source code, for the tables of a warehouse source: a relation the database does not enforce, a column that stores another source's id, or the column the code passes to PostHog identify. Each candidate names its tables and columns the way the sources list them, so the tables do not need to have synced. A few minutes later, each candidate is checked once against the synced data, and the ones that match become relationship proposals. The call stores nothing when any candidate names a table or column that its source does not have.
  * @summary Send joins taken from the project's code
  */
 export const dataCatalogJoinCandidatesCreate = async (

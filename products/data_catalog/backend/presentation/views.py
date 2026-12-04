@@ -48,6 +48,10 @@ from posthog.rate_limit import (
     SustainedRateThrottle,
 )
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+
 from ..facade import api
 from ..facade.enums import (
     HOGQL_DEFINITION_KIND,
@@ -597,7 +601,13 @@ class RelationshipProposalViewSet(
     queryset = RelationshipProposal.objects.unscoped()
 
     def safely_get_queryset(self, queryset: QuerySet[RelationshipProposal]) -> QuerySet[RelationshipProposal]:
-        proposals = api.relationships_for_team(self.team)
+        proposals = api.relationships_visible_to_user(
+            self.team,
+            cast(User, self.request.user),
+            self.user_access_control,
+            # A review decision is permanent, so it needs the access that the person has now.
+            use_cache=self.action not in ("accept", "reject"),
+        )
         status_filter = self.request.query_params.get("status")
         if status_filter:
             proposals = proposals.filter(status=status_filter)
@@ -790,21 +800,26 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "Stores joins that an agent took from the project's source code, for the tables of a warehouse source: "
             "a relation the database does not enforce, a column that stores another source's id, or the column the "
             "code passes to PostHog identify. Each candidate names its tables and columns the way the sources list "
-            "them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and "
-            "the ones that pass become relationship proposals. The call stores nothing when any candidate names a "
+            "them, so the tables do not need to have synced. A few minutes later, each candidate is checked once "
+            "against the synced data, and the ones that match become relationship proposals. The call stores nothing when any candidate names a "
             "table or column that its source does not have."
         ),
     )
     @action(
         methods=["POST"],
         detail=False,
-        required_scopes=["data_catalog:write", "external_data_source:read"],
+        # The background check of each candidate queries the synced tables.
+        required_scopes=["data_catalog:write", "external_data_source:read", "query:read"],
         throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
     )
     def join_candidates(self, request: ValidatedRequest, **kwargs) -> Response:
         # AccessControlPermission checks only the data_catalog resource, and the candidates name warehouse tables. A
         # source without access answers like a missing one, so the call cannot probe its tables.
         subject = request_subject(request)
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW, subject=subject
+        ):
+            raise PermissionDenied("You need query access to send joins, because PostHog checks them against the data.")
         source_id = request.validated_data["source_id"]
         if not api.can_view_source(team_id=self.team_id, source_id=source_id, subject=subject):
             raise NotFound("This project has no live warehouse source with this id.")
