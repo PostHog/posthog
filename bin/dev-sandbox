@@ -244,6 +244,32 @@ done
 IFS="$_oldifs"
 set +f
 
+# Strip ambient personal tokens the dev stack doesn't need from the child env.
+# The application's own config env (DB URLs, OBJECT_STORAGE_* keys, 1Password-
+# injected API keys) is left intact — only credentials that happen to live in the
+# shell are removed. AWS_* is stripped because the dev stack reaches local object
+# storage via OBJECT_STORAGE_*, not the AWS chain; DOCKER_HOST is stripped so the
+# docker CLI can't be pointed at an endpoint the socket deny doesn't cover.
+# Every sandboxed command below gets this list, because each one searches the
+# child's PATH, which keeps repo bins that sandboxed code can write.
+strip_env=(
+    -u GITHUB_TOKEN
+    -u GH_TOKEN
+    -u NPM_TOKEN
+    -u NPM_AUTH_TOKEN
+    -u OP_SERVICE_ACCOUNT_TOKEN
+    -u SSH_AUTH_SOCK
+    -u DOCKER_HOST
+    -u AWS_ACCESS_KEY_ID
+    -u AWS_SECRET_ACCESS_KEY
+    -u AWS_SESSION_TOKEN
+    -u VAULT_TOKEN
+    -u GITLAB_TOKEN
+    -u CARGO_REGISTRY_TOKEN
+    -u HUGGING_FACE_HUB_TOKEN
+    -u HF_TOKEN
+)
+
 # One include the sandbox cannot read makes every sandboxed git command fail, because
 # git reads all config first. Only then does sandboxed git get an empty global config.
 # The probes run from / outside any repo, where git reads only what it reads in every
@@ -257,37 +283,16 @@ else
 fi
 if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}"; then
     _gitcfg_probe='cd / && exec git config --list'
-    if ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" \
+    if ! env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" \
         "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
-        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" GIT_CONFIG_GLOBAL=/dev/null \
+        env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" GIT_CONFIG_GLOBAL=/dev/null \
             "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
         (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR /usr/bin/git config --list) >/dev/null 2>&1; then
         sandbox_gitcfg=/dev/null
     fi
 fi
 
-# Strip ambient personal tokens the dev stack doesn't need from the child env.
-# The application's own config env (DB URLs, OBJECT_STORAGE_* keys, 1Password-
-# injected API keys) is left intact — only credentials that happen to live in the
-# shell are removed. AWS_* is stripped because the dev stack reaches local object
-# storage via OBJECT_STORAGE_*, not the AWS chain; DOCKER_HOST is stripped so the
-# docker CLI can't be pointed at an endpoint the socket deny doesn't cover.
-exec env \
-    -u GITHUB_TOKEN \
-    -u GH_TOKEN \
-    -u NPM_TOKEN \
-    -u NPM_AUTH_TOKEN \
-    -u OP_SERVICE_ACCOUNT_TOKEN \
-    -u SSH_AUTH_SOCK \
-    -u DOCKER_HOST \
-    -u AWS_ACCESS_KEY_ID \
-    -u AWS_SECRET_ACCESS_KEY \
-    -u AWS_SESSION_TOKEN \
-    -u VAULT_TOKEN \
-    -u GITLAB_TOKEN \
-    -u CARGO_REGISTRY_TOKEN \
-    -u HUGGING_FACE_HUB_TOKEN \
-    -u HF_TOKEN \
+exec env "${strip_env[@]}" \
     PATH="$sandboxed_path" \
     ${sandbox_gitcfg:+"GIT_CONFIG_GLOBAL=$sandbox_gitcfg"} \
     "${sandbox[@]}" /bin/bash -c "$cmd"

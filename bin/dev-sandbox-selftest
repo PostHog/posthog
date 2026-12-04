@@ -446,6 +446,26 @@ gc_check "an include git cannot read outside the sandbox either is kept" \
     'echo "${GIT_CONFIG_GLOBAL:-unset}"' \
     'unset '
 
+# The probes run the git found on the child's PATH, which sandboxed code can plant,
+# so they must not see the tokens the child never sees.
+spy_bin="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$spy_bin")
+cat >"$spy_bin/git" <<SCRIPT
+#!/bin/sh
+printf '%s\n' "\${GITHUB_TOKEN:-stripped}" >>"$spy_bin/seen"
+exec /usr/bin/git "\$@"
+SCRIPT
+chmod +x "$spy_bin/git"
+printf '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' >"$gc_home/.gitconfig"
+env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$gc_home" PATH="$spy_bin:$PATH" GITHUB_TOKEN=should-vanish \
+    $SANDBOX 'true' >/dev/null 2>&1
+spy_seen="$(sort -u "$spy_bin/seen" 2>/dev/null | tr '\n' ' ')"
+if [[ "$spy_seen" == "stripped " ]]; then
+    pass "global git config probes strip tokens from a PATH-planted git"
+else
+    die "global git config probes: planted git saw '$spy_seen', want 'stripped '"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then
     echo "PASS — all dev-sandbox self-tests passed"
