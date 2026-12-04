@@ -94,10 +94,11 @@ paths = [
   ".github/scripts/schema_usage_scan.py",
 ]
 # No code in these trees reads Markdown, and the backend filter in .depot/workflows/ci-backend.yml starts no tests
-# for it. The planner is PostHog/postmono, so it changes here only through its pin in pyproject.toml and uv.lock. An
-# owners file under tools/hoglint/ stays in the rule, because turbo-discover.js runs everything for any file there
-# (watchedPolicyChanges).
-excludes = ["**/*.md", "**/*.mdx"]
+# for it. The planner is PostHog/postmono, so it changes here only through its pin in pyproject.toml and uv.lock.
+# Hoglint's owners provider reads the adapter's owners file, but only to name the owners of a finding, and [admit]
+# start_only runs nothing for it. An owners file under tools/hoglint/ stays in the rule, because turbo-discover.js
+# runs everything for any file there (watchedPolicyChanges).
+excludes = ["**/*.md", "**/*.mdx", "tools/postmono-posthog/owners.yaml"]
 stages = ["ready", "recovery", "queue", "unnarrowed"]
 expect = ["every_unit", "suite_full"]
 
