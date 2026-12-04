@@ -151,8 +151,10 @@ const slackStep = (
         ...(outputVariable === undefined ? {} : { output_variable: outputVariable }),
     }) as HogFlow['actions'][number]
 
+const DEFAULT_SLACK_TEXT = "*{person.name}* triggered event: '{event.event}'"
+
 const DEFAULT_SLACK_BLOCKS = [
-    { text: { text: "*{person.name}* triggered event: '{event.event}'", type: 'mrkdwn' }, type: 'section' },
+    { text: { text: DEFAULT_SLACK_TEXT, type: 'mrkdwn' }, type: 'section' },
     {
         type: 'actions',
         elements: [
@@ -273,7 +275,7 @@ const channelTemplate = {
             key: 'text',
             type: 'string',
             label: 'Plain text message',
-            default: "*{person.name}* triggered event: '{event.event}'",
+            default: DEFAULT_SLACK_TEXT,
             secret: false,
             required: false,
             hidden: false,
@@ -681,8 +683,6 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         expect(screen.getByText(/Webhook URL/)).toBeInTheDocument()
     }, 20000)
 
-    const DEFAULT_SLACK_TEXT = "*{person.name}* triggered event: '{event.event}'"
-
     it.each([
         ['an untouched channel step switches on one click', '', null],
         ['a channel step asks for its channel only', 'C123', 'Channel to post to'],
@@ -832,7 +832,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                     inputs: {
                         slack_workspace: { value: 7 },
                         blocks: { value: DEFAULT_SLACK_BLOCKS },
-                        text: { value: "*{person.name}* triggered event: '{event.event}'" },
+                        text: { value: DEFAULT_SLACK_TEXT },
                     },
                 },
             },

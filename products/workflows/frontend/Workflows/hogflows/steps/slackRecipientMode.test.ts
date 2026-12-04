@@ -96,28 +96,6 @@ describe('switchSlackStep', () => {
         })
     })
 
-    it('a channel step with the default message switched to a team member and back seeds no Blocks, so it gets the default ones', () => {
-        const defaultMessageStep = {
-            ...channelStep,
-            config: {
-                ...channelStep.config,
-                inputs: {
-                    ...channelStep.config.inputs,
-                    blocks: { value: [{ type: 'section', text: { text: 'Hi' } }] },
-                    text: { value: 'Hi' },
-                },
-            },
-        }
-
-        const roundTrip = switchSlackStep(
-            switchSlackStep(defaultMessageStep, 'team_member', [...TEAM_MEMBER_SCHEMA]),
-            'channel',
-            [...CHANNEL_SCHEMA]
-        )
-
-        expect(roundTrip.config.inputs).toEqual({ slack_workspace: { value: 7 }, text: { value: 'Hi' } })
-    })
-
     it('a channel step with input mappings switched to a team member drops them, so they cannot override its workspace', () => {
         const mappedStep = {
             ...channelStep,

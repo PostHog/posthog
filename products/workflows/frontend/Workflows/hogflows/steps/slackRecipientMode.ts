@@ -34,11 +34,9 @@ type SlackStep = {
 const hasValue = (value: unknown): boolean =>
     value !== undefined && value !== null && (typeof value !== 'string' || value.trim() !== '')
 
-// Slack shows a channel step's Blocks in place of its text, so a message of its own needs empty Blocks to show.
-const hasOwnText = (text: unknown, inputsSchema: CyclotronJobInputSchemaType[]): boolean =>
+const hasCustomText = (text: unknown, inputsSchema: CyclotronJobInputSchemaType[]): boolean =>
     hasValue(text) && !objectsEqual(text, inputsSchema.find(({ key }) => key === 'text')?.default)
 
-/** `inputsSchema` is the schema of the template the step switches to. */
 export function switchSlackStep<T extends SlackStep>(
     step: T,
     mode: SlackRecipientMode,
@@ -48,8 +46,7 @@ export function switchSlackStep<T extends SlackStep>(
     const kept = Object.fromEntries(
         SHARED_INPUT_KEYS.filter((key) => hasValue(inputs?.[key]?.value)).map((key) => [key, inputs![key]])
     )
-    // Without Blocks, the editor seeds the template's default ones, as on a new step.
-    const plainText = mode === 'channel' && hasOwnText(kept.text?.value, inputsSchema)
+    const keepsPlainText = mode === 'channel' && hasCustomText(kept.text?.value, inputsSchema)
     // The worker overlays a step's mappings on its inputs, so the old template's mappings would
     // override the workspace the editor shows.
     const { mappings: _mappings, ...config } = step.config
@@ -58,7 +55,7 @@ export function switchSlackStep<T extends SlackStep>(
         config: {
             ...config,
             template_id: TEMPLATE_ID_BY_MODE[mode],
-            inputs: { ...kept, ...(plainText ? { blocks: { value: [] } } : {}) },
+            inputs: { ...kept, ...(keepsPlainText ? { blocks: { value: [] } } : {}) },
         },
     }
 }
@@ -67,15 +64,14 @@ const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(va
 
 export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
     const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
-    // A switch back seeds empty Blocks under the step's own message, so it would not bring default Blocks back.
-    const ownText = hasOwnText(inputs.text?.value, inputsSchema)
+    const customText = hasCustomText(inputs.text?.value, inputsSchema)
     return inputsSchema
         .filter(({ key, default: defaultValue }) => {
             const value = inputs[key]?.value
             return (
                 !SHARED_INPUT_KEYS.includes(key) &&
                 isSet(value) &&
-                (!objectsEqual(value, defaultValue) || (key === 'blocks' && ownText))
+                (!objectsEqual(value, defaultValue) || (key === 'blocks' && customText))
             )
         })
         .map(({ label }) => label)
