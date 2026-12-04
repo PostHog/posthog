@@ -344,47 +344,99 @@ class TestMessagingFailureDigest(BaseTest):
         assert send_a_day_with(3, day=5) == one
         assert len(self.emails_to_admin()) == 3
 
-    @parameterized.expand(
-        [
-            ("transport error is retried next run", requests.ConnectionError("reset"), 2),
-            ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1),
-        ]
-    )
-    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
-        self, _name: str, first_answer: Exception | tuple[int, dict], expected_attempts: int
-    ) -> None:
-        self.report("Welcome")
-        accepted = MagicMock(status_code=202, text="", json=MagicMock(return_value={"message_id": "m1"}))
-        answers = [first_answer, accepted]
-
-        def workflows(url: str, **kwargs) -> MagicMock:
-            if kwargs["json"].get("template_key") != "messaging_failure_digest":
-                return accepted
-            answer = answers.pop(0)
-            if isinstance(answer, Exception):
-                raise answer
-            if isinstance(answer, tuple):
-                return MagicMock(status_code=answer[0], text="error", json=MagicMock(return_value=answer[1]))
-            return answer
-
+    def send_runs_through_workflows(self, fake: "FakeWorkflows", run_times: list[str]) -> None:
         # Tests run Celery eagerly, so this broker holds a queued email until the run ends, as a real worker would.
         queued: list[dict] = []
         with (
             self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"),
-            patch("posthog.email.requests.post", side_effect=workflows) as post,
+            patch("posthog.email.requests.post", side_effect=fake.post),
             patch("posthog.email._send_email.apply_async", side_effect=lambda kwargs: queued.append(kwargs)),
         ):
-            for run_at in ("2026-12-03T15:07:00Z", "2026-12-03T16:07:00Z", "2026-12-04T16:07:00Z"):
+            for run_at in run_times:
                 self.clock.move_to(run_at)
                 send_due_digests(timezone.now())
                 while queued:
                     with contextlib.suppress(Exception):
                         _send_email_now(**queued.pop(0))
 
-        digest_sends = [
-            call
-            for call in post.call_args_list
-            if call.kwargs["json"].get("template_key") == "messaging_failure_digest"
+    @parameterized.expand(
+        [
+            ("transport error is retried next run", requests.ConnectionError("reset"), 2, 1),
+            ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1, 0),
+            ("permanent rejection is not retried", (413, {"code": "payload_too_large"}), 1, 0),
         ]
-        assert len(digest_sends) == expected_attempts
-        assert all(call.kwargs["json"]["to"] == "admin@example.com" for call in digest_sends)
+    )
+    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
+        self, _name: str, first_answer: Exception | tuple[int, dict], expected_attempts: int, expected_queued: int
+    ) -> None:
+        self.report("Welcome")
+        fake = FakeWorkflows([first_answer])
+
+        self.send_runs_through_workflows(fake, ["2026-12-03T15:07:00Z", "2026-12-03T16:07:00Z", "2026-12-04T16:07:00Z"])
+
+        assert fake.attempts == expected_attempts
+        assert len(fake.queued) == expected_queued
+
+    def test_a_retry_after_a_lost_response_does_not_send_the_same_failures_twice(self) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-04T10:00:00Z")
+        self.report("Nurture")
+        fake = FakeWorkflows([LOST_RESPONSE])
+
+        self.send_runs_through_workflows(fake, ["2026-12-04T14:07:00Z", "2026-12-04T15:07:00Z", "2026-12-05T15:07:00Z"])
+
+        assert sum("Welcome" in html for html in fake.queued.values()) == 1
+        assert sum("Nurture" in html for html in fake.queued.values()) == 1
+
+    def test_a_run_that_reaches_a_person_after_midnight_counts_as_that_days_email(self) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T16:00:00Z")
+        self.report("Nurture")
+
+        self.clock.move_to("2026-12-04T00:10:00Z")
+        send_due_digests(datetime(2026, 12, 3, 23, 7, tzinfo=UTC))
+        self.clock.move_to("2026-12-04T15:07:00Z")
+        send_due_digests(timezone.now())
+        [body] = self.emails_to_admin()
+        assert "Welcome" in body
+
+        self.clock.move_to("2026-12-05T15:07:00Z")
+        send_due_digests(timezone.now())
+        [_, next_day] = self.emails_to_admin()
+        assert "Nurture" in next_day
+
+
+LOST_RESPONSE = "lost response"
+
+
+class FakeWorkflows:
+    """The transactional email endpoint: one queued email per idempotency key, scripted answers for digest sends."""
+
+    def __init__(self, answers: list) -> None:
+        self.answers = list(answers)
+        self.attempts = 0
+        self.queued: dict[str, str] = {}
+
+    def post(self, url: str, *, headers: dict, json: dict, **_kwargs) -> MagicMock:
+        assert url == "https://us.posthog.com/api/messaging/send/email/"
+        assert json["subject"] and json["html"] and json["to"]
+        if json.get("template_key") != "messaging_failure_digest":
+            return self._answer(202, {"message_id": "notice"})
+        self.attempts += 1
+        answer = self.answers.pop(0) if self.answers else None
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, tuple):
+            return self._answer(*answer)
+        key = headers["Idempotency-Key"]
+        if key in self.queued and self.queued[key] != json["html"]:
+            return self._answer(422, {"code": "idempotency_key_reused"})
+        replayed = key in self.queued
+        self.queued[key] = json["html"]
+        if answer == LOST_RESPONSE:
+            raise requests.ReadTimeout("response lost after the email was queued")
+        return self._answer(202, {"message_id": key, "replayed": replayed})
+
+    @staticmethod
+    def _answer(status_code: int, body: dict) -> MagicMock:
+        return MagicMock(status_code=status_code, text="", json=MagicMock(return_value=body))

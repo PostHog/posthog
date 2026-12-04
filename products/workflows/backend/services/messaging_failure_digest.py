@@ -1,14 +1,16 @@
 """Sends each person's daily email of the messaging failures they were notified about."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from urllib.parse import urlencode
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 import structlog
 
-from posthog.email import EmailMessage, is_email_available, single_line
+from posthog.email import EmailMessage, WorkflowsEmailError, is_email_available, single_line
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
@@ -25,6 +27,8 @@ from products.workflows.backend.services.proposal_notifications import defanged
 logger = structlog.get_logger(__name__)
 
 TEMPLATE_NAME = "messaging_failure_digest"
+# As long as Workflows keeps an idempotency key, so a retry after a lost response sends the same batch under the same key.
+BATCH_HELD_FOR = timedelta(days=7)
 
 
 def send_due_digests(now: datetime) -> int:
@@ -32,7 +36,6 @@ def send_due_digests(now: datetime) -> int:
         return 0
     utc = now.astimezone(UTC)
     due = Q(digest_date__lt=utc.date()) | (Q(digest_date=utc.date()) if utc.time() >= DIGEST_CUTOFF else Q())
-    start_of_day = datetime.combine(utc.date(), time.min, tzinfo=UTC)
     sent = 0
     for user_id in (
         MessagingFailureDigest.objects.filter(due, sent_at__isnull=True)
@@ -40,6 +43,7 @@ def send_due_digests(now: datetime) -> int:
         .distinct()
         .order_by()
     ):
+        batch_key = f"{TEMPLATE_NAME}_batch_{user_id}"
         try:
             with transaction.atomic():
                 # Locks in date order, as a report does, so a report that is still adding an entry finishes first and
@@ -49,18 +53,29 @@ def send_due_digests(now: datetime) -> int:
                     .filter(due, user_id=user_id, sent_at__isnull=True)
                     .order_by("digest_date")
                 )
+                # A run can reach a person after midnight, so the day is the claim's own.
+                claimed_at = max(now, timezone.now())
+                start_of_day = datetime.combine(claimed_at.astimezone(UTC).date(), time.min, tzinfo=UTC)
                 # A person gets at most one email a UTC day, so a digest that falls due after today's email waits a day.
                 if (
                     not digests
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
+                # Workflows may have queued an earlier attempt whose response was lost. Sending that batch again keeps
+                # its campaign key, so Workflows replays it instead of sending its failures a second time.
+                held = set(cache.get(batch_key) or ())
+                digests = [digest for digest in digests if str(digest.id) in held] or digests
+                cache.set(
+                    batch_key, [str(digest.id) for digest in digests], timeout=int(BATCH_HELD_FOR.total_seconds())
+                )
                 # Claimed before the send, so the only write after the provider takes the email is the commit.
                 MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
-                    sent_at=now
+                    sent_at=claimed_at
                 )
                 if _send_digest(user_id, digests):
                     sent += 1
+            cache.delete(batch_key)
         except Exception:
             # The claim rolls back, so the next run tries these digests again. A retry reuses the campaign key, whose
             # idempotency key stops Workflows from sending an email it already took.
@@ -102,8 +117,25 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
     message.add_user_recipient(user)
     # Sent inside the claim's transaction, so a transport error rolls the claim back. The provider refuses an
     # address only for good, such as after a hard bounce, so a refused email keeps its claim and is not retried.
-    refused = message.send(send_async=False, retry=False)
+    try:
+        refused = message.send(send_async=False, retry=False)
+    except WorkflowsEmailError as err:
+        if not _is_permanent(err):
+            raise
+        # Sending the same email again would fail again, and the hourly retries would hold back every later digest.
+        capture_exception(err)
+        logger.warning("messaging_failure_digest_rejected", user_id=user_id, code=err.code, status_code=err.status_code)
+        return False
     return not refused
+
+
+def _is_permanent(err: WorkflowsEmailError) -> bool:
+    return (
+        err.status_code is not None
+        and 400 <= err.status_code < 500
+        and err.status_code not in (408, 429)
+        and err.code != "idempotency_key_in_flight"
+    )
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:
