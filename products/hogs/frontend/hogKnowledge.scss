@@ -13,12 +13,6 @@
     }
 }
 
-.HogsKnowledge .HogsGoalRow {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-}
-
 .HogsGoalStatus {
     display: inline-flex;
     gap: 6px;
@@ -163,7 +157,8 @@ button.HogsKnowledgeRow {
     color: var(--muted-foreground);
 }
 
-.HogsKnowledgeLabel {
+.HogsKnowledgeLabel,
+.HogsSection .HogsKnowledgeLabel {
     margin: 0 0 4px;
     font-size: 12px;
     font-weight: 500;
@@ -240,12 +235,12 @@ button.HogsFactConflict__fact {
         border-top: 1px solid var(--border);
     }
 
-    &[data-highlighted],
-    &[data-highlighted] + & {
+    &[data-selected],
+    &[data-selected] + & {
         border-top-color: transparent;
     }
 
-    &[data-highlighted] {
+    &[data-selected] {
         background: var(--fill-hover);
         border-radius: 1px;
         box-shadow: 0 0 0 8px var(--fill-hover);
@@ -339,7 +334,7 @@ a.HogsListRow__main {
     color: var(--muted-foreground);
 }
 
-.HogsFactConflict__row[data-highlighted] {
+.HogsFactConflict__row[data-selected] {
     background: var(--fill-hover);
 }
 
@@ -465,4 +460,166 @@ a.HogsListRow__main {
     align-self: flex-start;
     padding-inline: 0;
     margin-top: 4px;
+}
+
+.HogsSectionIntro {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsListRow[data-muted] .HogsKnowledgeRow__text {
+    color: var(--muted-foreground);
+}
+
+.HogsListRow__head > .quill-badge {
+    align-self: center;
+}
+
+.HogsMissionBlock .HogsMission {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.55;
+    color: var(--foreground);
+}
+
+.HogsListRow__main > .HogsGoalStatus {
+    align-self: center;
+}
+
+.HogsListRow__head > .HogsGoalStatus {
+    align-self: center;
+}
+
+.HogsListRow__head > a.quill-button {
+    flex-shrink: 0;
+}
+
+.HogsKnowledge[data-section='mission'] {
+    gap: 28px;
+
+    > section {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .HogsKnowledgeLabel {
+        position: static;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 0;
+        margin: 0 0 8px;
+        background: none;
+    }
+
+    .HogsKnowledgeLabel .HogsInlineAction {
+        margin: 0;
+        font-size: 12px;
+    }
+}
+
+.HogsGoals {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    padding-top: 6px;
+}
+
+.HogsGoal {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.HogsGoal__line {
+    display: flex;
+    gap: 24px;
+    align-items: baseline;
+    justify-content: space-between;
+}
+
+.HogsGoal__main {
+    min-width: 0;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--foreground);
+    text-align: left;
+    cursor: pointer;
+    background: none;
+    border: 0;
+
+    &:hover,
+    &[aria-pressed='true'] {
+        text-decoration: underline;
+        text-decoration-color: var(--muted-foreground);
+        text-underline-offset: 3px;
+    }
+
+    &:focus-visible {
+        border-radius: 4px;
+        outline: 2px solid var(--ring);
+        outline-offset: 3px;
+    }
+}
+
+.HogsGoal__readout {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+
+    strong {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--foreground);
+    }
+
+    [data-over] & {
+        color: var(--color-text-warning);
+
+        strong {
+            color: var(--color-text-warning);
+        }
+    }
+}
+
+.HogsGoal__track {
+    width: 100%;
+    height: 14px;
+    overflow: visible;
+}
+
+.HogsGoal__rail {
+    fill: var(--border);
+}
+
+.HogsGoal__fill {
+    fill: var(--foreground);
+
+    [data-over] & {
+        fill: var(--color-text-warning);
+    }
+}
+
+.HogsGoal__mark {
+    fill: var(--foreground);
+}
+
+.HogsGoal__empty {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+
+    a {
+        color: inherit;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    a:hover {
+        color: var(--foreground);
+    }
 }

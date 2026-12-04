@@ -138,7 +138,7 @@ export function HogWorkspace({
     const creating = (section === 'tasks' || section === 'routines') && (item === 'new' || item === 'new-running')
     const parentTask = selectedTask?.parent ? context.tasks?.find((task) => task.id === selectedTask.parent) : undefined
     const detailTitle =
-        item && section !== 'chat' && section !== 'facts' && section !== 'sources'
+        item && section !== 'chat' && section !== 'facts' && section !== 'sources' && section !== 'mission'
             ? section === 'files'
                 ? item.split('/').at(-1)
                 : creating

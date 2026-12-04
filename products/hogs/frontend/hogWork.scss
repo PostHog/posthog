@@ -768,3 +768,33 @@
         display: none;
     }
 }
+
+.HogsReportIcon,
+.HogsRoutineTile {
+    width: 28px;
+    height: 28px;
+    color: var(--muted-foreground);
+    background: var(--fill-hover);
+    border: 0;
+    border-radius: 7px;
+}
+
+.HogsReportRow,
+.HogsRoutineCard {
+    width: calc(100% + 16px);
+    min-height: 0;
+    padding: 10px 8px;
+    margin-inline: -8px;
+}
+
+.HogsWorkReviewTitle,
+.HogsRoutines h4 {
+    margin: 18px 0 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+
+    &:first-child {
+        margin-top: 0;
+    }
+}

@@ -85,7 +85,7 @@ function SourceRow({
             id={`hogs-source-${watch.id}`}
             className="HogsListRow"
             data-compact=""
-            data-highlighted={selected ? '' : undefined}
+            data-selected={selected ? '' : undefined}
         >
             <div className="HogsListRow__head">
                 {target ? (
@@ -166,10 +166,7 @@ export function HogSources({
 
     return (
         <div className="HogsSection HogsKnowledge" data-section="sources">
-            <header>
-                <h2>Sources</h2>
-                <p>What the agent reads when it works on this Hog.</p>
-            </header>
+            <p className="HogsSectionIntro">What the agent reads when it works on this Hog.</p>
             <div className="HogsSourceSearch">
                 <InputGroup>
                     <InputGroupAddon align="inline-start">
@@ -234,8 +231,7 @@ export function HogSources({
                         <section key={key}>
                             {(linkedGroups.length > 1 || adding) && (
                                 <h3 className="HogsKnowledgeLabel">
-                                    {title}
-                                    <span className="HogsSourceSearch__count">{rows.length}</span>
+                                    {title} · {rows.length}
                                 </h3>
                             )}
                             <div className="HogsKnowledgeList">

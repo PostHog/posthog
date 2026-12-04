@@ -72,7 +72,6 @@ export function HogFacts({
             )}
             {facts.length ? (
                 <>
-                    <h2>Facts</h2>
                     {reviews.map(conflict)}
                     {quiet.length > 0 && (
                         <section>

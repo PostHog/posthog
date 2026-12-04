@@ -105,7 +105,7 @@ export function HogFactConflict({
                             key={fact.id}
                             id={`hogs-fact-${fact.id}`}
                             className="HogsFactConflict__row"
-                            data-highlighted={fact.id === highlight ? '' : undefined}
+                            data-selected={fact.id === highlight ? '' : undefined}
                         >
                             <span className="HogsFactConflict__fact">
                                 <span className="HogsKnowledgeRow__text">{fact.text}</span>

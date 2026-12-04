@@ -48,7 +48,7 @@ export function HogFactItem({
         </span>
     )
     return (
-        <div id={`hogs-fact-${fact.id}`} className="HogsListRow" data-highlighted={open ? '' : undefined}>
+        <div id={`hogs-fact-${fact.id}`} className="HogsListRow" data-selected={open ? '' : undefined}>
             <div className="HogsListRow__head">
                 {expandable ? (
                     <button

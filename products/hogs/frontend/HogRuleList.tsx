@@ -37,47 +37,53 @@ function RuleLine({
     const { rule, permission, overriddenBy } = row
     const credit = `${rule.from_task ? 'From an approval' : 'Added'} ${dayjs(rule.created_at).fromNow()}`
     return (
-        <div className="HogsKnowledgeRow" data-muted={overriddenBy || !permission ? '' : undefined}>
-            <span className="HogsKnowledgeRow__body">
-                <span className="HogsKnowledgeRow__text">{permission ? scopeTitle(permission.kind) : rule.text}</span>
-                {overriddenBy && (
-                    <span className="HogsKnowledgeRow__meta">
-                        Replaced by{' '}
-                        <button
-                            type="button"
-                            className="HogsRuleLink"
-                            data-attr="hogs-rule-overridden-by"
-                            onClick={() => onOpen(overriddenBy.id)}
-                        >
-                            {overriddenBy.text}
-                        </button>
+        <div className="HogsListRow" data-muted={overriddenBy || !permission ? '' : undefined}>
+            <div className="HogsListRow__head">
+                <div className="HogsListRow__main">
+                    <span className="HogsKnowledgeRow__body">
+                        <span className="HogsKnowledgeRow__text">
+                            {permission ? scopeTitle(permission.kind) : rule.text}
+                        </span>
+                        {overriddenBy && (
+                            <span className="HogsKnowledgeRow__meta">
+                                Replaced by{' '}
+                                <button
+                                    type="button"
+                                    className="HogsRuleLink"
+                                    data-attr="hogs-rule-overridden-by"
+                                    onClick={() => onOpen(overriddenBy.id)}
+                                >
+                                    {overriddenBy.text}
+                                </button>
+                            </span>
+                        )}
+                        <span className="HogsKnowledgeRow__meta">
+                            {permission ? `Written as “${rule.text}” · ${credit}` : credit}
+                        </span>
                     </span>
+                </div>
+                {permission && (
+                    <Badge
+                        variant={overriddenBy ? 'default' : decisionBadges[permission.decision].variant}
+                        data-decision={permission.decision}
+                        data-overridden={overriddenBy ? '' : undefined}
+                    >
+                        {decisionBadges[permission.decision].label}
+                        {overriddenBy && ' (replaced)'}
+                    </Badge>
                 )}
-                <span className="HogsKnowledgeRow__meta">
-                    {permission ? `Written as “${rule.text}” · ${credit}` : credit}
-                </span>
-            </span>
-            {permission && (
-                <Badge
-                    variant={overriddenBy ? 'default' : decisionBadges[permission.decision].variant}
-                    data-decision={permission.decision}
-                    data-overridden={overriddenBy ? '' : undefined}
+                <Button
+                    size="icon-sm"
+                    variant="link-muted"
+                    aria-label="Remove rule"
+                    title="Remove rule"
+                    data-attr="hogs-rule-remove"
+                    disabled={busy}
+                    onClick={onRemove}
                 >
-                    {decisionBadges[permission.decision].label}
-                    {overriddenBy && ' (replaced)'}
-                </Badge>
-            )}
-            <Button
-                size="icon-sm"
-                variant="link-muted"
-                aria-label="Remove rule"
-                title="Remove rule"
-                data-attr="hogs-rule-remove"
-                disabled={busy}
-                onClick={onRemove}
-            >
-                <IconTrash />
-            </Button>
+                    <IconTrash />
+                </Button>
+            </div>
         </div>
     )
 }
@@ -115,13 +121,9 @@ export function HogRuleList({
             )}
             {rows.length ? (
                 <>
-                    <header>
-                        <h2>Rules</h2>
-                        <p>
-                            For actions that need approval. The newest rule for an action wins. Without one, the agent
-                            asks.
-                        </p>
-                    </header>
+                    <p className="HogsSectionIntro">
+                        For actions that need approval. The newest rule for an action wins. Without one, the agent asks.
+                    </p>
                     {active.length > 0 && <div className="HogsKnowledgeList">{active.map(line)}</div>}
                     {replaced.length > 0 && (
                         <details className="HogsKnowledgeMore" open={focused}>
