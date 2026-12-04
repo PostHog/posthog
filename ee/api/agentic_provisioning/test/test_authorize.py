@@ -1,11 +1,13 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
+from posthog.test.base import NonAtomicAPIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
 
+from kombu.exceptions import OperationalError
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -284,6 +286,46 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         assert "access_token" in data
         assert "refresh_token" in data
         assert data["token_type"] == "bearer"
+
+
+class TestAgenticAuthorizeCommit(NonAtomicAPIBaseTest):
+    def test_auto_approval_keeps_its_code_when_a_commit_hook_fails(self) -> None:
+        partner = OAuthApplication.objects.create(
+            client_id="authorize-auto-approving-partner",
+            name="Auto-approving Partner",
+            client_secret="",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            jwks_uri=TEST_PARTNER_JWKS_URI,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris=PARTNER_CALLBACK,
+            algorithm="RS256",
+            is_first_party=True,
+            scopes=TEST_PARTNER_SCOPES,
+            is_provisioning_partner=True,
+            _provisioning_config=provisioning_config(active=True, skip_existing_user_consent=True),
+        )
+        self.team.is_demo = True
+        self.team.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        pending = {
+            "email": self.user.email,
+            "scopes": ["project:read"],
+            "partner_id": str(partner.id),
+            "region": "US",
+            "consent_required": False,
+        }
+        cache.set(f"{PENDING_AUTH_CACHE_PREFIX}state_hook_fails", pending, timeout=600)
+
+        with patch(
+            "posthog.tasks.remote_config.update_team_remote_config.delay", side_effect=OperationalError("broker down")
+        ) as remote_config_update:
+            res = self.client.get("/api/agentic/authorize?state=state_hook_fails")
+
+        assert remote_config_update.called
+        assert res["Location"].startswith(PARTNER_CALLBACK)
+        code = parse_qs(urlparse(res["Location"]).query)["code"][0]
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is not None
 
 
 class TestAgenticAuthorizePending(AuthorizeTestBase):
