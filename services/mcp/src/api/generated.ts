@@ -164520,7 +164520,7 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */
