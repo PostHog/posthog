@@ -8,14 +8,24 @@ def sandbox_ai_gateway_worker_url() -> str:
     return settings.SANDBOX_AI_GATEWAY_WORKER_URL or settings.SANDBOX_AI_GATEWAY_URL or ""
 
 
+def check_sandbox_ai_gateway_dev_token() -> None:
+    token = settings.SANDBOX_AI_GATEWAY_DEV_TOKEN
+    if not token:
+        return
+    if not settings.DEBUG:
+        raise ImproperlyConfigured("SANDBOX_AI_GATEWAY_DEV_TOKEN only works with DEBUG on.")
+    if not token.startswith("phe_"):
+        raise ImproperlyConfigured("SANDBOX_AI_GATEWAY_DEV_TOKEN must be a phe_ AI gateway dev mode token.")
+
+
 def sandbox_ai_gateway_dev_token() -> str | None:
     token = settings.SANDBOX_AI_GATEWAY_DEV_TOKEN
     if not token:
         return None
     if not settings.DEBUG:
-        raise ImproperlyConfigured("SANDBOX_AI_GATEWAY_DEV_TOKEN only works with DEBUG on.")
+        return None
     if not token.startswith("phe_"):
-        raise ImproperlyConfigured("SANDBOX_AI_GATEWAY_DEV_TOKEN must be a phe_ AI gateway dev mode token.")
+        return None
     return token
 
 

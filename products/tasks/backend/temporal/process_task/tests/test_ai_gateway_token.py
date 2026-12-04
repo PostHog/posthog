@@ -47,7 +47,11 @@ from products.tasks.backend.logic.services.gateway_model_pin import (
     gateway_pin,
     pinned_run_allows_model,
 )
-from products.tasks.backend.logic.services.sandbox_config import MAX_SANDBOX_TTL_SECONDS
+from products.tasks.backend.logic.services.sandbox_config import (
+    MAX_SANDBOX_TTL_SECONDS,
+    check_sandbox_ai_gateway_dev_token,
+    sandbox_ai_gateway_dev_token,
+)
 from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, Task, TaskRun
 from products.tasks.backend.temporal.process_task import utils
 from products.tasks.backend.temporal.process_task.ai_gateway_token import (
@@ -581,33 +585,35 @@ class TestDevModeTokenPassThrough:
         mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = dev_token
         mint_settings.SANDBOX_AI_GATEWAY_MINT_KEY = mint_key
         with patch.object(requests, "post", return_value=self._response()) as post:
-            if dev_token and not debug:
-                with pytest.raises(ImproperlyConfigured, match="only works with DEBUG on"):
-                    mint_scoped_token(ai_product="signals_scout", team_id=123, capture_mode="none")
-                expected_token = None
-            else:
-                token = mint_scoped_token(ai_product="signals_scout", team_id=123, capture_mode="none")
-                expected_token = dev_token or ("phe_minted" if mint_key else None)
-                assert token == expected_token
+            token = mint_scoped_token(ai_product="signals_scout", team_id=123, capture_mode="none")
+        expected_token = (dev_token if debug else None) or ("phe_minted" if mint_key else None)
+        assert token == expected_token
         assert post.called == (expected_token == "phe_minted")
 
-    def test_a_dev_token_without_the_phe_prefix_is_refused(self, mint_settings) -> None:
-        mint_settings.DEBUG = True
-        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = "phs_not_a_dev_token"
-        with patch.object(requests, "post") as post, pytest.raises(ImproperlyConfigured, match="phe_"):
-            mint_scoped_token(ai_product="signals_scout", team_id=123)
-        post.assert_not_called()
-
-    @pytest.mark.parametrize("debug", [True, False])
-    def test_the_dev_token_is_never_revoked(self, mint_settings, debug) -> None:
+    @pytest.mark.parametrize(
+        "debug, dev_token, error",
+        [
+            (True, DEV_TOKEN, None),
+            (True, "phs_not_a_dev_token", "phe_"),
+            (False, DEV_TOKEN, "only works with DEBUG on"),
+            (False, None, None),
+        ],
+    )
+    def test_only_the_check_raises_on_a_misconfigured_dev_token(self, mint_settings, debug, dev_token, error) -> None:
         mint_settings.DEBUG = debug
+        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = dev_token
+        assert sandbox_ai_gateway_dev_token() == (None if error else dev_token)
+        if error:
+            with pytest.raises(ImproperlyConfigured, match=error):
+                check_sandbox_ai_gateway_dev_token()
+        else:
+            check_sandbox_ai_gateway_dev_token()
+
+    def test_the_dev_token_is_never_revoked(self, mint_settings) -> None:
+        mint_settings.DEBUG = True
         mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = DEV_TOKEN
         with patch.object(requests, "post") as post:
-            if debug:
-                revoke_private_gateway_token(DEV_TOKEN)
-            else:
-                with pytest.raises(ImproperlyConfigured, match="only works with DEBUG on"):
-                    revoke_private_gateway_token(DEV_TOKEN)
+            revoke_private_gateway_token(DEV_TOKEN)
         post.assert_not_called()
 
     @pytest.mark.parametrize("debug", [True, False])

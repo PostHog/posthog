@@ -85,7 +85,7 @@ from products.tasks.backend.logic.services.run_actor import (
     loop_owner_eligible_for_credentials,
 )
 from products.tasks.backend.logic.services.sandbox import is_public_sandbox_repo
-from products.tasks.backend.logic.services.sandbox_config import sandbox_ai_gateway_dev_token
+from products.tasks.backend.logic.services.sandbox_config import check_sandbox_ai_gateway_dev_token
 from products.tasks.backend.metrics import observe_mcp_exclude_tools_over_cap
 from products.tasks.backend.redis import get_tasks_cache
 from products.tasks.backend.temporal.process_task.ai_gateway_token import (
@@ -1725,7 +1725,7 @@ def run_gateway_env_vars(ctx: TaskProcessingContext, task: Task) -> dict[str, st
     from products.signals.backend.facade.trial import TrialExecutionRefused, start_task_trial
 
     try:
-        sandbox_ai_gateway_dev_token()
+        check_sandbox_ai_gateway_dev_token()
     except ImproperlyConfigured as error:
         raise ProcessTaskFatalError(str(error), {"team_id": ctx.team_id, "run_id": ctx.run_id}, error) from error
     trial = bool((ctx.state or {}).get("self_driving_funding", {}).get("funding") == "trial")
