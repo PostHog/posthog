@@ -189,6 +189,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -320,6 +326,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
@@ -4279,6 +4297,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -4410,6 +4434,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
