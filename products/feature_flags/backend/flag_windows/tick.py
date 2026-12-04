@@ -90,7 +90,9 @@ def watched_team_ids() -> list[int]:
 
 def tick_team(team_id: int, now: datetime) -> TeamTick:
     """Opens the windows of the edits since the previous tick, and closes the windows that those edits or the time
-    close. The first tick of a team only starts the cursor, so the edits before the watch started open no window."""
+    close. The first tick of a team only starts the cursor, so the older edits of the team open no window. The next tick
+    reads `READ_OVERLAP` back from the first tick, so an edit made in that span before the watch started still opens a
+    window. That edit is still young enough to watch."""
     cursor = FlagWindowsCursor.objects.for_team(team_id).first()
     if cursor is None:
         FlagWindowsCursor.objects.for_team(team_id).get_or_create(team_id=team_id, defaults={"read_until": now})
