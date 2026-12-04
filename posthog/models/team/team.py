@@ -37,7 +37,6 @@ from posthog.models.utils import (
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rbac.decorators import field_access_control
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.settings.utils import get_list
 
 # Relocated to the Django-free posthog.week_start_day module so the HogQL engine can use it
@@ -149,14 +148,11 @@ class TeamManager(models.Manager):
         team.primary_dashboard_id = starter_dashboard.id
 
         # Create default session recording playlists
-        for playlist in DEFAULT_PLAYLISTS:
-            SessionRecordingPlaylist.objects.create(
-                team=team,
-                name=str(playlist["name"]),
-                filters=playlist["filters"],
-                description=str(playlist.get("description", "")),
-                type="filters",
-            )
+        from products.session_replay.backend.facade import (
+            api as session_replay_api,  # noqa: PLC0415 -- breaks the team import cycle
+        )
+
+        session_replay_api.create_default_playlists(team.id, DEFAULT_PLAYLISTS)
         team.save()
 
         # Star the default products for all users who have access to this new team
@@ -242,6 +238,7 @@ class BusinessModel(models.TextChoices):
 class SessionRecordingRetentionPeriod(models.TextChoices):
     THIRTY_DAYS = "30d", "30 Days"
     NINETY_DAYS = "90d", "90 Days"
+    SIX_MONTHS = "6m", "6 Months"
     ONE_YEAR = "1y", "1 Year"
     FIVE_YEARS = "5y", "5 Years"
 
@@ -338,26 +335,6 @@ class Team(UUIDTClassicModel):
     ingested_production_event_last_checked_at = models.DateTimeField(null=True, blank=True)
 
     person_processing_opt_out = field_access_control(models.BooleanField(null=True, default=False), "project", "admin")
-    # Replaced by ProjectSecretAPIKey (#63111). raise_on_access proves no reader is left
-    # before the columns drop (#66179); the plaintext values still in the columns are
-    # retired by a separate null-out step before the physical drop.
-    secret_api_token = deprecate_field(
-        models.CharField(
-            max_length=200,
-            null=True,
-            blank=True,
-        ),
-        raise_on_access=True,
-    )
-    secret_api_token_backup = deprecate_field(
-        models.CharField(
-            max_length=200,
-            null=True,
-            blank=True,
-        ),
-        raise_on_access=True,
-    )
-
     # Session recording
     session_recording_opt_in = field_access_control(models.BooleanField(default=False), "project", "admin")
     session_recording_sample_rate = field_access_control(

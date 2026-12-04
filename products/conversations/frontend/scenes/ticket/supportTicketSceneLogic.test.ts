@@ -728,12 +728,26 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
     const loadedTicket = (): Ticket => ({ ...makeTicket(), priority: 'medium', assignee: null }) as Ticket
 
     let serverTicket: Ticket
-    // The API answers with the assignee in a fuller shape than the request, as the real one does.
-    const patchServerTicket = (_projectId: string, _id: string, data: Partial<Ticket>): Promise<Ticket> => {
+    // The API answers with the assignee in a fuller shape than the request, as the real one does,
+    // and applies `tags_mode` to the tags it holds.
+    const patchServerTicket = (
+        _projectId: string,
+        _id: string,
+        { tags_mode, ...data }: Partial<Ticket> & { tags_mode?: string }
+    ): Promise<Ticket> => {
         const assignee = data.assignee
             ? ({ ...data.assignee, user: null, role: null } as unknown as TicketAssignee)
             : data.assignee
-        serverTicket = { ...serverTicket, ...data, ...('assignee' in data ? { assignee } : {}) }
+        const held = serverTicket.tags || []
+        const sent = data.tags
+        const tags = !sent
+            ? serverTicket.tags
+            : tags_mode === 'add'
+              ? [...held, ...sent.filter((tag) => !held.includes(tag))]
+              : tags_mode === 'remove'
+                ? held.filter((tag) => !sent.includes(tag))
+                : sent
+        serverTicket = { ...serverTicket, ...data, tags, ...('assignee' in data ? { assignee } : {}) }
         return Promise.resolve(serverTicket)
     }
 
@@ -853,6 +867,31 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
         expect(logic.values.assignee).toEqual(teammateAssignee)
     })
 
+    // A workflow tagged the ticket after this page loaded it, so the page's list lacks that tag.
+    it("keeps a workflow's tag when this page adds one", async () => {
+        serverTicket = { ...serverTicket, tags: ['needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags(['bug'])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'add' })
+        expect(serverTicket.tags).toEqual(['needs_triage', 'bug'])
+        expect(logic.values.tags).toEqual(['needs_triage', 'bug'])
+    })
+
+    it("keeps a workflow's tag when this page removes one", async () => {
+        logic.actions.setTicket({ ...serverTicket, tags: ['bug'] })
+        serverTicket = { ...serverTicket, tags: ['bug', 'needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags([])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'remove' })
+        expect(serverTicket.tags).toEqual(['needs_triage'])
+    })
+
     it('rolls a field back when its autosave fails', async () => {
         ticketUpdateMock.mockRejectedValue(new Error('request failed'))
 
@@ -946,6 +985,36 @@ describe('supportTicketSceneLogic send outcome handling', () => {
 
         expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
     })
+
+    it.each(['after', 'before'])(
+        'loads a message as soon as the tab is visible when the tab was hidden %s the ticket loaded',
+        async (hiddenWhen) => {
+            const setTabHidden = (hidden: boolean): void => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+                Object.defineProperty(document, 'visibilityState', {
+                    configurable: true,
+                    value: hidden ? 'hidden' : 'visible',
+                })
+                document.dispatchEvent(new Event('visibilitychange'))
+            }
+            try {
+                setTabHidden(true)
+                if (hiddenWhen === 'before') {
+                    await expectLogic(logic, () => logic.actions.loadTicket()).toDispatchActions([
+                        'setTicket',
+                        'setMessages',
+                    ])
+                }
+                commentsListMock.mockResolvedValue({ results: [makeSupportComment()] })
+
+                await expectLogic(logic, () => setTabHidden(false)).toDispatchActions(['setMessages'])
+
+                expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
+            } finally {
+                setTabHidden(false)
+            }
+        }
+    )
 
     // 429 and 4xx rejections happen before anything is written, so the operator can just resend.
     // Sending them down the recovery path would tell them to go check a thread that never changed.

@@ -1,4 +1,4 @@
-import { AdminClient, CODES, LibrdKafkaError } from 'node-rdkafka'
+import { AdminClient, CODES, KafkaConsumer, LibrdKafkaError, Message, Metadata, WatermarkOffsets } from 'node-rdkafka'
 
 import { defaultConfig, overrideWithEnv } from '~/common/config/config'
 import {
@@ -153,5 +153,79 @@ export async function deleteKafkaTopics(
         }
     } finally {
         client.disconnect()
+    }
+}
+
+export interface KafkaTopicTail {
+    /** Every message produced to the topic since the tail opened. */
+    read: () => Promise<Message[]>
+    close: () => Promise<void>
+}
+
+/** Follows a topic from its current end, so a suite reads only what its own actions produce to a shared topic. */
+export async function tailKafkaTopic(topic: string): Promise<KafkaTopicTail> {
+    const consumer = new KafkaConsumer(
+        {
+            ...buildKafkaConfig(),
+            'group.id': `nodejs-test-tail-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            'enable.auto.commit': false,
+        },
+        {}
+    )
+    await new Promise<void>((resolve, reject) =>
+        consumer.connect({}, (error: LibrdKafkaError) => (error ? reject(error) : resolve()))
+    )
+    try {
+        const metadata = await new Promise<Metadata>((resolve, reject) =>
+            consumer.getMetadata({ topic, timeout: 10_000 }, (error: LibrdKafkaError, result: Metadata) =>
+                error ? reject(error) : resolve(result)
+            )
+        )
+        const partitions = metadata.topics.find((entry) => entry.name === topic)?.partitions
+        if (!partitions?.length) {
+            throw new Error(`Kafka topic ${topic} was not found in metadata`)
+        }
+        consumer.assign(
+            await Promise.all(
+                partitions.map(
+                    ({ id }) =>
+                        new Promise<{ topic: string; partition: number; offset: number }>((resolve, reject) =>
+                            consumer.queryWatermarkOffsets(
+                                topic,
+                                id,
+                                10_000,
+                                (error: LibrdKafkaError, offsets: WatermarkOffsets) =>
+                                    error
+                                        ? reject(error)
+                                        : resolve({ topic, partition: id, offset: offsets.highOffset })
+                            )
+                        )
+                )
+            )
+        )
+    } catch (error) {
+        consumer.disconnect()
+        throw error
+    }
+    // A short wait, so a read returns what has arrived instead of holding out for a full batch.
+    consumer.setDefaultConsumeTimeout(100)
+
+    const seen: Message[] = []
+    return {
+        read: async () => {
+            for (;;) {
+                const batch = await new Promise<Message[]>((resolve, reject) =>
+                    consumer.consume(100, (error: LibrdKafkaError, messages: Message[]) =>
+                        error ? reject(error) : resolve(messages)
+                    )
+                )
+                if (batch.length === 0) {
+                    return [...seen]
+                }
+                seen.push(...batch)
+            }
+        },
+        close: () =>
+            new Promise<void>((resolve, reject) => consumer.disconnect((error) => (error ? reject(error) : resolve()))),
     }
 }

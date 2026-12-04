@@ -46,6 +46,8 @@ class MirrorOutcome(StrEnum):
     REJECTED = "rejected"
     # Not a service outcome: the row alone is larger than the service body limit, so the client did not send it.
     OVERSIZED = "oversized"
+    # Not a service outcome: the rollout flag is off for the team and kind, so the task did not send the row.
+    DUAL_WRITE_OFF = "dual_write_off"
 
 
 @frozen

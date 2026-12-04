@@ -5,6 +5,7 @@ import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { ConversationsDisabledBanner } from 'products/conversations/frontend/components/ConversationsDisabledBanner/ConversationsDisabledBanner'
+import { TicketListBulkActions } from 'products/conversations/frontend/components/TicketListBulkActions/TicketListBulkActions'
 import { TicketListFilters } from 'products/conversations/frontend/components/TicketListFilters/TicketListFilters'
 import { SupportTicketsTable } from 'products/conversations/frontend/scenes/tickets/SupportTicketsScene'
 import { supportTicketsSceneLogic } from 'products/conversations/frontend/scenes/tickets/supportTicketsSceneLogic'
@@ -56,7 +57,10 @@ const Settings = ({
 
     return (
         <BindLogic logic={supportTicketsSceneLogic} props={logicProps}>
-            <TicketListFilters embedded />
+            <div className="flex flex-col gap-2">
+                <TicketListFilters embedded />
+                <TicketListBulkActions />
+            </div>
         </BindLogic>
     )
 }

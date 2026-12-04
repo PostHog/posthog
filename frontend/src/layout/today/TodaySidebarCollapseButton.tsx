@@ -20,7 +20,7 @@ const HIDDEN_ON_HOVER = cn(
 )
 
 /** Hides the sidebar from its own title row. The scene header then shows the pane title to open it again. */
-export function TodaySidebarCollapseButton(): JSX.Element {
+export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JSX.Element {
     const { activePane } = useValues(todayShellLogic)
     const { toggleSidebar } = useActions(todayShellLogic)
 
@@ -39,7 +39,7 @@ export function TodaySidebarCollapseButton(): JSX.Element {
                 }
             >
                 <span className="grid">
-                    <span className={cn(ICON, HIDDEN_ON_HOVER)}>{TODAY_PANES[activePane].icon}</span>
+                    <span className={cn(ICON, HIDDEN_ON_HOVER)}>{icon ?? TODAY_PANES[activePane].icon}</span>
                     <span className={cn(ICON, SHOWN_ON_HOVER)}>
                         <IconHideSidebar />
                     </span>

@@ -40,8 +40,9 @@ function dayOnly(date: Date): Date {
 
 interface DayItemProps {
     day: Date
-    startDate: Date
-    endDate: Date
+    /** Left out, no day shows as selected. */
+    startDate?: Date
+    endDate?: Date
     viewing: Date
     minDate?: Date
     maxDate: Date
@@ -63,10 +64,11 @@ export function DayItem({
     const beforeMin = minDate ? dayDate.getTime() < dayOnly(minDate).getTime() : false
     const disabled = outOfMonth || afterMax || beforeMin
 
-    const isStart = !disabled && isSameDay(startDate, day)
-    const isEnd = !disabled && isSameDay(endDate, day)
-    const sameDay = isSameDay(startDate, endDate)
-    const isBetween = !disabled && !isStart && !isEnd && isAfter(day, startDate) && !isAfter(day, endDate)
+    const hasRange = startDate !== undefined && endDate !== undefined
+    const isStart = !disabled && hasRange && isSameDay(startDate, day)
+    const isEnd = !disabled && hasRange && isSameDay(endDate, day)
+    const sameDay = hasRange && isSameDay(startDate, endDate)
+    const isBetween = !disabled && hasRange && !isStart && !isEnd && isAfter(day, startDate) && !isAfter(day, endDate)
     const today = isToday(day)
 
     const label = format(day, 'dd')
@@ -106,8 +108,8 @@ export function DayItem({
 
 interface CalendarProps {
     defaultViewing: Date
-    startDate: Date
-    endDate: Date
+    startDate?: Date
+    endDate?: Date
     minDate?: Date
     maxDate: Date
     onSelect: (day: Date) => void

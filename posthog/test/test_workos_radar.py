@@ -138,8 +138,10 @@ class TestAttemptSuccessRetry(SimpleTestCase):
     def test_a_report_that_could_not_go_now_goes_on_a_retry(self, _name, first_answer, retries_so_far, mock_put):
         mock_put.side_effect = [first_answer, MagicMock(status_code=200, ok=True)]
 
-        report_radar_attempt_success.apply(args=("radar_att_01ABC",), retries=retries_so_far, throw=False).get()
+        # `.get()` would raise whenever an earlier test left Celery's worker join guard set, so check the state instead.
+        result = report_radar_attempt_success.apply(args=("radar_att_01ABC",), retries=retries_so_far, throw=False)
 
+        assert result.successful()
         assert [c[0][0] for c in mock_put.call_args_list] == [f"{WORKOS_RADAR_API_URL}/radar_att_01ABC"] * 2
 
 
@@ -200,7 +202,7 @@ class TestRadarBudget(SimpleTestCase):
                 "posthog.egress.workos_radar.limiter.workos_radar_key", return_value=f"workos_radar:api_key:{uuid4()}"
             ),
             patch(
-                "posthog.egress.limiter.backends.LimitsBackend._redis_limiter",
+                "posthog.rate_budgets.backends.LimitsBackend._redis_limiter",
                 side_effect=redis.exceptions.ConnectionError("redis down"),
             ),
             patch("requests.request", return_value=_allow_response()) as sent,

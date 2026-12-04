@@ -197,6 +197,53 @@ class ProposedMetric:
     fingerprint_digests: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True, kw_only=True)
+class SuggestedMetric:
+    """One row of the Suggested list: a proposal, or a measure that no catalog metric covers.
+
+    The scan stores the rows ranked, so a read only filters them for the reader.
+    A measure that a proposal merges has its own row too. A read shows it only when it hides the proposal.
+    """
+
+    key: str
+    is_proposal: bool
+    name: str | None
+    measure: str | None
+    description: str
+    sql: str
+    measures: int
+    outcome: ShapeOutcome
+    matched_metric_id: UUID | None
+    complexity: int
+    priority: float
+    people: int
+    built: int
+    views: int
+    charts: list[ChartSource]
+    other_charts: int
+    surfaces: list[SurfaceSource]
+    agents: AgentSource | None
+    # For a measure that a proposal merges, the key of that proposal. A read hides the measure when it shows the proposal.
+    proposal_key: str | None
+    # Every table that the row's stored SQL names, and for a proposal also the SQL of each measure it merges.
+    # None when some of that SQL does not parse or was cut, so a reader with a denied table never sees the row.
+    tables: list[str] | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SuggestedMetricsPage:
+    """One page of the Suggested list of the newest finished scan, as one reader may see it."""
+
+    window_start: datetime
+    window_end: datetime
+    computed_at: datetime | None
+    # The rows that the reader may see and that match the search, across all pages.
+    count: int
+    results: list[SuggestedMetric]
+    # Why the scan step that builds the list failed. None when the step did not fail.
+    failure_reason: str | None
+
+
 @dataclass(frozen=True)
 class SectionFailure:
     """A scan step that failed after its retries. Its section stays None."""

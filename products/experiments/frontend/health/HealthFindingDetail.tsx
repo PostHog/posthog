@@ -5,10 +5,12 @@ import { HealthCheckReadSection } from './HealthCheckReadSection'
 import { HealthCheckRuleSection } from './HealthCheckRuleSection'
 import { HealthFindingDailyChart } from './HealthFindingDailyChart'
 import { HealthFindingFixes } from './HealthFindingFixes'
+import { HealthFindingRating } from './HealthFindingRating'
 import { HealthFindingSeverityIcon } from './HealthFindingSeverityIcon'
 import type { HealthPanelCheck } from './healthPanelChecks'
 import type { HealthPanelFinding } from './healthPanelFindings'
 import { HealthPanelSection } from './HealthPanelSection'
+import { healthFindingKey } from './healthPanelSelection'
 import { useHealthFindingReporting } from './useHealthFindingReporting'
 
 export function HealthFindingDetail({
@@ -29,7 +31,7 @@ export function HealthFindingDetail({
     isOutOfDate: boolean
     onActedOn?: () => void
 }): JSX.Element {
-    const { reportActedOn } = useHealthFindingReporting({
+    const { reportActedOn, reportRated, reportNoteSent } = useHealthFindingReporting({
         code: finding.code,
         subcode: finding.subcode ?? undefined,
         severity: finding.severity,
@@ -52,6 +54,9 @@ export function HealthFindingDetail({
             </div>
             <HealthPanelSection title="What we found">
                 <p className="m-0 max-w-prose whitespace-pre-line">{finding.detail}</p>
+                {/* The panel keeps this detail mounted when the reader picks another finding. The key starts a new
+                    answer for each finding, so that one finding's answer never shows on another. */}
+                <HealthFindingRating key={healthFindingKey(finding)} onRate={reportRated} onNoteSent={reportNoteSent} />
             </HealthPanelSection>
             {finding.actions.length > 0 && (
                 <HealthFindingFixes

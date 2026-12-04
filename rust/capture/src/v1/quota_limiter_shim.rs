@@ -326,6 +326,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         }
     }
 

@@ -18,12 +18,15 @@ import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
 import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { RETENTION_SAMPLE_FRAMES } from './data/sampleFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
 import { BarLoading } from './viz/bar/BarLoading'
 import { barSpec } from './viz/bar/barSpec'
 import { BarListLoading } from './viz/barList/BarListLoading'
 import { barListSpec } from './viz/barList/barListSpec'
+import { BigNumberLoading } from './viz/bigNumber/BigNumberLoading'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { BoxPlotLoading } from './viz/boxPlot/BoxPlotLoading'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
@@ -43,6 +46,9 @@ import { PieLoading } from './viz/pie/PieLoading'
 import { pieSpec } from './viz/pie/pieSpec'
 import { ProportionLoading } from './viz/proportion/ProportionLoading'
 import { proportionSpec } from './viz/proportion/proportionSpec'
+import { hasNoCohorts } from './viz/retention/retentionGrid'
+import { RetentionLoading } from './viz/retention/RetentionLoading'
+import { retentionSpec } from './viz/retention/retentionSpec'
 import { SankeyLoading } from './viz/sankey/SankeyLoading'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { ScatterLoading } from './viz/scatter/ScatterLoading'
@@ -55,6 +61,9 @@ import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
 const MetricViz = lazyWithRetry(() =>
     import('./viz/metric/MetricViz').then((module) => ({ default: module.MetricViz }))
+)
+const BigNumberViz = lazyWithRetry(() =>
+    import('./viz/bigNumber/BigNumberViz').then((module) => ({ default: module.BigNumberViz }))
 )
 const LineViz = lazyWithRetry(() => import('./viz/line/LineViz').then((module) => ({ default: module.LineViz })))
 const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => ({ default: module.BarViz })))
@@ -85,6 +94,9 @@ const SlopeViz = lazyWithRetry(() => import('./viz/slope/SlopeViz').then((module
 const SankeyViz = lazyWithRetry(() =>
     import('./viz/sankey/SankeyViz').then((module) => ({ default: module.SankeyViz }))
 )
+const RetentionViz = lazyWithRetry(() =>
+    import('./viz/retention/RetentionViz').then((module) => ({ default: module.RetentionViz }))
+)
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
 )
@@ -92,6 +104,7 @@ const FlameGraphViz = lazyWithRetry(() =>
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
+    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
     defineViz({
         ...barSpec,
@@ -115,6 +128,13 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
+    defineViz({
+        ...retentionSpec,
+        Component: RetentionViz,
+        Loading: RetentionLoading,
+        isEmpty: hasNoCohorts,
+        sampleFrames: RETENTION_SAMPLE_FRAMES,
+    }),
 ]
 
 // The data the chart drew, so it matches the chart whatever runner, time range and filters gave it.
@@ -148,23 +168,9 @@ function withCsv(action: MenuAction, panel: ContentPanel<ChartConfig>): MenuActi
         const download = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-download-csv' }
         return { ...action, submenu: [...action.submenu, { ...download, onSelect: () => downloadCsv(panel) }] }
     }
-    if (action.key === 'copy' && action.onSelect) {
-        const { onSelect, ...copy } = action
-        return {
-            ...copy,
-            label: 'Copy as',
-            submenu: [
-                {
-                    key: 'png',
-                    label: '.png',
-                    section: 'Image',
-                    dataAttr: `${action.dataAttr}-png`,
-                    disabledReason: action.disabledReason,
-                    onSelect,
-                },
-                { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv', onSelect: () => copyCsv(panel) },
-            ],
-        }
+    if (action.key === 'copy' && action.submenu) {
+        const copy = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv' }
+        return { ...action, submenu: [...action.submenu, { ...copy, onSelect: () => copyCsv(panel) }] }
     }
     return action
 }

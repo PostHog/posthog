@@ -96,6 +96,8 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     InvalidNodeTypeException,
     LiveFiles,
     _adaptive_retry_delay,
+    _AttemptProgress,
+    _compact_when_fragmented,
     _describe_columns,
     _recent_capacity_errors,
     _RecentCapacityErrors,
@@ -1673,6 +1675,21 @@ def test_a_failed_size_lookup_leaves_the_files_without_sizes():
     assert (files.uris, files.sizes_by_relative_path) == (["s3://bucket/model/part-0.parquet"], {})
 
 
+@pytest.mark.parametrize("files_written,expected_files", [(2, 2), (3, 1)])
+async def test_a_table_is_compacted_only_above_the_file_threshold(tmp_path, files_written, expected_files):
+    table_uri = str(tmp_path / "model")
+    for value in range(files_written):
+        deltalake.write_deltalake(table_uri, pa.table({"id": [value]}), mode="append")
+    delta_table = deltalake.DeltaTable(table_uri)
+
+    with unittest.mock.patch(
+        "products.data_modeling.backend.temporal.activities.materialize_view.COMPACT_FILE_THRESHOLD", 2
+    ):
+        await _compact_when_fragmented(delta_table, LOGGER, _AttemptProgress(job_id="job", attempt=1))
+
+    assert len(delta_table.file_uris()) == expected_files
+
+
 @pytest.mark.parametrize(
     "file_uris,expected_mib",
     [
@@ -1958,6 +1975,53 @@ class TestMaterializeViewActivity:
         with pytest.raises(InvalidNodeTypeException, match="Cannot materialize a TABLE node"):
             await activity_environment.run(materialize_view_activity, inputs)
         await database_sync_to_async(table_node.delete)()
+
+    @pytest.mark.parametrize("shadow", [False, True])
+    async def test_retires_an_endpoint_saved_query_no_version_points_at(
+        self, activity_environment, ateam, anode, asaved_query, ajob, adag, shadow
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        asaved_query.is_materialized = True
+        await database_sync_to_async(asaved_query.save)()
+        ids = {"team_id": ateam.pk, "dag_id": str(adag.id), "node_id": str(anode.id), "job_id": str(ajob.id)}
+        with pytest.raises(ApplicationError) as error:
+            if shadow:
+                await activity_environment.run(
+                    materialize_view_managed_warehouse_activity, ManagedWarehouseShadowInputs(**ids)
+                )
+            else:
+                await activity_environment.run(materialize_view_activity, MaterializeViewInputs(**ids))
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.deleted
+        assert not asaved_query.is_materialized
+        assert not await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+
+    async def test_keeps_an_endpoint_saved_query_with_no_version_that_a_view_reads_by_name(
+        self, activity_environment, ateam, auser, anode, asaved_query, ajob, adag
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        await database_sync_to_async(asaved_query.save)()
+        # Nothing in the DAG links the reader to the orphan, so only the name check can protect it.
+        reader = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+            team=ateam,
+            name="reads_the_orphan",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {asaved_query.name}"},
+            created_by=auser,
+        )
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+
+        with pytest.raises(ApplicationError) as error:
+            await activity_environment.run(materialize_view_activity, inputs)
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert not asaved_query.deleted
+        assert await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+        await database_sync_to_async(reader.delete)()
 
     async def test_materializes_view_to_delta_table(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag

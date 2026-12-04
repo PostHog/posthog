@@ -14,7 +14,7 @@ import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
 import { InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
 
-import type { CommonConfig } from '../common/config'
+import { type CommonConfig, getExternalRequestConfig } from '../common/config'
 import { InternalCaptureService } from '../common/services/internal-capture'
 import type { CdpConfig } from './config'
 import {
@@ -173,6 +173,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_VALKEY_READER_PORT'
         | 'CDP_VALKEY_TLS'
         | 'CDP_VALKEY_READ_FEATURES'
+        | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -467,28 +468,49 @@ export function createCdpCoreServices(
     deps: CdpCoreServicesDeps,
     redisName = 'cdp-redis'
 ): CdpCoreServices {
+    const connection = config.CDP_REDIS_HOST
+        ? {
+              url: config.CDP_REDIS_HOST,
+              options: { port: config.CDP_REDIS_PORT, password: config.CDP_REDIS_PASSWORD },
+              name: redisName,
+          }
+        : { url: config.REDIS_URL, name: `${redisName}-fallback` }
     const redis = createRedisV2PoolFromConfig({
-        connection: config.CDP_REDIS_HOST
-            ? {
-                  url: config.CDP_REDIS_HOST,
-                  options: { port: config.CDP_REDIS_PORT, password: config.CDP_REDIS_PASSWORD },
-                  name: redisName,
-              }
-            : { url: config.REDIS_URL, name: `${redisName}-fallback` },
+        connection,
         poolMinSize: config.REDIS_POOL_MIN_SIZE,
         poolMaxSize: config.REDIS_POOL_MAX_SIZE,
     })
 
     const redisReader = createCdpReaderRedisPool(config, redis, redisName)
     const valkeyShadow = createCdpValkeyShadowPools(config, redisName)
-    limitNewConnectionsWith(redis)
+    // The shared pool lets only a few deadline-bound calls wait for a client, so behind CDP's other Redis work most
+    // limiter checks would fail open. The limiter gets its own pool, opened only when the limit is on, and a failing
+    // limiter connection must not restart the pod.
+    limitNewConnectionsWith(
+        getExternalRequestConfig().EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND > 0
+            ? createRedisV2PoolFromConfig({
+                  connection: {
+                      ...connection,
+                      name: `${connection.name}-connection-limiter`,
+                      exitOnRepeatedErrors: false,
+                  },
+                  poolMinSize: 1,
+                  poolMaxSize: 2,
+              })
+            : null
+    )
 
     // Every CDP process funnels through here, so this is the one place the per-feature read
     // source has to be applied for `dualRead` / `dualWrite` to see it.
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
-    const hogFlowManager = new HogFlowManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hogFlowManager = new HogFlowManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+    )
 
     const hogWatcherConfig = {
         hogCostTimingLowerMs: config.CDP_WATCHER_HOG_COST_TIMING_LOWER_MS,

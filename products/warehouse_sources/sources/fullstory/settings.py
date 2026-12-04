@@ -4,10 +4,10 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 
 FULLSTORY_BASE_URL = "https://api.fullstory.com"
 
-ENDPOINTS = ("users", "segments", "sessions", "events")
+ENDPOINTS = ("users", "segments", "sessions", "events", "datasets")
 
-# Only the segment export takes a time range; the users, segments and sessions listings have no
-# server-side filter, so they are full refresh only.
+# Only the segment export takes a time range; the users, segments, sessions and datasets listings
+# have no server-side filter, so they are full refresh only.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "events": [
         {

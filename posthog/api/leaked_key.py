@@ -25,10 +25,12 @@ PUBLIC_REPORT_MORE_INFO = "This key was reported as leaked via PostHog's public 
 
 
 class LeakedKeyType(models.TextChoices):
-    PERSONAL_API_KEY = CANONICAL_PERSONAL_API_KEY
-    PROJECT_SECRET_API_KEY = CANONICAL_PROJECT_SECRET_API_KEY
-    OAUTH_ACCESS_TOKEN = CANONICAL_OAUTH_ACCESS_TOKEN
-    OAUTH_REFRESH_TOKEN = CANONICAL_OAUTH_REFRESH_TOKEN
+    # Explicit labels: the auto-generated ones title-case member names into the public
+    # OpenAPI docs ("Oauth Access Token").
+    PERSONAL_API_KEY = CANONICAL_PERSONAL_API_KEY, "Personal API key"
+    PROJECT_SECRET_API_KEY = CANONICAL_PROJECT_SECRET_API_KEY, "Project secret API key"
+    OAUTH_ACCESS_TOKEN = CANONICAL_OAUTH_ACCESS_TOKEN, "OAuth access token"
+    OAUTH_REFRESH_TOKEN = CANONICAL_OAUTH_REFRESH_TOKEN, "OAuth refresh token"
 
 
 class LeakedKeyReportSerializer(serializers.Serializer):

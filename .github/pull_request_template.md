@@ -42,6 +42,7 @@
 
 ## Docs update
 
+<!-- If this PR needs a docs change, make it in this PR. Don't leave a note here for someone to do later. -->
 <!-- Add the `skip-inkeep-docs` label if this PR should not trigger an automatic docs update from the Inkeep agent. -->
 
 ## 🤖 Agent context
@@ -70,7 +71,7 @@
 
 **Driver checked:** [what the driver read, ran or decided, or "Not yet checked by the driver"]
 
-<!-- Check every PR against "Requesting a security review" in .agents/security.md. Write "needed" if the PR matches the list and "not needed" if it does not. When the PR is ready for review, a check adds the `security-review` label to a PR marked "needed". -->
+<!-- Check every PR against "Requesting a security review" in .agents/security.md. Write "needed" if the PR matches the list and "not needed" if it does not. When the PR is ready for review, a check adds the `security-review` label to a PR marked "needed". Do not request a team-security review to start this review: the label alone starts it. -->
 
 **Security review:** [needed or not needed]
 

@@ -148,8 +148,6 @@ from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeopl
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.database.schema.web_analytics_preaggregated import (
     WebBouncesDimensionalPreAggregatedTable,
-    WebPreAggregatedBouncesTable,
-    WebPreAggregatedStatsTable,
     WebStatsDimensionalPreAggregatedTable,
 )
 from posthog.hogql.database.schema.web_goals_preaggregated import WebGoalsPreaggregatedTable
@@ -443,14 +441,9 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
     "logs": TableNode(name="logs", table=LogsTable()),
     "log_attributes": TableNode(name="log_attributes", table=LogAttributesTable()),
     "logs_kafka_metrics": TableNode(name="logs_kafka_metrics", table=LogsKafkaMetricsTable()),
-    # Web analytics pre-aggregated tables (internal use only)
-    "web_pre_aggregated_stats": TableNode(name="web_pre_aggregated_stats", table=WebPreAggregatedStatsTable()),
-    "web_pre_aggregated_bounces": TableNode(name="web_pre_aggregated_bounces", table=WebPreAggregatedBouncesTable()),
-    # Justified exceptions to the "do not add" rule: the dimensional precompute
-    # tables are the v2 tables' read successors and must live in the root namespace
-    # for the same reason v2 does — the web-analytics query builder qualifies columns
-    # as `table.col` (single-identifier), which only resolves at the root. Namespacing
-    # them under `posthog.` would require reworking that shared builder.
+    # Justified exceptions to the "do not add" rule: the dimensional precompute tables must live in the root
+    # namespace because the web-analytics query builder qualifies columns as `table.col` (single-identifier),
+    # which only resolves at the root. Namespacing them under `posthog.` would require reworking that builder.
     "web_stats_dimensional_preaggregated": TableNode(
         name="web_stats_dimensional_preaggregated", table=WebStatsDimensionalPreAggregatedTable()
     ),
@@ -579,6 +572,50 @@ def _cached_organization_flag(flag_key: str, team: Team) -> bool:
             groups={"organization": str(team.organization_id)},
             group_properties={"organization": {"id": str(team.organization_id)}},
             send_feature_flag_events=False,
+        ),
+    )
+
+
+@frozen
+class _FlagCallCatalog:
+    """Where the catalog's queries read `$feature_flag_called`. Every database builder resolves it here, so a query
+    reads flag calls from the same tables whichever builder compiled it."""
+
+    include_flag_evaluations_table: bool
+    read_flag_calls_from_flag_evaluations: bool
+    flag_calls_only_in_flag_evaluations: bool
+    flag_calls_union_enabled: bool
+    flag_calls_union_opted_in: bool
+
+
+def _resolve_flag_call_catalog(team: Team, *, is_direct_query: bool) -> _FlagCallCatalog:
+    # Function-local + facade-only: keeps the products off the django.setup() path.
+    from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
+    from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
+        get_flag_evaluations_read_mode,
+        is_flag_calls_union_disabled,
+        is_flag_evaluations_table_enabled,
+    )
+
+    # A direct-connection catalog has no "posthog" node to hold the table.
+    include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
+    # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
+    # DEBUG for an organization still on EVENTS.
+    read_mode: int = FlagEvaluationsMode.EVENTS
+    if include_flag_evaluations_table:
+        read_mode = get_flag_evaluations_read_mode(team.organization_id)
+    flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
+    return _FlagCallCatalog(
+        include_flag_evaluations_table=include_flag_evaluations_table,
+        read_flag_calls_from_flag_evaluations=read_mode != FlagEvaluationsMode.EVENTS,
+        flag_calls_only_in_flag_evaluations=read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+        flag_calls_union_enabled=flag_calls_union_enabled,
+        # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
+        # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
+        flag_calls_union_opted_in=(
+            flag_calls_union_enabled
+            and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
+            and _cached_organization_flag("hogql-flag-calls-union", team)
         ),
     )
 
@@ -963,6 +1000,100 @@ def system_table_denials(
     return frozenset(_compute_system_table_access_decision(team, user, user_access_control, unentitled=unentitled)[1])
 
 
+def _is_managed_viewset_enabled(team: Team) -> bool:
+    return _cached_team_flag(
+        "managed-viewsets",
+        team,
+        lambda: feature_enabled_or_false(
+            "managed-viewsets",
+            str(team.uuid),
+            groups={"organization": str(team.organization_id), "project": str(team.id)},
+            group_properties={"organization": {"id": str(team.organization_id)}, "project": {"id": str(team.id)}},
+            send_feature_flag_events=False,
+        ),
+    )
+
+
+@tracer.start_as_current_span("denied_table_names")
+def denied_table_names(
+    team: Team,
+    user: User | SyntheticUser | SharedLinkUser,
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """The names that `Database.create_for` denies this user in the default catalog, as `_denied_tables` holds them.
+
+    Asks the products that own the tables and views which ones this user may not read, so it skips the
+    rest of the build: table definitions, joins, foreign keys and credentials.
+    A direct-connection catalog is out of scope.
+    """
+    # Lazy import keeps the Django ORM off this module's import path.
+    from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
+
+    # A database with no warehouse sources holds only the system and product table denials.
+    database = Database()
+    user_access_control, denied_system_table_names = _compute_system_table_access_decision(
+        team, user, user_access_control
+    )
+    database._apply_system_table_access(user_access_control, denied_system_table_names)
+    denied = set(database._denied_tables)
+    if isinstance(user, SyntheticUser | SharedLinkUser) or not _evaluate_warehouse_access_control_flag(team):
+        return denied
+    if user_access_control is None:
+        raise ValueError("denied_table_names needs a user")
+    return denied | _denied_warehouse_names(team, user_access_control)
+
+
+def _denied_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+    # Lazy imports keep the Django ORM off this module's import path.
+    from products.data_modeling.backend.facade.api import (  # noqa: PLC0415
+        allowed_saved_query_ids,
+        backing_table_ids_by_saved_query,
+        hogql_referenceable_saved_query_ids,
+    )
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.api import (  # noqa: PLC0415
+        all_queryable_table_keys,
+        denied_table_ids,
+        direct_access_table_ids,
+    )
+
+    denied: set[str] = set()
+    views = {
+        view_id: (name, managed_viewset_id is not None, origin)
+        for view_id, name, managed_viewset_id, origin in DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+        .exclude(deleted=True)
+        .values_list("id", "name", "managed_viewset_id", "origin")
+    }
+    denied_view_ids = views.keys() - allowed_saved_query_ids(team.pk, user_access_control)
+    if denied_view_ids:
+        referenceable_ids = hogql_referenceable_saved_query_ids(team.pk)
+        is_managed_viewset_enabled = _is_managed_viewset_enabled(team)
+        for view_id in denied_view_ids:
+            name, is_managed, origin = views[view_id]
+            is_in_catalog = (
+                view_id in referenceable_ids
+                or origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+                # `referenceable_ids` leaves out every managed view. PostHog writes those for ClickHouse.
+                or (is_managed and is_managed_viewset_enabled)
+            )
+            if is_in_catalog and not is_reserved_system_name(name):
+                denied.add(name)
+
+    table_ids = denied_table_ids(team.pk, user_access_control)
+    if table_ids:
+        # A live view owns the access to its backing table, so the catalog does not hold that table.
+        # The backing table that a deleted view leaves behind stays in the catalog.
+        backing_ids = {
+            table_id
+            for table_id, view_id in backing_table_ids_by_saved_query(team.pk, table_ids=table_ids).items()
+            if view_id in views
+        }
+        keys = all_queryable_table_keys(team.pk)
+        for table_id in (table_ids & keys.keys()) - backing_ids - direct_access_table_ids(team.pk):
+            denied.update((keys[table_id].row_name, keys[table_id].queryable_key))
+    return denied
+
+
 class Database(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -1080,6 +1211,8 @@ class Database(BaseModel):
         self._tables_awaiting_first_sync = None
         self._serialization_errors: dict[str, str] = {}  # table_key -> error_message
         self.user_access_control: Optional[UserAccessControl] = None
+        self.authorization_user_id: int | None = None
+        self.authorization_team_id: int | None = None
 
     def get_timezone(self) -> str:
         return self._timezone or "UTC"
@@ -1635,6 +1768,8 @@ class Database(BaseModel):
         without querying."""
         if user_access_control is not None:
             self.user_access_control = user_access_control
+            self.authorization_user_id = user_access_control.user.pk
+            self.authorization_team_id = user_access_control.team.pk if user_access_control.team is not None else None
 
         # Record only denials we actually applied, so a database with no "system" node denies nothing.
         removed: set[str] = set()
@@ -2348,7 +2483,7 @@ class Database(BaseModel):
         group_types: Sequence[dict[str, Any]] = (),
         mcp_custom_harness_rules: Sequence[CustomHarnessRule] = (),
     ) -> Database:
-        """PostHog's built-in tables only, wired for the team's modifiers, with no Postgres I/O.
+        """PostHog's built-in tables only, wired for the team's modifiers.
 
         For internal queries that touch only built-in tables. It has no warehouse tables, views, or
         joins, no group-type tables, and no per-user access control, so it must never serve
@@ -2356,11 +2491,15 @@ class Database(BaseModel):
         front, so a query that names one fails with TableAccessDeniedError instead of reading rows
         unchecked. create_for runs a dozen Postgres queries and feature-flag checks that such a
         query never uses; on teams with many warehouse tables that costs more than the query.
+        This build reads only the organization's flag_evaluations config, so a query reads
+        `$feature_flag_called` from the same tables as it would on create_for.
         A caller that needs group-type fields or MCP harness labels fetches them and passes them in."""
         if timings is None:
             timings = HogQLTimings()
         with timings.measure("modifiers"):
             modifiers = create_default_modifiers_for_team(team, modifiers)
+        with timings.measure("flag_calls"):
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=False)
         sources = HogQLDatabaseSources(
             team=team,
             user=None,
@@ -2373,13 +2512,11 @@ class Database(BaseModel):
             direct_connection_metadata=None,
             user_access_control=None,
             denied_system_table_names=set(_scoped_system_tables()) | set(_system_table_required_features()),
-            # Resolving the org gate needs a Postgres read. This path exists to avoid that I/O,
-            # so it prunes the table as it prunes the other gated tables.
-            include_flag_evaluations_table=False,
-            read_flag_calls_from_flag_evaluations=False,
-            flag_calls_only_in_flag_evaluations=False,
-            flag_calls_union_enabled=False,
-            flag_calls_union_opted_in=False,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             group_types=list(group_types),
             mcp_custom_harness_rules=tuple(mcp_custom_harness_rules),
             saved_queries=[],
@@ -2454,53 +2591,9 @@ class Database(BaseModel):
         is_direct_query = connection_id is not None
 
         with timings.measure("feature_flags", emit_span=True):
-            is_managed_viewset_enabled = _cached_team_flag(
-                "managed-viewsets",
-                team,
-                lambda: feature_enabled_or_false(
-                    "managed-viewsets",
-                    str(team.uuid),
-                    groups={
-                        "organization": str(team.organization_id),
-                        "project": str(team.id),
-                    },
-                    group_properties={
-                        "organization": {
-                            "id": str(team.organization_id),
-                        },
-                        "project": {
-                            "id": str(team.id),
-                        },
-                    },
-                    send_feature_flag_events=False,
-                ),
-            )
+            is_managed_viewset_enabled = _is_managed_viewset_enabled(team)
 
-            # Function-local + facade-only: keeps the products off the django.setup() path.
-            from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
-            from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
-                get_flag_evaluations_read_mode,
-                is_flag_calls_union_disabled,
-                is_flag_evaluations_table_enabled,
-            )
-
-            # A direct-connection catalog has no "posthog" node to hold the table.
-            include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
-            # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
-            # DEBUG for an organization still on EVENTS.
-            read_mode: int = FlagEvaluationsMode.EVENTS
-            if include_flag_evaluations_table:
-                read_mode = get_flag_evaluations_read_mode(team.organization_id)
-            read_flag_calls_from_flag_evaluations = read_mode != FlagEvaluationsMode.EVENTS
-            flag_calls_only_in_flag_evaluations = read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY
-            flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
-            # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
-            # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
-            flag_calls_union_opted_in = (
-                flag_calls_union_enabled
-                and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
-                and _cached_organization_flag("hogql-flag-calls-union", team)
-            )
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=is_direct_query)
 
         with timings.measure("database", emit_span=True):
             # Function-local: keeps the direct-SQL driver imports off the django.setup() path.
@@ -2776,11 +2869,11 @@ class Database(BaseModel):
             is_hogql_warehouse_access_control_enabled=is_hogql_warehouse_access_control_enabled,
             is_billing_usage_records_enabled="*" in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS
             or team.organization_id in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS,
-            include_flag_evaluations_table=include_flag_evaluations_table,
-            read_flag_calls_from_flag_evaluations=read_flag_calls_from_flag_evaluations,
-            flag_calls_only_in_flag_evaluations=flag_calls_only_in_flag_evaluations,
-            flag_calls_union_enabled=flag_calls_union_enabled,
-            flag_calls_union_opted_in=flag_calls_union_opted_in,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             # Managed warehouse is a built-in project datastore and has no warehouse-object ACL surface.
             # Principals that skip warehouse access control by design:
             # - synthetic users (project-wide service tokens, bypass object-level RBAC)

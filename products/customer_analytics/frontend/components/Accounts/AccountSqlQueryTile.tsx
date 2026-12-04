@@ -20,6 +20,7 @@ import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 import type { AccountViewTileConfig } from './accountViewTileConfig'
 
 interface AccountSqlQueryTileProps {
+    projectId: number
     accountId: string
     externalId: string
     instanceId?: string
@@ -29,6 +30,7 @@ interface AccountSqlQueryTileProps {
 }
 
 export function AccountSqlQueryTile({
+    projectId,
     accountId,
     externalId,
     instanceId,
@@ -43,8 +45,9 @@ export function AccountSqlQueryTile({
     const {
         queryNode: node,
         queryNodeLoading,
+        queryErrorMessage,
         queryKey,
-    } = useValues(accountSqlQueryLogic({ accountId, externalId, instanceId, query, connectionId }))
+    } = useValues(accountSqlQueryLogic({ projectId, accountId, externalId, instanceId, query, connectionId }))
     const visualization = useMemo(
         () =>
             node && node.source.kind === NodeKind.HogQLQuery && (initialConfig?.visualization || onVisualizationChange)
@@ -75,9 +78,7 @@ export function AccountSqlQueryTile({
     if (!node) {
         return (
             <LemonBanner type="warning" className="mb-2">
-                {externalId.trim()
-                    ? `Couldn't validate this query. Edit this tile and use ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to this account.`
-                    : "This account isn't linked to analytics data yet, so the query can't be filtered to it."}
+                {queryErrorMessage}
             </LemonBanner>
         )
     }
