@@ -4,7 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 from threading import Barrier, Event
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import time_machine
 from posthog.test.base import (
@@ -30,6 +30,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from PIL import Image
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from posthog.schema import HogQLQueryModifiers, MaterializationMode
 
@@ -40,7 +41,7 @@ from posthog.api.tagged_item import TAG_NAME_MAX_LENGTH
 from posthog.models import ActivityLog, Comment, Organization, Tag, TaggedItem, Team, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import TicketTagsBurstThrottle
 from posthog.redis import get_client
@@ -63,6 +64,7 @@ from products.conversations.backend.models import (
     EmailChannelKind,
     EmailMessageMapping,
     EmailOutboxMessage,
+    SigningSecret,
     Ticket,
     TicketAssignment,
     TicketView,
@@ -76,6 +78,7 @@ from products.conversations.backend.reply_dedupe import (
     reserve,
 )
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.conversations.backend.services.identity import compute_identity_hash
 from products.dashboards.backend.facade.testing import create_dashboard
 
 from ee.clickhouse.materialized_columns.columns import get_bloom_filter_lower_index_name
@@ -3877,23 +3880,116 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert body["id"] == str(media.id)
         assert body["url"] == media.get_absolute_url()
 
-    def test_upload_accepts_widget_ticket(self, _mock_save):
-        widget_ticket = Ticket.objects.create_with_number(
+    def _widget_ticket(self, distinct_id: str = "user_123") -> Ticket:
+        return Ticket.objects.create_with_number(
             team=self.team,
             channel_source=Channel.WIDGET,
-            widget_session_id="widget-session",
-            distinct_id="user-2",
+            widget_session_id=str(uuid4()),
+            distinct_id=distinct_id,
             status=Status.OPEN,
         )
 
+    def _reply_with_link(self, ticket: Ticket, url: str):
+        return self.client.post(
+            f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/reply/",
+            {
+                "message": f"Here it is [report.csv]({url})",
+                "rich_content": {
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [
+                                {"type": "text", "text": "Here it is "},
+                                {
+                                    "type": "text",
+                                    "text": "report.csv",
+                                    "marks": [{"type": "link", "attrs": {"href": url}}],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+            format="json",
+        )
+
+    def test_widget_ticket_image_stays_a_public_file(self, _mock_save):
+        ticket = self._widget_ticket()
+
         response = self._upload(
-            SimpleUploadedFile("report.pdf", b"%PDF-1.4", "application/pdf"),
-            url=f"/api/projects/{self.team.id}/conversations/tickets/{widget_ticket.id}/attachments/",
+            SimpleUploadedFile("shot.png", _png_bytes(), "image/png"),
+            url=f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/",
         )
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
-        media = UploadedMedia.objects.get(team=self.team, file_name="report.pdf")
+        media = UploadedMedia.objects.get(team=self.team, file_name="shot.png")
+        assert media.purpose == CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
         assert response.json()["url"] == media.get_absolute_url()
+
+    @parameterized.expand([("verified_viewer", True), ("session_viewer", False)])
+    @patch(
+        "products.conversations.backend.services.team_attachments.object_storage.get_presigned_url",
+        return_value="https://storage.example.com/signed-download",
+    )
+    def test_widget_ticket_document_is_private(self, _name, viewer_verified, _mock_presign, _mock_save):
+        secret = "test_secret_key_for_hmac"
+        widget_token = "test_widget_token_team_attachments"
+        self.team.conversations_settings = {"widget_public_token": widget_token}
+        self.team.save()
+        SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=secret)
+        ticket = self._widget_ticket()
+        other_ticket = self._widget_ticket("user_456")
+        tickets_url = f"/api/projects/{self.team.id}/conversations/tickets"
+
+        upload = self._upload(
+            SimpleUploadedFile("report.csv", b"a,b\n1,2\n", "text/csv"), url=f"{tickets_url}/{ticket.id}/attachments/"
+        )
+        assert upload.status_code == status.HTTP_201_CREATED, upload.json()
+        media = UploadedMedia.objects.get(team=self.team, file_name="report.csv")
+        url = upload.json()["url"]
+        assert media.purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
+        assert url.endswith(f"/conversations/tickets/{ticket.id}/attachments/{media.id}/")
+        media.media_location = "private/report.csv"
+        media.save()
+        assert self.client.get(f"/uploaded_media/{media.id}").status_code == status.HTTP_404_NOT_FOUND
+        # No message lists the document yet, so the ticket does not serve it.
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+
+        # Neither this ticket's link nor another team member's link gives another ticket the document.
+        assert self._reply_with_link(other_ticket, url).status_code == status.HTTP_201_CREATED
+        other_url = f"{tickets_url}/{other_ticket.id}/attachments/{media.id}/"
+        self.client.force_login(User.objects.create_and_join(self.organization, "second@posthog.com", "password"))
+        assert self._reply_with_link(other_ticket, other_url).status_code == status.HTTP_201_CREATED
+        assert self.client.get(other_url).status_code == status.HTTP_404_NOT_FOUND
+        self.client.force_login(self.user)
+
+        assert self._reply_with_link(ticket, url).status_code == status.HTTP_201_CREATED
+        download = self.client.get(url)
+        assert download.status_code == status.HTTP_302_FOUND
+        assert download["Location"] == "https://storage.example.com/signed-download"
+
+        viewer = (
+            {"identity_distinct_id": "user_123", "identity_hash": compute_identity_hash("user_123", secret)}
+            if viewer_verified
+            else {"widget_session_id": ticket.widget_session_id}
+        )
+        cache.clear()
+        messages = APIClient().get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}",
+            viewer,
+            headers={"x-conversations-token": widget_token},
+        )
+        assert messages.status_code == status.HTTP_200_OK, messages.json()
+        message = messages.json()["messages"][-1]
+        widget_view = json.dumps(messages.json())
+        assert str(media.id) not in widget_view
+        assert "report.csv" in message["content"]
+        assert [attachment["name"] for attachment in message["attachments"]] == ["report.csv"]
+        assert ("signed-download" in widget_view) is viewer_verified
+        assert message["attachments"][0].get("url") == (
+            "https://storage.example.com/signed-download" if viewer_verified else None
+        )
 
     def test_upload_rejects_disguised_image(self, _mock_save):
         response = self._upload(SimpleUploadedFile("shot.png", b"<script>alert(1)</script>", "image/png"))

@@ -22,7 +22,7 @@ from posthog.models.data_deletion_request import (
 )
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.extensions import get_or_create_team_extension
-from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
 from posthog.storage import object_storage
 
 from products.business_knowledge.backend.facade.api import purge_ticket_derived_rows
@@ -129,6 +129,13 @@ _UPLOADED_MEDIA_RE = re.compile(
 )
 
 
+# A private document is linked through the ticket API, not through the public media route.
+_PRIVATE_ATTACHMENT_RE = re.compile(
+    r"/conversations/tickets/[0-9a-fA-F-]{36}/attachments/"
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+
 def _comment_media_ids(comments: list[Comment]) -> set[str]:
     found: set[str] = set()
     for comment in comments:
@@ -136,6 +143,7 @@ def _comment_media_ids(comments: list[Comment]) -> set[str]:
         if comment.rich_content is not None:
             blob += json.dumps(comment.rich_content)
         found.update(_UPLOADED_MEDIA_RE.findall(blob))
+        found.update(_PRIVATE_ATTACHMENT_RE.findall(blob))
     return found
 
 
@@ -149,7 +157,11 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
     if not media_ids:
         return []
     candidates = list(
-        UploadedMedia.objects.filter(team_id=team_id, id__in=media_ids, purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE)
+        UploadedMedia.objects.filter(
+            team_id=team_id,
+            id__in=media_ids,
+            purpose__in=(CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE, MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT),
+        )
     )
     if not candidates:
         return []
