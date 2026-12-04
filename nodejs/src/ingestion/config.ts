@@ -12,8 +12,6 @@ import {
     KAFKA_GROUPS,
     KAFKA_INGESTION_WARNINGS,
     KAFKA_LOG_ENTRIES,
-    KAFKA_PERSON,
-    KAFKA_PERSON_DISTINCT_ID,
 } from '~/common/config/kafka-topics'
 import type { PostgresRouterConfig } from '~/common/utils/db/postgres'
 import { isDevEnv, isProdEnv } from '~/common/utils/env-utils'
@@ -166,7 +164,6 @@ export type IngestionConsumerConfig = {
 
     // Person properties config
     PERSON_PROPERTIES_UPDATE_ALL: boolean
-    PERSON_JSONB_SIZE_ESTIMATE_ENABLE: number
 
     // Person merge config
     PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: number
@@ -301,7 +298,6 @@ export type IngestionConsumerConfig = {
     // Ingestion caching
     DISTINCT_ID_LRU_SIZE: number
     EVENT_PROPERTY_LRU_SIZE: number
-    PERSON_INFO_CACHE_TTL: number
 
     // Ingestion pipeline
     INGESTION_PIPELINE: string | null
@@ -346,7 +342,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
 
         // Person properties config
         PERSON_PROPERTIES_UPDATE_ALL: false,
-        PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
 
         // Person merge config
         PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 0,
@@ -465,7 +460,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         // Ingestion caching
         DISTINCT_ID_LRU_SIZE: 10000,
         EVENT_PROPERTY_LRU_SIZE: 10000,
-        PERSON_INFO_CACHE_TTL: 5 * 60,
 
         // Ingestion pipeline
         INGESTION_PIPELINE: null,
@@ -504,15 +498,6 @@ export type IngestionOutputsConfig = {
 
     INGESTION_OUTPUT_GROUPS_TOPIC: string
     INGESTION_OUTPUT_GROUPS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSONS_TOPIC: string
-    INGESTION_OUTPUT_PERSONS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: ProducerName
 
     INGESTION_OUTPUT_APP_METRICS_TOPIC: string
     INGESTION_OUTPUT_APP_METRICS_PRODUCER: ProducerName
@@ -560,13 +545,6 @@ export function getDefaultIngestionOutputsConfig(): IngestionOutputsConfig {
         INGESTION_OUTPUT_ASYNC_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_GROUPS_TOPIC: KAFKA_GROUPS,
         INGESTION_OUTPUT_GROUPS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSONS_TOPIC: KAFKA_PERSON,
-        INGESTION_OUTPUT_PERSONS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: KAFKA_PERSON_DISTINCT_ID,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        // Empty topic skips the startup topic-existence check.
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: '',
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_APP_METRICS_TOPIC: KAFKA_APP_METRICS_2,
         INGESTION_OUTPUT_APP_METRICS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_LOG_ENTRIES_TOPIC: KAFKA_LOG_ENTRIES,
