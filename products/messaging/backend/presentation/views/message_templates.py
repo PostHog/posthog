@@ -95,7 +95,6 @@ from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
     AttachmentNotUploaded,
-    AttachmentsRefused,
     CodeEmail,
     DeliveryUnavailable,
     EmailAttachment,
@@ -1101,6 +1100,20 @@ class TransactionalEmailRejected(exceptions.ValidationError):
         super().__init__(detail={error.attr: [str(error)]} if error.attr else str(error), code=error.code)
 
 
+def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.APIException:
+    if error.explanation is None:
+        return TransactionalEmailRejected(error)
+    return ExplainedRefusal(
+        str(error),
+        code=error.code,
+        attr=error.attr,
+        why=error.explanation.why,
+        fix=error.explanation.fix,
+        docs_url=error.explanation.docs_url,
+        status_code=TransactionalEmailRejected.STATUS_BY_CODE.get(error.code, status.HTTP_400_BAD_REQUEST),
+    )
+
+
 class TransactionalEmailUnavailable(exceptions.APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = "The email pipeline is unavailable. Try again shortly."
@@ -1234,7 +1247,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         "verified, the recipient can't be used, the Idempotency-Key is invalid, the email is too large to send, or "
         "the project has reached its limit of template keys and the `template_key` is new. When a code send from a "
         "project with no verified sending domain would go out from the PostHog test sender, that sender refuses "
-        "`cc`, `bcc` and `attachments`"
+        "`cc`, `bcc` and `attachments`. For a paused email or a sender that isn't verified, the body also has "
+        "`why`, `fix` with the PostHog page that fixes it, and `docs_url`"
     ),
     403: OpenApiResponse(
         description="The project has no verified sending domain, and the PostHog test sender isn't available for its "
@@ -1246,7 +1260,8 @@ SEND_RESPONSES: dict[int, ResponseDeclaration] = {
         description="The email can't go out: the recipient is suppressed or can't receive email, sending is "
         "suspended for the project or paused for this transactional email, or the Idempotency-Key was already "
         "used for a different request, or the email would go out from the PostHog test sender to someone outside the "
-        "organization"
+        "organization. For a suppressed or unreachable recipient, or one outside the organization, the body also has "
+        "`why`, `fix` and `docs_url`"
     ),
     429: OpenApiResponse(description="Rate limited, or the project is over its email quota"),
     503: OpenApiResponse(description="The email pipeline did not confirm the send"),
@@ -1442,9 +1457,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
                 outcome["attachment_bytes"] = e.attachment_bytes
             if isinstance(e, AttachmentNotUploaded | MessageTooLarge):
                 raise refused_attachment(e, attachments) from None
-            if isinstance(e, AttachmentsRefused):
-                raise ExplainedRefusal(str(e), code=e.code, attr=e.attr, why=e.why, fix=e.fix) from None
-            raise TransactionalEmailRejected(e)
+            raise transactional_email_rejected(e)
         except DeliveryUnavailable:
             outcome["outcome"] = "unavailable"
             raise unavailable() from None
@@ -1691,7 +1704,7 @@ class MessageTemplatesViewSet(
                 try:
                     check_transactional_update(template.id, self.team_id, fields)
                 except TransactionalEmailError as e:
-                    raise TransactionalEmailRejected(e) from None
+                    raise transactional_email_rejected(e) from None
             updated = update_template(self.team_id, template.id, fields)
             if hog_flow_id and not updated.deleted:
                 self._sync_transactional_workflow(template.id)
@@ -1705,7 +1718,7 @@ class MessageTemplatesViewSet(
         try:
             sync_transactional_workflow(self.team_id, template_id, user_id=self._actor_id())
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
 
     def _actor_id(self) -> int | None:
         return self.request.user.id if self.request.user.is_authenticated else None
@@ -1859,7 +1872,7 @@ class MessageTemplatesViewSet(
                 from_integration_id=request.validated_data.get("from_integration_id"),
             )
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
         updated = self.get_object()
         if not was_transactional:
             self._emit_resource_edited(updated)

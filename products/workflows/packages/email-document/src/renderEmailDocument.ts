@@ -19,6 +19,7 @@ export const EMAIL_DOCUMENT_NODE_TYPES = [
     'emailColumns',
     'emailHtml',
     'emailImage',
+    'emailMenu',
     'emailSection',
     'emailSocial',
     'emailSpacer',
@@ -47,6 +48,7 @@ const COLUMN_BLOCKS = [
     'emailButton',
     'emailSpacer',
     'emailHtml',
+    'emailMenu',
     'emailSocial',
 ]
 const BLOCKS = [...COLUMN_BLOCKS, 'emailColumns']
