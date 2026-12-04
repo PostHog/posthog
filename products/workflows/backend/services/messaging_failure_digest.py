@@ -1,7 +1,7 @@
 """Sends each person's daily email of the messaging failures they were notified about."""
 
-import hashlib
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
+from functools import partial
 from urllib.parse import urlencode
 
 from django.db import transaction
@@ -59,12 +59,15 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                # Claimed before the send, so the only write after the provider takes the email is the commit.
                 MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
                     sent_at=claimed_at
                 )
-                if _send_digest(user_id, digests):
-                    sent += 1
+                message = _digest_email(user_id, digests, claimed_at.astimezone(UTC).date())
+                if message is None:
+                    continue
+                # Queued only once the claim commits, so a claim that rolls back sends nothing.
+                transaction.on_commit(partial(_queue, message, user_id))
+                sent += 1
         except Exception:
             # The claim rolls back, so the next run tries these digests again.
             capture_exception()
@@ -72,10 +75,19 @@ def send_due_digests(now: datetime) -> int:
     return sent
 
 
-def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
+def _queue(message: EmailMessage, user_id: int) -> None:
+    try:
+        message.send()
+    except Exception:
+        # The claim is already committed, so these failures are not emailed on a later run.
+        capture_exception()
+        logger.exception("messaging_failure_digest_queue_failed", user_id=user_id)
+
+
+def _digest_email(user_id: int, digests: list[MessagingFailureDigest], claim_day: date) -> EmailMessage | None:
     user = User.objects.filter(id=user_id, is_active=True).first()
     if user is None:
-        return False
+        return None
     latest = {
         entry.episode_id: entry
         for entry in MessagingFailureDigestEntry.objects.unscoped()
@@ -92,12 +104,12 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         if (entry.team_id, entry.episode.resource_id) in wanted
     ]
     if not kept:
-        return False
+        return None
     items = [_item(entry, project_name) for entry, project_name in kept]
     message = EmailMessage(
-        # Workflows replays a key it already took, so a retry with the same entries never sends twice, and an entry
-        # that joins the email between attempts gets a new key and its own email instead of a replay that leaves it out.
-        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{_entries_key([entry for entry, _ in kept])}",
+        # A person has at most one claim a UTC day, so the key names one email, and MessagingRecord stops a second
+        # queue under the same key from sending it again.
+        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{claim_day.isoformat()}",
         template_name=TEMPLATE_NAME,
         # SMTP refuses a subject with a line break, which a saved workflow name can hold.
         subject=single_line(items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more"),
@@ -105,13 +117,7 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         track_clicks=True,
     )
     message.add_user_recipient(user)
-    # Sent inside the claim's transaction, so a transport error or any refusal rolls the claim back and the next run
-    # retries. Only an address Workflows refuses as undeliverable keeps its claim, since it would be refused again.
-    return not message.send(send_async=False, retry=False)
-
-
-def _entries_key(entries: list[MessagingFailureDigestEntry]) -> str:
-    return hashlib.sha256(",".join(sorted(str(entry.id) for entry in entries)).encode()).hexdigest()[:16]
+    return message
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:
