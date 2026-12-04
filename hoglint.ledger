@@ -2072,7 +2072,6 @@ core-internals	products.workflows.backend.presentation.views.message_assets.Mess
 core-internals	products.workflows.backend.presentation.views.message_assets.PersonEmailSerializer	posthog.api.person	import	1
 core-internals	products.workflows.backend.presentation.views.message_assets.PersonMessageAssetsRequestSerializer	posthog.api.person	import	1
 core-package-surface	posthog.egress.harmonic.observability.record_harmonic_admission_wait	ee.billing.salesforce_enrichment.harmonic_client	import	1
-core-package-surface	posthog.egress.observability.observability.scope_fingerprint	posthog.ownership.github_files	import	1
 core-package-surface	posthog.egress.slack.observability.record_slack_api_response	posthog.models.integration.oauth	import	1
 core-package-surface	posthog.egress.slack.observability.record_slack_api_response	products.mcp_store.backend.oauth	import	1
 core-package-surface	posthog.egress.slack.observability.slack_endpoint_from_url	products.mcp_store.backend.oauth	import	1
