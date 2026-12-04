@@ -103,9 +103,7 @@ function BoardList(): JSX.Element {
                         <TableHead />
                     </TableRow>
                 </TableHeader>
-                <TableBody>
-                    <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
-                </TableBody>
+                <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
             </Table>
         </SceneContent>
     )
@@ -123,36 +121,32 @@ function BoardRows({
 
     if (boardsLoading && boards.length === 0) {
         return (
-            <TableRow>
-                <TableCell colSpan={4}>
-                    <Skeleton className="h-4 w-full" />
-                </TableCell>
-            </TableRow>
+            <TableBody>
+                <TableRow>
+                    <TableCell colSpan={4}>
+                        <Skeleton className="h-4 w-full" />
+                    </TableCell>
+                </TableRow>
+            </TableBody>
         )
     }
     if (boardsLoadFailed) {
         return (
-            <TableRow>
-                <TableEmpty colSpan={4}>
-                    <div className="flex flex-col items-center gap-2">
-                        Could not load dashboards
-                        <Button size="sm" variant="outline" onClick={loadBoards}>
-                            Try again
-                        </Button>
-                    </div>
-                </TableEmpty>
-            </TableRow>
+            <TableEmpty colSpan={4}>
+                <div className="flex flex-col items-center gap-2">
+                    Could not load dashboards
+                    <Button size="sm" variant="outline" onClick={loadBoards}>
+                        Try again
+                    </Button>
+                </div>
+            </TableEmpty>
         )
     }
     if (boards.length === 0) {
-        return (
-            <TableRow>
-                <TableEmpty colSpan={4}>No dashboards yet</TableEmpty>
-            </TableRow>
-        )
+        return <TableEmpty colSpan={4}>No dashboards yet</TableEmpty>
     }
     return (
-        <>
+        <TableBody>
             {boards.map((board) => (
                 <TableRow key={board.uid}>
                     <TableCell>
@@ -176,7 +170,7 @@ function BoardRows({
                     </TableCell>
                 </TableRow>
             ))}
-        </>
+        </TableBody>
     )
 }
 
