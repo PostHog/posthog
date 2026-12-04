@@ -201,6 +201,17 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
                 {"key": "code.lineno", "type": "span_attribute", "operator": "not_between", "value": ["0", "41"]},
                 [WITH_CODE],
             ),
+            # The facet rail's service exclusions are span filters on the service_name column, not serviceNames.
+            (
+                "service_name_is_not",
+                {"key": "service_name", "type": "span", "operator": "is_not", "value": [WITHOUT_CODE]},
+                [WITH_CODE],
+            ),
+            (
+                "service_name_exact",
+                {"key": "service_name", "type": "span", "operator": "exact", "value": [WITHOUT_CODE]},
+                [WITHOUT_CODE],
+            ),
         ]
     )
     def test_query_span_attribute_filters(self, _name, prop, expected_services):
@@ -238,6 +249,11 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
                     "operator": "icontains",
                     "value": "flag_matching.rs",
                 },
+                1,
+            ),
+            (
+                "service_name_is_not",
+                {"key": "service_name", "type": "span", "operator": "is_not", "value": [WITHOUT_CODE]},
                 1,
             ),
         ]
