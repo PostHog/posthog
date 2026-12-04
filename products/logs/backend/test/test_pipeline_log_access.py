@@ -22,7 +22,7 @@ from products.alerts_platform.backend.facade import testing as platform_testing
 from products.logs.backend import native_alerts
 from products.logs.backend.alert_check_query import AlertCheckQuery, BatchedAlertCheckQuery
 from products.logs.backend.anomaly_scan import TimeRange, fetch_bucket_counts
-from products.logs.backend.has_logs_query_runner import HasLogsQueryRunner
+from products.logs.backend.has_logs_query_runner import team_has_logs
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
 from products.logs.backend.natural_language_query import gather_filter_context
 from products.logs.backend.pattern_diff import _first_seen_ever
@@ -99,12 +99,19 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
         assert (read(_PIPELINE, self.user) > 0) == (access != "restricted")
         assert (read(_PIPELINE, None) > 0) == (reader == "alert_check")
 
-    def test_has_logs_counts_pipeline_logs_under_a_team_rule(self) -> None:
+    @parameterized.expand([("restricted", False), ("granted", True)])
+    def test_has_logs_of_a_pipeline_only_team_follows_property_access(
+        self, access: PropertyAccess, expected: bool
+    ) -> None:
         pipeline_only = Team.objects.create(organization=self.organization, name="Pipeline only")
         insert_logs_and_rollups([log_row(pipeline_only.id, _START, service=_PIPELINE, pattern=_PATTERN)])
-        set_member_property_access(team=pipeline_only, membership=self.organization_membership, access="restricted")
+        # The replay check fills the team-wide answer first, so a restricted reader must not reuse it.
+        assert team_has_logs(pipeline_only) is True
+        set_member_property_access(team=pipeline_only, membership=self.organization_membership, access=access)
 
-        assert HasLogsQueryRunner(pipeline_only).run() is True
+        response = self.client.get(f"/api/projects/{pipeline_only.id}/logs/has_logs/")
+
+        assert response.json() == {"hasLogs": expected}
 
     @time_machine.travel(_NOW, tick=False)
     def test_scheduled_alert_check_counts_pipeline_logs_under_a_team_rule(self) -> None:

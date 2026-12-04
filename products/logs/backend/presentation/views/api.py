@@ -49,6 +49,7 @@ from posthog.rate_limit import (
 )
 from posthog.tasks.exporter import export_asset
 
+from products.access_control.backend.facade import api as access_control_api
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.logs.backend.column_expressions import canonical_key
 from products.logs.backend.count_query_runner import CountQueryRunner
@@ -2355,7 +2356,12 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
     @action(detail=False, methods=["GET"], required_scopes=["logs:read"])
     def has_logs(self, request: Request, *args, **kwargs) -> Response:
         tag_queries(product=Product.LOGS, feature=Feature.QUERY)
-        has_logs = team_has_logs(self.team)
+        has_logs = team_has_logs(
+            self.team,
+            restricted_properties=access_control_api.get_restricted_properties_with_group_type_index_for_team(
+                user=request.user if isinstance(request.user, User) else None, team_id=self.team_id
+            ),
+        )
 
         report_user_action(
             request.user,
