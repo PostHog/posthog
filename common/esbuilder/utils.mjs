@@ -369,6 +369,8 @@ export const commonConfig = {
     define: {
         global: 'globalThis',
         'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
+        // PROTOTYPE (branch prototype/messaging-overview only): shows the prototype switcher bar.
+        'process.env.VITE_PROTOTYPE': JSON.stringify(process.env.VITE_PROTOTYPE ?? ''),
     },
     loader: {
         '.bin': 'file',

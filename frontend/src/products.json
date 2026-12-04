@@ -265,6 +265,13 @@
         },
         { "path": "Wizard", "category": "Tools", "iconType": "wizard", "type": "wizard", "intents": [] },
         {
+            "path": "Messaging",
+            "category": "Messaging",
+            "iconType": "broadcasts",
+            "type": "messaging",
+            "intents": ["workflows"]
+        },
+        {
             "path": "Workflows",
             "category": "Messaging",
             "iconType": "workflows",

@@ -15,6 +15,14 @@ export const manifest: ProductManifest = {
             ),
     },
     scenes: {
+        // PROTOTYPE (branch prototype/messaging-overview only): the Messaging overview variants.
+        MessagingOverview: {
+            import: () => import('./frontend/MessagingOverviewPrototype/MessagingOverviewScene'),
+            name: 'Messaging',
+            iconType: 'broadcasts',
+            projectBased: true,
+            description: 'Everything you send to people, in one place',
+        },
         Workflows: {
             import: () => import('./frontend/WorkflowsScene'),
             name: 'Workflows',
@@ -77,6 +85,7 @@ export const manifest: ProductManifest = {
     },
     routes: {
         // URL: [Scene, SceneKey]
+        '/messaging': ['MessagingOverview', 'messagingOverview'],
         '/workflows': ['Workflows', 'workflows'],
         '/workflows/:tab': ['Workflows', 'workflows'],
         '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
@@ -118,7 +127,6 @@ export const manifest: ProductManifest = {
     },
     // pinned: the paths of the product before it was renamed to Workflows. Bookmarks still open them.
     redirects: {
-        '/messaging': () => urls.workflows(),
         '/messaging/:tab': ({ tab }) => {
             if (tab === 'broadcasts') {
                 return urls.broadcasts()
@@ -131,6 +139,7 @@ export const manifest: ProductManifest = {
         '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
     },
     urls: {
+        messaging: (): string => '/messaging',
         workflows: (tab?: WorkflowsSceneTab): string => `/workflows${tab ? `/${tab}` : ''}`,
         workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
         workflowNew: (): string => '/workflows/new/workflow',
@@ -166,6 +175,17 @@ export const manifest: ProductManifest = {
         },
     },
     treeItemsProducts: [
+        {
+            path: 'Messaging',
+            intents: [ProductKey.WORKFLOWS],
+            href: '/messaging',
+            searchKeywords: ['email', 'sent emails', 'deliverability'],
+            type: 'messaging',
+            category: ProductItemCategory.MESSAGING,
+            iconType: 'broadcasts',
+            iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
+            sceneKey: 'MessagingOverview',
+        },
         {
             path: 'Workflows',
             intents: [ProductKey.WORKFLOWS],

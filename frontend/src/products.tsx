@@ -403,6 +403,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/heatmaps/recording': ['HeatmapRecording', 'heatmapRecording'],
     '/heatmaps/:id': ['Heatmap', 'heatmap'],
     '/wizard/runs': ['WizardRuns', 'wizardRuns'],
+    '/messaging': ['MessagingOverview', 'messagingOverview'],
     '/workflows': ['Workflows', 'workflows'],
     '/workflows/:tab': ['Workflows', 'workflows'],
     '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
@@ -664,7 +665,6 @@ export const productRedirects: Record<
     '/web/content-autopilot/prompts/:promptId': ({ promptId }, searchParams) =>
         combineUrl(urls.webAnalyticsContentAutopilotPrompt(promptId ?? ''), searchParams).url,
     '/web/bots': () => urls.webAnalyticsContentAutopilot(),
-    '/messaging': () => urls.workflows(),
     '/messaging/:tab': ({ tab }) => {
         if (tab === 'broadcasts') {
             return urls.broadcasts()
@@ -1476,6 +1476,12 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         iconType: 'llm_prompts',
     },
+    MessagingOverview: {
+        name: 'Messaging',
+        iconType: 'broadcasts',
+        projectBased: true,
+        description: 'Everything you send to people, in one place',
+    },
     Workflows: {
         name: 'Workflows',
         iconType: 'workflows',
@@ -2250,6 +2256,7 @@ export const productUrls = {
         `/heatmaps/recording${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     heatmap: (id: string | number): string => `/heatmaps/${id}`,
     wizardRuns: (): string => '/wizard/runs',
+    messaging: (): string => '/messaging',
     workflows: (tab?: WorkflowsSceneTab): string => `/workflows${tab ? `/${tab}` : ''}`,
     workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
     workflowNew: (): string => '/workflows/new/workflow',
@@ -2626,6 +2633,7 @@ export type ProductTreePath =
     | 'Marketing analytics'
     | 'MCP analytics'
     | 'MCP servers'
+    | 'Messaging'
     | 'Metrics'
     | 'Notebooks'
     | 'Platform alerts'
@@ -2700,6 +2708,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
         sceneKey: 'Broadcasts',
         sceneKeys: [
+            'MessagingOverview',
             'Workflows',
             'Workflow',
             'WorkflowsLibraryTemplate',
@@ -3284,6 +3293,29 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKeys: ['MarketingAnalytics'],
     },
     {
+        path: 'Messaging',
+        intents: [ProductKey.WORKFLOWS],
+        href: '/messaging',
+        searchKeywords: ['email', 'sent emails', 'deliverability'],
+        type: 'messaging',
+        category: ProductItemCategory.MESSAGING,
+        iconType: 'broadcasts',
+        iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
+        sceneKey: 'MessagingOverview',
+        sceneKeys: [
+            'MessagingOverview',
+            'Workflows',
+            'Workflow',
+            'WorkflowsLibraryTemplate',
+            'Broadcasts',
+            'Broadcast',
+            'Transactional',
+            'TransactionalEmailLogEntry',
+            'TransactionalCodeEmail',
+            'WorkflowsEmailDomain',
+        ],
+    },
+    {
         path: 'Metrics',
         intents: [ProductKey.METRICS],
         category: ProductItemCategory.MONITORING,
@@ -3568,6 +3600,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
         sceneKeys: [
+            'MessagingOverview',
             'Workflows',
             'Workflow',
             'WorkflowsLibraryTemplate',
@@ -3692,6 +3725,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         ] as FileSystemIconColor,
         sceneKey: 'Workflows',
         sceneKeys: [
+            'MessagingOverview',
             'Workflows',
             'Workflow',
             'WorkflowsLibraryTemplate',

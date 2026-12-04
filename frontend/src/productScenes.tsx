@@ -249,6 +249,8 @@ export const productScenes: Record<string, () => Promise<any>> = {
     HeatmapRecording: () =>
         import('../../products/web_analytics/frontend/heatmaps/scenes/heatmap/HeatmapRecordingScene'),
     WizardRuns: () => import('../../products/wizard/frontend/scenes/WizardRunsScene'),
+    MessagingOverview: () =>
+        import('../../products/workflows/frontend/MessagingOverviewPrototype/MessagingOverviewScene'),
     Workflows: () => import('../../products/workflows/frontend/WorkflowsScene'),
     Workflow: () => import('../../products/workflows/frontend/Workflows/WorkflowScene'),
     WorkflowsLibraryTemplate: () => import('../../products/workflows/frontend/TemplateLibrary/MessageTemplate'),

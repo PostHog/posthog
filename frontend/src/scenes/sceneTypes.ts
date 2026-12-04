@@ -239,6 +239,7 @@ export enum Scene {
     Endpoint = 'Endpoint',
     Workflow = 'Workflow',
     Broadcasts = 'Broadcasts',
+    MessagingOverview = 'MessagingOverview',
     Transactional = 'Transactional',
     TransactionalEmailLogEntry = 'TransactionalEmailLogEntry',
     TransactionalCodeEmail = 'TransactionalCodeEmail',
