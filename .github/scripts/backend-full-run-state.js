@@ -136,11 +136,13 @@ async function resolveStage({ event, labels, headRef, draft, killSwitch, queueGa
     if (headRef.startsWith(QUEUE_BRANCH_PREFIX)) {
         return { stage: 'queue', fullPass: false, source: 'merge queue' }
     }
-    if (killSwitch) {
-        return { stage: 'unnarrowed', fullPass: false, source: 'DISABLE_BACKEND_TEST_SELECTION' }
-    }
+    // A draft skips the product test jobs whatever the kill switch says (the job's `if` in ci-backend.yml), so the
+    // draft stage comes first and the plan states what runs.
     if (draft) {
         return { stage: 'draft', fullPass: false, source: 'draft pull request' }
+    }
+    if (killSwitch) {
+        return { stage: 'unnarrowed', fullPass: false, source: 'DISABLE_BACKEND_TEST_SELECTION' }
     }
     if (queueGateDisabled) {
         return { stage: 'recovery', fullPass: false, source: 'DISABLE_QUEUE_GATED_PRODUCT_CASCADES' }

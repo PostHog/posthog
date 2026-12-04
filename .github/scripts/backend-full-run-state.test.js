@@ -135,7 +135,7 @@ test('the stage follows the order postmono.toml assumes and reads the history on
         ['schedule', { ...pr, event: 'schedule' }, 'master', false],
         ['label beats queue and switch', { ...pr, labels: ['run-ci-backend'], headRef: 'trunk-merge/1', killSwitch: true }, 'forced', false],
         ['queue beats switch', { ...pr, headRef: 'trunk-merge/1', killSwitch: true }, 'queue', false],
-        ['switch beats draft', { ...pr, killSwitch: true, draft: true }, 'unnarrowed', false],
+        ['draft beats switch', { ...pr, killSwitch: true, draft: true }, 'draft', false],
         ['draft', { ...pr, draft: true }, 'draft', false],
         ['queue-gate switch', { ...pr, queueGateDisabled: true }, 'recovery', false],
         ['ready after a full pass', pr, 'ready', true],
