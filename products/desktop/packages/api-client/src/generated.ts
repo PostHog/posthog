@@ -6155,6 +6155,10 @@ export namespace Schemas {
          * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
          */
         can_unlink: boolean;
+        /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         */
+        linked_at: string | null;
     };
     export type Comment = {
         id: string;
@@ -10643,6 +10647,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -10678,6 +10683,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "flag_shared"
         | "stale_experiment"
         | "exposure_rows_left_out"
@@ -10739,6 +10745,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10772,6 +10779,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "stale_experiment"
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
@@ -10816,6 +10824,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -10881,6 +10890,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10921,6 +10931,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11000,6 +11013,9 @@ export namespace Schemas {
         | "only_count_matured_users"
         | "primary_metric_count"
         | "secondary_metric_count"
+        | "significant_secondary_metric_count"
+        | "stats_method"
+        | "confidence_level_percentage"
         | "waiting_metric_count"
         | "metric_count"
         | "completed_metric_count"
@@ -11091,6 +11107,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11179,6 +11198,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11291,6 +11313,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures

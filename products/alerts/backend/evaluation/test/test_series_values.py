@@ -23,6 +23,7 @@ from posthog.caching.insight_result import InsightResult
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.errors import CHQueryErrorQueryWasCancelled
+from posthog.exceptions import ClickHouseQueryTimeOut
 
 from products.alerts.backend.evaluation.dispatcher import check_alert_for_insight
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
@@ -55,6 +56,7 @@ _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
 _SERVING = "products.product_analytics.backend.hogql_queries.trends.series_values_serving"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
+_STORED_READ = f"{_SHADOW}.compared_series_values"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
@@ -445,18 +447,20 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, 159, "not_ready"),
-            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, 202, "capacity"),
-            ("read_refused_for_load", f"{_SHADOW}.compared_series_values", 202, "capacity"),
+            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, ServerException("out of time", code=159), "not_ready"),
+            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, ServerException("refused", code=202), "capacity"),
+            ("read_refused_for_load", _STORED_READ, ServerException("refused", code=202), "capacity"),
+            ("read_out_of_time", _STORED_READ, ServerException("out of time", code=159), "query_timed_out"),
+            ("read_out_of_time_as_the_client_reports_it", _STORED_READ, ClickHouseQueryTimeOut(), "query_timed_out"),
         ]
     )
     def test_a_shadow_query_out_of_time_or_refused_for_load_is_unavailable_and_not_captured(
-        self, _name: str, failing: str, code: int, reason: str
+        self, _name: str, failing: str, error: Exception, reason: str
     ) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
         with (
-            patch(failing, side_effect=ServerException("query did not run", code=code)),
+            patch(failing, side_effect=error),
             patch(f"{_SHADOW}.capture_exception") as capture,
         ):
             shadowed, properties = self._shadowed_check(alert)
@@ -585,7 +589,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         with (
             self._enrolled(),
             patch(f"{_SHADOW}.attempt_outlasts", side_effect=lambda seconds: not stopped),
-            patch(f"{_SHADOW}.compared_series_values", side_effect=cancelled),
+            patch(_STORED_READ, side_effect=cancelled),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
             self.assertRaises(type(cancellation)) if attempt_stops else nullcontext(),
         ):
@@ -787,7 +791,7 @@ class TestAsServedDecision(BaseTest):
         )
 
         with (
-            patch(f"{_SHADOW}.compared_series_values", return_value=precomputed),
+            patch(_STORED_READ, return_value=precomputed),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
         ):
             compare_after_check(self.team, request, nullcontext)

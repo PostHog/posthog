@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import structlog
 import posthoganalytics
+from clickhouse_driver.errors import ServerException
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
@@ -16,8 +17,14 @@ from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.caching.insight_result import InsightResult
 from posthog.dataclasses import frozen
-from posthog.errors import CHQueryErrorQueryWasCancelled, QueryErrorCategory, classify_query_error
+from posthog.errors import (
+    CHQueryErrorQueryWasCancelled,
+    QueryErrorCategory,
+    classify_query_error,
+    look_up_clickhouse_error_code_meta,
+)
 from posthog.event_usage import groups
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import dashboard_filter_from_dict
 from posthog.models.team import Team
@@ -260,6 +267,8 @@ def compare_after_check(
     except Exception as err:
         if classify_query_error(err) == QueryErrorCategory.RATE_LIMITED:
             comparison = ShadowComparison(outcome="unavailable", reason="capacity")
+        elif _timed_out(err):
+            comparison = ShadowComparison(outcome="unavailable", reason="query_timed_out")
         else:
             _capture(err, team.pk, request.alert_id)
             comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
@@ -371,6 +380,12 @@ def _as_result(days: tuple[str, ...], values: tuple[float, ...]) -> InsightResul
         is_cached=False,
         timezone=None,
     )
+
+
+def _timed_out(err: Exception) -> bool:
+    if isinstance(err, ClickHouseQueryTimeOut):
+        return True
+    return isinstance(err, ServerException) and look_up_clickhouse_error_code_meta(err).name == "TIMEOUT_EXCEEDED"
 
 
 def _capture(err: Exception, team_id: int, alert_id: str) -> None:
