@@ -6716,6 +6716,105 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
+            (
+                "exclude_required_charge_column",
+                "Charge",
+                {"enabled_columns": ["id"]},
+                status.HTTP_400_BAD_REQUEST,
+                "amount_captured",
+            ),
+            (
+                "mask_required_charge_column",
+                "Charge",
+                {"masked_columns": ["amount_captured"]},
+                status.HTTP_400_BAD_REQUEST,
+                "required by Revenue analytics",
+            ),
+            (
+                "exclude_optional_customer_pii",
+                "Customer",
+                {"enabled_columns": ["id", "created"]},
+                status.HTTP_201_CREATED,
+                None,
+            ),
+            ("mask_optional_customer_pii", "Customer", {"masked_columns": ["email"]}, status.HTTP_201_CREATED, None),
+        ]
+    )
+    def test_create_stripe_enforces_revenue_analytics_column_locks(
+        self,
+        _name: str,
+        schema_name: str,
+        schema_overrides: dict[str, Any],
+        expected_status: int,
+        expected_error: str | None,
+    ) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import StripeSource
+
+        payload = {"auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_123"}}
+        discovered_schemas = [
+            SourceSchema(
+                name="Charge",
+                supports_incremental=True,
+                supports_append=True,
+                columns=[
+                    ("id", "text", False),
+                    ("created", "bigint", False),
+                    ("customer", "text", True),
+                    ("invoice", "text", True),
+                    ("currency", "text", True),
+                    ("amount_captured", "bigint", True),
+                    ("status", "text", True),
+                ],
+                foreign_keys=[],
+                detected_primary_keys=["id"],
+            ),
+            SourceSchema(
+                name="Customer",
+                supports_incremental=True,
+                supports_append=True,
+                columns=[
+                    ("id", "text", False),
+                    ("created", "bigint", False),
+                    ("email", "text", True),
+                ],
+                foreign_keys=[],
+                detected_primary_keys=["id"],
+            ),
+        ]
+
+        with (
+            patch.object(StripeSource, "validate_credentials", return_value=(True, None)),
+            patch.object(StripeSource, "get_schemas", return_value=discovered_schemas),
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/",
+                data={
+                    "source_type": "Stripe",
+                    "payload": {
+                        **payload,
+                        "schemas": [
+                            {
+                                "name": schema_name,
+                                "should_sync": False,
+                                "sync_type": None,
+                                **schema_overrides,
+                            }
+                        ],
+                    },
+                },
+            )
+
+        assert response.status_code == expected_status, response.content
+        schemas = ExternalDataSchema.objects.filter(team_id=self.team.pk, name=schema_name)
+        if expected_status == status.HTTP_201_CREATED:
+            assert schemas.exists()
+        else:
+            assert expected_error is not None and expected_error in response.json()["message"]
+            assert not schemas.exists()
+            assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exclude(deleted=True).exists()
+
+    @parameterized.expand(
+        [
             # Field omitted -> None: sync everything (default).
             ("omitted_means_sync_all", "omitted", None),
             # Explicit null -> None: also sync everything.

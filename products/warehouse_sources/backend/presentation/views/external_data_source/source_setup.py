@@ -129,6 +129,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_schema 
     masked_columns_error,
     pinned_table_ids,
     revenue_analytics_excluded_columns_error,
+    revenue_analytics_masked_columns_error,
     revenue_analytics_required_columns,
     source_supports_column_selection,
     truncate_error,
@@ -2252,12 +2253,17 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             else:
                 sync_type_config = {"schema_metadata": schema_metadata}
 
-            if enabled_columns is not None:
-                required_ra_columns = revenue_analytics_required_columns(
+            required_ra_columns = (
+                revenue_analytics_required_columns(
                     source_type,
                     schema_name,
                     revenue_analytics_enabled=new_source_model.is_revenue_analytics_enabled,
                 )
+                if enabled_columns is not None or masked_columns
+                else ()
+            )
+
+            if enabled_columns is not None:
                 if ra_error := revenue_analytics_excluded_columns_error(
                     enabled_columns,
                     required_ra_columns,
@@ -2281,7 +2287,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1],
                     incremental_fields=[incremental_field],
                     is_webhook_only=bool(source_schema and source_schema.webhook_only),
-                )
+                ) or revenue_analytics_masked_columns_error(masked_columns, required_ra_columns)
                 if masking_error:
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
                     return Response(
