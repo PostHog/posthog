@@ -6,7 +6,7 @@ import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase } f
 
 import { storedExplanation } from 'products/product_analytics/mcp/apps/explainChart/storedExplanation'
 
-import { buildExplanation } from './explainChart'
+import { buildExplanation } from './explain-chart'
 
 const schema = ExplainChartSaveInputSchema
 

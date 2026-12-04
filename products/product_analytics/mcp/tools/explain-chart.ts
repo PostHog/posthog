@@ -6,6 +6,7 @@ import { ExplainChartInputSchema } from '@/schema/tool-inputs'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
 import { queryToolArgs, queryToolFor } from '@/tools/query-tools'
 import { applyProjectTestAccountDefault } from '@/tools/query-wrapper-factory'
+import { analyzeQuery } from '@/tools/shared'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase, type ZodObjectAny } from '@/tools/types'
 
 import type {
@@ -27,7 +28,6 @@ import {
 import { storyEvidenceNode } from 'products/product_analytics/mcp/apps/explainChart/storyEvidenceNode'
 import { funnelBreakdownLabel } from 'products/product_analytics/mcp/apps/explainChart/storySeries'
 
-import { analyzeQuery } from '../shared'
 import { findStepRange, findStoryRange, lastBucketInProgress } from './storyRanges'
 
 const schema = ExplainChartInputSchema

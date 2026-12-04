@@ -19,8 +19,6 @@ import submitFeedback from './feedback/submit'
 import { GENERATED_TOOL_MAP } from './generated'
 // Handwritten tools in products/*/mcp/tools/
 import { PRODUCT_TOOL_MAP } from './generated/product-tools'
-import explainChart from './insights/explainChart'
-import explainChartSave from './insights/explainChartSave'
 // Insights
 import queryInsight from './insights/query'
 import insightTrustCheck from './insights/trustCheck'
@@ -101,8 +99,6 @@ export const TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
     // Insights
     'insight-query': queryInsight,
     'insight-trust-check': insightTrustCheck,
-    'explain-chart': explainChart,
-    'explain-chart-save': explainChartSave,
 
     // Links (utility — canonical app URLs so the model never hand-builds/mis-slugs entity links)
     'generate-app-url': generateAppUrl,

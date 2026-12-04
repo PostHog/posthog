@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { PostHogApiError } from '@/lib/errors'
 import { ExplainChartInputSchema } from '@/schema/tool-inputs'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
-import { explainChartHandler } from '@/tools/insights/explainChart'
-import { explainChartSaveHandler } from '@/tools/insights/explainChartSave'
-import { findStepRange, findStoryRange, lastBucketInProgress } from '@/tools/insights/storyRanges'
 import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY } from '@/tools/types'
 
 import { insightPageShowsStory } from 'products/product_analytics/mcp/apps/explainChart/storyDisplays'
+import { explainChartHandler } from 'products/product_analytics/mcp/tools/explain-chart'
+import { explainChartSaveHandler } from 'products/product_analytics/mcp/tools/explain-chart-save'
+import { findStepRange, findStoryRange, lastBucketInProgress } from 'products/product_analytics/mcp/tools/storyRanges'
 
 const DAYS = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05']
 const HOURS = ['2026-10-01 22:00:00', '2026-10-01 23:00:00', '2026-10-02 00:00:00', '2026-10-02 01:00:00']
