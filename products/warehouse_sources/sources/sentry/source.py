@@ -389,7 +389,7 @@ class SentrySource(ResumableSource[SentrySourceConfig, SentryResumeConfig]):
             # Raised as `SentrySessionsRejectedError` for the same reason — see sentry.py.
             SESSIONS_REJECTED_MESSAGE: None,
             # Raised as `SentryAppInstallationsNotFoundError` in place of the generic 404 above, because
-            # that 404 comes from the token type (see sentry.py).
+            # that 404 most often comes from an internal integration token (see sentry.py).
             SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE: None,
         }
 
