@@ -367,13 +367,15 @@ class TestTwoLevelFanOut:
         "/recruitment/positions/10/applicants?page=1": ([{"id": 1}], 2),
         "/recruitment/positions/10/applicants?page=2": ([{"id": 2}], None),
         "/recruitment/positions/11/applicants?page=1": ([], None),
-        "/recruitment/positions/12/applicants?page=1": ([{"id": 1}, {"id": 3}, {"id": 4}], None),
-        # Identical actions under one applicant, split over two pages, must still get distinct ids.
-        "/recruitment/applicants/1/actions?page=1": ([ACTION], 2),
-        "/recruitment/applicants/1/actions?page=2": ([dict(ACTION)], None),
+        "/recruitment/positions/12/applicants?page=1": ([{"id": 1}, {"id": 3}, {"id": 5}, {"id": 4}], None),
+        # Actions come newest first. A new action between the two requests pushes ACTION onto page 2 again.
+        "/recruitment/applicants/1/actions?page=1": ([{**ACTION, "message": "Moved again"}, ACTION], 2),
+        "/recruitment/applicants/1/actions?page=2": ([dict(ACTION), {**ACTION, "action": "applicant_created"}], None),
         "/recruitment/applicants/2/actions?page=1": ([{**ACTION, "action": "document_created"}], None),
-        "/recruitment/applicants/4/actions?page=1": ([], None),
         "/recruitment/applicants/3/actions?page=1": ([{**ACTION, "action": "applicant_created"}], None),
+        "/recruitment/applicants/5/actions?page=1": ([], None),
+        # The walk ends on a page with rows, so the final batch needs its own end-of-walk cursor.
+        "/recruitment/applicants/4/actions?page=1": ([{**ACTION, "action": "document_created"}], None),
     }
 
     @staticmethod
@@ -410,16 +412,19 @@ class TestTwoLevelFanOut:
         requested: list[str] = []
         rows = self._walk(_FakeResumableManager(), monkeypatch, requested=requested)
 
-        assert [(row["position_id"], row["applicant_id"], row["action"]) for row in rows] == [
-            (10, 1, "moved_between_stages"),
-            (10, 1, "moved_between_stages"),
-            (10, 2, "document_created"),
-            (12, 1, "moved_between_stages"),
-            (12, 1, "moved_between_stages"),
-            (12, 3, "applicant_created"),
+        assert [(row["position_id"], row["applicant_id"], row["message"], row["action"]) for row in rows] == [
+            (10, 1, "Moved again", "moved_between_stages"),
+            (10, 1, "Moved", "moved_between_stages"),
+            (10, 1, "Moved", "applicant_created"),
+            (10, 2, "Moved", "document_created"),
+            (12, 1, "Moved again", "moved_between_stages"),
+            (12, 1, "Moved", "moved_between_stages"),
+            (12, 1, "Moved", "applicant_created"),
+            (12, 3, "Moved", "applicant_created"),
+            (12, 4, "Moved", "document_created"),
         ]
         # The same applicant under another position keeps the same derived ids, so the position is part of the key.
-        assert len({(row["position_id"], row["applicant_id"], row["id"]) for row in rows}) == 6
+        assert len({(row["position_id"], row["applicant_id"], row["id"]) for row in rows}) == 9
         assert set(requested) == set(self.PAGES)
 
     def test_resuming_from_any_staged_state_reads_exactly_the_remaining_rows(self, monkeypatch: Any) -> None:
@@ -451,9 +456,9 @@ class TestTwoLevelFanOut:
         assert requested[:2] == ["/recruitment/positions?page=2", first_applicants_key]
         if outer_id == 12:
             # The saved applicant state applies, so applicant 1 on that page is skipped.
-            assert [row["applicant_id"] for row in rows] == [3]
+            assert [row["applicant_id"] for row in rows] == [3, 4]
         else:
-            assert [row["applicant_id"] for row in rows] == [1, 1, 3]
+            assert [row["applicant_id"] for row in rows] == [1, 1, 1, 3, 4]
 
 
 class TestCheckAccess:

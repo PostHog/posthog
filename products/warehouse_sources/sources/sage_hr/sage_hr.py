@@ -208,15 +208,16 @@ def _get_windowed_rows(
             page = next_page
 
 
-def _derive_row_id(parent_id: Any, row: dict[str, Any], occurrences: Counter[str]) -> str:
+def _derive_row_id(parent_id: Any, row: dict[str, Any], occurrences: Counter[str]) -> tuple[str, int]:
+    """Return the row id and how often an identical row was already read under `parent_id`."""
     payload = json.dumps({"parent": parent_id, "row": row}, sort_keys=True, default=str)
     row_hash = hashlib.sha256(payload.encode()).hexdigest()[:32]
     # Identical rows under one parent would share a hash, so each repeat adds its ordinal to stay unique.
     occurrence = occurrences[row_hash]
     occurrences[row_hash] += 1
     if not occurrence:
-        return row_hash
-    return hashlib.sha256(f"{row_hash}#{occurrence}".encode()).hexdigest()[:32]
+        return row_hash, occurrence
+    return hashlib.sha256(f"{row_hash}#{occurrence}".encode()).hexdigest()[:32], occurrence
 
 
 def _shape_child_row(
@@ -226,10 +227,12 @@ def _shape_child_row(
     row: dict[str, Any],
     occurrences: Counter[str],
     extra_columns: dict[str, Any],
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     shaped = {**row, **extra_columns, parent_key: parent_id}
     if config.derive_row_id:
-        shaped["id"] = _derive_row_id(parent_id, row, occurrences)
+        shaped["id"], occurrence = _derive_row_id(parent_id, row, occurrences)
+        if occurrence and config.drop_repeated_rows:
+            return None
     return shaped
 
 
@@ -299,10 +302,11 @@ def _get_fan_out_rows(
                 )
 
                 # Shape before staging the cursor, so the saved occurrences cover this page's rows.
-                rows = [
+                shaped_rows = (
                     _shape_child_row(config, fan_out.parent_key, parent_id, row, occurrences, extra_columns)
                     for row in items
-                ]
+                )
+                rows = [row for row in shaped_rows if row is not None]
 
                 if has_next_child_page:
                     resumable_source_manager.save_state(
@@ -383,13 +387,15 @@ def _get_nested_fan_out_rows(
 
         for index in range(first_index, len(outers)):
             outer_id = outers[index]["id"]
-            next_outer: SageHRResumeConfig | None = None
             if index + 1 < len(outers):
                 next_outer = SageHRResumeConfig(
                     outer_page=outer_page, outer_index=index + 1, outer_id=outers[index + 1]["id"]
                 )
             elif has_next_outer_page:
                 next_outer = SageHRResumeConfig(outer_page=next_outer_page, outer_index=0)
+            else:
+                # Past the last grandparent, so a retry after the final rows reads nothing again.
+                next_outer = SageHRResumeConfig(outer_page=outer_page, outer_index=len(outers))
 
             yield from _get_fan_out_rows(
                 session,

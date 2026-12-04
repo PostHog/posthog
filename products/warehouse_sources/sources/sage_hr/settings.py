@@ -26,6 +26,8 @@ class SageHREndpointConfig:
     fan_out: SageHRFanOut | None = None
     # Compensation rows carry no identifier, so the source derives `id` from the row content.
     derive_row_id: bool = False
+    # Drop a row identical to one already read under the same parent, instead of giving it its own id.
+    drop_repeated_rows: bool = False
 
 
 _PER_EMPLOYEE = SageHRFanOut(parent_path="/employees", parent_key="employee_id")
@@ -82,13 +84,17 @@ SAGE_HR_ENDPOINTS: dict[str, SageHREndpointConfig] = {
         primary_keys=["position_id", "id"],
         fan_out=_PER_RECRUITMENT_POSITION,
     ),
-    # Action rows carry no identifier, so the source derives `id` from the row content.
+    # Action rows carry no identifier, so the source derives `id` from the row content. Actions come
+    # newest first, so an action added between page requests pushes an already-read action onto
+    # the next page. That repeat is dropped. Two real actions with the same type, message and
+    # second-precision timestamp cannot be told apart, so they also load as one row.
     "recruitment_applicant_actions": SageHREndpointConfig(
         name="recruitment_applicant_actions",
         path="/recruitment/applicants/{id}/actions",
         primary_keys=["position_id", "applicant_id", "id"],
         fan_out=_PER_RECRUITMENT_APPLICANT,
         derive_row_id=True,
+        drop_repeated_rows=True,
     ),
 }
 
