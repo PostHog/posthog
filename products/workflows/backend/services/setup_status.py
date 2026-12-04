@@ -24,8 +24,12 @@ def _frequency_cap_set(team: Team) -> bool:
 
 
 def email_sending_paused(team: Team) -> bool:
+    return team_email_sending_paused(team.id)
+
+
+def team_email_sending_paused(team_id: int) -> bool:
     # The CDP email service refuses every send in either case, so a verified domain alone is not enough.
-    config = TeamWorkflowsConfig.objects.filter(team_id=team.id).first()
+    config = TeamWorkflowsConfig.objects.filter(team_id=team_id).first()
     return config is not None and (
         config.email_sending_suspended_at is not None or config.ses_tenant_sending_status == "DISABLED"
     )

@@ -265,3 +265,41 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
 class TeamMemberSlackDmOutcome(LabeledStrEnum):
     SENT = "sent"
     SKIPPED = "skipped"
+
+
+class MessagingOverviewPreset(LabeledStrEnum):
+    LAST_24_HOURS = "24h", "Last 24 hours"
+    LAST_7_DAYS = "7d", "Last 7 days"
+    LAST_30_DAYS = "30d", "Last 30 days"
+    LAST_90_DAYS = "90d", "Last 90 days"
+
+
+class MessagingOverviewTab(LabeledStrEnum):
+    ALL = "all", "All"
+    NEEDS_ATTENTION = "needs_attention", "Needs attention"
+    LIVE = "live", "Live"
+    SCHEDULED = "scheduled", "Scheduled"
+    PAUSED = "paused", "Paused"
+    DRAFTS = "drafts", "Drafts"
+
+
+class MessagingOverviewKind(LabeledStrEnum):
+    WORKFLOW = "workflow", "Workflow"
+    BROADCAST = "broadcast", "Broadcast"
+    TRANSACTIONAL = "transactional", "Transactional"
+
+
+class MessagingAttentionReason(LabeledStrEnum):
+    EMAIL_SENDING_PAUSED = "email_sending_paused", "Email sending paused"
+    BROADCAST_FAILED = "broadcast_failed", "Broadcast failed"
+    BOUNCE_RATE_HIGH = "bounce_rate_high", "Bounce rate high"
+    COMPLAINT_RATE_HIGH = "complaint_rate_high", "Complaint rate high"
+    FAILURE_RATE_HIGH = "failure_rate_high", "Failure rate high"
+    WORKFLOW_EMAIL_PAUSED = "workflow_email_paused", "Workflow email paused"
+
+
+class MessagingHealthStatus(LabeledStrEnum):
+    HEALTHY = "healthy", "Healthy"
+    WARNING = "warning", "Warning"
+    CRITICAL = "critical", "Critical"
+    NO_DATA = "no_data", "No data"

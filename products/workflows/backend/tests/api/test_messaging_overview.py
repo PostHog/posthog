@@ -1,0 +1,236 @@
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import time_machine
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin
+
+from parameterized import parameterized
+from rest_framework import status
+
+from posthog.constants import AvailableFeature
+from posthog.models.organization import OrganizationMembership
+from posthog.models.user import User
+from posthog.test.fixtures import create_app_metric2
+
+from products.access_control.backend.models.access_control import AccessControl
+from products.workflows.backend.facade.testing import create_batch_job_for_test
+from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
+
+NOW = datetime(2026, 11, 20, 12, 30, tzinfo=UTC)
+
+TRIGGER = {"id": "trigger_node", "name": "trigger", "type": "trigger", "config": {"type": "event"}}
+EMAIL_STEP = {"id": "email", "name": "email", "type": "function_email", "config": {}}
+PUSH_STEP = {"id": "push", "name": "push", "type": "function_push", "config": {}}
+
+
+@time_machine.travel(NOW, tick=False)
+class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
+    def _flow(
+        self,
+        name: str,
+        *,
+        steps: list[dict[str, Any]] | None = None,
+        status: str = HogFlow.State.ACTIVE,
+        origin_product: str | None = None,
+        **fields: Any,
+    ) -> HogFlow:
+        return HogFlow.objects.create(
+            team=self.team,
+            name=name,
+            status=status,
+            origin_product=origin_product,
+            actions=[TRIGGER, *(steps if steps is not None else [EMAIL_STEP])],
+            edges=[],
+            **fields,
+        )
+
+    def _metric(self, source_id: object, metric_name: str, count: int, at: datetime = NOW) -> None:
+        create_app_metric2(
+            team_id=self.team.pk,
+            app_source="hog_flow",
+            app_source_id=str(source_id),
+            metric_kind="email",
+            metric_name=metric_name,
+            count=count,
+            timestamp=at,
+        )
+
+    def _get(self, **params: str) -> dict[str, Any]:
+        response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/", params)
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return response.json()
+
+    def _rows(self, body: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {row["name"]: row for row in body["messages"]}
+
+    def _restrict(self, member: User, *, visible: HogFlow) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        AccessControl.objects.create(team=self.team, resource="hog_flow", resource_id=None, access_level="none")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="hog_flow",
+            resource_id=str(visible.id),
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+
+    def test_folds_batch_sends_into_their_workflow_and_counts_every_kind_of_message(self) -> None:
+        broadcast = self._flow("Launch", origin_product=HogFlow.OriginProduct.BROADCASTS)
+        batch_job_id = create_batch_job_for_test(team_id=self.team.pk, workflow_id=str(broadcast.id))
+        code_send = self._flow("password-reset", origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAIL_KEYS)
+        mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP])
+        automation = self._flow("Tag users", steps=[])
+        self._metric(batch_job_id, "email_sent", 100)
+        self._metric(broadcast.id, "email_sent", 5)
+        self._metric(code_send.id, "email_sent", 7)
+        self._metric(mixed.id, "email_sent", 3)
+        self._metric(mixed.id, "push_sent", 2)
+        self._metric(automation.id, "email_sent", 50)
+
+        body = self._get()
+
+        rows = self._rows(body)
+        assert {name: (row["kind"], row["counts"]["email_sent"], row["channels"]) for name, row in rows.items()} == {
+            "Launch": ("broadcast", 105, ["email"]),
+            "password-reset": ("transactional", 7, ["email"]),
+            "Onboarding": ("workflow", 3, ["email", "push"]),
+        }
+        assert rows["password-reset"]["is_code_send"] is True
+        assert rows["password-reset"]["code_email_id"] == str(code_send.id)
+        assert body["totals"]["email_sent"] == 115
+        assert body["totals"]["push_sent"] == 2
+        assert sum(body["series"]["sent"]) == 117
+        assert body["highlights"]["top_volume"]["name"] == "Launch"
+        assert len(body["filter_options"]) == 3
+
+    def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
+        visible = self._flow("Visible")
+        hidden = self._flow("Hidden")
+        self._metric(visible.id, "email_sent", 10)
+        self._metric(hidden.id, "email_sent", 1000)
+        self._metric(hidden.id, "email_bounced_hard", 900)
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        self._restrict(member, visible=visible)
+        self.client.force_login(member)
+
+        body = self._get()
+        selected_hidden = self._get(workflow_ids=str(hidden.id))
+
+        assert [row["name"] for row in body["messages"]] == ["Visible"]
+        assert [option["name"] for option in body["filter_options"]] == ["Visible"]
+        assert body["totals"]["email_sent"] == 10
+        assert body["health"]["hard_bounce_rate"] is None or body["health"]["hard_bounce_rate"] == 0
+        assert body["health"]["sending_allowance"] is None
+        assert body["health"]["email_sending_paused"] is None
+        assert selected_hidden["messages"] == []
+        assert selected_hidden["totals"]["email_sent"] == 0
+
+    def test_withholds_project_sending_state_without_leaking_it_into_the_status(self) -> None:
+        visible = self._flow("Visible")
+        TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        self._restrict(member, visible=visible)
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+        admin_view = self._get()
+        self.client.force_login(member)
+        member_view = self._get()
+
+        assert admin_view["health"]["email_sending_paused"] is True
+        assert "email_sending_paused" in admin_view["health"]["status_reasons"]
+        assert admin_view["health"]["sending_allowance"] is not None
+        assert member_view["health"]["email_sending_paused"] is None
+        assert "email_sending_paused" not in member_view["health"]["status_reasons"]
+
+    @parameterized.expand(
+        [
+            ("7d", 75.0, {"email_sent": 4}),
+            ("90d", None, None),
+        ]
+    )
+    def test_compares_with_the_range_before_only_while_metrics_reach_back(
+        self, preset: str, delta: float | None, previous: dict[str, int] | None
+    ) -> None:
+        flow = self._flow("Weekly")
+        self._metric(flow.id, "email_sent", 7)
+        self._metric(flow.id, "email_sent", 4, at=NOW - timedelta(days=10))
+
+        body = self._get(date_from=preset)
+
+        assert body["sent_delta_pct"] == delta
+        assert self._rows(body)["Weekly"]["sent_delta_pct"] == delta
+        if previous is None:
+            assert body["previous_totals"] is None
+        else:
+            assert {key: body["previous_totals"][key] for key in previous} == previous
+
+    def test_a_zero_previous_range_has_no_delta(self) -> None:
+        flow = self._flow("New")
+        self._metric(flow.id, "email_sent", 3)
+
+        body = self._get(date_from="7d")
+
+        assert body["previous_totals"]["email_sent"] == 0
+        assert body["sent_delta_pct"] is None
+
+    def test_zero_fills_hourly_buckets_for_the_last_day(self) -> None:
+        flow = self._flow("Hourly")
+        self._metric(flow.id, "email_sent", 2, at=NOW - timedelta(hours=3))
+        self._metric(flow.id, "email_sent", 1, at=NOW - timedelta(days=2))
+
+        body = self._get(date_from="24h")
+
+        assert body["interval"] == "hour"
+        assert len(body["series"]["labels"]) == 24
+        assert body["series"]["labels"][-1] == "2026-11-20T12:00:00Z"
+        assert body["series"]["sent"][-4] == 2
+        assert sum(body["series"]["sent"]) == 2
+
+    def test_sorts_tabs_and_pages_with_sparklines_for_the_page_only(self) -> None:
+        busy = self._flow("Busy")
+        bouncing = self._flow("Bouncing")
+        self._flow("Draft", status=HogFlow.State.DRAFT)
+        self._flow("Stopped", status=HogFlow.State.DRAFT, disabled_from_active=True)
+        self._flow("Auto paused", email_sending_paused_at=NOW)
+        self._metric(busy.id, "email_sent", 500)
+        self._metric(bouncing.id, "email_sent", 100)
+        self._metric(bouncing.id, "email_bounced", 10)
+        self._metric(bouncing.id, "email_bounced_hard", 10)
+
+        page = self._get(limit="1")
+        attention = self._get(tab="needs_attention")
+
+        assert page["tab_counts"] == {
+            "all": 5,
+            "needs_attention": 2,
+            "live": 2,
+            "scheduled": 0,
+            "paused": 2,
+            "drafts": 1,
+        }
+        assert page["count"] == 5
+        assert [row["name"] for row in page["messages"]] == ["Busy"]
+        assert len(page["messages"][0]["sent_series"]) == len(page["series"]["labels"])
+        assert sum(page["messages"][0]["sent_series"]) == 500
+        assert {row["name"]: row["attention_reasons"] for row in attention["messages"]} == {
+            "Bouncing": ["bounce_rate_high"],
+            "Auto paused": ["email_sending_paused"],
+        }
+        assert page["highlights"]["watch_out"]["name"] == "Bouncing"
+
+    @parameterized.expand(
+        [
+            ("unknown_preset", {"date_from": "12d"}),
+            ("past_retention", {"date_from": "2026-07-01T00:00:00Z"}),
+            ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}),
+            ("page_too_large", {"limit": "500"}),
+        ]
+    )
+    def test_rejects_invalid_parameters(self, _name: str, params: dict[str, str]) -> None:
+        response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/", params)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST

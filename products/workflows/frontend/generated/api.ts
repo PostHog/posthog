@@ -52,6 +52,7 @@ import type {
     HogFlowsInvocationResultsRetrieveParams,
     HogFlowsListParams,
     HogFlowsLogsRetrieveParams,
+    HogFlowsMessagingOverviewRetrieveParams,
     HogFlowsMetricsGlobalRetrieveParams,
     HogFlowsMetricsRetrieveParams,
     HogFlowsMetricsTotalsRetrieveParams,
@@ -68,6 +69,7 @@ import type {
     HogInvocationResultDetailApi,
     HogInvocationResultsCountApi,
     MessageAssetApi,
+    MessagingOverviewApi,
     PaginatedHogFlowMinimalListApi,
     PaginatedHogFlowRevisionBasicListApi,
     PaginatedHogFlowTemplateListApi,
@@ -1407,6 +1409,40 @@ export const hogFlowsEmailSendingSuspensionRetrieve = async (
     options?: RequestInit
 ): Promise<EmailSendingSuspensionStatusApi> => {
     return apiMutator<EmailSendingSuspensionStatusApi>(getHogFlowsEmailSendingSuspensionRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogFlowsMessagingOverviewRetrieveUrl = (
+    projectId: string,
+    params?: HogFlowsMessagingOverviewRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hog_flows/messaging_overview/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hog_flows/messaging_overview/`
+}
+
+/**
+ * What the project sends across workflows, broadcasts and transactional messages: totals and a series over the selected messages, email health, highlights, and one page of messages with their counts. Only messages the reader can view count. Counts are events, not unique recipients.
+ * @summary Read the Messaging overview
+ */
+export const hogFlowsMessagingOverviewRetrieve = async (
+    projectId: string,
+    params?: HogFlowsMessagingOverviewRetrieveParams,
+    options?: RequestInit
+): Promise<MessagingOverviewApi> => {
+    return apiMutator<MessagingOverviewApi>(getHogFlowsMessagingOverviewRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

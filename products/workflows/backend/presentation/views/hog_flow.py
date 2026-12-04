@@ -273,6 +273,7 @@ from products.workflows.backend.facade.enums import (
     WorkflowProposalStatus,
 )
 from products.workflows.backend.facade.message_assets import fetch_message_asset_html, fetch_message_assets
+from products.workflows.backend.facade.messaging_overview import build_messaging_overview
 from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.proposals import (
     HOG_FLOW_VERSION_APP_SOURCE,
@@ -431,6 +432,10 @@ from products.workflows.backend.presentation.views.message_assets import (
     MessageAssetContentRequestSerializer,
     MessageAssetSerializer,
     MessageAssetsRequestSerializer,
+)
+from products.workflows.backend.presentation.views.messaging_overview import (
+    MessagingOverviewQuerySerializer,
+    MessagingOverviewSerializer,
 )
 from products.workflows.backend.presentation.views.workflow_classifications import (
     WorkflowClassificationRequestSerializer,
@@ -6129,6 +6134,7 @@ class HogFlowViewSet(
         "proposal_outcome",
         "in_flight",
         "send_calendar",
+        "messaging_overview",
     ]
     scope_object_write_actions = [
         "create",
@@ -6453,6 +6459,28 @@ class HogFlowViewSet(
             user_access_control=None if is_service_auth(request) else self.user_access_control,
         )
         return Response(SendCalendarFlowSerializer(flows, many=True).data)
+
+    @validated_request(
+        query_serializer=MessagingOverviewQuerySerializer,
+        responses={200: OpenApiResponse(response=MessagingOverviewSerializer)},
+        summary="Read the Messaging overview",
+        description=(
+            "What the project sends across workflows, broadcasts and transactional messages: totals and a series "
+            "over the selected messages, email health, highlights, and one page of messages with their counts. "
+            "Only messages the reader can view count. Counts are events, not unique recipients."
+        ),
+    )
+    @action(detail=False, methods=["GET"], url_path="messaging_overview", pagination_class=None, filter_backends=[])
+    def messaging_overview(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        overview = build_messaging_overview(
+            team_id=self.team_id,
+            viewer_user_id=None if is_service_auth(request) else request.user.pk,
+            can_read_project_wide=authorization.check(
+                resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
+            ),
+            query=request.validated_query_data["query"],
+        )
+        return Response(MessagingOverviewSerializer(overview).data)
 
     def safely_get_object(self, queryset):
         # TODO(team-workflows): Somehow implement version lookups

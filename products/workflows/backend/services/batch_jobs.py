@@ -4,7 +4,7 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Case, CharField, Exists, OuterRef, Q, QuerySet, Subquery, Value, When
 from django.utils import timezone
 
 import structlog
@@ -147,15 +147,13 @@ def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> 
     transaction.on_commit(lambda: delete_batch_job_audience_snapshot.delay(team_id, str(batch_job_id)), robust=True)
 
 
-def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection[str]) -> QuerySet[HogFlow]:
-    # The status a sender sees on a broadcast, derived the way the broadcasts UI derives it: from the
-    # latest run and whether a schedule still has sends to come.
+def _annotate_broadcast_run_state(queryset: QuerySet[HogFlow]) -> QuerySet[HogFlow]:
     latest_run_status = (
         HogFlowBatchJob.objects.filter(team_id=OuterRef("team_id"), hog_flow_id=OuterRef("pk"))
         .order_by("-created_at")
         .values("status")[:1]
     )
-    queryset = queryset.annotate(
+    return queryset.annotate(
         _latest_run_status=Subquery(latest_run_status),
         _has_pending_schedule=Exists(
             HogFlowSchedule.objects.filter(
@@ -163,12 +161,17 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
             )
         ),
     )
+
+
+def _broadcast_status_conditions() -> dict[str, Q]:
+    # The status a sender sees on a broadcast, derived the way the broadcasts UI derives it: from the
+    # latest run and whether a schedule still has sends to come.
     live = Q(status=HogFlow.State.ACTIVE)
     # Only a wizard launch always leaves a schedule or a run. An opened workflow can wait for an API send.
     nothing_to_come = Q(_latest_run_status__isnull=True, _has_pending_schedule=False)
     unfinished_launch = nothing_to_come & Q(origin_product="broadcasts")
     running = [HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE]
-    conditions = {
+    return {
         "draft": Q(status=HogFlow.State.DRAFT),
         "archived": Q(status=HogFlow.State.ARCHIVED),
         "sending": live & Q(_latest_run_status__in=running),
@@ -190,10 +193,25 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         "failed": live
         & (Q(_latest_run_status__in=[HogFlowBatchJobState.FAILED, HogFlowBatchJobState.CANCELLED]) | unfinished_launch),
     }
+
+
+def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection[str]) -> QuerySet[HogFlow]:
+    conditions = _broadcast_status_conditions()
     combined = Q()
     for broadcast_status in statuses:
         combined |= conditions[broadcast_status]
-    return queryset.filter(combined)
+    return _annotate_broadcast_run_state(queryset).filter(combined)
+
+
+def annotate_broadcast_status(queryset: QuerySet[HogFlow]) -> QuerySet[HogFlow]:
+    """Adds `broadcast_status`: the status the broadcasts UI shows for the workflow, or null when none applies."""
+    return _annotate_broadcast_run_state(queryset).annotate(
+        broadcast_status=Case(
+            *(When(condition, then=Value(name)) for name, condition in _broadcast_status_conditions().items()),
+            default=None,
+            output_field=CharField(null=True),
+        )
+    )
 
 
 def hog_flow_ids_with_broadcast_status(*, team_id: int, statuses: Collection[str]) -> list[UUID]:
