@@ -67,6 +67,7 @@ COPY ./nodejs/src/ ./nodejs/src/
 COPY ./nodejs/tests/ ./nodejs/tests/
 COPY ./nodejs/assets/ ./nodejs/assets/
 COPY ./nodejs/bin/ ./nodejs/bin/
+COPY ./common/log-scrubbing/credentials.txt ./common/log-scrubbing/
 COPY ./common/replay-shared/src/ ./common/replay-shared/src/
 COPY ./common/replay-shared/tsconfig.json ./common/replay-shared/
 COPY ./common/replay-headless/src/ ./common/replay-headless/src/
@@ -173,6 +174,7 @@ COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/d
 COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/node_modules /code/common/hogvm/typescript/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/common/hogvm/typescript/package.json /code/common/hogvm/typescript/package.json
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/dist /code/nodejs/dist
+COPY --from=nodejs-build --chown=posthog:posthog /code/common/log-scrubbing /code/common/log-scrubbing
 COPY --from=nodejs-build --chown=posthog:posthog /code/node_modules /code/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/node_modules /code/nodejs/node_modules
 COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/package.json /code/nodejs/package.json

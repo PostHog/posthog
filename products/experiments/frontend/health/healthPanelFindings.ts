@@ -24,8 +24,8 @@ export type HealthPanelFinding = Pick<
 const SEVERITY_ORDER: Record<HealthPanelFinding['severity'], number> = { critical: 0, warning: 1, info: 2 }
 
 // The exposure checks whose warning says that the variants compare users who were not assigned the way the split says.
-// They run on the exposure answer, apart from the experiment read, so the server's `result_ready` can't step aside for
-// them as it does for the checks of the experiment read. The MCP's `collectHealth` applies the same rule.
+// They run on the exposure answer, apart from the experiment read, so the server's result checks can't step aside for
+// them as they do for the checks of the experiment read. The MCP's `collectHealth` applies the same rule.
 const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
     'srm',
     'multiple_variants_share',
@@ -33,8 +33,13 @@ const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
     'unserved_variant_exposures',
 ] satisfies ExperimentExposureHealthFindingCode[])
 
-/** The server's reason when a warning of the experiment read makes `result_ready` step aside. */
-export const RESULT_READY_QUESTIONED_REASON = 'A warning says that the results can be biased'
+export const QUESTIONED_RESULT_CHECKS: ReadonlySet<string> = new Set([
+    'result_ready',
+    'secondary_significance',
+] satisfies ExperimentHealthCheckKeyEnumApi[])
+
+/** The server's reason when a warning of the experiment read makes a result check step aside. */
+export const RESULTS_QUESTIONED_REASON = 'A warning says that the results can be biased'
 
 /** Whether a warning of the exposure answer says the results can be biased, so that no note offers to end the experiment. */
 export function exposuresQuestionResults(exposures: ExperimentExposureQueryResponse | null | undefined): boolean {
@@ -66,7 +71,7 @@ export function healthPanelFindings(
     // A reset to draft keeps the previous exposure answer in the page, so a draft shows none of its findings.
     const exposureFindings = isExperimentDraft ? [] : (exposures?.health_findings ?? [])
     const experimentFindings = exposuresQuestionResults(exposures)
-        ? health.findings.filter(({ code }) => code !== 'result_ready')
+        ? health.findings.filter(({ code }) => !QUESTIONED_RESULT_CHECKS.has(code))
         : health.findings
     const experimentCodes = new Set<string>(experimentFindings.map((finding) => finding.code))
     // The sort is stable, so findings of one severity keep the order the server sent them in.

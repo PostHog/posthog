@@ -12,13 +12,14 @@ import { teamLogic } from 'scenes/teamLogic'
 import { openPersonsModal } from 'scenes/trends/persons-modal/PersonsModal'
 
 import { groupsModel } from '~/models/groupsModel'
-import { InsightQueryNode, NodeKind } from '~/queries/schema/schema-general'
+import { InsightQueryNode } from '~/queries/schema/schema-general'
 import { QueryContext } from '~/queries/types'
 import { ChartParams, TrendResult } from '~/types'
 
 import { InsightTooltip } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/InsightTooltip'
 import { SeriesDatum } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/insightTooltipUtils'
 import { useInsightTooltip } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/useInsightTooltip'
+import { datasetToActorsQuery } from 'products/product_analytics/frontend/insights/trends/viz/datasetToActorsQuery'
 
 import { countryVectors } from './countryVectors'
 import { worldMapLogic } from './worldMapLogic'
@@ -179,11 +180,7 @@ const WorldMapSVG = React.memo(
                                 if (showPersonsModal && countrySeries) {
                                     openPersonsModal({
                                         title: countrySeries.label,
-                                        query: {
-                                            kind: NodeKind.InsightActorsQuery,
-                                            source: querySource!,
-                                            includeRecordings: true,
-                                        },
+                                        query: datasetToActorsQuery({ query: querySource!, dataset: countrySeries }),
                                         additionalSelect: {
                                             value_at_data_point: 'event_count',
                                             matched_recordings: 'matched_recordings',

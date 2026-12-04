@@ -6155,6 +6155,10 @@ export namespace Schemas {
          * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
          */
         can_unlink: boolean;
+        /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         */
+        linked_at: string | null;
     };
     export type Comment = {
         id: string;
@@ -10643,9 +10647,11 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10677,9 +10683,11 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "flag_shared"
         | "stale_experiment"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10737,6 +10745,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10747,6 +10756,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10769,6 +10779,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "stale_experiment"
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
@@ -10778,7 +10789,8 @@ export namespace Schemas {
         | "multiple_variants_share"
         | "events_billing_limit"
         | "feature_flags_billing_limit"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10812,9 +10824,11 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10876,6 +10890,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10886,6 +10901,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -10915,6 +10931,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10974,6 +10993,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum =
         | "exposed_count"
@@ -10990,6 +11013,9 @@ export namespace Schemas {
         | "only_count_matured_users"
         | "primary_metric_count"
         | "secondary_metric_count"
+        | "significant_secondary_metric_count"
+        | "stats_method"
+        | "confidence_level_percentage"
         | "waiting_metric_count"
         | "metric_count"
         | "completed_metric_count"
@@ -11048,7 +11074,11 @@ export namespace Schemas {
         | "filters_test_accounts"
         | "left_out_row_count"
         | "unknown_variant_row_count"
-        | "empty_id_row_count";
+        | "empty_id_row_count"
+        | "pre_exposure_days"
+        | "pre_exposure_difference_percentage"
+        | "pre_exposure_p_value"
+        | "cuped_shift_percentage";
     /**
      * * `above` - Finding above the threshold
      * * `below` - Finding below the threshold
@@ -11056,8 +11086,9 @@ export namespace Schemas {
     export type ExperimentHealthRuleSideEnum = "above" | "below";
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
-    export type ExperimentHealthRuleTestEnum = "chi_squared";
+    export type ExperimentHealthRuleTestEnum = "chi_squared" | "welch";
     export type ExperimentHealthRuleMinimum = {
         /**
          * The key in `values` that must reach the threshold before the check judges.
@@ -11076,6 +11107,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11135,6 +11169,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11160,6 +11198,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11219,6 +11260,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11236,6 +11281,7 @@ export namespace Schemas {
          * The statistical test that computes the value, for example chi_squared. Null for a count or a share.
          *
          * * `chi_squared` - Chi-squared goodness-of-fit test
+         * * `welch` - Welch's test of two means
          */
         test: ExperimentHealthRuleTestEnum | NullEnum;
         /**
@@ -11267,6 +11313,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -11277,6 +11324,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
@@ -17821,12 +17869,14 @@ export namespace Schemas {
     /**
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years
      */
     export type SessionRecordingRetentionPeriodEnum =
         | "30d"
         | "90d"
+        | "6m"
         | "1y"
         | "5y";
     /**
@@ -20108,6 +20158,9 @@ export namespace Endpoints {
         };
         responses: { 200: Schemas.Ticket };
     };
+    /**
+     * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+     */
     export type patch_Conversations_tickets_partial_update = {
         method: "PATCH";
         path: "/api/projects/{project_id}/conversations/tickets/{id}/";

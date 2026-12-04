@@ -48,7 +48,6 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents, uuidv7_session_lower_bound
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.cohorts.backend.models.cohort import Cohort
@@ -71,6 +70,8 @@ from products.experiments.backend.metric_events import (
     scan_sessions_for_metric_events,
 )
 from products.experiments.backend.models.experiment import Experiment
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +331,9 @@ def _bounded_metadata_ids(session_ids: list[str]) -> tuple[list[str], Optional[d
     id (rare legacy formats, or garbage) is simply omitted — the single-session endpoint,
     whose lookup falls back to an unbounded scan, still resolves it on demand."""
     bounds_by_id = {
-        session_id: bound for session_id in session_ids if (bound := uuidv7_session_lower_bound(session_id)) is not None
+        session_id: bound
+        for session_id in session_ids
+        if (bound := session_replay_api.session_id_lower_bound(session_id)) is not None
     }
     if not bounds_by_id:
         return [], None

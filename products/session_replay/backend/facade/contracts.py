@@ -273,3 +273,73 @@ class BuildRasterizationResult(BaseModel, frozen=True):
         if (self.activity_input is None) == (self.cached_output is None):
             raise ValueError("Exactly one of activity_input/cached_output must be set")
         return self
+
+
+@frozen(kw_only=False, slots=False)
+class RecordingBlock:
+    key: str
+    start_byte: int
+    end_byte: int
+    start_timestamp: str
+    end_timestamp: str
+    # recording-api's opaque name for the block, which the player can fetch directly. None for a recording from
+    # before encryption.
+    ref: str | None = None
+
+
+VALID_RETENTION_PERIODS: list[str] = ["30d", "90d", "6m", "1y", "5y"]
+
+PLAYLIST_COUNT_REDIS_PREFIX: str = "@posthog/replay/playlist_filters_match_count/"
+
+# Event columns a session batch query reads by default, and the extra ones session summaries need.
+DEFAULT_EVENT_FIELDS: list[str] = [
+    "event",
+    "timestamp",
+    "elements_chain_href",
+    "elements_chain_texts",
+    "elements_chain_elements",
+    "properties.$window_id",
+    "properties.$current_url",
+    "properties.$event_type",
+]
+EXTRA_SUMMARY_EVENT_FIELDS: list[str] = [
+    "elements_chain_ids",
+    "elements_chain",
+    "properties.$exception_types",
+    "properties.$exception_sources",
+    "properties.$exception_values",
+    "properties.$exception_fingerprint_record",
+    "properties.$exception_functions",
+    "uuid",
+]
+DEFAULT_TOTAL_EVENTS_PER_QUERY: int = 10000
+MAX_TOTAL_EVENTS_PER_QUERY: int = 50000
+
+
+@frozen
+class RecordingsSystemStatus:
+    count: int
+    events: str
+    size: int
+
+
+@frozen
+class SavedFilterViews:
+    team_id: int
+    name: str | None
+    short_id: str
+    view_count: int
+
+
+class RecordingApiConfigurationError(RuntimeError):
+    """The caller cannot reach recording-api because a setting is missing. Retries cannot fix it, so
+    callers that tolerate a failed call must still let this one through."""
+
+
+class RecordingDeletedError(Exception):
+    """Raised when attempting to access a recording that has been deleted."""
+
+    def __init__(self, message: str, deleted_at: int | None = None, deleted_by: str | None = None) -> None:
+        super().__init__(message)
+        self.deleted_at = deleted_at
+        self.deleted_by = deleted_by

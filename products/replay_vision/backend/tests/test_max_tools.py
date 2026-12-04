@@ -75,7 +75,7 @@ _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
 _REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
-_BATCH_EXISTS_PATH = "products.replay_vision.backend.max_tools.SessionReplayEvents.batch_exists"
+_BATCH_EXISTS_PATH = "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.batch_exists"
 
 
 @pytest.fixture(autouse=True)

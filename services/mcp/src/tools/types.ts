@@ -61,6 +61,8 @@ export type MetricCatalogContent = {
     hasMetrics: boolean
 }
 
+export type OrgDataFreshness = Pick<Schemas.DataFreshnessProject, 'team_id' | 'freshness'>[]
+
 export type State = {
     projectId: string | undefined
     orgId: string | undefined
@@ -98,6 +100,8 @@ export type State = {
     Record<PrefixedString<'businessKnowledgeContentFetchedAt'>, number | undefined> &
     Record<PrefixedString<'metricCatalog'>, MetricCatalogContent | undefined> &
     Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined> &
+    Record<PrefixedString<'orgDataFreshness'>, OrgDataFreshness | undefined> &
+    Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined>
 
@@ -245,6 +249,8 @@ export type PostHogToolMeta = {
      * the text content is TOON-encoded by default.
      */
     outputFormat?: 'optimized' | 'json'
+    /** Per-kind `outputFormat` for a tool that runs several query kinds, keyed on the call's `query.kind`. */
+    outputFormatByKind?: Record<string, 'optimized' | 'json'>
 }
 
 export type ToolMeta = {

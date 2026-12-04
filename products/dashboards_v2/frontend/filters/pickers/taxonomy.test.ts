@@ -31,6 +31,16 @@ describe('rankKind', () => {
         expect(ranked.other.map((i) => i.key)).toEqual(['browser_language'])
     })
 
+    it('gives a listed property the share the sample saw, as one row with the type the list knows', () => {
+        const ranked = rankKind([item('$browser', { type: 'String' }), item('invoice_id')], [], '', [], '', [
+            item('$browser', { share: 0.9 }),
+            item('$os', { share: 0.95 }),
+        ])
+        expect(ranked.seen).toEqual([item('$os', { share: 0.95 }), item('$browser', { share: 0.9, type: 'String' })])
+        expect(ranked.other.map((i) => i.key)).toEqual(['invoice_id'])
+        expect(ranked.total).toBe(3)
+    })
+
     it.each([
         { name: 'keeps a loose server match for the current text', searchedFor: 'payng', kept: ['Paying customers'] },
         { name: 'drops a stale answer that no longer matches', searchedFor: 'pay', kept: [] },
