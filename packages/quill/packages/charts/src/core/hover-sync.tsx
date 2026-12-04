@@ -40,11 +40,19 @@ const HoverSyncContext = createContext<HoverSyncStore | null>(null)
 
 /** Shares the hovered x position between the charts inside it, like a dashboard's shared crosshair.
  *  Hovering one chart draws a crosshair at the same x on the others: the same label, or for date
- *  labels the nearest point in time. Only the hovered chart shows its tooltip. Charts in different
- *  providers do not sync, so wrap each group that should move together. */
-export function ChartHoverSync({ children }: { children: React.ReactNode }): React.ReactElement {
+ *  labels the nearest point in time. Only the hovered chart shows its tooltip, unless a chart sets
+ *  `tooltip.showWhenSynced`. Charts in different providers do not sync, so wrap each group that
+ *  should move together. */
+export function ChartHoverSync({
+    children,
+    enabled = true,
+}: {
+    children: React.ReactNode
+    /** Turning sync off keeps the children mounted, unlike removing the provider. */
+    enabled?: boolean
+}): React.ReactElement {
     const [store] = useState(createHoverSyncStore)
-    return <HoverSyncContext.Provider value={store}>{children}</HoverSyncContext.Provider>
+    return <HoverSyncContext.Provider value={enabled ? store : null}>{children}</HoverSyncContext.Provider>
 }
 
 /** Publishes this chart's hovered label to the enclosing {@link ChartHoverSync} and returns the
