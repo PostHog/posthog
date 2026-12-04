@@ -26,7 +26,6 @@ function columnsFor(signal: DataHealthSignalKey): Columns {
             accessorKey: 'name',
             header: 'Name',
             enableSorting: false,
-            meta: { expand: true },
             cell: ({ row }) =>
                 row.original.url ? (
                     <LinkPrimitive
@@ -71,9 +70,12 @@ function columnsFor(signal: DataHealthSignalKey): Columns {
             accessorKey: 'error',
             header: 'Error',
             enableSorting: false,
+            meta: { expand: true },
+            // w-0 keeps the error text out of the column's minimum width, so the table fits a narrow scene
+            // and the text truncates instead. min-w-full then stretches it across the cell.
             cell: ({ row }) => (
                 <span
-                    className="block max-w-72 truncate text-xs text-muted-foreground"
+                    className="block w-0 min-w-full truncate text-xs text-muted-foreground"
                     title={row.original.error ?? undefined}
                 >
                     {row.original.error || '-'}
