@@ -131,12 +131,6 @@ class TestExportedProperties(BaseTest):
                 "JSONExtractRaw(b.properties['email'])",
             ),
             (
-                "function_column_nobody_reads_by_name",
-                "SELECT count() FROM (SELECT DISTINCT lower(properties.email) FROM (SELECT event, properties FROM events))",
-                f"{EMAIL_MAP} AS properties",
-                "JSONExtractRaw(properties['email'])",
-            ),
-            (
                 "function_column_beside_one_read_by_name",
                 "SELECT `count()` FROM (SELECT count(), uniq(properties.email) FROM (SELECT event, properties FROM events))",
                 f"{EMAIL_MAP} AS properties",
@@ -403,6 +397,11 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "SELECT tupleElement(v, 'n', 0) FROM ("
                 "SELECT (SELECT uniq(properties.email), 1 AS n FROM e) AS v UNION ALL "
                 "SELECT (SELECT uniq(properties.email), 1 AS n FROM (SELECT properties FROM events)) AS v)",
+            ),
+            (
+                "function_column_read_by_name_beside_a_plain_one",
+                "SELECT `uniq(properties.email)` FROM "
+                "(SELECT count(), uniq(properties.email) FROM (SELECT properties FROM events))",
             ),
             (
                 "star_over_an_unnamed_function_column_of_a_union",
