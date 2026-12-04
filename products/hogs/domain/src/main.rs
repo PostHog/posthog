@@ -1,9 +1,9 @@
 //! Stateless adapter for the same transitions used by the offline desktop replica.
 use chrono::{DateTime, Utc};
 use hogs_topic::{Envelope, TopicState};
-use serde::Deserialize;
-use serde_json::json;
-use std::io;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fmt::Display, io};
 
 #[derive(Deserialize)]
 struct TopicRequest {
@@ -12,20 +12,28 @@ struct TopicRequest {
     now: DateTime<Utc>,
 }
 
+fn state_response(state: Result<impl Serialize, impl Display>) -> Value {
+    match state {
+        Ok(state) => json!({"state": state}),
+        Err(error) => json!({"error": error.to_string()}),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let request: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
+    let request: Value = serde_json::from_reader(io::stdin().lock())?;
+    let state = &request["state"];
+    let envelope = &request["envelope"];
     let response = if request["operation"] == "file" {
-        let mut state: TopicState = serde_json::from_value(request["state"].clone())?;
-        let now = serde_json::from_value(request["now"].clone())?;
-        let file = &request["envelope"];
-        let path: String = serde_json::from_value(file["path"].clone())?;
-        let current = serde_json::from_value(file["current"].clone())?;
+        let mut state = TopicState::deserialize(state)?;
+        let now = DateTime::deserialize(&request["now"])?;
+        let path = String::deserialize(&envelope["path"])?;
+        let current = u64::deserialize(&envelope["current"])?;
         state.deleted_files.remove(&path);
         state.refresh_file_reviews(&path, current, now);
-        if let Some(candidate) = file["candidate"].as_u64() {
-            let thread = serde_json::from_value(file["id"].clone())?;
+        if let Some(candidate) = envelope["candidate"].as_u64() {
+            let thread = hogs_topic::ThreadId::deserialize(&envelope["id"])?;
             let msg = hogs_topic::Message {
-                id: serde_json::from_value(file["id"].clone())?,
+                id: thread.0.into(),
                 author: "File sync".into(),
                 text: format!("Conflicting revisions {current} and {candidate} of {path}"),
                 at: now,
@@ -54,12 +62,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         json!({"state": state})
     } else if request["operation"] == "board" {
-        let mut state: TopicState = serde_json::from_value(request["state"].clone())?;
-        let action = &request["envelope"];
-        let id = serde_json::from_value(action["id"].clone())?;
-        let now = serde_json::from_value(request["now"].clone())?;
-        let text = action["text"].as_str().unwrap_or_default().to_owned();
-        let result = match action["stage"].as_str() {
+        let mut state = TopicState::deserialize(state)?;
+        let id = hogs_topic::TaskId::deserialize(&envelope["id"])?;
+        let now = DateTime::deserialize(&request["now"])?;
+        let text = envelope["text"].as_str().unwrap_or_default().to_owned();
+        let result = match envelope["stage"].as_str() {
             Some("start")
                 if state
                     .tasks
@@ -73,43 +80,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("question") => state.ask_user(id, text, now),
             _ => state.work_needs_attention(id, text, now),
         };
-        match result {
-            Ok(_) => json!({"state":state}),
-            Err(error) => json!({"error":error.to_string()}),
-        }
-    } else if request["operation"] == "publish-view" {
-        let mut view: hogs_views::View = serde_json::from_value(request["state"].clone())?;
-        let edit = &request["envelope"];
-        let source: String = serde_json::from_value(edit["source"].clone())?;
-        if source.len() > 512 * 1024 {
-            json!({"error":"Source exceeds 512 KiB."})
-        } else if let Err(error) = hogs_script::script::validate(&source, &json!({})) {
-            json!({"error":error})
-        } else {
-            let expected = serde_json::from_value(edit["expected"].clone())?;
-            let now = serde_json::from_value(request["now"].clone())?;
-            match view.publish(expected, source, now) {
-                Ok(()) => json!({"state":view}),
-                Err(error) => json!({"error":error.to_string()}),
-            }
-        }
-    } else if request["operation"] == "topic-rows" {
-        let state = serde_json::from_value(request["state"].clone())?;
-        let tool = request["envelope"]["tool"].as_str().ok_or("missing tool")?;
-        json!({"state":{"rows":hogs_views::topic_rows(&state,tool)?}})
+        state_response(result.map(|_| state))
     } else if request["operation"] == "import-topic" {
-        json!({"state": serde_json::from_value::<TopicState>(request["state"].clone())?})
-    } else if request["operation"] == "import-view" {
-        json!({"state": serde_json::from_value::<hogs_views::View>(request["state"].clone())?})
-    } else if request["operation"] == "view" {
-        let mut state = serde_json::from_value(request["state"].clone())?;
-        match serde_json::from_value::<hogs_views::ViewEnvelope>(request["envelope"].clone()) {
-            Ok(envelope) => match envelope.apply(&mut state) {
-                Ok(()) => json!({"state": state}),
-                Err(err) => json!({"error": err.to_string()}),
-            },
-            Err(err) => json!({"error": err.to_string()}),
-        }
+        json!({"state": TopicState::deserialize(state)?})
     } else {
         match serde_json::from_value::<TopicRequest>(request) {
             Ok(req) => {
@@ -117,10 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(mut state) => state.apply_at(&req.envelope, req.now).map(|_| state),
                     None => req.envelope.create_at(req.now).map(|(state, _)| state),
                 };
-                match result {
-                    Ok(state) => json!({"state": state}),
-                    Err(err) => json!({"error": err.to_string()}),
-                }
+                state_response(result)
             }
             Err(err) => json!({"error": err.to_string()}),
         }

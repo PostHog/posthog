@@ -8,13 +8,12 @@ from django.test import override_settings
 
 from rest_framework.exceptions import ValidationError
 
-from products.hogs.backend.authoring import finish_view
 from products.hogs.backend.board import finish_board
 from products.hogs.backend.chat import finish_turn
 from products.hogs.backend.child_input import answer_child
 from products.hogs.backend.delegation import spawn_child, wait_for_children
 from products.hogs.backend.github import mission_repository
-from products.hogs.backend.models import BoardRun, ChatTurn, Topic, ViewJob
+from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.tasks import reconcile_topic_tasks, schedule_delegated_task_recovery
 from products.tasks.backend.facade import access, api
@@ -97,7 +96,6 @@ class TestTopics(APIBaseTest):
         assert page["topics"][0]["revision"] == 2
         assert page["topics"][0]["state"]["tasks"][0]["id"] == task
         assert self.client.get(url + "changes/", {"cursor": page["cursor"]}).json()["topics"] == []
-        assert self.client.get(url + "views/").json() == []
         assert self.client.get(url + "connections/").json()["connections"][0]["grants"] == [topic]
 
     def test_repository_attachment_replay_replace_and_detach(self) -> None:
@@ -209,53 +207,21 @@ class TestTopics(APIBaseTest):
         topic.refresh_from_db()
         assert [w["key"] for w in topic.state["topic"]["context_sources"]] == ["example/atlas"]
 
-    def test_view_replication_and_idempotent_replay(self) -> None:
-        url = f"/api/projects/{self.team.pk}/hogs/v1/views/"
-        cmd = {
-            "id": str(uuid4()),
-            "view": str(uuid4()),
-            "at": "2026-11-01T00:00:00Z",
-            "command": {"kind": "create", "prompt": "Show activation", "options": {"files": ["sample.txt"]}},
-        }
-        objects: dict[str, bytes] = {}
-        create = api.create_and_run_task
-        with (
-            patch(
-                "products.hogs.backend.view_files.object_storage.write",
-                side_effect=lambda k, v, _: objects.update({k: v}),
-            ),
-            patch(
-                "products.hogs.backend.view_files.object_storage.read_bytes", side_effect=lambda k, **_: objects.get(k)
-            ),
-            patch("products.hogs.backend.authoring.check_access"),
-            patch(
-                "products.hogs.backend.authoring.api.create_and_run_task",
-                side_effect=lambda **kwargs: create(**kwargs, start_workflow=False),
-            ),
-        ):
-            uploaded = self.client.put(
-                url + cmd["view"] + "/files/sample.txt/", b"fixture", content_type="application/octet-stream"
-            )
-            assert uploaded.status_code == 204, uploaded.content
-            result = self.client.post(url + "commands/", cmd, format="json")
-            assert result.status_code == 200, result.content
-            assert self.client.post(url + "commands/", cmd, format="json").json() == result.json()
-        assert self.client.get(url).json() == [result.json()]
-        job = ViewJob.objects.get(turn_id=cmd["id"])
-        run = self.run_details(job.run_id)
-        (attachment,) = run.artifacts
-        assert attachment["name"] == "sample.txt"
-        assert objects[attachment["storage_path"]] == b"fixture"
-        assert run.state["pending_user_artifact_ids"] == [attachment["id"]]
-        script = 'view({render(){return Page({},Text("Activation"));}})'
-        complete_task_run(
-            team_id=self.team.pk, run_id=job.run_id, output={"title": "Activation", "source": script, "reply": "Ready."}
-        )
-        finish_view(job.run_id, self.team.pk)
-        finish_view(job.run_id, self.team.pk)
-        published = self.client.get(url).json()[0]
-        assert published["turns"][0]["stage"] == {"Finished": "Ready."}, published
-        assert [r["source"] for r in published["revisions"]] == [script]
+    def test_custom_view_endpoints_are_unavailable(self) -> None:
+        view_id = uuid4()
+        endpoints = [
+            ("GET", ""),
+            ("GET", "models/"),
+            ("POST", "commands/"),
+            ("POST", f"{view_id}/sources/"),
+            ("PUT", f"{view_id}/files/sample.txt/"),
+        ]
+        for product in ("hogs", "meep"):
+            for method, suffix in endpoints:
+                url = f"/api/projects/{self.team.pk}/{product}/v1/views/{suffix}"
+                with self.subTest(method=method, url=url):
+                    response = self.client.generic(method, url)
+                    assert response.status_code == 404, response.content
 
     def test_chat_creates_one_posthog_task_and_applies_its_reply(self) -> None:
         url = f"/api/projects/{self.team.pk}/hogs/v1/"

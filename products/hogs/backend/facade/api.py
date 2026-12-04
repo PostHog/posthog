@@ -11,7 +11,6 @@ from products.hogs.backend.service import (
     command,
     create_topic,
     cursor,
-    edit_view,
     files,
     grants,
     list_topics,
@@ -20,8 +19,6 @@ from products.hogs.backend.service import (
     topic_context,
     topic_snapshot,
     upload,
-    view_source,
-    views,
 )
 from products.hogs.backend.sources import (
     add_topic_source,
@@ -32,10 +29,8 @@ from products.hogs.backend.sources import (
     source_providers,
     source_servers,
 )
-from products.hogs.backend.view_files import stage_view_file
 
 __all__ = [
-    "stage_view_file",
     "posthog_search_entities",
     "add_topic_source",
     "posthog_candidates",
@@ -59,7 +54,6 @@ __all__ = [
     "wait_for_children",
     "set_topic_scout_enabled",
     "cursor",
-    "edit_view",
     "files",
     "grants",
     "list_topics",
@@ -71,6 +65,4 @@ __all__ = [
     "read_topic_artifact",
     "send_task_message",
     "upload",
-    "views",
-    "view_source",
 ]

@@ -10,26 +10,13 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.models import Team, User
 
-from products.hogs.backend import authoring, replication, scouts
+from products.hogs.backend import replication, scouts
 from products.hogs.backend.board import finish_board
 from products.hogs.backend.chat import finish_turn
-from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import FileData, TopicDetails
 from products.hogs.backend.files import write_file
 from products.hogs.backend.github import repository_catalog
-from products.hogs.backend.models import (
-    BoardRun,
-    ChatTurn,
-    CommandReceipt,
-    DeletionReceipt,
-    FileRevision,
-    Topic,
-    ViewJob,
-    ViewReceipt,
-    WorkspaceView,
-)
-from products.hogs.backend.view_files import snapshot_view_files
-from products.tasks.backend.facade import api as tasks_api
+from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, DeletionReceipt, FileRevision, Topic
 from products.tasks.backend.facade.api import task_owned_by_user
 from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
 from products.tasks.backend.facade.model_catalogue import (
@@ -123,10 +110,6 @@ def changes(team_id: int, owner_id: int, after: int, include_scouts: bool = Fals
             finish_board(run_id, team_id)
         for run_id in ChatTurn.objects.filter(topic__in=topics, finished_at=None).values_list("run_id", flat=True):
             finish_turn(run_id, team_id)
-        for run_id in ViewJob.objects.filter(
-            view__team_id=team_id, view__owner_id=owner_id, finished=False
-        ).values_list("run_id", flat=True):
-            authoring.finish_view(run_id, team_id)
     entries = list(
         CommandReceipt.objects.filter(topic__in=topics, pk__gt=after).order_by("pk").values_list("pk", "topic_id")[:65]
     )
@@ -154,37 +137,6 @@ def topic_snapshot(team_id: int, owner_id: int, topic_id: UUID, include_scouts: 
 
 def grants(team_id: int, owner_id: int) -> list[str]:
     return [str(pk) for pk in _topics(team_id, owner_id).filter(deleted=False).values_list("pk", flat=True)]
-
-
-def views(team_id: int, owner_id: int) -> list[dict[str, JsonValue]]:
-    return list(WorkspaceView.objects.for_team(team_id).filter(owner_id=owner_id).values_list("state", flat=True))
-
-
-@transaction.atomic
-def edit_view(
-    team_id: int, owner_id: int, view_id: UUID, command_id: UUID, envelope: dict[str, JsonValue]
-) -> dict[str, JsonValue]:
-    User.objects.select_for_update().only("pk").get(pk=owner_id)
-    view = WorkspaceView.objects.for_team(team_id).filter(pk=view_id, owner_id=owner_id).first()
-    if view and ViewReceipt.objects.filter(view=view, command_id=command_id).exists():
-        return view.state
-    state = transition("view", view.state if view else None, envelope)
-    if view is None:
-        if WorkspaceView.objects.unscoped().filter(pk=view_id).exists():
-            raise ValidationError("View unavailable.")
-        view = WorkspaceView(id=view_id, team_id=team_id, owner_id=owner_id)
-    new_turn = next((turn for turn in state["turns"] if turn["id"] == str(command_id)), None)
-    if new_turn and (names := new_turn.get("options", {}).get("files")):
-        snapshot_view_files(team_id, owner_id, view_id, command_id, names)
-    view.state = state
-    view.save(force_insert=view._state.adding)
-    ViewReceipt.objects.create(view=view, command_id=command_id)
-    if envelope.get("command", {}).get("kind") in ("delete", "stop"):
-        for job in view.jobs.filter(finished=False):
-            if state["deleted"] or any(turn["id"] == str(job.turn_id) and turn.get("stop") for turn in state["turns"]):
-                transaction.on_commit(lambda run_id=job.run_id: tasks_api.send_cancel(run_id), robust=True)
-    authoring.advance(view)
-    return view.state
 
 
 @transaction.atomic
@@ -229,7 +181,7 @@ def upload(
 def chat_models(
     team_id: int,
     owner_id: int,
-    topic_id: UUID | None,
+    topic_id: UUID,
     update: bool,
     selected: str | None,
     billing: str | None,
@@ -237,7 +189,7 @@ def chat_models(
     *,
     protocol_name: str = "hogs",
 ) -> dict[str, JsonValue]:
-    topic = get_object_or_404(_topics(team_id, owner_id), pk=topic_id, deleted=False) if topic_id else None
+    topic = get_object_or_404(_topics(team_id, owner_id), pk=topic_id, deleted=False)
     plan_pin = (
         FREE_TIER_PIN_KEY
         if posthog_code_plan(Team.objects.select_related("organization").get(id=team_id)) == "free"
@@ -246,7 +198,7 @@ def chat_models(
     choices = [c for c in plan_model_choices(TASK_RUN_GATEWAY_PRODUCT, plan_pin) if c.allowed]
     if update:
         choice = next((c for c in choices if c.model == selected), None)
-        if topic is None or (selected and choice is None):
+        if selected and choice is None:
             raise ValidationError("Select an available model.")
         if effort and (choice is None or effort not in choice.supported_efforts):
             raise ValidationError("Select a reasoning effort this model supports.")
@@ -275,9 +227,9 @@ def chat_models(
             }
             for c in choices
         ],
-        "selected": topic.chat_model if topic and topic.chat_model else None,
-        "effort": topic.chat_effort if topic and topic.chat_effort else None,
-        "billing": topic.chat_billing if topic and topic.chat_billing else "posthog-gateway",
+        "selected": topic.chat_model or None,
+        "effort": topic.chat_effort or None,
+        "billing": topic.chat_billing or "posthog-gateway",
     }
 
 
@@ -302,17 +254,3 @@ def topic_context(
     if conversation and conversation == topic.conversation_id:
         context["github"] = repository_catalog(owner_id)
     return context
-
-
-def view_source(team_id: int, owner_id: int, view_id: UUID, topic_id: UUID, tool: str, path: str | None) -> JsonValue:
-    get_object_or_404(WorkspaceView.objects.for_team(team_id), pk=view_id, owner_id=owner_id, state__deleted=False)
-    state = topic_snapshot(team_id, owner_id, topic_id)["state"]
-    if tool == "routine_data":
-        return state.get("view_data", {}).get(str(view_id))
-    if tool == "files":
-        return list(files(team_id, owner_id, topic_id))
-    if tool == "file" and path:
-        return read_file(team_id, owner_id, topic_id, path, None).contents.decode()
-    if tool not in ("tasks", "threads", "facts"):
-        raise ValidationError("Unknown topic collection.")
-    return transition("topic-rows", state, {"tool": tool})["rows"]

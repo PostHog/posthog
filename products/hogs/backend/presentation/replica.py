@@ -103,7 +103,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object_read_actions = ["file_contents", "topic_models"]
     scope_object_write_actions = ["upload_file", "choose_model"]
     permission_classes = [IsAuthenticated]
-    path_parameters = {"topic_id": UUID, "view_id": UUID, "item_id": UUID}
+    path_parameters = {"topic_id": UUID, "item_id": UUID}
     records_have_object_access_rules = False
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
@@ -203,16 +203,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         api.topic_snapshot(self.team_id, request.user.pk, topic_id)
         return Response(self._connection())
 
-    @action(detail=False, methods=["get"], required_scopes=["hogs:read"])
-    def views(self, request: Request, **kwargs: Any) -> Response:
-        return Response(api.views(self.team_id, request.user.pk))
-
-    @action(detail=False, methods=["post"], url_path="views/commands", required_scopes=["hogs:write", "task:write"])
-    def view_commands(self, request: Request, **kwargs: Any) -> Response:
-        view_id = serializers.UUIDField().run_validation(request.data.get("view"))
-        cmd_id = serializers.UUIDField().run_validation(request.data.get("id"))
-        return Response(api.edit_view(self.team_id, request.user.pk, view_id, cmd_id, request.data))
-
     @action(detail=False, methods=["post"], url_path="deletions/ack", required_scopes=["hogs:write"])
     def ack(self, request: Request, **kwargs: Any) -> HttpResponse:
         replica = serializers.UUIDField().run_validation(request.data.get("replica"))
@@ -272,23 +262,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             response[f"x-{self.protocol_name}-conflict-head"] = str(file.competing_with)
         return response
 
-    @action(
-        detail=False,
-        methods=["put"],
-        parser_classes=[FileParser],
-        url_path=r"views/(?P<view_id>[0-9a-fA-F-]{36})/files/(?P<name>[^/]+?)",
-        required_scopes=["hogs:write"],
-    )
-    def upload_view_file(self, request: Request, view_id: UUID, name: str, **kwargs: Any) -> Response:
-        api.stage_view_file(self.team_id, request.user.pk, view_id, name, request.data.get("contents", b""))
-        return Response(status=204)
-
-    @action(detail=False, methods=["get"], url_path="views/models", required_scopes=["hogs:read", "task:read"])
-    def view_models(self, request: Request, **kwargs: Any) -> Response:
-        return Response(
-            api.chat_models(self.team_id, request.user.pk, None, False, None, None, protocol_name=self.protocol_name)
-        )
-
     @action(detail=False, methods=["get"], url_path=r"topics/(?P<topic_id>[0-9a-fA-F-]{36})/models")
     def topic_models(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
         return Response(
@@ -315,20 +288,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 protocol_name=self.protocol_name,
             )
         )
-
-    @action(
-        detail=False,
-        methods=["post"],
-        url_path=r"views/(?P<view_id>[0-9a-fA-F-]{36})/sources",
-        required_scopes=["hogs:read"],
-    )
-    def view_source(self, request: Request, view_id: UUID, **kwargs: Any) -> Response:
-        if request.data.get("source") != "topics":
-            raise serializers.ValidationError("Expected a topic source.")
-        args = serializers.DictField().run_validation(request.data.get("arguments"))
-        topic_id = serializers.UUIDField().run_validation(args.get("topic"))
-        tool = serializers.CharField().run_validation(request.data.get("tool"))
-        return Response(api.view_source(self.team_id, request.user.pk, view_id, topic_id, tool, args.get("path")))
 
     @action(
         detail=False,

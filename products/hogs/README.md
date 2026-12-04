@@ -16,4 +16,4 @@ bin/hogli start -y -d
 bin/hogli wait
 ```
 
-Open Hogs in the Today navigation at `http://localhost:8010`. The Django API invokes `hogs-domain` to apply topic and view commands. To run the backend tests, build the helper first and run `pytest products/hogs/backend/tests`.
+Open Hogs in the Today navigation at `http://localhost:8010`. The Django API invokes `hogs-domain` to apply topic commands. To run the backend tests, build the helper first and run `pytest products/hogs/backend/tests`.

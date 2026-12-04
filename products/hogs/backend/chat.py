@@ -207,11 +207,6 @@ def run_saved(sender: Any, instance: Any, created: bool, **kwargs: Any) -> None:
 
         transaction.on_commit(lambda: finish_board(instance.id, instance.team_id), robust=True)
         return
-    if state.get("hogs_view_id") or state.get("meep_view_id"):
-        from products.hogs.backend.authoring import finish_view  # noqa: PLC0415
-
-        transaction.on_commit(lambda: finish_view(instance.id, instance.team_id), robust=True)
-        return
     # Check the durable run binding in finish_turn. The sandbox can edit run state.
     if state.get("hogs_topic_id") or state.get("meep_topic_id") or state.get("resume_from_run_id"):
         if state.get("resume_from_run_id") and instance.origin_product in (HOGS.origin_product, "meep"):
