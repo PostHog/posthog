@@ -83,7 +83,7 @@ pub struct Effects {
     /// A draining worker listed here has finished its work.
     pub idle_workers: Vec<WorkerId>,
     pub busy_workers: Vec<WorkerId>,
-    /// One entry per partition of each key that starts to go out alone.
+    /// One entry per partition of each key that becomes isolated.
     pub isolated: Vec<PartitionOffsets>,
     pub fatal: Option<String>,
     pub next_wakeup: Option<Instant>,
@@ -379,8 +379,11 @@ pub struct ActiveState {
     sample_unbudgeted_rtt: bool,
     /// Workers whose stream a failure fenced, with the time of that failure.
     /// The stream reconnects after a backoff, so a request sent since then
-    /// may wait it out and is no RTT sample. The first such request to settle
-    /// clears the mark.
+    /// may wait it out. It is no RTT sample, and its failure says nothing
+    /// about its keys. The first such request the worker answers clears the
+    /// mark. A worker that left the pool keeps its mark until nothing sent to
+    /// it is in flight, because a dead worker often leaves the pool while
+    /// requests still wait out its reconnect.
     reconnecting: HashMap<WorkerId, Instant>,
     drains: PartitionDrains,
 }
@@ -556,6 +559,7 @@ impl ActiveState {
         let mut effects = Effects::default();
         let sent = self.take_request(request, &mut effects)?;
         self.record_duration(&sent, now, "failed");
+        let collateral = cause == FailureCause::Busy || self.sent_while_reconnecting(&sent);
         self.reconnecting.entry(sent.worker.clone()).or_insert(now);
         effects.worker_outcomes.push(WorkerOutcome {
             worker: sent.worker.clone(),
@@ -571,9 +575,10 @@ impl ActiveState {
         );
         for run in runs {
             let messages = run.messages;
-            let settlement = match cause {
-                FailureCause::Fault => Settlement::Failed { messages, retry_at },
-                FailureCause::Busy => Settlement::Busy { messages, retry_at },
+            let settlement = if collateral {
+                Settlement::Collateral { messages, retry_at }
+            } else {
+                Settlement::Failed { messages, retry_at }
             };
             self.settle_key(&run.routing_key, settlement, now, &mut effects)?;
         }
@@ -628,11 +633,7 @@ impl ActiveState {
     /// timeouts go to health routing instead, and a busy answer waits out the
     /// busy retry delay.
     fn observe_rtt(&mut self, sent: &InFlightRequest, now: Instant) {
-        let sent_while_reconnecting = self
-            .reconnecting
-            .get(&sent.worker)
-            .is_some_and(|failed_at| sent.sent_at >= *failed_at);
-        if sent_while_reconnecting {
+        if self.sent_while_reconnecting(sent) {
             self.reconnecting.remove(&sent.worker);
             return;
         }
@@ -648,6 +649,12 @@ impl ActiveState {
             )
             .increment(1);
         }
+    }
+
+    fn sent_while_reconnecting(&self, sent: &InFlightRequest) -> bool {
+        self.reconnecting
+            .get(&sent.worker)
+            .is_some_and(|failed_at| sent.sent_at >= *failed_at)
     }
 
     fn budget_for(&self, class: RequestClass) -> Option<Duration> {
@@ -672,8 +679,11 @@ impl ActiveState {
             .map(|candidate| self.assigner.requests_on(&candidate.worker))
             .sum();
         self.governor.set_pool(workers, in_flight);
-        self.reconnecting
-            .retain(|worker, _| workers.iter().any(|candidate| candidate.worker == *worker));
+        let assigner = &self.assigner;
+        self.reconnecting.retain(|worker, _| {
+            assigner.requests_on(worker) > 0
+                || workers.iter().any(|candidate| candidate.worker == *worker)
+        });
     }
 
     fn settle_key(
@@ -2275,8 +2285,35 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keys_whose_requests_fail_twice_in_a_row_go_out_alone_with_their_budget() {
+    fn partition_offsets(ranges: &[(i64, i64)]) -> PartitionOffsets {
+        PartitionOffsets {
+            topic: "events".to_string(),
+            partition: 0,
+            ranges: ranges.to_vec(),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Meanwhile {
+        WorkerAnswers,
+        Nothing,
+        WorkerLeavesThePool,
+    }
+
+    #[rstest]
+    #[case::faults(FailureCause::Fault, Meanwhile::WorkerAnswers, true)]
+    #[case::a_fault_while_the_stream_reconnects(FailureCause::Fault, Meanwhile::Nothing, false)]
+    #[case::a_fault_after_the_worker_left_the_pool(
+        FailureCause::Fault,
+        Meanwhile::WorkerLeavesThePool,
+        false
+    )]
+    #[case::busy_refusals(FailureCause::Busy, Meanwhile::WorkerAnswers, false)]
+    fn keys_go_out_alone_with_their_budget_after_two_failures_that_can_be_theirs(
+        #[case] cause: FailureCause,
+        #[case] meanwhile: Meanwhile,
+        #[case] isolated: bool,
+    ) {
         type Sent<'a> = (Vec<(&'a str, Vec<i64>)>, Option<Duration>);
         fn sent(effects: &Effects) -> Vec<Sent<'_>> {
             effects
@@ -2286,7 +2323,11 @@ mod tests {
                 .collect()
         }
         let now = Instant::now();
-        let retry_at = now + FAULT_DELAY;
+        let delay = match cause {
+            FailureCause::Fault => FAULT_DELAY,
+            FailureCause::Busy => BUSY_DELAY,
+        };
+        let retry_at = now + delay;
         let workers = pool(&["w"]);
         let both = || vec![message("a", 0, 1), message("a", 0, 2), message("b", 0, 3)];
         let (batcher, effects) = budgeted_batcher(4, 3, now).on_groups(
@@ -2297,9 +2338,16 @@ mod tests {
         );
         let first = effects.sends[0].request;
 
-        let (batcher, effects) =
-            batcher.on_request_failed(now, &workers, first, FailureCause::Fault, both());
+        let (batcher, effects) = batcher.on_request_failed(now, &workers, first, cause, both());
         assert!(effects.isolated.is_empty());
+        let batcher = match meanwhile {
+            Meanwhile::WorkerAnswers => {
+                let (batcher, effects) = batcher.on_groups(now, &workers, 0, vec![run("c", &[4])]);
+                let answered = effects.sends[0].request;
+                batcher.on_request_succeeded(now, &workers, answered, 1).0
+            }
+            Meanwhile::Nothing | Meanwhile::WorkerLeavesThePool => batcher,
+        };
         let (batcher, effects) = batcher.on_wakeup(retry_at, &workers);
         assert_eq!(
             sent(&effects),
@@ -2307,25 +2355,92 @@ mod tests {
             "one failure can be collateral, so the keys stay packed"
         );
         let second = effects.sends[0].request;
+        let batcher = match meanwhile {
+            Meanwhile::WorkerLeavesThePool => batcher.on_wakeup(retry_at, &pool(&["v"])).0,
+            Meanwhile::WorkerAnswers | Meanwhile::Nothing => batcher,
+        };
 
         let (batcher, effects) =
-            batcher.on_request_failed(retry_at, &workers, second, FailureCause::Fault, both());
-        let offsets = |ranges: Vec<(i64, i64)>| PartitionOffsets {
-            topic: "events".to_string(),
-            partition: 0,
-            ranges,
+            batcher.on_request_failed(retry_at, &workers, second, cause, both());
+        let (expected_isolated, expected_sends) = if isolated {
+            (
+                vec![partition_offsets(&[(1, 2)]), partition_offsets(&[(3, 3)])],
+                vec![
+                    (vec![("a", vec![1, 2])], Some(BUDGET)),
+                    (vec![("b", vec![3])], Some(BUDGET)),
+                ],
+            )
+        } else {
+            (
+                Vec::new(),
+                vec![(vec![("a", vec![1, 2]), ("b", vec![3])], Some(BUDGET))],
+            )
         };
-        assert_eq!(
-            effects.isolated,
-            vec![offsets(vec![(1, 2)]), offsets(vec![(3, 3)])]
+        assert_eq!(effects.isolated, expected_isolated);
+        let (_, effects) = batcher.on_wakeup(retry_at + delay, &workers);
+        assert_eq!(sent(&effects), expected_sends);
+    }
+
+    #[test]
+    fn a_failure_counts_unless_its_request_went_out_after_its_own_worker_failed() {
+        fn request_for(effects: &Effects, key: &str) -> RequestId {
+            effects
+                .sends
+                .iter()
+                .find(|send| &*send.runs[0].routing_key == key)
+                .expect("a request for the key")
+                .request
+        }
+        let now = Instant::now();
+        let w_broke_at = now + Duration::from_secs(1);
+        let retry_at = w_broke_at + FAULT_DELAY;
+        let v_broke_at = retry_at + Duration::from_secs(1);
+        let (w, v) = (pool(&["w"]), pool(&["v"]));
+        let (batcher, effects) =
+            batcher(4, now).on_groups(now, &w, 0, vec![run("a", &[1]), run("b", &[2])]);
+        let (a, b) = (request_for(&effects, "a"), request_for(&effects, "b"));
+
+        // b went out before w's stream broke, so its failure counts like a's.
+        let (batcher, _) = batcher.on_request_failed(
+            w_broke_at,
+            &w,
+            a,
+            FailureCause::Fault,
+            vec![message("a", 0, 1)],
         );
-        let (_, effects) = batcher.on_wakeup(retry_at + FAULT_DELAY, &workers);
+        let (batcher, _) = batcher.on_request_failed(
+            w_broke_at,
+            &w,
+            b,
+            FailureCause::Fault,
+            vec![message("b", 0, 2)],
+        );
+        // c waits out w's reconnect, so w keeps its mark after it leaves the pool.
+        let (batcher, _) = batcher.on_groups(w_broke_at, &w, 0, vec![run("c", &[3])]);
+        let (batcher, effects) = batcher.on_wakeup(retry_at, &v);
+        let (a, b) = (request_for(&effects, "a"), request_for(&effects, "b"));
+
+        let (batcher, a_failed) = batcher.on_request_failed(
+            v_broke_at,
+            &v,
+            a,
+            FailureCause::Fault,
+            vec![message("a", 0, 1)],
+        );
+        let (_, b_failed) = batcher.on_request_failed(
+            v_broke_at,
+            &v,
+            b,
+            FailureCause::Fault,
+            vec![message("b", 0, 2)],
+        );
         assert_eq!(
-            sent(&effects),
-            vec![
-                (vec![("a", vec![1, 2])], Some(BUDGET)),
-                (vec![("b", vec![3])], Some(BUDGET)),
-            ]
+            (a_failed.isolated, b_failed.isolated),
+            (
+                vec![partition_offsets(&[(1, 1)])],
+                vec![partition_offsets(&[(2, 2)])]
+            ),
+            "w's mark says nothing about requests on v"
         );
     }
 

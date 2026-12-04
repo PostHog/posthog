@@ -34,6 +34,7 @@ impl PackTargets {
 
 #[derive(Clone, Copy)]
 enum PackReason {
+    Isolated,
     AtTarget,
     Deadline,
     Replay,
@@ -43,6 +44,7 @@ enum PackReason {
 impl PackReason {
     fn as_str(self) -> &'static str {
         match self {
+            PackReason::Isolated => "isolated",
             PackReason::AtTarget => "target",
             PackReason::Deadline => "deadline",
             PackReason::Replay => "replay",
@@ -95,7 +97,7 @@ impl Packer {
     /// or a worker's time budget.
     /// Classes go in `KeyQueues::ready_sizes` order, and a later class goes
     /// ahead only while every earlier one waits below the target.
-    /// A request of the `alone` class carries one key.
+    /// An isolated class goes out at once, one key per request.
     pub fn pack(
         &mut self,
         keys: &mut KeyQueues,
@@ -124,6 +126,9 @@ impl Packer {
         draining: bool,
     ) -> Option<(RequestClass, PackReason)> {
         for &(class, size) in keys.ready_sizes() {
+            if class.isolated {
+                return Some((class, PackReason::Isolated));
+            }
             if self.targets.reached(size) {
                 return Some((class, PackReason::AtTarget));
             }
@@ -152,7 +157,7 @@ impl Packer {
         reason: PackReason,
     ) -> Request {
         let runs = keys.take_runs(class, |taken| {
-            (class.alone && taken.messages > 0) || self.targets.reached(taken)
+            (class.isolated && taken.messages > 0) || self.targets.reached(taken)
         });
         counter!("ingestion_consumer_batcher_packed_requests_total", "reason" => reason.as_str())
             .increment(1);

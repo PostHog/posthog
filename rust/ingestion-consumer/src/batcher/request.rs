@@ -11,7 +11,7 @@ pub struct RequestClass {
     pub replay: bool,
     pub unbudgeted: bool,
     /// The request carries one key, because that key's requests kept failing.
-    pub alone: bool,
+    pub isolated: bool,
 }
 
 #[derive(Debug)]

@@ -13,10 +13,11 @@ use super::request::RequestClass;
 use crate::debug_recorder::{partition_offsets, PartitionOffsets};
 use crate::types::{Group, SerializedKafkaMessage};
 
-/// Failed requests in a row after which a key goes out alone. One failure is
-/// often collateral, such as a worker that left or a fenced stream. A key
-/// that hangs or kills its worker fails every time, and alone it no longer
-/// takes other keys down with it.
+/// Failed requests, with no message of the key finished in between, after
+/// which a key is isolated: it goes out alone, one key per request. One failure is often collateral, such as a worker
+/// that left. A key that hangs or kills its worker fails every time. Alone,
+/// it no longer fails the keys packed with it, but each of its failures still
+/// fails every request on its worker's stream.
 const ISOLATION_FAILURES: u32 = 2;
 
 #[derive(Clone, Debug)]
@@ -132,9 +133,10 @@ pub enum Settlement {
         messages: Vec<SerializedKafkaMessage>,
         retry_at: Instant,
     },
-    /// The worker turned the request away for lack of capacity, which says
-    /// nothing about its keys.
-    Busy {
+    /// The request failed for a reason that says nothing about its keys: the
+    /// worker turned it away for lack of capacity, or the request went out
+    /// after its worker's stream failed and before that worker answered again.
+    Collateral {
         messages: Vec<SerializedKafkaMessage>,
         retry_at: Instant,
     },
@@ -188,8 +190,8 @@ pub struct Settled {
     /// The key's run went out with a budget and its resend goes without one.
     /// Set on one settle per escalation, so a counter of it counts keys.
     pub escalation: Option<Escalation>,
-    /// The offsets of a key that starts to go out alone, one entry per
-    /// partition. Empty on every other settle.
+    /// The offsets of a key that becomes isolated, one entry per partition.
+    /// Empty on every other settle.
     pub isolated: Vec<PartitionOffsets>,
 }
 
@@ -212,7 +214,7 @@ impl Segment {
 struct Claim {
     assignment_epoch: u64,
     unbudgeted: bool,
-    alone: bool,
+    isolated: bool,
     /// Requeued messages of these partitions drop; the new owner replays them.
     revoked: Vec<(String, i32)>,
 }
@@ -227,8 +229,9 @@ struct KeyState {
     unfinished_attempts: u32,
     /// The key finished a message since it last finished a run.
     progressed: bool,
-    /// Failed requests in a row. Any answer from a worker resets it, and a
-    /// busy refusal leaves it.
+    /// Failed requests since the key last finished a message. A collateral
+    /// failure, a bounce, or a partial that finished none of the key's
+    /// messages leaves it, because none of them says anything about the key.
     failed_attempts: u32,
 }
 
@@ -286,7 +289,7 @@ impl KeyState {
         self.claim = Some(Claim {
             assignment_epoch: segment.class.assignment_epoch,
             unbudgeted: segment.class.unbudgeted,
-            alone: segment.class.alone,
+            isolated: segment.class.isolated,
             revoked: Vec::new(),
         });
         segment
@@ -446,7 +449,7 @@ impl KeyQueues {
             assignment_epoch,
             replay: false,
             unbudgeted: false,
-            alone: false,
+            isolated: false,
         };
         let state = match self.keys.get_mut(&*routing_key) {
             Some(state) => state,
@@ -559,10 +562,17 @@ impl KeyQueues {
         };
         state.failed_attempts = match settlement {
             Settlement::Failed { .. } => state.failed_attempts.saturating_add(1),
-            Settlement::Busy { .. } => state.failed_attempts,
-            _ => 0,
+            Settlement::Done
+            | Settlement::Unfinished {
+                progressed: true, ..
+            } => 0,
+            Settlement::Unfinished {
+                progressed: false, ..
+            }
+            | Settlement::Bounced { .. }
+            | Settlement::Collateral { .. } => state.failed_attempts,
         };
-        let alone = state.failed_attempts >= ISOLATION_FAILURES;
+        let isolated = state.failed_attempts >= ISOLATION_FAILURES;
         let (mut requeued, retry_at) = match (settlement, self.escalation_rule) {
             (Settlement::Done, _) => {
                 state.unfinished_attempts = 0;
@@ -613,7 +623,7 @@ impl KeyQueues {
                 (messages, (!escalates).then_some(retry_at))
             }
             (Settlement::Failed { messages, retry_at }, _)
-            | (Settlement::Busy { messages, retry_at }, _) => (messages, Some(retry_at)),
+            | (Settlement::Collateral { messages, retry_at }, _) => (messages, Some(retry_at)),
         };
         let unbudgeted = attempts_used_up(self.budget_attempts, state.unfinished_attempts);
         let mut settled = Settled::default();
@@ -632,7 +642,7 @@ impl KeyQueues {
                     progressed: state.progressed,
                 });
             }
-            if alone && !claim.alone {
+            if isolated && !claim.isolated {
                 settled.isolated = partition_offsets(&requeued);
             }
             let bytes = payload_bytes(&requeued);
@@ -645,7 +655,7 @@ impl KeyQueues {
                     assignment_epoch: claim.assignment_epoch,
                     replay: true,
                     unbudgeted,
-                    alone,
+                    isolated,
                 },
                 queued_at: now,
                 bytes,
@@ -746,7 +756,7 @@ impl KeyQueues {
         self.push(Arc::clone(&routing_key), assignment_epoch, messages, now);
         self.ready_keys.retain(|key| *key != routing_key);
         let sent = self.claim(Arc::clone(&routing_key));
-        let settlement = Settlement::Failed {
+        let settlement = Settlement::Collateral {
             messages: sent.run.messages,
             retry_at: now,
         };
@@ -774,7 +784,7 @@ mod tests {
         assignment_epoch: 0,
         replay: false,
         unbudgeted: false,
-        alone: false,
+        isolated: false,
     };
 
     const EVICTED: Settled = Settled {
@@ -1084,44 +1094,6 @@ mod tests {
         assert_eq!(queues.queued_bytes(), 0);
     }
 
-    #[test]
-    fn a_key_goes_out_alone_after_two_failures_in_a_row_until_a_worker_answers() {
-        let now = Instant::now();
-        let mut queues = KeyQueues::default();
-        queues.push(key("a"), 0, vec![message("a", 0, 1)], now);
-        take_all(&mut queues, now);
-        let settle = |queues: &mut KeyQueues, settlement: Settlement| {
-            let settled = queues.settle(&key("a"), settlement, now).expect("claimed");
-            let runs = take_all(queues, now);
-            (settled.isolated.len(), runs[0].class.alone)
-        };
-        let failed = |offset| failure(vec![message("a", 0, offset)], now);
-        let busy = Settlement::Busy {
-            messages: vec![message("a", 0, 1)],
-            retry_at: now,
-        };
-
-        assert_eq!(settle(&mut queues, failed(1)), (0, false));
-        assert_eq!(
-            settle(&mut queues, busy),
-            (0, false),
-            "a busy worker says nothing about the key, so it neither counts nor resets"
-        );
-        assert_eq!(settle(&mut queues, failed(1)), (1, true));
-        assert_eq!(
-            settle(&mut queues, failed(1)),
-            (0, true),
-            "an isolated key is reported once"
-        );
-        queues.push(key("a"), 0, vec![message("a", 0, 2)], now);
-        assert_eq!(settle(&mut queues, Settlement::Done), (0, false));
-        assert_eq!(
-            settle(&mut queues, failed(2)),
-            (0, false),
-            "the answer reset the count"
-        );
-    }
-
     #[derive(Clone, Copy)]
     enum SettleKind {
         Done,
@@ -1129,6 +1101,102 @@ mod tests {
         Progressed,
         Bounced,
         Failed,
+        Collateral,
+    }
+
+    /// Claims the next run of key `a` and settles it as `kind`.
+    fn claim_and_settle(queues: &mut KeyQueues, kind: SettleKind, now: Instant) -> Settled {
+        take_all(queues, now);
+        let messages = vec![message("a", 0, 1)];
+        let settlement = match kind {
+            // A settle removes a key with nothing queued, and then no state is left to reset.
+            SettleKind::Done => {
+                queues.push(key("a"), 0, vec![message("a", 0, 2)], now);
+                Settlement::Done
+            }
+            SettleKind::Unfinished => Settlement::Unfinished {
+                messages,
+                progressed: false,
+            },
+            SettleKind::Progressed => Settlement::Unfinished {
+                messages,
+                progressed: true,
+            },
+            SettleKind::Bounced => Settlement::Bounced {
+                messages,
+                retry_at: now,
+                escalate_now: false,
+            },
+            SettleKind::Failed => failure(messages, now),
+            SettleKind::Collateral => Settlement::Collateral {
+                messages,
+                retry_at: now,
+            },
+        };
+        queues.settle(&key("a"), settlement, now).expect("claimed")
+    }
+
+    #[rstest]
+    #[case::failures_in_a_row(
+        &[SettleKind::Failed, SettleKind::Failed, SettleKind::Failed],
+        &[false, true, false],
+        true,
+        "one failure can be collateral, and an isolated key is reported once"
+    )]
+    #[case::a_finished_run_resets(
+        &[SettleKind::Failed, SettleKind::Failed, SettleKind::Done, SettleKind::Failed],
+        &[false, true, false, false],
+        false,
+        "a finished run resets the count"
+    )]
+    #[case::a_finished_message_resets(
+        &[SettleKind::Failed, SettleKind::Failed, SettleKind::Progressed, SettleKind::Failed],
+        &[false, true, false, false],
+        false,
+        "a partial that finished a message of the key resets the count"
+    )]
+    #[case::a_partial_that_finished_nothing_leaves(
+        &[SettleKind::Failed, SettleKind::Unfinished, SettleKind::Failed],
+        &[false, false, true],
+        true,
+        "a partial that finished none of the key's messages neither counts nor resets"
+    )]
+    #[case::a_bounce_leaves(
+        &[SettleKind::Failed, SettleKind::Bounced, SettleKind::Failed],
+        &[false, false, true],
+        true,
+        "a bounce neither counts nor resets"
+    )]
+    #[case::a_collateral_failure_leaves(
+        &[SettleKind::Failed, SettleKind::Collateral, SettleKind::Failed],
+        &[false, false, true],
+        true,
+        "a collateral failure neither counts nor resets"
+    )]
+    fn a_key_is_isolated_after_two_failures_in_a_row_until_it_finishes_a_message(
+        #[case] settles: &[SettleKind],
+        #[case] reported: &[bool],
+        #[case] isolated: bool,
+        #[case] reason: &str,
+    ) {
+        let now = Instant::now();
+        let mut queues = KeyQueues::default();
+        queues.push(key("a"), 0, vec![message("a", 0, 1)], now);
+
+        let reports: Vec<bool> = settles
+            .iter()
+            .map(|kind| {
+                !claim_and_settle(&mut queues, *kind, now)
+                    .isolated
+                    .is_empty()
+            })
+            .collect();
+        let next = take_all(&mut queues, now);
+        assert_eq!(
+            (reports.as_slice(), next[0].class.isolated),
+            (reported, isolated),
+            "{reason}"
+        );
     }
 
     fn escalation(reason: EscalationReason, progressed: bool) -> Option<Escalation> {
@@ -1202,35 +1270,7 @@ mod tests {
 
         let escalations: Vec<Option<Escalation>> = settles
             .iter()
-            .map(|kind| {
-                take_all(&mut queues, now);
-                let messages = vec![message("a", 0, 1)];
-                let settlement = match kind {
-                    // A settle removes a key with nothing queued, and then no state is left to reset.
-                    SettleKind::Done => {
-                        queues.push(key("a"), 0, vec![message("a", 0, 2)], now);
-                        Settlement::Done
-                    }
-                    SettleKind::Unfinished => Settlement::Unfinished {
-                        messages,
-                        progressed: false,
-                    },
-                    SettleKind::Progressed => Settlement::Unfinished {
-                        messages,
-                        progressed: true,
-                    },
-                    SettleKind::Bounced => Settlement::Bounced {
-                        messages,
-                        retry_at: now,
-                        escalate_now: false,
-                    },
-                    SettleKind::Failed => failure(messages, now),
-                };
-                queues
-                    .settle(&key("a"), settlement, now)
-                    .expect("claimed")
-                    .escalation
-            })
+            .map(|kind| claim_and_settle(&mut queues, *kind, now).escalation)
             .collect();
         assert_eq!(escalations, expected, "{reason}");
     }
@@ -1303,7 +1343,7 @@ mod tests {
             assignment_epoch,
             replay: false,
             unbudgeted: false,
-            alone: false,
+            isolated: false,
         };
         let mut queues = KeyQueues::default();
         queues.push(key("a"), 1, vec![message("a", 0, 1)], now);
@@ -1336,7 +1376,7 @@ mod tests {
             assignment_epoch: 1,
             replay: false,
             unbudgeted: false,
-            alone: false,
+            isolated: false,
         };
         assert_eq!(
             claimed(&queues.take_runs(older_epoch, |_| false)),
