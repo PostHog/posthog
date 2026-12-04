@@ -34,13 +34,24 @@ class OwnershipVersion:
         return value if isinstance(value, str) else None
 
     @staticmethod
+    def disputed(stored: str | None, in_state: object) -> bool:
+        return stored is not None and in_state is not None and stored != in_state
+
+    @staticmethod
+    def unmatchable() -> str:
+        return f"disputed:{uuid4()}"
+
+    @staticmethod
     def of(row: "Task | TaskRun") -> str | None:
         from_state = OwnershipVersion.read(row.state)
         if OWNERSHIP_VERSION_FIELD in row.get_deferred_fields():
             return from_state
-        if row.stored_ownership_version != from_state:
+        stored = row.stored_ownership_version
+        if stored != from_state:
             observe_state_shadow_mismatch(key="ownership_version", model=row._meta.model_name or "")
-        return row.stored_ownership_version or from_state
+        if OwnershipVersion.disputed(stored, from_state):
+            return OwnershipVersion.unmatchable()
+        return stored or from_state
 
     @staticmethod
     def rotate(task: "Task") -> str:

@@ -1856,16 +1856,23 @@ class TestTaskRun(TestCase):
 
     @parameterized.expand(
         [
-            ("the_column_wins", "in-column", True, "in-column"),
-            ("state_fills_in_for_an_empty_column", None, True, "in-state"),
-            ("state_alone_without_a_run_id", "in-column", False, "in-state"),
+            ("column_matches_state", "owner", "owner", True, "owner"),
+            ("column_alone", None, "in-column", True, "in-column"),
+            ("state_fills_in_for_an_empty_column", "in-state", None, True, "in-state"),
+            ("state_alone_without_a_run_id", "in-state", "in-column", False, "in-state"),
         ]
     )
-    def test_ownership_version_of_a_run_id(self, _name, in_column, pass_run_id, expected):
-        state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "in-state"}
+    def test_ownership_version_of_a_run_id(self, _name, in_state, in_column, pass_run_id, expected):
+        state = {TASK_OWNERSHIP_VERSION_STATE_KEY: in_state} if in_state is not None else {}
         run = TaskRun.objects.create(task=self.task, team=self.team, state=state, stored_ownership_version=in_column)
 
         self.assertEqual(TaskRun.ownership_version_of(run.id if pass_run_id else None, state), expected)
+
+    def test_ownership_version_of_a_run_id_matches_nothing_when_column_and_state_disagree(self):
+        state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "in-state"}
+        run = TaskRun.objects.create(task=self.task, team=self.team, state=state, stored_ownership_version="in-column")
+
+        self.assertNotIn(TaskRun.ownership_version_of(run.id, state), ("in-state", "in-column"))
 
     def test_ownership_version_read_makes_no_query_when_the_column_is_not_loaded(self):
         self.task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "owner"}

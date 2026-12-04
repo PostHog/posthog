@@ -4145,13 +4145,16 @@ class TaskRun(models.Model):
         return cls.objects.filter(team_id=models.F("task__team_id")).exclude(state__contains={WARM_RUN_STATE_KEY: True})
 
     @classmethod
-    def ownership_version_of(cls, run_id: str | uuid.UUID | None, state: dict[str, Any] | None) -> str | None:
+    def ownership_version_of(cls, run_id: str | uuid.UUID | None, state: dict[str, Any] | None) -> object:
         stored = (
             cls.objects.filter(id=run_id).values_list("stored_ownership_version", flat=True).first()
             if run_id is not None
             else None
         )
-        return stored or OwnershipVersion.read(state)
+        in_state = OwnershipVersion.raw(state)
+        if OwnershipVersion.disputed(stored, in_state):
+            return OwnershipVersion.unmatchable()
+        return stored or in_state
 
     def matches_task_ownership(self, task: Task | None = None) -> bool:
         current_task = task or self.task

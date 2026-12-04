@@ -20,7 +20,6 @@ class TestOwnershipVersion(SimpleTestCase):
     @parameterized.expand(
         [
             ("column_matches_state", "owner", "owner", "owner", 0),
-            ("column_wins_over_state", "previous-owner", "owner", "owner", 1),
             ("state_fills_in_for_an_empty_column", "owner", None, "owner", 1),
             ("column_alone", None, "owner", "owner", 1),
             ("never_handed_off", None, None, None, 0),
@@ -40,6 +39,25 @@ class TestOwnershipVersion(SimpleTestCase):
 
             self.assertEqual(version, expected)
             self.assertEqual(_mismatches(model) - before, expected_mismatches)
+
+    @parameterized.expand(
+        [
+            ("a_run_of_the_owner_in_state", "in-state"),
+            ("a_run_of_the_owner_in_the_column", "in-column"),
+        ]
+    )
+    def test_a_task_whose_column_and_state_disagree_matches_no_run(self, _name: str, run_version: str) -> None:
+        task = Task(state={TASK_OWNERSHIP_VERSION_STATE_KEY: "in-state"}, stored_ownership_version="in-column")
+        run = TaskRun(state={TASK_OWNERSHIP_VERSION_STATE_KEY: run_version}, stored_ownership_version=run_version)
+        before = _mismatches("task")
+
+        self.assertFalse(run.matches_task_ownership(task))
+        self.assertEqual(_mismatches("task") - before, 1)
+
+    def test_a_task_whose_column_and_state_disagree_does_not_match_itself(self) -> None:
+        task = Task(state={TASK_OWNERSHIP_VERSION_STATE_KEY: "in-state"}, stored_ownership_version="in-column")
+
+        self.assertNotEqual(task.ownership_version, task.ownership_version)
 
 
 class TestTaskOptions(SimpleTestCase):
