@@ -8,7 +8,13 @@ import { ProjectTreeRef } from '~/types'
 
 import { productsItemName } from '../navbar/tabs/productsCatalog'
 import { getCustomIcon } from './customIconRegistry'
-import { getDefaultTreeData, getDefaultTreeProducts, iconForType, withProductShortcutHref } from './defaultTree'
+import {
+    getDefaultTreeData,
+    getDefaultTreeProducts,
+    iconForType,
+    withProductShortcutHref,
+    withProductShortcutHrefs,
+} from './defaultTree'
 import {
     DATA_SOURCE_SHORTCUT_TYPE,
     calculateMovePath,
@@ -48,6 +54,24 @@ describe('project tree utils', () => {
 
         expect(saved.href).toEqual(urls.dataCatalog())
         expect(findProductShortcut({ path: 'Data catalog', href: urls.dataCatalog() }, [saved])).toBe(saved)
+    })
+
+    it.each([
+        [
+            'a Data catalog star',
+            [{ id: 'catalog', type: 'product', path: 'Data catalog', href: urls.dataCatalog() }],
+            ['catalog'],
+        ],
+        [
+            'another Models star',
+            [{ id: 'models-2', type: 'product', path: 'Models', href: urls.models() }],
+            ['models-2'],
+        ],
+    ])('keeps one Data catalog star when a Models star sits next to %s', (_case, others, expectedIds) => {
+        const stars = withProductShortcutHrefs([...others, { id: 'models', type: 'product', path: 'Models' }])
+
+        expect(stars.map((star) => star.id)).toEqual(expectedIds)
+        expect(stars.map((star) => star.href)).toEqual([urls.dataCatalog()])
     })
 
     describe('isFileSystemEntryTypeEnabled', () => {

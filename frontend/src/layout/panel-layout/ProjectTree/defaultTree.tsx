@@ -699,6 +699,9 @@ const RETIRED_PRODUCTS: { name: string; href: string; replacementHref: string }[
 ]
 
 function retiredProductReplacementHref(entry: FileSystemEntry): string | undefined {
+    if (entry.ref || entry.type === 'folder') {
+        return undefined
+    }
     return RETIRED_PRODUCTS.find((product) => (entry.href ? entry.href === product.href : entry.path === product.name))
         ?.replacementHref
 }
@@ -723,6 +726,22 @@ export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry
     }
     const href = sidebarProductHrefByName(entry.path)
     return href ? { ...entry, href } : entry
+}
+
+export function withProductShortcutHrefs(entries: FileSystemEntry[]): FileSystemEntry[] {
+    const isRetired = entries.map((entry) => retiredProductReplacementHref(entry) !== undefined)
+    const resolved = entries.map(withProductShortcutHref)
+    const shownHrefs = new Set(resolved.filter((_, index) => !isRetired[index]).map((entry) => entry.href))
+    return resolved.filter((entry, index) => {
+        if (!isRetired[index]) {
+            return true
+        }
+        if (shownHrefs.has(entry.href)) {
+            return false
+        }
+        shownHrefs.add(entry.href)
+        return true
+    })
 }
 
 export const getDefaultTreeGames = (): FileSystemImport[] =>
