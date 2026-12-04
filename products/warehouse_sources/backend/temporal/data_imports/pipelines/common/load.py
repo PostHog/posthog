@@ -717,7 +717,7 @@ async def run_post_load_operations(
     last_incremental_field_value: Any = None,
     resource: "Optional[SourceResponse]" = None,
     cdc_write_mode: Optional[str] = None,
-    writes_history: bool = False,
+    writes_scd2: bool = False,
 ) -> PostLoadResult:
     """
     Orchestrator that runs all post-load operations, in order:
@@ -744,7 +744,7 @@ async def run_post_load_operations(
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.
     # In this case we must NOT touch schema.table (the snapshot table) and must register the companion
     # table independently, otherwise we overwrite the snapshot queryable_folder with the SCD2 path.
-    is_cdc_companion = writes_history or cdc_write_mode == "scd2_append"
+    is_cdc_companion = writes_scd2 or cdc_write_mode == "scd2_append"
     if cdc_write_mode == "scd2_append" and schema.sync_type != ExternalDataSchema.SyncType.CDC:
         # Incremental lanes write history through a companion job. Removing them waits until none has been seen.
         logger.info("history_written_by_companion_job", external_data_schema_id=str(schema.id))

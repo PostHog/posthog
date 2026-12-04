@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import structlog
 from asgiref.sync import async_to_sync
+
+from posthog.hogql.database.models import StringJSONDatabaseField
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -44,9 +47,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     ExportSignalMessage,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.reader import (
-    read_parquet,
     read_parquet_first_values,
 )
+
+if TYPE_CHECKING:
+    import deltalake
 
 logger = structlog.get_logger(__name__)
 
@@ -106,9 +111,9 @@ class HistoryProjection:
         internal_schema = HogQLSchema()
         history_table = await self.table.get_delta_table()
         if history_table is not None:
-            internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
-            # Only the batch tells a JSON string from a plain one.
-            internal_schema.add_pyarrow_table(await asyncio.to_thread(read_parquet_first_values, signal.s3_path))
+            batch_schema = HogQLSchema()
+            batch_schema.add_pyarrow_table(await asyncio.to_thread(read_parquet_first_values, signal.s3_path))
+            internal_schema = history_hogql_schema(history_table, batch_schema)
         return await run_post_load_operations(
             job=self._job,
             schema=self._schema,
@@ -118,18 +123,37 @@ class HistoryProjection:
             table_schema_dict=internal_schema.to_hogql_types(),
             resource_name=self.table.resource_name,
             logger=logger,
-            writes_history=True,
+            writes_scd2=True,
         )
+
+
+def history_hogql_schema(history_table: deltalake.DeltaTable, batch_schema: HogQLSchema) -> HogQLSchema:
+    """The history table's column types, with the JSON string columns the batch declares.
+
+    Only the batch tells a JSON string from a plain one, so those types carry over from it.
+    """
+    batch_types = batch_schema.to_hogql_types()
+    internal_schema = HogQLSchema()
+    internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
+    internal_schema.schema.update(
+        {
+            name: hogql_type
+            for name, hogql_type in batch_types.items()
+            if hogql_type == StringJSONDatabaseField.__name__ and name in internal_schema.schema
+        }
+    )
+    return internal_schema
 
 
 def stage_history_projection(
     signal: ExportSignalMessage,
     job: ExternalDataJob,
     schema: ExternalDataSchema,
+    batch: pa.Table,
     verify_ownership: Callable[[], None] | None,
     attempt: int,
-) -> pa.Table | None:
-    """Stage this batch for the history table. Returns the batch it read, or None when it was staged already."""
+) -> None:
+    """Stage this batch's rows, as the source sent them, for the history table. Skips a batch staged already."""
     history = _projection(schema, job)
     if is_batch_already_processed(
         signal.team_id,
@@ -140,8 +164,7 @@ def stage_history_projection(
         is_first_attempt=attempt <= 1,
         projection=SCD2_PROJECTION,
     ):
-        return None
-    batch = read_parquet(signal.s3_path)
+        return
     try:
         stamped = history.stamp(batch)
     except IncrementalHistoryUnavailableError as e:
@@ -152,7 +175,6 @@ def stage_history_projection(
     mark_batch_as_processed(
         signal.team_id, signal.schema_id, signal.run_uuid, signal.batch_index, projection=SCD2_PROJECTION
     )
-    return batch
 
 
 def publish_history_projection(

@@ -100,7 +100,7 @@ async def _run_post_load(
     register_companion: AsyncMock | None = None,
     row_count: int = 10,
     results: list[PostLoadResult] | None = None,
-    writes_history: bool = False,
+    writes_scd2: bool = False,
 ) -> tuple[AsyncMock, AsyncMock]:
     job = MagicMock()
     job.id = uuid.uuid4()
@@ -134,7 +134,7 @@ async def _run_post_load(
             logger=logger,
             resource=resource,
             cdc_write_mode=cdc_write_mode,
-            writes_history=writes_history,
+            writes_scd2=writes_scd2,
         )
     if results is not None:
         results.append(result)
@@ -386,7 +386,7 @@ class TestHistoryTableRegistration:
         schema.incremental_field = "updated_at"
         register = AsyncMock()
 
-        await _run_post_load(schema, _make_helper(), writes_history=True, register_companion=register)
+        await _run_post_load(schema, _make_helper(), writes_scd2=True, register_companion=register)
 
         registered = register.call_args.kwargs["project_columns"]({"id": 1, "secret": 2, "updated_at": 3})
         assert registered == {"id": 1, "updated_at": 3}

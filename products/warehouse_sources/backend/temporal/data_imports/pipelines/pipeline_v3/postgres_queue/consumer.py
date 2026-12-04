@@ -48,11 +48,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     DestinationDeliveryError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
-    HISTORY_PROJECTION_ERROR,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    HISTORY_PROJECTION_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     release_group_table_handle,

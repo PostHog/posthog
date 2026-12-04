@@ -69,9 +69,6 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     promote_loaded_prefixes,
     promote_staged_cursor,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
-    HistoryProjectionError,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     CDC_BATCH_ROWS,
     CDC_FRESHNESS_SECONDS,
@@ -140,7 +137,7 @@ _REPLACE_SCOPE = "products.warehouse_sources.backend.temporal.data_imports.pipel
 _IDEMPOTENCY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency"
 _DELIVERY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery"
 _HISTORY_PROJECTION = (
-    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection"
+    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection"
 )
 _POST_LOAD_RESULT = PostLoadResult(queryable_folder="folder", table_size_written=True)
 
@@ -584,6 +581,8 @@ class TestProcessMessageProjections:
             # A change stream keeps its history through its own write mode until it moves to the projection.
             ("change_stream_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "cdc"}),
             ("append_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "append"}),
+            # A history-only run would need its own completion path, and no extractor sends one yet.
+            ("history_without_table", {"projections": [SCD2_PROJECTION]}),
         ]
     )
     @patch(f"{_PROCESSOR}.posthoganalytics")
@@ -606,31 +605,6 @@ class TestProcessMessageProjections:
             process_message(_message(**overrides))
 
         mock_writer_cls.return_value.write.assert_not_called()
-
-
-class TestHistoryOnlyRunWithDestinations:
-    @patch(f"{_DELIVERY}.warehouse_is_a_destination", return_value=True)
-    @patch(f"{_DELIVERY}.external_destinations_for", return_value=[MagicMock()])
-    @patch(f"{_PROCESSOR}.stage_history_projection")
-    @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_PROCESSOR}.DeltaTableRef")
-    @patch(f"{_PROCESSOR}.ExternalDataJob")
-    @patch(f"{_PROCESSOR}.close_old_connections")
-    def test_is_refused_before_it_stages(
-        self,
-        _close: MagicMock,
-        _job_model: MagicMock,
-        _helper_cls: MagicMock,
-        _analytics: MagicMock,
-        mock_stage: MagicMock,
-        _external: MagicMock,
-        _warehouse: MagicMock,
-    ) -> None:
-        # Destinations take only the table, so the run would complete owing them every row.
-        with pytest.raises(HistoryProjectionError):
-            process_message(_message(projections=[SCD2_PROJECTION]))
-
-        mock_stage.assert_not_called()
 
 
 class TestMarkJobCompleted:
@@ -1245,7 +1219,6 @@ class TestHistoryProjection:
     @parameterized.expand(
         [
             ("table_and_history_final", [IDENTITY_PROJECTION, SCD2_PROJECTION], True, None, ["table", "history"], 2),
-            ("history_only_final", [SCD2_PROJECTION], True, None, ["history"], 2),
             # Staged, and published only by the final batch.
             ("not_final", [IDENTITY_PROJECTION, SCD2_PROJECTION], False, None, [], None),
             # A later attempt clears what this one staged, so its late batches must stage nothing.
@@ -1315,7 +1288,6 @@ class TestHistoryProjection:
                 patch.object(DeltaTableRef, "_get_delta_table_uri", autospec=True, side_effect=_local_uri),
                 patch.object(DeltaTableRef, "_get_credentials", return_value={}),
                 patch(f"{_BATCH_SET}.read_parquet", return_value=batch),
-                patch(f"{_HISTORY_PROJECTION}.read_parquet", return_value=batch),
                 patch(f"{_HISTORY_PROJECTION}.read_parquet_first_values", return_value=batch),
                 patch(f"{_RUN_COMPLETION}.run_post_load_operations", new=_post_load("table")),
                 patch(f"{_HISTORY_PROJECTION}.run_post_load_operations", new=_post_load("history")),
