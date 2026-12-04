@@ -236,13 +236,27 @@ mkdir -p "$env_root/bin"
 cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/bin/"
 printf 'A=1\n' >"$env_root/.env.development"
 printf 'A=1\n' >"$env_root/.env.services"
-for env_file in .env.local .env.development .env.services; do
-    (cd "$env_root" && ./bin/dev-sandbox "echo BASH_ENV=x >> $env_file") >/dev/null 2>&1
-    if grep -q BASH_ENV "$env_root/$env_file" 2>/dev/null; then
-        die "writable, should be blocked: $env_file (loaded outside the sandbox)"
+# A worktree's runs also must not write the main repo's copies.
+git init -q "$env_root/main" 2>/dev/null &&
+    git -C "$env_root/main" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false \
+        commit -q --allow-empty -m init 2>/dev/null &&
+    git -C "$env_root/main" worktree add -q "$env_root/wt" 2>/dev/null
+mkdir -p "$env_root/wt/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/wt/bin/"
+env_write_blocked() { # $1 = dir to launch from, $2 = target file, $3 = label
+    rm -f "$env_root/ran"
+    (cd "$1" && ./bin/dev-sandbox "touch '$env_root/ran'; echo BASH_ENV=x >> '$2'") >/dev/null 2>&1
+    if [[ ! -e "$env_root/ran" ]]; then
+        die "launch did not run: $3"
+    elif grep -q BASH_ENV "$2" 2>/dev/null; then
+        die "writable, should be blocked: $3"
     else
-        pass "write blocked: $env_file (loaded outside the sandbox)"
+        pass "write blocked: $3"
     fi
+}
+for env_file in .env .envrc .env.local .env.development .env.services; do
+    env_write_blocked "$env_root" "$env_root/$env_file" "$env_file (loaded outside the sandbox)"
+    env_write_blocked "$env_root/wt" "$env_root/main/$env_file" "main repo $env_file from a worktree"
 done
 (cd "$env_root" && ./bin/dev-sandbox "echo x > .env.other") >/dev/null 2>&1
 if [[ -f "$env_root/.env.other" ]]; then

@@ -138,6 +138,11 @@
     ;; The env files bin/start, hogli and flox activation load outside the sandbox.
     ;; They export every name in them (BASH_ENV runs a file in each later bash), and
     ;; .env.local holds the POSTHOG_DEV_SANDBOX=0 opt-out that turns this sandbox off.
+    ;; Flox sources .env as shell code, and direnv runs .envrc once it is allowed.
+    (literal (string-append (param "PROJECT") "/.env"))
+    (literal (string-append (param "MAINREPO") "/.env"))
+    (literal (string-append (param "PROJECT") "/.envrc"))
+    (literal (string-append (param "MAINREPO") "/.envrc"))
     (literal (string-append (param "PROJECT") "/.env.local"))
     (literal (string-append (param "MAINREPO") "/.env.local"))
     (literal (string-append (param "PROJECT") "/.env.development"))
