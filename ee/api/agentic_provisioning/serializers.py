@@ -83,7 +83,8 @@ class AccountRequestSerializer(serializers.Serializer):
         help_text=(
             "Partner configuration: region (US/EU), organization_name, and test_organization (true or false). "
             "test_organization marks a new user's organization as a test organization, which PostHog never bills "
-            "to the partner. It needs a capability that PostHog staff grant."
+            "to the partner. It needs a capability that PostHog staff grant. A request that sets it for an email "
+            "address with an existing account gets a 400."
         ),
     )
     code_challenge = serializers.CharField(

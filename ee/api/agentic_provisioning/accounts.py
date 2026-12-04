@@ -140,6 +140,7 @@ def handle_existing_user(
     partner: OAuthApplication,
     code_challenge: str,
     code_challenge_method: str,
+    test_organization: bool,
 ) -> dict[str, Any]:
     """Send an account request that matched an existing account to browser consent.
 
@@ -155,6 +156,19 @@ def handle_existing_user(
     select a team for an account it did not create. For a partner that pays for its customers,
     consent picks no project: see get_or_create_partner_organization_team.
     """
+    if test_organization:
+        # Consent can create an organization that the partner pays for, and the flag does not reach
+        # consent. Accepting the flag here would bill the partner for an organization it marked as test.
+        capture_provisioning_event(
+            "account_request", "error", partner=partner, error_code="test_organization_existing_user"
+        )
+        raise ProvisioningError(
+            "invalid_request",
+            "test_organization works only for a new account, and this email address already has a PostHog "
+            "account. Send the request with a different email address.",
+            request_id=request_id,
+        )
+
     if partner.provisioning.skip_existing_user_consent:
         capture_provisioning_event(
             "account_request",
@@ -440,6 +454,7 @@ def handle_new_user(
                 partner=partner,
                 code_challenge=code_challenge,
                 code_challenge_method=code_challenge_method,
+                test_organization=test_organization,
             )
         capture_provisioning_event("account_request", "creation_failed", region=region)
         raise ProvisioningError(

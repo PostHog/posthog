@@ -82,10 +82,10 @@ class AccountRequestsView(ProvisioningAPIView):
 
         if test_organization and not partner.provisioning.can_create_test_organizations:
             capture_provisioning_event(
-                "account_request", "error", partner=partner, error_code="test_organizations_disabled"
+                "account_request", "error", partner=partner, error_code="test_organizations_not_enabled"
             )
             raise ProvisioningError(
-                "forbidden",
+                "test_organizations_not_enabled",
                 "Test organizations are not enabled for this partner. Ask PostHog to turn them on.",
                 status=403,
             )
@@ -118,6 +118,7 @@ class AccountRequestsView(ProvisioningAPIView):
                     partner=partner,
                     code_challenge=code_challenge,
                     code_challenge_method=code_challenge_method,
+                    test_organization=test_organization,
                 )
             )
 
