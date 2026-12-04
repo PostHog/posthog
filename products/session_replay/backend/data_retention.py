@@ -1,6 +1,7 @@
 from posthog.models.organization import ProductFeature
 
-VALID_RETENTION_PERIODS = ["30d", "90d", "1y", "5y"]
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
+
 RETENTION_PERIOD_DAYS = {"30d": 30, "90d": 90, "1y": 365, "5y": 365 * 5}
 
 
