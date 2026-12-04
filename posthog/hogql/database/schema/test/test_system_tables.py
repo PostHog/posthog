@@ -126,8 +126,8 @@ from products.experiments.backend.facade.testing import (
     update_experiment,
 )
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.feature_flags.backend.facade.testing import create_flag_observation_window_for_test
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.feature_flags.backend.models.observation_window import FlagObservationWindow
 from products.logs.backend.models import LogsAlertConfiguration, LogsView
 from products.messaging.backend.facade.testing import (
     create_message_category_for_test,
@@ -790,16 +790,9 @@ def _create_feature_flag(team: Team, label: str) -> FeatureFlag:
     return FeatureFlag.objects.create(team=team, key=f"flag_{label}")
 
 
-def _create_flag_observation_window(team: Team, label: str) -> FlagObservationWindow:
-    config = {"active": True, "filters": {}, "key": f"flag_{label}"}
-    return FlagObservationWindow.objects.for_team(team.pk).create(
-        team_id=team.pk,
-        feature_flag=_create_feature_flag(team, f"window_{label}"),
-        activity_log_id=uuid.uuid4(),
-        edited_at=timezone.now(),
-        config_before=config,
-        config_after=config,
-    )
+def _create_flag_observation_window(team: Team, label: str) -> uuid.UUID:
+    flag = _create_feature_flag(team, f"window_{label}")
+    return create_flag_observation_window_for_test(team_id=team.pk, feature_flag_id=flag.pk, flag_key=flag.key)
 
 
 def _create_group(team: Team, label: str) -> Group:
