@@ -44,6 +44,8 @@ class ReceivedEmail(TeamScopedRootMixin, UUIDModel):
         ]
         indexes = [
             models.Index(fields=["inbox", "-received_at"], name="received_email_inbox_time_idx"),
+            # Pollers page through an inbox by ID.
+            models.Index(fields=["inbox", "id"], name="received_email_inbox_id_idx"),
             # The daily cap counts a project's mail by created_at.
             models.Index(fields=["team", "created_at"], name="received_email_team_time_idx"),
         ]

@@ -33,6 +33,13 @@ webhook_urlpatterns: list[URLPattern] = [
         "ses-events",
         build_webhook_view(build_sns_provider(topic_arns_setting="WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS")),
     ),
+    # Mail SES received for an email inbox, delivered by the receipt rule's SNS action.
+    opt_slash_path(
+        "inbound-email",
+        build_webhook_view(
+            build_sns_provider(app="inbound_email", topic_arns_setting="WORKFLOWS_INBOUND_EMAIL_SNS_TOPIC_ARNS")
+        ),
+    ),
 ]
 
 

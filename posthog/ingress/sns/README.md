@@ -29,9 +29,10 @@ The `TopicArn` goes into the delivery context.
 
 ## Apps and secrets
 
-One app, `default`, and no secret: SNS signs with its own certificate, so there is nothing for an operator to hold.
+Two apps, `default` and `inbound_email`, and no secret: SNS signs with its own certificate, so there is nothing for an operator to hold.
+Each endpoint has its own app, so a consumer only sees the deliveries of its own topic.
 The topic allowlist is the only per-endpoint configuration, so `build_sns_provider()` takes the name of the Django setting that holds it and reads it per request.
-The SES events endpoint names `WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS`.
+The SES events endpoint names `WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS`, and the inbound email endpoint names `WORKFLOWS_INBOUND_EMAIL_SNS_TOPIC_ARNS`.
 
 ## Quirks
 
@@ -44,4 +45,5 @@ A delivery no consumer accepted is then not receipted, which is what lets a fail
 ## Consumers
 
 `workflows_ses_events`, on the `default` app, for `SubscriptionConfirmation` and `Notification`.
+`workflows_inbound_email`, on the `inbound_email` app, for `SubscriptionConfirmation` and `Notification`.
 See the [Endpoints table](../README.md#endpoints).

@@ -44,6 +44,12 @@ WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS: list[str] = [
 
 # The domain email inboxes receive at. Its MX points at SES, whose receipt rule publishes each mail to SNS.
 WORKFLOWS_INBOUND_EMAIL_DOMAIN = os.getenv("WORKFLOWS_INBOUND_EMAIL_DOMAIN", "us.mail.posthog.com").strip().lower()
+# SNS topics allowed to deliver received mail. Empty (the default) leaves the inbound webhook inert.
+WORKFLOWS_INBOUND_EMAIL_SNS_TOPIC_ARNS: list[str] = [
+    arn.strip() for arn in os.getenv("WORKFLOWS_INBOUND_EMAIL_SNS_TOPIC_ARNS", "").split(",") if arn.strip()
+]
+# Mails a project's inboxes accept in any 24 hours, past which the rest are dropped.
+WORKFLOWS_INBOUND_EMAIL_DAILY_CAP = get_from_env("WORKFLOWS_INBOUND_EMAIL_DAILY_CAP", 1000, type_cast=int)
 
 # Automatic per-workflow email pause. The detector sweeps every workflow's spam-complaint and
 # hard-bounce rates and pauses the ones that breach a threshold, because all workflow email shares
