@@ -105,6 +105,7 @@ export interface broadcastTestSendLogicValues {
     sandboxTestDisabledReason: string | undefined
     sandboxTestResult: HogflowTestResult | null
     sandboxTestResultLoading: boolean
+    sandboxTestSent: boolean
     sandboxTestedEmail: BroadcastEmailValue | null
     sendDisabledReason: string | undefined
     testSendPartialFailure: string | undefined
@@ -197,6 +198,10 @@ export interface broadcastTestSendLogicMeta {
             sandboxTestedEmail: BroadcastEmailValue | null,
             email: BroadcastEmailValue
         ) => LemonBannerProps | null
+        sandboxTestSent: (
+            sandboxTestBanner: LemonBannerProps | null,
+            sandboxTestResult: HogflowTestResult | null
+        ) => boolean
         sandboxTestDisabledReason: (email: BroadcastEmailValue, user: UserType | null) => string | undefined
         lastTestSentTo: (
             lastTestSent: {
@@ -338,6 +343,11 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                     ? { type: 'error', children: result.errors?.join(', ') || "Couldn't send the test email." }
                     : null
             },
+        ],
+        sandboxTestSent: [
+            (s) => [s.sandboxTestBanner, s.sandboxTestResult],
+            (banner: LemonBannerProps | null, result: HogflowTestResult | null): boolean =>
+                !!banner && sandboxTestOutcome(result)?.status === 'accepted',
         ],
         sandboxTestDisabledReason: [
             (s) => [s.email, s.user],

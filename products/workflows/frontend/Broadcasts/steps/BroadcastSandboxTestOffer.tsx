@@ -9,11 +9,12 @@ import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import { workflowsEmailSuspensionLogic } from '../../workflowsEmailSuspensionLogic'
 import { broadcastTestSendLogic } from '../broadcastTestSendLogic'
 
-export function BroadcastSandboxTestOffer(): JSX.Element | null {
+export function BroadcastSandboxTestOffer({ onSetUpDomain }: { onSetUpDomain: () => void }): JSX.Element | null {
     const { canAdoptSandbox } = useValues(sandboxSenderLogic)
     const { suspensionStatus } = useValues(workflowsEmailSuspensionLogic)
     const { user } = useValues(userLogic)
-    const { sandboxTestBanner, sandboxTestDisabledReason, sandboxTestResultLoading } = useValues(broadcastTestSendLogic)
+    const { sandboxTestBanner, sandboxTestDisabledReason, sandboxTestResultLoading, sandboxTestSent } =
+        useValues(broadcastTestSendLogic)
     const { sendSandboxTest } = useActions(broadcastTestSendLogic)
 
     if (!canAdoptSandbox || suspensionStatus?.email_sending_suspended !== false) {
@@ -44,7 +45,20 @@ export function BroadcastSandboxTestOffer(): JSX.Element | null {
                     Send me a test
                 </LemonButton>
             </div>
-            {sandboxTestBanner ? <LemonBanner {...sandboxTestBanner} /> : null}
+            {sandboxTestBanner ? (
+                <LemonBanner
+                    {...sandboxTestBanner}
+                    action={
+                        sandboxTestSent
+                            ? {
+                                  children: 'Set up your domain',
+                                  onClick: onSetUpDomain,
+                                  'data-attr': 'broadcast-sandbox-test-set-up-domain',
+                              }
+                            : undefined
+                    }
+                />
+            ) : null}
         </div>
     )
 }
