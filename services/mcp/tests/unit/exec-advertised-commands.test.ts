@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
+import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
+import { InstructionsFormatter } from '@/lib/instructions-formatter'
 import { createExecTool } from '@/tools/exec'
-import { getToolDefinitions } from '@/tools/toolDefinitions'
+import { getToolDefinition, getToolDefinitions } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 
 import { makeToolExecutorState } from '../shared/test-utils'
@@ -179,5 +181,48 @@ describe('exec tool annotations on tools/list', () => {
             openWorldHint: true,
             readOnlyHint: false,
         })
+    })
+})
+
+describe('the cli command reference', () => {
+    // These guides' descriptions name the task their tool-gated text covers, so an agent doing that task loads them.
+    const GUIDES_THAT_CARRY_ROUTING = new Set(['artifacts', 'activity'])
+
+    it("keeps every product's tool-gated text from the full reference, or puts it in a guide named for its task", () => {
+        const builder = new InstructionsBuilder('some guidelines')
+        const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
+        const state = (tools: { name: string }[], mcpConsumer?: string): ResolvedState =>
+            makeToolExecutorState(tools, {
+                clientProfile: new MCPClientProfile({}),
+                requestContext: { mcpConsumer } as ResolvedState['requestContext'],
+                toolFeatureFlags: { [MCP_INBOX_FIRST_FLAG]: true, [MCP_SELF_DRIVING_NUDGE_FLAG]: true },
+            })
+        const fullReference = (tools: { name: string }[]): string =>
+            builder.buildExecCommandReference(state(tools, 'posthog-code'))
+        const cliReference = builder.buildExecCommandReference(state(roster))
+        const routingGuides = new InstructionsFormatter()
+            .buildExecLearnGuides({ ...builder.buildContext(state(roster)), cliLearnLayout: true })
+            .filter(({ id }) => GUIDES_THAT_CARRY_ROUTING.has(id))
+        // A paragraph that only lists tools is a catalog, which cli clients read through `search` and `info` instead.
+        const isToolList = (paragraph: string): boolean =>
+            paragraph.split('\n').every((line) => /^- `[a-z0-9-]+` — /.test(line))
+        const paragraphs = fullReference(roster)
+            .split('\n\n')
+            .map((paragraph) => paragraph.trim())
+            .filter((paragraph) => paragraph && !isToolList(paragraph))
+
+        const categories = new Set(roster.map(({ name }) => getToolDefinition(name).category))
+        const unreachable = [...categories].flatMap((category) => {
+            const withoutCategory = fullReference(
+                roster.filter(({ name }) => getToolDefinition(name).category !== category)
+            )
+            return paragraphs
+                .filter((paragraph) => !withoutCategory.includes(paragraph))
+                .filter((paragraph) => !cliReference.includes(paragraph))
+                .filter((paragraph) => !routingGuides.some(({ content }) => content.includes(paragraph)))
+                .map((paragraph) => `${category}: ${paragraph.slice(0, 80)}`)
+        })
+
+        expect(unreachable).toEqual([])
     })
 })

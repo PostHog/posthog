@@ -351,6 +351,18 @@ describe('InstructionsFormatter', () => {
                 surface === 'Claude exec command reference'
             )
         })
+
+        it.each([
+            { client: 'Claude web/desktop', claudeChat: true, cliLearnLayout: false },
+            { client: 'cli', claudeChat: false, cliLearnLayout: true },
+        ])('$client: the empty-catalog SQL pointer names the guide that holds catalog trust', (layout) => {
+            const ctx = { ...fullCtx, metricCatalog: { hasMetrics: false }, cliLearnLayout: layout.cliLearnLayout }
+            const reference = formatter.buildCompactExecCommandReference(ctx, { claudeChat: layout.claudeChat })
+            const guide = /Run `learn (\w+)` before writing SQL or joins/.exec(reference)?.[1]
+
+            const named = formatter.buildExecLearnGuides(ctx).find(({ id }) => id === guide)
+            expect(named?.content).toContain('#### Catalog trust signals')
+        })
     })
 
     describe('replay vision guidance', () => {
