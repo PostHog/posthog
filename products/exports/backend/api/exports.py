@@ -44,10 +44,9 @@ from products.exports.backend.asset_access import (
     denied_source,
     is_logs_query,
 )
-from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY, AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
-    CREDENTIAL_DENIED_SCOPES_KEY,
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,

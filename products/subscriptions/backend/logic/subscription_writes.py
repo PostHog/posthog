@@ -42,7 +42,7 @@ from posthog.utils import human_list
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardSummary
-from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import (
