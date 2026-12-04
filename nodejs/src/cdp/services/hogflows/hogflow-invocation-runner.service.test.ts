@@ -51,6 +51,7 @@ describe('HogFlowInvocationRunner', () => {
     let team: Team
     let ses: FakeSes
     let usageIngestion: FakeUsageIngestion
+    let submittedUsageRecordIds: string[]
     let recipient: string
     let integration: { id: number }
     let template: { template_id: string }
@@ -84,7 +85,13 @@ describe('HogFlowInvocationRunner', () => {
             [hub.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
             [hub.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
         })
-        usageIngestion = new FakeUsageIngestion()
+        submittedUsageRecordIds = []
+        usageIngestion = new FakeUsageIngestion({
+            beforeRespond: (recordIds) => {
+                submittedUsageRecordIds.push(...recordIds)
+                return Promise.resolve()
+            },
+        })
         await usageIngestion.start()
 
         integration = await insertIntegration(hub.postgres, team.id, {
@@ -160,6 +167,7 @@ describe('HogFlowInvocationRunner', () => {
                 SES_ENDPOINT: ses.endpoint,
                 SES_ACCESS_KEY_ID: 'test-key',
                 SES_SECRET_ACCESS_KEY: 'test-secret',
+                CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
                 EMAIL_STATUS_ENABLED: true,
                 HOG_INVOCATION_RESULTS_ENABLED: true,
                 USAGE_INGESTION_ADDR: usageIngestion.addr,
@@ -279,6 +287,8 @@ describe('HogFlowInvocationRunner', () => {
         expect(replay.error).toBeUndefined()
         expect(ses.sent).toHaveLength(2)
         await services.cdpUsageReporter.shutdown()
+        expect(submittedUsageRecordIds).toHaveLength(2)
+        expect(submittedUsageRecordIds[0]).toBe(submittedUsageRecordIds[1])
         expect(usageIngestion.accepted).toHaveLength(1)
     })
 
@@ -302,6 +312,19 @@ describe('HogFlowInvocationRunner', () => {
                 }
             }) as EmailSendFence,
         },
+        {
+            name: 'returns not_sent while SES is still in flight and calls send twice',
+            fence: (({ send }) => {
+                void send()
+                void send()
+                return Promise.resolve({
+                    kind: 'not_sent' as const,
+                    reason: 'throttled' as const,
+                    errorName: 'ThrottlingException' as const,
+                    message: 'lease expired mid-send',
+                })
+            }) as EmailSendFence,
+        },
     ])('preserves an accepted SES send and usage when the fence $name', async ({ fence }) => {
         const invocation = buildInvocation(hogFlow)
 
@@ -322,6 +345,32 @@ describe('HogFlowInvocationRunner', () => {
         ])
         expect(usageIngestion.accepted).toEqual([
             expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
+        ])
+    })
+
+    it('preserves an ambiguous SES outcome instead of letting a fence reschedule a duplicate send', async () => {
+        ses.failOnce('accept-then-drop-connection')
+        const invocation = buildInvocation(hogFlow)
+        let observedKind: string | undefined
+
+        const result = await runner.executeInvocation(invocation, async ({ send }) => {
+            observedKind = (await send()).kind
+            return {
+                kind: 'not_sent',
+                reason: 'throttled',
+                errorName: 'ThrottlingException',
+                message: 'conflicting fence outcome',
+            }
+        })
+
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+
+        expect(observedKind).toBe('unknown')
+        expect(ses.sent).toHaveLength(1)
+        expect(result.finished).toBe(true)
+        expect(result.invocation.queueScheduledAt).toBeUndefined()
+        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
+            expect.objectContaining({ status: 'failed' }),
         ])
     })
 
@@ -376,10 +425,17 @@ describe('HogFlowInvocationRunner', () => {
         ])
     })
 
-    it('cancels a cancel-requested invocation without sending or billing while still counting triggered', async () => {
-        const invocation = buildInvocation(hogFlow, {
-            overrides: { cancelRequestedAt: DateTime.utc() },
-        })
+    it.each([
+        {
+            name: 'cancel-requested invocation',
+            build: () => buildInvocation(hogFlow, { overrides: { cancelRequestedAt: DateTime.utc() } }),
+        },
+        {
+            name: 'archived workflow invocation',
+            build: () => buildInvocation({ ...hogFlow, status: 'archived' }),
+        },
+    ])('cancels a $name without sending or billing while still counting triggered', async ({ build }) => {
+        const invocation = build()
 
         const result = await runner.executeInvocation(invocation, ({ send }) => send())
         await services.invocationResultsService.queueInvocationResultsAndFlush([result])
@@ -401,19 +457,13 @@ describe('HogFlowInvocationRunner', () => {
                 sizeBytes: 128,
                 sha256: 'a'.repeat(64),
             }
-            const invocation = buildInvocation(hogFlow)
-            if (shape === 'fresh send') {
-                invocation.state.send = { tracking: { captureEngagement: false }, attachments: [attachment] }
-            } else {
-                invocation.queueParameters = {
-                    type: 'email',
-                    to: { email: recipient },
-                    from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
-                    subject: 'With attachment',
-                    text: 'With attachment',
-                    html: '<p>With attachment</p>',
-                    attachments: [attachment],
-                }
+            let invocation = buildInvocation(hogFlow, { queue: shape === 'fresh send' ? 'email' : 'hogflow' })
+            invocation.state.send = { tracking: { captureEngagement: false }, attachments: [attachment] }
+            if (shape === 'email-queue continuation') {
+                const routed = await services.hogFlowExecutor.execute(invocation)
+                expect(routed.finished).toBe(false)
+                expect(routed.invocation.queue).toBe('email')
+                invocation = routed.invocation
             }
 
             await expect(runner.executeInvocation(invocation, ({ send }) => send())).rejects.toThrow(

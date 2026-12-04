@@ -1,5 +1,9 @@
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { HeldFrequencyCapLines, frequencyCapHoldLines } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
+import {
+    HeldFrequencyCapLines,
+    cancelInactiveHogFlowResult,
+    frequencyCapHoldLines,
+} from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import {
     HogFlowPersonLookup,
     hogFlowPersonLookup,
@@ -114,16 +118,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 // A run waking while its workflow is disabled/archived is canceled rather
                 // than executed. Runs that wake while the workflow is active proceed
                 // normally, so re-enabling before a parked run's wake time releases it.
-                if (hogFlow.status !== 'active') {
-                    logger.info('⏭️', 'Cancelling hog flow invocation - workflow is no longer active', {
-                        id: item.functionId,
-                        status: hogFlow.status,
-                    })
-
-                    canceledResults.push(
-                        createCanceledInvocationResult(item, 'Run canceled: the workflow is no longer active', hogFlow)
-                    )
-
+                const inactiveResult = cancelInactiveHogFlowResult(item, hogFlow)
+                if (inactiveResult) {
+                    canceledResults.push(inactiveResult)
                     return
                 }
 

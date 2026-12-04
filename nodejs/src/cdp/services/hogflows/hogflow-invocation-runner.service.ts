@@ -1,3 +1,6 @@
+import { HogFlow } from '~/cdp/schema/hogflow'
+import { logger } from '~/common/utils/logger'
+
 import {
     CyclotronJobInvocation,
     CyclotronJobInvocationHogFlow,
@@ -9,6 +12,20 @@ import { EmailSendFence } from '../messaging/email.service'
 import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { HogFlowExecutorService } from './hogflow-executor.service'
+
+export function cancelInactiveHogFlowResult(
+    invocation: CyclotronJobInvocation,
+    hogFlow: HogFlow
+): CyclotronJobInvocationResult | null {
+    if (hogFlow.status === 'active') {
+        return null
+    }
+    logger.info('⏭️', 'Cancelling hog flow invocation - workflow is no longer active', {
+        id: invocation.functionId,
+        status: hogFlow.status,
+    })
+    return createCanceledInvocationResult(invocation, 'Run canceled: the workflow is no longer active', hogFlow)
+}
 
 export type HeldFrequencyCapLines = Map<string, { teamId: number; line: FrequencyCapLine }>
 
@@ -72,10 +89,15 @@ export class HogFlowInvocationRunner {
                 'Run canceled',
                 invocation.hogFlow
             ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
-        } else if (filesOf(invocation) !== null) {
-            throw new Error('Emails with attachments must run through the email worker admission path')
         } else {
-            result = await this.hogFlowExecutor.execute(invocation, emailSendFence)
+            const inactiveResult = cancelInactiveHogFlowResult(invocation, invocation.hogFlow)
+            if (inactiveResult) {
+                result = inactiveResult as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+            } else if (filesOf(invocation) !== null) {
+                throw new Error('Emails with attachments must run through the email worker admission path')
+            } else {
+                result = await this.hogFlowExecutor.execute(invocation, emailSendFence)
+            }
         }
         await this.finalizeResults(heldLines, [result])
         return result

@@ -1825,26 +1825,30 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
-        let observedOutcome: SesSendOutcome | undefined
-        const sendToSes = async (): Promise<SesSendOutcome> => {
-            if (queueWait) {
-                emailQueueToSendMs
-                    .labels({
-                        source: queueWait.source,
-                        priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
-                        team_capped: queueWait.teamCapped ? 'true' : 'false',
-                        with_files: withFiles,
-                    })
-                    .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+        let sendPromise: Promise<SesSendOutcome> | undefined
+        const sendToSes = (): Promise<SesSendOutcome> => {
+            if (sendPromise) {
+                return sendPromise
             }
+            sendPromise = (async () => {
+                if (queueWait) {
+                    emailQueueToSendMs
+                        .labels({
+                            source: queueWait.source,
+                            priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                            team_capped: queueWait.teamCapped ? 'true' : 'false',
+                            with_files: withFiles,
+                        })
+                        .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+                }
 
-            const sesOutcome = await sesTransport.send(
-                deadline
-                    ? { email: sendEmailParams, files, deadline }
-                    : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
-            )
-            observedOutcome = sesOutcome
-            return sesOutcome
+                return await sesTransport.send(
+                    deadline
+                        ? { email: sendEmailParams, files, deadline }
+                        : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
+                )
+            })()
+            return sendPromise
         }
 
         let outcome: SesSendOutcome
@@ -1855,26 +1859,27 @@ export class EmailService {
                     messageId: fenceMessageId,
                     send: sendToSes,
                 })
-                if (observedOutcome?.kind === 'accepted' && fencedOutcome.kind !== 'accepted') {
-                    logger.error(
-                        '[EmailService] Send fence returned non-accepted outcome after SES accepted the email',
-                        {
+                if (sendPromise) {
+                    const observedOutcome = await sendPromise
+                    if (fencedOutcome.kind !== observedOutcome.kind) {
+                        logger.error('[EmailService] Send fence returned conflicting outcome after SES send started', {
                             teamId: result.invocation.teamId,
                             messageId: fenceMessageId,
-                            providerMessageId: observedOutcome.messageId,
+                            observedOutcomeKind: observedOutcome.kind,
                             fenceOutcomeKind: fencedOutcome.kind,
-                        }
-                    )
+                        })
+                    }
                     outcome = observedOutcome
                 } else {
                     outcome = fencedOutcome
                 }
             } catch (error) {
-                if (observedOutcome?.kind === 'accepted') {
-                    logger.error('[EmailService] Send fence failed after SES accepted the email', {
+                if (sendPromise) {
+                    const observedOutcome = await sendPromise
+                    logger.error('[EmailService] Send fence failed after SES send started', {
                         teamId: result.invocation.teamId,
                         messageId: fenceMessageId,
-                        providerMessageId: observedOutcome.messageId,
+                        observedOutcomeKind: observedOutcome.kind,
                         error: String(error),
                     })
                     outcome = observedOutcome
