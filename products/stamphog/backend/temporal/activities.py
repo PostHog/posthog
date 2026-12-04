@@ -2814,12 +2814,10 @@ def _verdict_body(
             "once the `Migration risk` check passes."
         )
     elif relabel_label and parsed.verdict == ReviewVerdict.REFUSED and not gate_refused:
-        headline += "\n\nPush a fix to get another review."
-        if quiet_follow_up:
-            headline += " That review only shows up here if it approves."
+        quiet = " That review only shows up here if it approves." if quiet_follow_up else ""
         headline += (
-            " To have this commit reviewed again after you answer the findings, ask through the PostHog MCP "
-            "or comment `@posthog stamp`."
+            f"\n\nPush a fix to get another review.{quiet} To have this commit reviewed again after you answer "
+            "the findings, ask through the PostHog MCP or comment `@posthog stamp`."
         )
     elif relabel_label:
         headline += (

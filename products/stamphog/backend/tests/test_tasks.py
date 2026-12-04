@@ -1693,6 +1693,32 @@ def test_label_mode_push_follows_up_an_earlier_request(
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize("quiet_misses,expect_follow_up", [(4, True), (5, False)], ids=["below_cap", "at_cap"])
+def test_label_mode_push_stops_after_the_quiet_cap(team, repo_config, quiet_misses, expect_follow_up):
+    with team_scope(team.id):
+        StamphogRepoConfig.objects.filter(id=repo_config.id).update(review_mode=ReviewMode.LABEL)
+        pr_obj = PullRequest.objects.create(team_id=team.id, repo_config=repo_config, pr_number=42)
+        for index in range(quiet_misses):
+            ReviewRun.objects.create(
+                team_id=team.id,
+                pull_request=pr_obj,
+                head_sha=f"sha-old-{index}",
+                status=ReviewRunStatus.COMPLETED,
+                verdict=ReviewVerdict.REFUSED,
+                output={"review_trigger": "follow_up", "follow_up": {"silent": True, "after_run_id": "x"}},
+            )
+
+    _run_task(
+        _pr_payload(action="synchronize", head_sha="sha-2", head_repo=REPO),
+        f"delivery-follow-up-cap-{uuid.uuid4()}",
+        team.id,
+    )
+
+    with team_scope(team.id):
+        assert ReviewRun.objects.filter(head_sha="sha-2").exists() is expect_follow_up
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
 def test_failed_follow_up_lookup_retracts_the_approval_before_retrying(team, repo_config):
     with team_scope(team.id):
         StamphogRepoConfig.objects.filter(id=repo_config.id).update(review_mode=ReviewMode.LABEL)

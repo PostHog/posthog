@@ -16,6 +16,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, router, transaction
 from django.db.models import Q, QuerySet
+from django.db.models.fields.json import KeyTransform
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -63,10 +64,12 @@ from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
 from products.stamphog.backend.logic.follow_up import (
     FOLLOW_UP_HISTORY_RUNS,
+    QUIET_FOLLOW_UPS_PER_PR,
     FollowUp,
     follow_up_after,
     follow_up_origin,
     person_decided,
+    quiet_misses,
 )
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
@@ -419,6 +422,16 @@ def _review_mode_skip_reason(
     return None
 
 
+def _pr_runs(repo_config: StamphogRepoConfig, pr_number: int) -> QuerySet[ReviewRun]:
+    """The PR's runs, newest first. Writer-pinned, because every caller decides on them whether to start a run."""
+    return (
+        ReviewRun.objects.for_team(repo_config.team_id)
+        .using(router.db_for_write(ReviewRun))
+        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
+        .order_by("-created_at")
+    )
+
+
 def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *, base_moved: bool) -> FollowUp | None:
     """The follow-up review that this head gets because the PR's latest run answered a request, or None.
 
@@ -427,25 +440,22 @@ def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *
     pr_number: int = pr["number"]
     if is_fork(pr, repo_config.repository):
         return None
-    pr_runs = (
-        ReviewRun.objects.for_team(repo_config.team_id)
-        .using(router.db_for_write(ReviewRun))
-        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
-        .order_by("-created_at")
-    )
-    latest = pr_runs.first()
+    runs = _pr_runs(repo_config, pr_number)
+    latest = runs.first()
     if latest is None:
         return None
-    # Superseded runs count for the latest run only, so a burst of pushes cannot push the quiet misses
-    # that the cap counts out of the window.
-    history = pr_runs.exclude(status=ReviewRunStatus.SUPERSEDED).exclude(id=latest.id)[:FOLLOW_UP_HISTORY_RUNS]
-    runs = [latest, *history]
-    follow_up = follow_up_after(runs, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
+    follow_up = follow_up_after(latest, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
     if follow_up is None:
         return None
-    # The switch gates every review that a clean PostHog Review starts, the follow-ups of one included.
     if follow_up.origin == ReviewTrigger.REVIEWHOG_CLEAN and not repo_config.review_on_clean_external_review:
         return None
+    if follow_up.silent:
+        # Without superseded runs, so that a burst of pushes cannot hide earlier misses from the cap.
+        history = runs.exclude(status=ReviewRunStatus.SUPERSEDED).values(
+            "status", "verdict", follow_up=KeyTransform(FOLLOW_UP_OUTPUT_KEY, "output")
+        )[:FOLLOW_UP_HISTORY_RUNS]
+        if quiet_misses(history) >= QUIET_FOLLOW_UPS_PER_PR:
+            return None
     reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
     if person_decided(reviews, (pr.get("user") or {}).get("login") or ""):
         return None
@@ -930,9 +940,8 @@ def _retract_stale_approvals_on_skip(repo_config: StamphogRepoConfig, pr: dict[s
 def _retract_before_follow_up_retry(repo_config: StamphogRepoConfig, pr: dict[str, Any], action: str) -> None:
     """Retract a pushed PR's approval before a follow-up delivery retries.
 
-    The skip path retracts before anything can fail. A follow-up skips that path, so without this
-    a retry series that runs out would leave the approval standing over commits nobody reviewed.
-    A failed retraction is only logged, because the retry that follows tries it again.
+    A follow-up skips the skip path's retraction, so a retry series that runs out would otherwise leave
+    the approval standing. A failed retraction is only logged, because the retry tries it again.
     """
     if action not in _HEAD_CHANGING_ACTIONS:
         return
@@ -1685,14 +1694,7 @@ _REUSABLE_WITHHELD_VERDICTS = frozenset({ReviewVerdict.REFUSED, ReviewVerdict.ES
 
 def _latest_run(repo_config: StamphogRepoConfig, pr_number: int) -> ReviewRun | None:
     """The PR's newest run. Writer-pinned, because every caller decides on it whether to start a run."""
-    return (
-        ReviewRun.objects.for_team(repo_config.team_id)
-        .using(router.db_for_write(ReviewRun))
-        .select_related("pull_request__repo_config")
-        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
-        .order_by("-created_at")
-        .first()
-    )
+    return _pr_runs(repo_config, pr_number).select_related("pull_request__repo_config").first()
 
 
 def _reusable_withheld_run(repo_config: StamphogRepoConfig, pr: dict[str, Any]) -> ReviewRun | None:

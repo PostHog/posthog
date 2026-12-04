@@ -22,9 +22,8 @@ def is_silent_output(output: dict[str, Any] | None) -> bool:
     marked silent.
     """
     output = output or {}
-    if output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN:
-        return True
-    return (output.get(FOLLOW_UP_OUTPUT_KEY) or {}).get("silent") is True
+    clean_review = output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    return clean_review or (output.get(FOLLOW_UP_OUTPUT_KEY) or {}).get("silent") is True
 
 
 def derive_review_trigger(

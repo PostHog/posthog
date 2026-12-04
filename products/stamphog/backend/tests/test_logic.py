@@ -50,7 +50,7 @@ from products.stamphog.backend.logic.digest import DigestPRSummary, DigestSummar
 from products.stamphog.backend.logic.digest_config import RepoDigestConfig, load_repo_digest_config
 from products.stamphog.backend.logic.engine_pregate import EnginePregateError, run_engine_attestation_proof
 from products.stamphog.backend.logic.familiarity_facts import FamiliarityStatus, ReviewHistory, fetch_review_history
-from products.stamphog.backend.logic.follow_up import QUIET_FOLLOW_UPS_PER_PR, follow_up_after, person_decided
+from products.stamphog.backend.logic.follow_up import follow_up_after, person_decided, quiet_misses
 from products.stamphog.backend.logic.github_client import (
     MAX_CHECK_RUNS,
     MAX_COMPARE_DIFF_BYTES,
@@ -654,93 +654,52 @@ def _run(
     gate_result: dict | None = None,
     **output: Any,
 ) -> ReviewRun:
-    return ReviewRun(
-        head_sha=head_sha,
-        status=status,
-        verdict=verdict,
-        gate_result=gate_result,
-        output={"review_trigger": trigger, **output},
-    )
+    fields: dict[str, Any] = {"head_sha": head_sha, "status": status, "verdict": verdict, "gate_result": gate_result}
+    return ReviewRun(**fields, output={"review_trigger": trigger, **output})
 
 
-def _quiet_miss(verdict: str | None = ReviewVerdict.REFUSED, status: str = ReviewRunStatus.COMPLETED) -> ReviewRun:
-    return _run("follow_up", status=status, verdict=verdict, follow_up={"silent": True, "after_run_id": "x"})
+def _quiet_row(status: str = ReviewRunStatus.COMPLETED, verdict: str | None = ReviewVerdict.REFUSED) -> dict:
+    return {"status": status, "verdict": verdict, "follow_up": {"silent": True}}
 
 
 class FollowUpTests(SimpleTestCase):
     @parameterized.expand(
         [
-            ("no_earlier_run", [], False, None),
-            ("visible_approval", [_run()], False, False),
-            ("label_approval", [_run("label")], False, False),
-            ("silent_approval_stays_silent", [_run("reviewhog_clean")], False, True),
+            ("visible_approval", _run(), False, False),
+            ("silent_approval_stays_silent", _run("reviewhog_clean"), False, True),
             (
                 "unapproved_clean_review_is_no_request",
-                [_run("reviewhog_clean", verdict=ReviewVerdict.REFUSED)],
+                _run("reviewhog_clean", verdict=ReviewVerdict.REFUSED),
                 False,
                 None,
             ),
-            ("visible_wait", [_run(verdict=ReviewVerdict.WAIT)], False, False),
-            ("failed_run", [_run(status=ReviewRunStatus.FAILED, verdict=None)], False, False),
-            ("run_in_flight", [_run(status=ReviewRunStatus.REVIEWING, verdict=None)], False, False),
-            ("refusal_turns_silent", [_run(verdict=ReviewVerdict.REFUSED)], False, True),
-            (
-                "path_only_refusal_ends",
-                [_run(verdict=ReviewVerdict.REFUSED, reviewer_raw=_PATH_DENIED_RAW)],
-                False,
-                None,
-            ),
-            ("escalation_ends", [_run(verdict=ReviewVerdict.ESCALATE)], False, None),
-            ("gate_denial_ends", [_run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT)], False, None),
+            ("visible_wait", _run(verdict=ReviewVerdict.WAIT), False, False),
+            ("failed_run", _run(status=ReviewRunStatus.FAILED, verdict=None), False, False),
+            ("refusal_turns_silent", _run(verdict=ReviewVerdict.REFUSED), False, True),
+            ("path_only_refusal_ends", _run(verdict=ReviewVerdict.REFUSED, reviewer_raw=_PATH_DENIED_RAW), False, None),
+            ("escalation_ends", _run(verdict=ReviewVerdict.ESCALATE), False, None),
+            ("gate_denial_ends", _run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT), False, None),
             (
                 "pending_attestation_continues",
-                [_run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT, gate_result={"final_verdict": "WAIT"})],
+                _run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT, gate_result={"final_verdict": "WAIT"}),
                 False,
                 False,
             ),
-            ("all_mode_run_is_no_request", [_run("all")], False, None),
-            ("self_driving_run_is_no_request", [_run("self_driving")], False, None),
-            ("head_already_reviewed", [_run(head_sha="head2")], False, None),
-            ("retarget_reviews_the_same_head", [_run(head_sha="head2")], True, False),
-            ("quiet_misses_below_the_cap", [_quiet_miss()] * (QUIET_FOLLOW_UPS_PER_PR - 1), False, True),
-            ("quiet_misses_at_the_cap", [_quiet_miss()] * QUIET_FOLLOW_UPS_PER_PR, False, None),
-            (
-                "quiet_waits_count_toward_the_cap",
-                [_quiet_miss(ReviewVerdict.WAIT)] * QUIET_FOLLOW_UPS_PER_PR,
-                False,
-                None,
-            ),
-            (
-                "quiet_failures_count_toward_the_cap",
-                [_quiet_miss(None, ReviewRunStatus.FAILED)] * QUIET_FOLLOW_UPS_PER_PR,
-                False,
-                None,
-            ),
-            (
-                "superseded_runs_do_not_reset_the_cap",
-                [_quiet_miss(), _run(status=ReviewRunStatus.SUPERSEDED, verdict=None)]
-                + [_quiet_miss()] * (QUIET_FOLLOW_UPS_PER_PR - 1),
-                False,
-                None,
-            ),
-            (
-                "retarget_keeps_a_superseded_request",
-                [_run(status=ReviewRunStatus.SUPERSEDED, verdict=None)],
-                True,
-                False,
-            ),
+            ("unrequested_run_is_no_request", _run("all"), False, None),
+            ("head_already_reviewed", _run(head_sha="head2"), False, None),
+            ("retarget_keeps_a_superseded_request", _run(status=ReviewRunStatus.SUPERSEDED, verdict=None), True, False),
         ]
     )
     def test_follow_up_after(
-        self, _name: str, runs: list[ReviewRun], base_moved: bool, expected_silent: bool | None
+        self, _name: str, latest: ReviewRun, base_moved: bool, expected_silent: bool | None
     ) -> None:
-        follow_up = follow_up_after(runs, head_sha="head2", base_moved=base_moved)
+        follow_up = follow_up_after(latest, head_sha="head2", base_moved=base_moved)
         if expected_silent is None:
             assert follow_up is None
         else:
             assert follow_up is not None
             assert follow_up.silent is expected_silent
-            assert follow_up.after_run_id == str(runs[0].id)
+            assert follow_up.after_run_id == str(latest.id)
 
     def test_a_follow_up_whose_workflow_never_started_keeps_its_request(self) -> None:
         stranded = _run(
@@ -750,15 +709,35 @@ class FollowUpTests(SimpleTestCase):
             head_sha="head2",
             follow_up={"silent": False, "after_run_id": "anchor"},
         )
-        follow_up = follow_up_after([stranded], head_sha="head2")
+        follow_up = follow_up_after(stranded, head_sha="head2")
         assert follow_up is not None
         assert follow_up.after_run_id == "anchor"
 
     def test_a_chain_keeps_the_trigger_that_started_it(self) -> None:
         hop = _run("follow_up", follow_up={"silent": True, "after_run_id": "x", "origin": "reviewhog_clean"})
-        follow_up = follow_up_after([hop], head_sha="head2")
+        follow_up = follow_up_after(hop, head_sha="head2")
         assert follow_up is not None
         assert follow_up.origin == "reviewhog_clean"
+
+    @parameterized.expand(
+        [
+            ("refusals", [_quiet_row()] * 3, 3),
+            (
+                "waits_and_failures_count",
+                [_quiet_row(verdict=ReviewVerdict.WAIT), _quiet_row(ReviewRunStatus.FAILED, None)],
+                2,
+            ),
+            ("a_run_in_flight_is_skipped", [_quiet_row(ReviewRunStatus.REVIEWING, None), _quiet_row()], 1),
+            ("an_approval_ends_the_row", [_quiet_row(), _quiet_row(verdict=ReviewVerdict.APPROVED), _quiet_row()], 1),
+            (
+                "a_visible_run_ends_the_row",
+                [_quiet_row(), {"status": "completed", "verdict": "REFUSED", "follow_up": None}],
+                1,
+            ),
+        ]
+    )
+    def test_quiet_misses(self, _name: str, rows: list[dict], expected: int) -> None:
+        assert quiet_misses(rows) == expected
 
     @parameterized.expand(
         [

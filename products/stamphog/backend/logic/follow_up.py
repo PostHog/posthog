@@ -1,26 +1,12 @@
 """Decide whether a push continues an earlier request for a review.
 
-A request is a review that someone asked for: the trigger label, a manual request, or a silent review
-that approved. A pushed head from a fork never continues one, because a person without write access to
-the base repository can push to a fork. In label mode a push to a PR without the trigger label starts no review of its own. When
-the PR's latest run answered a request, the push gets a follow-up review instead, so the author does not
-have to ask again after every push.
-
-A follow-up is visible after a visible approval, a WAIT or a failure, the same as the run before it. After a
-refusal it is silent: the PR saw the refusal once, and a follow-up posts only an approval. A follow-up of a
-silent run stays silent.
-
-The request ends, and the push starts no review, when:
-
-- a refusal names the changed paths alone, or the run escalated, because only a person can lift those,
-- a deterministic gate denied the PR,
-- a person approved the PR or requested changes on it,
-- `QUIET_FOLLOW_UPS_PER_PR` silent follow-ups in a row did not approve.
+The rules are in products/stamphog/AGENTS.md under "Follow-ups (a request lasts across pushes)".
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import dataclasses
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from posthog.dataclasses import frozen
@@ -40,7 +26,7 @@ REQUEST_TRIGGERS = frozenset(
 
 # Bounds what one PR can spend on silent reviews that nobody sees.
 QUIET_FOLLOW_UPS_PER_PR = 5
-# Enough of the PR's newest runs to count the cap past failed runs in between.
+# Enough runs to count the cap past failed runs in between.
 FOLLOW_UP_HISTORY_RUNS = 20
 
 _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
@@ -48,11 +34,7 @@ _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
 
 @frozen
 class FollowUp:
-    """A follow-up review of a pushed head, and the run whose request it continues.
-
-    ``origin`` is the trigger that started the request, carried along the whole chain of follow-ups,
-    so a switch that gates that trigger still holds for every later push.
-    """
+    """A follow-up review of a pushed head. ``origin`` is the trigger that started its chain."""
 
     silent: bool
     after_run_id: str
@@ -85,82 +67,54 @@ def only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
     return bool(failed) and failed <= _PATH_DENY_GATES and deny_categories(parsed) != ["migrations"]
 
 
-def _quiet_misses(runs: Sequence[ReviewRun]) -> int:
+def follow_up_after(latest: ReviewRun, *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
+    """The follow-up that a new ``head_sha`` gets, when the PR's latest run answered a request.
+
+    ``base_moved`` says a base retarget changed the diff, so a run of the same head no longer covers it.
+    The caller still applies the quiet cap and the checks that need GitHub.
+    """
+    output = latest.output or {}
+    trigger = output.get("review_trigger")
+    if trigger not in REQUEST_TRIGGERS:
+        return None
+    # Nobody asked for a clean PostHog Review's run, so only its approval makes a request.
+    if trigger == ReviewTrigger.REVIEWHOG_CLEAN and latest.verdict != ReviewVerdict.APPROVED:
+        return None
+    follow_up = FollowUp(silent=latest.is_silent, after_run_id=str(latest.id), origin=follow_up_origin(output))
+    if latest.head_sha == head_sha and not base_moved:
+        # A follow-up whose workflow start failed is still QUEUED here, and its retry must reach the restart.
+        if latest.status != ReviewRunStatus.QUEUED or FOLLOW_UP_OUTPUT_KEY not in output:
+            return None
+        return dataclasses.replace(follow_up, after_run_id=str(output[FOLLOW_UP_OUTPUT_KEY].get("after_run_id", "")))
+    if latest.status == ReviewRunStatus.GATED:
+        # A pending attestation check is stored as a GATED WAIT too. Only a gate denial ends the request.
+        return follow_up if (latest.gate_result or {}).get("final_verdict") == "WAIT" else None
+    if latest.status != ReviewRunStatus.COMPLETED or latest.verdict in (ReviewVerdict.APPROVED, ReviewVerdict.WAIT):
+        return follow_up
+    if latest.verdict == ReviewVerdict.REFUSED and not only_a_human_can_approve(
+        parse_reviewer_output(output.get("reviewer_raw", ""))
+    ):
+        return dataclasses.replace(follow_up, silent=True)
+    return None
+
+
+def quiet_misses(runs: Iterable[Mapping[str, Any]]) -> int:
     """How many silent follow-ups in a row, newest first, ended without an approval.
 
-    A failed one counts, because it can cost as much as a review. A superseded run, or one still in
-    flight, neither counts nor ends the row.
+    Each row holds a run's ``status``, ``verdict`` and ``follow_up`` output. A failed run counts,
+    because it can cost as much as a review. A run in flight neither counts nor ends the row.
     """
     misses = 0
     for run in runs:
-        if run.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED, ReviewRunStatus.FAILED):
+        if run["status"] not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED, ReviewRunStatus.FAILED):
             continue
-        if FOLLOW_UP_OUTPUT_KEY not in (run.output or {}) or not run.is_silent:
-            break
-        if run.verdict == ReviewVerdict.APPROVED:
+        if (run["follow_up"] or {}).get("silent") is not True or run["verdict"] == ReviewVerdict.APPROVED:
             break
         misses += 1
     return misses
 
 
-def _request_continues(latest: ReviewRun, *, head_sha: str, base_moved: bool) -> FollowUp | None:
-    output = latest.output or {}
-    trigger = output.get("review_trigger")
-    if trigger not in REQUEST_TRIGGERS:
-        return None
-    # A clean PostHog Review starts a silent run that nobody asked for. Only its approval makes a request.
-    if trigger == ReviewTrigger.REVIEWHOG_CLEAN and latest.verdict != ReviewVerdict.APPROVED:
-        return None
-    origin = follow_up_origin(output)
-    if latest.head_sha == head_sha and not base_moved:
-        # A follow-up whose workflow never started is still QUEUED at this head. A retry of its
-        # delivery must reach the code that restarts it, so the request still holds.
-        stranded = latest.status == ReviewRunStatus.QUEUED and FOLLOW_UP_OUTPUT_KEY in output
-        if not stranded:
-            return None
-        after_run_id = str(output[FOLLOW_UP_OUTPUT_KEY].get("after_run_id", ""))
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
-    after_run_id = str(latest.id)
-    if latest.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED):
-        # A run in flight, one a base retarget superseded, or one that failed gave no verdict, so
-        # the request carries on as it was.
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
-    if latest.status == ReviewRunStatus.GATED:
-        # A pending attestation check, such as `Migration risk`, is stored as a GATED WAIT too. Only a
-        # gate denial ends the request.
-        if (latest.gate_result or {}).get("final_verdict") != "WAIT":
-            return None
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
-    if latest.verdict in (ReviewVerdict.APPROVED, ReviewVerdict.WAIT):
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
-    if latest.verdict != ReviewVerdict.REFUSED:
-        return None
-    if only_a_human_can_approve(parse_reviewer_output(output.get("reviewer_raw", ""))):
-        return None
-    return FollowUp(silent=True, after_run_id=after_run_id, origin=origin)
-
-
-def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
-    """The follow-up that a new ``head_sha`` gets, or None when no request continues.
-
-    ``runs`` are the PR's runs newest first. The first is the latest run, superseded or not, and
-    the rest leave out superseded runs, up to ``FOLLOW_UP_HISTORY_RUNS`` of them. ``base_moved`` says a base retarget
-    changed the diff, so a run of the same head no longer covers it.
-    """
-    if not runs:
-        return None
-    follow_up = _request_continues(runs[0], head_sha=head_sha, base_moved=base_moved)
-    if follow_up is None:
-        return None
-    if follow_up.silent and _quiet_misses(runs) >= QUIET_FOLLOW_UPS_PER_PR:
-        return None
-    return follow_up
-
-
 def person_decided(reviews: list[dict[str, Any]], author_login: str) -> bool:
-    """Whether a person's standing review approves the PR or requests changes on it.
-
-    Either way a person took the PR over, so an approval from stamphog adds nothing.
-    """
+    """Whether a person's standing review approves the PR or requests changes on it."""
     states = standing_human_reviews(reviews, author_login).values()
     return any(state in ("APPROVED", "CHANGES_REQUESTED") for state in states)
