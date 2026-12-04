@@ -3,7 +3,7 @@ from typing import Any, cast
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -13,7 +13,7 @@ from posthog.models import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.scout_permissions import ScoutDataAccessPermission
-from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.models.replay_scanner import ScannerOrigin, ScannerType
 from products.replay_vision.backend.scanner_access import scanner_for_recording_derived_read
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_template_sync import claim_template_scout
@@ -109,6 +109,9 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def _scanner_for_writing(self) -> Any:
         scanner = scanner_for_recording_derived_read(self)
+        # An inline scanner is never swept, listed or edited, so a scout on it would spend credits on a frozen result nobody can manage.
+        if scanner.origin != ScannerOrigin.CONFIGURED:
+            raise NotFound()
         # Creating a scout points an agent at this scanner's observations on a schedule and spends
         # credits doing it, so it takes the same editor access as changing the scanner itself.
         access = UserAccessControl(user=cast(User, self.request.user), team=self.team)
