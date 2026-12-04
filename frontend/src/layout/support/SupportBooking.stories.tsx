@@ -37,7 +37,7 @@ const popupSelector = '[data-attr="onboarding-booking-popup"]'
 
 const eligibleOrganization = mswDecorator({
     post: {
-        [getSupportBookingPopupClaimCreateUrl(MOCK_DEFAULT_ORGANIZATION.id)]: [200, { claimed: true }],
+        [getSupportBookingPopupClaimCreateUrl(MOCK_DEFAULT_ORGANIZATION.id)]: [200, { claimed: true, retry_after: 0 }],
     },
 })
 

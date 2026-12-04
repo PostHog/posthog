@@ -131222,6 +131222,15 @@ export namespace Schemas {
     export interface SupportBookingPopupClaim {
       /** Whether this request claimed the organization's one popup display. */
       claimed: boolean;
+      /** Seconds to wait for another reservation to expire, or zero. */
+      retry_after: number;
+    }
+
+    export interface SupportBookingPopupRequest {
+      /** Unique identifier for this browser tab's reservation. */
+      reservation_id: string;
+      /** Confirm that the popup has been displayed. */
+      shown?: boolean;
     }
 
     /**

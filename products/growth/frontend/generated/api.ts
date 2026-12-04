@@ -34,6 +34,7 @@ import type {
     SdkHealthReportApi,
     SdkHealthReportRetrieveParams,
     SupportBookingPopupClaimApi,
+    SupportBookingPopupRequestApi,
 } from './api.schemas'
 
 export const getGrowthAiEnrichmentActivateCreateUrl = () => {
@@ -312,11 +313,14 @@ export const getSupportBookingPopupClaimCreateUrl = (organizationId: string) => 
  */
 export const supportBookingPopupClaimCreate = async (
     organizationId: string,
+    supportBookingPopupRequestApi: SupportBookingPopupRequestApi,
     options?: RequestInit
 ): Promise<SupportBookingPopupClaimApi> => {
     return apiMutator<SupportBookingPopupClaimApi>(getSupportBookingPopupClaimCreateUrl(organizationId), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(supportBookingPopupRequestApi),
     })
 }
 

@@ -378,9 +378,18 @@ export interface ProductPushCampaignApi {
     readonly ends_at: string | null
 }
 
+export interface SupportBookingPopupRequestApi {
+    /** Unique identifier for this browser tab's reservation. */
+    reservation_id: string
+    /** Confirm that the popup has been displayed. */
+    shown?: boolean
+}
+
 export interface SupportBookingPopupClaimApi {
     /** Whether this request claimed the organization's one popup display. */
     claimed: boolean
+    /** Seconds to wait for another reservation to expire, or zero. */
+    retry_after: number
 }
 
 /**

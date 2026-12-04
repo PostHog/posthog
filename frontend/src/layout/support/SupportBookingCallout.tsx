@@ -13,7 +13,7 @@ export function SupportBookingCallout({ onClose }: { onClose: () => void }): JSX
             size="sm"
             role="complementary"
             aria-labelledby={titleId}
-            className="fixed right-4 bottom-4 z-[var(--z-drawer)] w-80 max-w-[calc(100%_-_2rem)] gap-2 px-3 shadow-md"
+            className="fixed right-4 bottom-16 z-[var(--z-drawer)] w-80 max-w-[calc(100%_-_2rem)] gap-2 px-3 shadow-md"
             data-attr="onboarding-booking-popup"
         >
             <div className="flex items-center justify-between gap-2">
