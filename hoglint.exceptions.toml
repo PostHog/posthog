@@ -34,3 +34,11 @@ reason = "Workflow A/B test steps run on Experiments: publishing creates and lau
 owners = ["team-workflows"]
 scope = "prod"
 review_by = 2027-06-30
+
+[[exception]]
+rule = "no-product-lists-in-core"
+match = { "src.module" = "posthog.tasks.scheduled", "dst.module" = "products.workflows.backend.tasks.ab_tests" }
+reason = "The hourly workflow A/B test auto-ship task needs a beat entry, and there is no product registry for beat entries yet."
+owners = ["team-workflows"]
+scope = "prod"
+review_by = 2027-06-30
