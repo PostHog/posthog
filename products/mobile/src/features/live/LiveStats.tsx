@@ -28,7 +28,6 @@ interface LiveStatsProps {
     metrics?: Stat[]
     wide?: boolean
     online?: boolean
-    compact?: boolean
 }
 
 export function LiveStats({
@@ -38,7 +37,6 @@ export function LiveStats({
     onAbout,
     audience = 'web',
     metrics,
-    compact = false,
     wide = false,
     online = false,
 }: LiveStatsProps): ReactElement {
@@ -61,25 +59,23 @@ export function LiveStats({
         { key: 'pageviews', label: 'Pageviews', about: 'Pages viewed in the last 30 minutes.', value: pageviews },
     ]
     return (
-        <View style={[styles.card, wide && styles.summary]} testID="live-stats">
+        <View style={styles.card} testID="live-stats">
             {stats.map((stat, index) => (
                 <Fragment key={stat.key}>
                     {index > 0 ? <View style={styles.divider} /> : null}
                     <Pressable44
-                        style={[styles.stat, !wide && !compact && styles.phoneStat]}
+                        style={styles.stat}
+                        hitSlop={0}
                         onPress={() => onAbout(stat.about)}
                         accessibilityLabel={`${stat.label}: ${stat.value === null ? (stat.loading !== false ? 'Loading' : 'unavailable') : groupThousands(stat.value)}. ${stat.about}`}
                         pressedBackground={colors.pressed}
                         testID={`live-stat-${stat.key}-label`}
                     >
-                        <View style={[styles.labelButton, compact && styles.compactLabel]}>
-                            {wide && stat.key === 'users-online' ? (
-                                <View style={[styles.dot, online && styles.onlineDot]} />
-                            ) : null}
-                            <Text style={styles.label} numberOfLines={2}>
-                                {stat.label}
-                            </Text>
-                            <InfoIcon size={12} color={colors.tertiary} />
+                        <View style={styles.metricHeader}>
+                            <Text style={styles.label}>{stat.label}</Text>
+                            <View style={styles.infoIcon}>
+                                <InfoIcon size={14} color={colors.tertiary} />
+                            </View>
                         </View>
                         {stat.value === null && stat.loading !== false ? (
                             <View style={styles.loading}>
@@ -91,9 +87,6 @@ export function LiveStats({
                             </View>
                         ) : (
                             <View style={styles.countRow}>
-                                {!wide && stat.key === 'users-online' ? (
-                                    <View style={[styles.dot, online && styles.onlineDot]} />
-                                ) : null}
                                 <AnimatedCount
                                     wide={wide}
                                     online={stat.key === 'users-online'}
@@ -101,6 +94,9 @@ export function LiveStats({
                                     label={stat.label}
                                     testID={`live-stat-${stat.key}`}
                                 />
+                                {stat.key === 'users-online' ? (
+                                    <View style={[styles.dot, online && styles.onlineDot]} />
+                                ) : null}
                             </View>
                         )}
                     </Pressable44>
@@ -180,12 +176,11 @@ function AnimatedCount({
 }
 
 const useStyles = createStyles(({ colors }) => ({
-    summary: { alignItems: 'center' },
     dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
     onlineDot: { backgroundColor: colors.diffGreen },
     onlineValue: { color: colors.diffGreen },
     largeValue: { fontSize: 48, lineHeight: 54 },
-    countRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
+    countRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
         flexDirection: 'row',
@@ -199,31 +194,32 @@ const useStyles = createStyles(({ colors }) => ({
     stat: {
         flex: 1,
         minWidth: 0,
-        gap: 4,
-        paddingHorizontal: 10,
+        justifyContent: 'space-between',
+        minHeight: 44,
+        gap: 6,
+        paddingHorizontal: 8,
     },
-    phoneStat: { paddingHorizontal: 5 },
     divider: {
         alignSelf: 'stretch',
         width: 1,
         marginVertical: 4,
         backgroundColor: colors.hairline,
     },
-    labelButton: {
+    metricHeader: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: 4,
-        minHeight: 32,
-        borderRadius: 6,
     },
     label: {
-        ...type.eyebrow,
-        textTransform: 'uppercase',
-        color: colors.tertiary,
-        flexShrink: 1,
+        ...type.meta,
+        fontWeight: '600',
+        color: colors.muted,
+        flex: 1,
+        minWidth: 0,
     },
-    compactLabel: {
-        minHeight: 20,
+    infoIcon: {
+        height: type.meta.lineHeight,
+        justifyContent: 'center',
     },
     value: {
         ...type.screenTitle,
