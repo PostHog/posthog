@@ -51,6 +51,11 @@ def _gated_panels(spec: Any) -> set[tuple[str, str]]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
     found: set[tuple[str, str]] = set()
+    # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
+    for key, content in shared.items():
+        product = _panel_product(content) if isinstance(content, dict) else None
+        if product:
+            found.add((product, json.dumps(["panels", key, content], sort_keys=True, default=str)))
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -65,8 +70,9 @@ def _gated_panels(spec: Any) -> set[tuple[str, str]]:
         if not isinstance(panel, dict):
             continue
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
-        if "type" not in panel and isinstance(shared.get(panel.get("ref")), dict):
-            panel = {**shared[panel["ref"]], **panel}
+        ref = panel.get("ref")
+        if isinstance(ref, str) and isinstance(shared.get(ref), dict):
+            panel = {**shared[ref], **panel}
         product = _panel_product(panel)
         if product:
             found.add((product, json.dumps([node.get("id"), panel], sort_keys=True, default=str)))

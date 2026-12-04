@@ -27,7 +27,7 @@ Check each route for a new gated panel. Every one of these was a real finding on
 
 - **The API directly.** Anything the UI hides can be sent by hand. Test the gate through the endpoint, not the UI.
 - **Another `type`.** The server doesn't validate a panel's shape, so a client can put a gated query under any panel `type`. Gate on the query kind as well as the type.
-- **Shared panels.** A saved tile can carry `panel: {"ref": ...}` and keep its content in the document's `panels`. Resolve the reference before checking.
+- **Shared panels.** A saved tile can carry `panel: {"ref": ...}` and keep its content in the document's `panels`, with its own `type` beside the `ref` or a chain of refs. Check every entry in `panels` on its own, not only through the tiles that point at it.
 - **Old documents.** A board saved in an older schema, or with legacy `widget`/`widgets` names, must be compared after `upgrade`, or untouched tiles read as changed and the board can't be saved.
 - **Restore and import.** Restoring an old version or importing a dashboard writes a document too. Every write path calls the same check.
 - **A different query language.** The batch accepts HogQL targets, and HogQL can read a product's tables directly. A query-kind check doesn't see that. Only a gate in HogQL itself covers it (see below).
@@ -54,7 +54,7 @@ The board checks refuse the board's own routes only. Adding replay tables to `PR
 
 Extend the existing cases rather than adding files:
 
-- `test_without_replay_access_a_member_cannot_add_a_recordings_tile_but_can_edit_around_one` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, another `type`, malformed `type`.
+- `test_without_replay_access_a_member_cannot_add_a_recordings_tile_but_can_edit_around_one` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
 - `test_a_recordings_tile_runs_only_with_replay_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_query_batch.py`: denied and allowed.
 
 Run each new case against the code without the gate and watch it fail.

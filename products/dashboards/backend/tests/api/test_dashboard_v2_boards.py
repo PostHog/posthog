@@ -284,6 +284,17 @@ class TestDashboardV2Boards(APIBaseTest):
                 "panels": {"p1": recordings},
             }
         )
+        masked_ref = self._create(
+            {
+                **_board(
+                    tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": "text", "ref": "p1"}}]}]
+                ),
+                "panels": {"p1": {"ref": "p2"}, "p2": recordings},
+            }
+        )
+        odd_ref = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": []}}]}])
+        )
         renamed_type = self._create(
             _board(
                 tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**recordings, "type": "query"}}]}]
@@ -297,6 +308,8 @@ class TestDashboardV2Boards(APIBaseTest):
         assert changed.status_code == status.HTTP_403_FORBIDDEN
         assert renamed.status_code == status.HTTP_200_OK
         assert shared.status_code == status.HTTP_403_FORBIDDEN
+        assert masked_ref.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_ref.status_code == status.HTTP_201_CREATED
         assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
         assert odd_type.status_code == status.HTTP_201_CREATED
 
