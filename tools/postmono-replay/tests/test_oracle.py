@@ -257,6 +257,7 @@ def test_the_same_tree_gives_the_same_head(scratch: ScratchTree, monkeypatch: py
     first = scratch.apply([mutation])
     scratch.restore(first)
     monkeypatch.setenv("GIT_COMMITTER_DATE", "2021-01-01T00:00:00Z")
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "someone else")
     assert scratch.apply([mutation]) == first
 
 

@@ -60,9 +60,17 @@ PUBLIC_MASTER = "origin/master"
 GRAPH_CHANGING = ("add", "delete", "rename", "add_import", "drop_import", "delete_unit")
 SCHEMA_JSON = "frontend/src/queries/schema.json"
 QUARANTINE_FILE = ".test_quarantine.json"
-# The commit date of every simulated head. A fixed date gives the same tree the same head SHA, so the turbo cache,
-# keyed on that SHA, answers a repeated build such as a shrink trial.
-COMMIT_DATE = "2026-12-01T12:00:00Z"
+# The identity and date of every simulated head. Fixed values give the same tree the same head SHA on any machine,
+# so the turbo cache, keyed on that SHA, answers a repeated build such as a shrink trial. CI runners also have no git
+# identity of their own.
+COMMIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "PostMono simulation",
+    "GIT_AUTHOR_EMAIL": "postmono-simulation@example.com",
+    "GIT_AUTHOR_DATE": "2026-12-01T12:00:00Z",
+    "GIT_COMMITTER_NAME": "PostMono simulation",
+    "GIT_COMMITTER_EMAIL": "postmono-simulation@example.com",
+    "GIT_COMMITTER_DATE": "2026-12-01T12:00:00Z",
+}
 # The day turbo-discover.js sees as today (RECORD_NOW), and an expiry date after it for added quarantine entries.
 TODAY = "2026-12-01"
 QUARANTINE_EXPIRES = "2026-12-31"
@@ -275,7 +283,7 @@ class ScratchTree(Checkout):
         run(["git", "add", "--all", "--force", "--", *sorted(set(touched))], cwd=self.path)
         tree = run(["git", "write-tree"], cwd=self.path).strip()
         command = ["git", "commit-tree", "--no-gpg-sign", "-p", self.base, "-m", "postmono simulation", tree]
-        env = {**os.environ, "GIT_AUTHOR_DATE": COMMIT_DATE, "GIT_COMMITTER_DATE": COMMIT_DATE}
+        env = {**os.environ, **COMMIT_IDENTITY}
         head = run(command, cwd=self.path, env=env).strip()
         run(["git", "update-ref", "--no-deref", "HEAD", head], cwd=self.path)
         return head
