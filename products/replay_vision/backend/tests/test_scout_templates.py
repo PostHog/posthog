@@ -8,6 +8,7 @@ from products.replay_vision.backend.scout_templates import (
     SCOUT_DISPLAY_NAME_MAX_LENGTH,
     ScoutTemplate,
     ScoutTemplateKey,
+    render_template_body,
     scout_templates_for,
     template_key_from_skill_name,
 )
@@ -50,6 +51,16 @@ class TestScoutTemplates(SimpleTestCase):
     def test_offers_only_the_templates_that_fit_the_scanner_type(self, scanner_type: str | None, keys: list) -> None:
         assert [t.key for t in scout_templates_for(SCANNER_ID, scanner_type, "Rage clicks")] == keys
 
+    def test_a_scoped_scanner_is_offered_variant_analysis_whatever_its_answer_format(self) -> None:
+        # The card opens a modal built from this list. Offered without it, the modal has nothing in it.
+        keys = [t.key for t in scout_templates_for(SCANNER_ID, "monitor", "Rage clicks", watches_experiment=True)]
+        assert keys[0] == "variant-analysis"
+        assert render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor") is None
+        assert (
+            render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor", watches_experiment=True)
+            is not None
+        )
+
     @parameterized.expand(
         [
             ("monitor", "scanner_output_verdict = 'yes'"),
@@ -64,6 +75,36 @@ class TestScoutTemplates(SimpleTestCase):
         assert bucket in body
         # The reasoning comes from the recording itself; event data may only corroborate it.
         assert body.index("scanner_output_reasoning") < body.index("`events`")
+
+    @parameterized.expand(
+        [
+            ("monitor", "scanner_output_reasoning", "scanner_output_verdict"),
+            ("classifier", "scanner_output_reasoning", "scanner_output_tags"),
+            ("scorer", "scanner_output_reasoning", "scanner_output_score"),
+            ("summarizer", "scanner_output_title", "scanner_output_summary"),
+            ("experiment", "scanner_output_title", "scanner_output_summary"),
+        ]
+    )
+    def test_variant_analysis_reads_the_behavior_from_the_column_the_format_writes(
+        self, scanner_type: str, column: str, answer: str
+    ) -> None:
+        # The wrong column returns empty strings, so every variant reads the same and nothing differs.
+        body = render_template_body(
+            ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, scanner_type, watches_experiment=True
+        )
+        assert body is not None
+        select = next(line for line in body.splitlines() if "Select `properties.experiment_variant`" in line)
+        assert column in select
+        assert answer in select
+        other = "scanner_output_title" if column == "scanner_output_reasoning" else "scanner_output_reasoning"
+        assert other not in select
+
+    def test_variant_analysis_finds_the_experiment_in_whichever_store_holds_it(self) -> None:
+        # The scope is the store under the flag; a template that reads scanner_config alone finds nothing.
+        body = render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor", watches_experiment=True)
+        assert body is not None
+        assert "scope.experiment_id" in body
+        assert "scanner_config.experiment_id" in body
 
     @parameterized.expand(
         [
