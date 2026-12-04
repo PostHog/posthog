@@ -63,14 +63,14 @@ class TestFlagWindowJudgment(APIBaseTest):
         return f"/api/projects/{self.team.pk}/flag_windows/{suffix}"
 
     def test_lists_the_oldest_suspicious_windows(self) -> None:
-        self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
+        newer = self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
         older = self._window(self.flags[1], FlagWindowState.SUSPICIOUS)
         self._window(self.flags[2], FlagWindowState.OPEN, hours=-1)
 
-        response = self.client.get(self._url(), {"limit": 1})
+        response = self.client.get(self._url())
 
         assert response.status_code == status.HTTP_200_OK, response.content
-        assert [window["id"] for window in response.json()["results"]] == [str(older.id)]
+        assert [window["id"] for window in response.json()["results"]] == [str(older.id), str(newer.id)]
 
     def test_lists_no_flag_payloads(self) -> None:
         window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
