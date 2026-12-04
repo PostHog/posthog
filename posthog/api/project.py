@@ -956,7 +956,7 @@ class ProjectBackwardCompatSerializer(
             },
             "session_recording_retention_period": {
                 "help_text": (
-                    "How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan)."
+                    "How long to retain new session recordings. One of `30d`, `90d`, `6m`, `1y`, or `5y` (availability depends on plan)."
                 )
             },
             "data_attributes": {

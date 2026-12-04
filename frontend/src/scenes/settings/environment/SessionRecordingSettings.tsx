@@ -556,6 +556,13 @@ export function ReplayDataRetentionSettings(): JSX.Element {
                 'data-attr': 'session-recording-retention-button-90d',
             },
             {
+                value: '6m' as SessionRecordingRetentionPeriod,
+                icon: <IconCalendar />,
+                label: '6 months (180 days)',
+                disabledReason: 'Only available with the Boost or Scale packages',
+                'data-attr': 'session-recording-retention-button-6m',
+            },
+            {
                 value: '1y' as SessionRecordingRetentionPeriod,
                 icon: <IconCalendar />,
                 label: '1 year (365 days)',
@@ -583,10 +590,11 @@ export function ReplayDataRetentionSettings(): JSX.Element {
 
             if (retentionFeature.limit >= 12) {
                 options[2].disabledReason = disabledReason ?? ''
+                options[3].disabledReason = disabledReason ?? ''
             }
 
             if (retentionFeature.limit >= 60) {
-                options[3].disabledReason = disabledReason ?? ''
+                options[4].disabledReason = disabledReason ?? ''
             }
         }
 
