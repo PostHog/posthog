@@ -455,6 +455,15 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
+    # A bare TCP RST, at connect time ("... failed: Connection reset by peer") or mid-stream
+    # ("could not receive data from server: Connection reset by peer"). Unlike libpq's bare
+    # "Connection refused" (nothing listening) or "Connection timed out" (no response at all) —
+    # both permanent wrong-host/port or firewall conditions that stay non-retryable, see source.py
+    # — a reset means something on the path actively killed an otherwise-reachable connection: a
+    # stateful firewall or load balancer idle-culling it, a backend's listen queue momentarily
+    # full, or the server restarting mid-handshake. Same transient class as the other drops above;
+    # a fresh connect recovers once whatever reset the connection clears.
+    "connection reset by peer",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
