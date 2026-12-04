@@ -43,6 +43,7 @@ from .usage_snapshots import (
     UsageWindow,
     shown_charts,
     sql_reads_denied_table,
+    tables_named,
 )
 from .usage_uncovered import (
     DRAFT_MODEL,
@@ -351,10 +352,16 @@ def _fold_query_log_agents(
     return folder.groups(CatalogIndex.for_team(team))
 
 
-def _redacted(group: UncoveredGroup) -> UncoveredGroup:
-    return dataclasses.replace(
-        group, sample_sql=redact_credentials(group.sample_sql), measure=redact_credentials(group.measure)
-    )
+def _redacted(group: UncoveredGroup) -> UncoveredGroup | None:
+    """The group without known credentials, or None when the redaction also removes a table from the query.
+
+    A read of the list checks the stored query against the reader's table access, so the stored query must name every
+    table that the original query names.
+    """
+    sample_sql = redact_credentials(group.sample_sql)
+    if sample_sql != group.sample_sql and tables_named(sample_sql) != tables_named(group.sample_sql):
+        return None
+    return dataclasses.replace(group, sample_sql=sample_sql, measure=redact_credentials(group.measure))
 
 
 def _without_credentials(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalDraft | None]:
@@ -395,7 +402,7 @@ async def _suggest_metrics_for_team(
     )
     heartbeat()
 
-    candidates = [_redacted(group) for group in draft_candidates(groups)]
+    candidates = [redacted for group in draft_candidates(groups) if (redacted := _redacted(group))]
     stored = await database_sync_to_async(stored_drafts, thread_sensitive=False)(
         team_id, [group.fingerprint_digest for group in candidates]
     )

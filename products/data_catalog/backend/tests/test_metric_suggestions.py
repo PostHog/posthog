@@ -347,6 +347,19 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert "properties.header = '[redacted]'" in prompt
         assert "'[redacted]'" in row["sample_sql"]
 
+    def test_a_query_that_loses_a_table_to_the_redaction_gets_no_draft(self) -> None:
+        marker = "-----BEGIN " + "PRIVATE KEY-----"
+        hidden_join = (
+            f"SELECT sum(properties.amount) FROM events /* {marker} */ "
+            "JOIN persons ON persons.id = events.person_id /* ' */ WHERE event = 'purchase'"
+        )
+        drafter = _Drafter()
+
+        self._run(drafter, [self._shape(1, hidden_join), self._shape(3, DURATION)])
+
+        assert len(drafter.prompts) == 1
+        assert [item.proposal.name for item in suggested_metrics(self.team.id)] == ["proSessionLength"]
+
     @parameterized.expand(
         [
             ("marker_in_the_definition", {"definition": WEBHOOK.replace(API_KEY, "[redacted]")}),
