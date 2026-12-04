@@ -99,6 +99,7 @@ def alertmanager_body(message: AlertMessage) -> dict[str, Any]:
 class WebhookTransport(WebhookUrlTransport):
     provider = PROVIDER
     display_name = "webhook"
+    owner_host = True
     headers: ClassVar[dict[str, str]] = {"X-PostHog-Webhook-Version": WEBHOOK_VERSION}
 
     def __init__(self, legacy_body: Callable[[AlertMessage], dict[str, Any]] | None = None) -> None:

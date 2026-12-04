@@ -64,12 +64,16 @@ def post_json(
     display_name: str,
     headers: dict[str, str] | None = None,
     owner_refusals: Mapping[int, bytes | None] | None = None,
+    owner_host: bool = False,
 ) -> None:
     """Posts `body` as JSON, raising `DestinationRefused` for a 4xx the destination's owner can fix.
 
     `owner_refusals` maps each such 4xx to None, or to the lowercase text that only the owner's
     mistake carries when the provider answers PostHog's mistakes with the same status. None means
     every 4xx except 408 and 429.
+
+    `owner_host` is True when the destination's owner controls the URL's host, so a host DNS says
+    does not exist is theirs to fix. A provider's own host that DNS cannot find stays retryable.
     """
     try:
         # `pinned_session` validates the URL and connects to the IPs it validated, which
@@ -106,7 +110,7 @@ def post_json(
     except SSRFBlockedError as error:
         # A failed lookup reaches here too. A name DNS says does not exist stays that way until the
         # owner changes the URL, but a DNS timeout or server failure passes on a retry.
-        if error.host_not_found:
+        if error.host_not_found and owner_host:
             raise DestinationRefused(
                 f"The {display_name} destination's host name does not exist.", remedy=_CHECK_THE_HOST_NAME
             ) from None

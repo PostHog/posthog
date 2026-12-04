@@ -25,6 +25,8 @@ class WebhookUrlTransport(ABC):
     headers: ClassVar[dict[str, str]] = {}
     # None fits a URL that points at the customer's own endpoint, where every refusal is theirs.
     owner_refusals: ClassVar[Mapping[int, bytes | None] | None] = None
+    # True when the owner chooses the URL's host, not only its path on a provider's host.
+    owner_host: ClassVar[bool] = False
 
     def channel_target(self, target: AlertDestinationData) -> str:
         # Some Teams URLs are longer than the column, which a digest also avoids. A changed URL
@@ -49,6 +51,7 @@ class WebhookUrlTransport(ABC):
             display_name=self.display_name,
             headers=self.headers_for(target),
             owner_refusals=self.owner_refusals,
+            owner_host=self.owner_host,
         )
         return None
 
