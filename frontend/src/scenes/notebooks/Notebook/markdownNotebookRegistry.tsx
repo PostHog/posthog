@@ -69,7 +69,7 @@ import {
 import { NotebookComponentToolbarExtrasContext } from 'lib/components/MarkdownNotebook/componentToolbarExtras'
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
 import { isDiscussionCommentProps } from 'lib/components/MarkdownNotebook/markdown'
-import { ComponentFormInput, EmbedEdit, LatexEdit } from 'lib/components/MarkdownNotebook/registry'
+import { EmbedEdit, ImageSourceFields, LatexEdit } from 'lib/components/MarkdownNotebook/registry'
 import {
     NotebookComponentBlockNode,
     NotebookComponentDefinition,
@@ -1051,7 +1051,6 @@ export function MountedRealNotebookNodeComponent({
 }
 
 export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const src = typeof node.props.src === 'string' ? node.props.src : ''
     const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
     const formRef = useRef<HTMLDivElement | null>(null)
     const { objectStorageAvailable } = useValues(preflightLogic)
@@ -1103,13 +1102,7 @@ export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): 
                     )
                 }
             />
-            <ComponentFormInput
-                value={src}
-                onChange={(value) => updateProps({ src: value })}
-                placeholder="Image URL"
-                autoFocus={wasNotebookNodeJustInserted(node.id)}
-            />
-            <ComponentFormInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
+            <ImageSourceFields node={node} updateProps={updateProps} />
         </div>
     )
 }

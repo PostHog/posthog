@@ -341,7 +341,7 @@ function ImageView({ node }: NotebookComponentRenderProps): JSX.Element {
     )
 }
 
-export function ComponentFormInput({
+function ComponentFormInput({
     value,
     onChange,
     placeholder,
@@ -371,12 +371,16 @@ export function ComponentFormInput({
     )
 }
 
-function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+/** The image URL and alt text inputs, shared by every image block editor. */
+export function ImageSourceFields({
+    node,
+    updateProps,
+}: Pick<NotebookComponentRenderProps, 'node' | 'updateProps'>): JSX.Element {
     const src = typeof node.props.src === 'string' ? node.props.src : ''
     const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
 
     return (
-        <div className="MarkdownNotebook__component-form">
+        <>
             <ComponentFormInput
                 value={src}
                 onChange={(value) => updateProps({ src: value })}
@@ -384,6 +388,14 @@ function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Ele
                 autoFocus={wasNotebookNodeJustInserted(node.id)}
             />
             <ComponentFormInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
+        </>
+    )
+}
+
+function ImageEdit(props: NotebookComponentRenderProps): JSX.Element {
+    return (
+        <div className="MarkdownNotebook__component-form">
+            <ImageSourceFields {...props} />
         </div>
     )
 }

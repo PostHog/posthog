@@ -8,7 +8,6 @@ import {
     CalloutActions,
     CalloutContent,
     CalloutDescription,
-    Card,
     DataTable,
     Empty,
     EmptyDescription,
@@ -16,15 +15,14 @@ import {
     EmptyMedia,
     EmptyTitle,
     Text,
-    cn,
     type DataTableProps,
 } from '@posthog/quill'
 
-import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
+import { QuillPagedTableCard } from 'scenes/notebooks/NotebooksTable/QuillPagedTableCard'
 import { urls } from 'scenes/urls'
 
 import type { ReusableWidgetSummaryApi } from 'products/notebooks/frontend/generated/api.schemas'
@@ -115,29 +113,21 @@ export function QuillReusableWidgetCatalog(): JSX.Element {
             )
         }
         return (
-            <Card size="sm" flush className="pt-0">
-                <div
-                    className={cn('transition-opacity', reusableWidgetsResponseLoading && 'opacity-60')}
-                    aria-busy={reusableWidgetsResponseLoading}
-                >
-                    <DataTable
-                        columns={COLUMNS}
-                        data={reusableWidgets}
-                        fullWidth
-                        size="sm"
-                        getRowId={(widget) => widget.id}
-                    />
-                </div>
-                {total > pageSize && pageSize > 0 && (
-                    <QuillTablePagination
-                        currentPage={pagination.currentPage ?? 1}
-                        pageCount={Math.ceil(total / pageSize)}
-                        pageSize={pageSize}
-                        total={total}
-                        onPageChange={setPage}
-                    />
-                )}
-            </Card>
+            <QuillPagedTableCard
+                loading={reusableWidgetsResponseLoading}
+                currentPage={pagination.currentPage ?? 1}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={setPage}
+            >
+                <DataTable
+                    columns={COLUMNS}
+                    data={reusableWidgets}
+                    fullWidth
+                    size="sm"
+                    getRowId={(widget) => widget.id}
+                />
+            </QuillPagedTableCard>
         )
     }
 

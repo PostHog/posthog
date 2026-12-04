@@ -7,6 +7,7 @@ import { LemonTextArea } from '@posthog/lemon-ui'
 import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
+import { handleAtomicBlockKeyDown } from './atomicBlockKeyDown'
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { wasNotebookNodeJustInserted } from './freshlyInserted'
 import { QuillCommentBlockEditor } from './QuillCommentBlockEditor'
@@ -57,35 +58,16 @@ export function CommentBlock({
 
     const setEditorOpen = (open: boolean): void => setIsEditorOpen(open && mode === 'edit')
 
-    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        if (mode !== 'edit' || event.target !== event.currentTarget) {
-            return
-        }
-
-        if (event.key === 'Backspace' || event.key === 'Delete') {
-            event.preventDefault()
-            if (!deleteSelectedNotebookBlocks()) {
-                deleteNode()
-            }
-            return
-        }
-
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            if (moveFocusToAdjacentNode(node.id, event.key === 'ArrowDown' ? 'next' : 'previous', 0)) {
-                event.preventDefault()
-            }
-            return
-        }
-
-        if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault()
-            if (event.metaKey || event.ctrlKey) {
-                insertParagraphAfterNode()
-            } else {
-                setIsEditorOpen(true)
-            }
-        }
-    }
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void =>
+        handleAtomicBlockKeyDown(event, {
+            mode,
+            nodeId: node.id,
+            deleteNode,
+            deleteSelectedNotebookBlocks,
+            moveFocusToAdjacentNode,
+            onEnter: (enterEvent) =>
+                enterEvent.metaKey || enterEvent.ctrlKey ? insertParagraphAfterNode() : setIsEditorOpen(true),
+        })
 
     return (
         <div

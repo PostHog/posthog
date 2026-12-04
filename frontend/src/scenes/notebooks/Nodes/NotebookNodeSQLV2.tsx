@@ -22,16 +22,15 @@ import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } 
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
+import { NotebookCellRunStatus } from './components/NotebookCellRunStatus'
 import { notebookDataframeHintLogic } from './components/notebookDataframeHintLogic'
 import { NotebookDataframeHintPopover } from './components/NotebookDataframeHintPopover'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
 import { NotebookReturnVariableUsage } from './components/NotebookReturnVariableUsage'
-import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
 import { NotebookCodeSQLEditorSettings } from './components/NotebookSQLEditor'
 import { NotebookSQLJupyterActions } from './components/NotebookSQLJupyterActions'
 import { NotebookSQLOutputTabs } from './components/NotebookSQLOutputTabs'
-import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
 import { getCellLabel } from './components/useNotebookNodeTitle'
 import { notebookNodeLogic } from './notebookNodeLogic'
 import { initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
@@ -410,24 +409,16 @@ const Component = ({
                 onMouseDown={(event) => event.stopPropagation()}
                 onDragStart={(event) => event.stopPropagation()}
             >
-                {isStale ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookStaleCellBanner reason={staleReason ?? undefined} />
-                    </div>
-                ) : staleDownstreamCount > 0 && !isChainRunning ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookRunDownstreamBanner
-                            count={staleDownstreamCount}
-                            onRun={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
-                            disabledReason={isRunning ? 'This cell is running' : (operationBlockReason ?? undefined)}
-                        />
-                    </div>
-                ) : null}
-                {isRunning && pendingKernelStart ? (
-                    <NotebookCellMessage className="shrink-0 px-2 pt-1 pb-2">
-                        Starting compute sandbox…
-                    </NotebookCellMessage>
-                ) : null}
+                <NotebookCellRunStatus
+                    isStale={isStale}
+                    staleReason={staleReason}
+                    staleDownstreamCount={staleDownstreamCount}
+                    isChainRunning={isChainRunning}
+                    isRunning={isRunning}
+                    pendingKernelStart={pendingKernelStart}
+                    operationBlockReason={operationBlockReason}
+                    onRunDownstream={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
+                />
                 {resultRestoreUnavailable ? (
                     <NotebookCellMessage className="p-2">
                         Run the cell again to see its full results.

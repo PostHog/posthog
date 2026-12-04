@@ -13,11 +13,10 @@ import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } 
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
+import { NotebookCellRunStatus } from './components/NotebookCellRunStatus'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
 import { NotebookPythonStreamOutput } from './components/NotebookPythonStreamOutput'
-import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
-import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
 import { notebookNodeLogic } from './notebookNodeLogic'
 import { countTextLines, initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
 import type { NotebookNodeSQLV2Result } from './NotebookNodeSQLV2'
@@ -180,24 +179,16 @@ const Component = ({
                 onMouseDown={(event) => event.stopPropagation()}
                 onDragStart={(event) => event.stopPropagation()}
             >
-                {isStale ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookStaleCellBanner reason={staleReason ?? undefined} />
-                    </div>
-                ) : staleDownstreamCount > 0 && !isChainRunning ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookRunDownstreamBanner
-                            count={staleDownstreamCount}
-                            onRun={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
-                            disabledReason={isRunning ? 'This cell is running' : (operationBlockReason ?? undefined)}
-                        />
-                    </div>
-                ) : null}
-                {isRunning && pendingKernelStart ? (
-                    <NotebookCellMessage className="shrink-0 px-2 pt-1 pb-2">
-                        Starting compute sandbox…
-                    </NotebookCellMessage>
-                ) : null}
+                <NotebookCellRunStatus
+                    isStale={isStale}
+                    staleReason={staleReason}
+                    staleDownstreamCount={staleDownstreamCount}
+                    isChainRunning={isChainRunning}
+                    isRunning={isRunning}
+                    pendingKernelStart={pendingKernelStart}
+                    operationBlockReason={operationBlockReason}
+                    onRunDownstream={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
+                />
                 {hasOutput ? <NotebookCellOutputHeader>Results</NotebookCellOutputHeader> : null}
                 {hasStreamOutput && result ? <NotebookPythonStreamOutput result={result} /> : null}
                 {resultRestoreUnavailable ? (

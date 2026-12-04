@@ -12,7 +12,6 @@ import {
     CalloutContent,
     CalloutDescription,
     CalloutTitle,
-    Card,
     DataTable,
     DropdownMenu,
     DropdownMenuContent,
@@ -25,10 +24,8 @@ import {
     EmptyMedia,
     EmptyTitle,
     Text,
-    cn,
 } from '@posthog/quill'
 
-import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { TZLabel } from 'lib/components/TZLabel'
 import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
@@ -44,6 +41,7 @@ import { notebookPanelLogic } from '../NotebookPanel/notebookPanelLogic'
 import { NotebookListItemType } from '../types'
 import { DEFAULT_FILTERS, notebooksTableLogic } from './notebooksTableLogic'
 import { QuillNotebooksFilterMenu } from './QuillNotebooksFilterMenu'
+import { QuillPagedTableCard } from './QuillPagedTableCard'
 
 const WELCOME_DISMISS_KEY = 'notebooks-preview-banner'
 
@@ -252,32 +250,24 @@ export function QuillNotebooksTable(): JSX.Element {
             )
         }
         return (
-            <Card size="sm" flush className="pt-0">
-                <div
-                    className={cn('transition-opacity', notebooksResponseLoading && 'opacity-60')}
-                    aria-busy={notebooksResponseLoading}
-                    data-attr="notebooks-table"
-                >
-                    <DataTable
-                        columns={COLUMNS}
-                        data={rows}
-                        fullWidth
-                        size="sm"
-                        getRowId={(notebook) => notebook.short_id}
-                        sorting={sorting}
-                        onSortingChange={onSortingChange}
-                    />
-                </div>
-                {total > pageSize && pageSize > 0 && (
-                    <QuillTablePagination
-                        currentPage={pagination.currentPage ?? 1}
-                        pageCount={Math.ceil(total / pageSize)}
-                        pageSize={pageSize}
-                        total={total}
-                        onPageChange={setPage}
-                    />
-                )}
-            </Card>
+            <QuillPagedTableCard
+                loading={notebooksResponseLoading}
+                currentPage={pagination.currentPage ?? 1}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={setPage}
+                dataAttr="notebooks-table"
+            >
+                <DataTable
+                    columns={COLUMNS}
+                    data={rows}
+                    fullWidth
+                    size="sm"
+                    getRowId={(notebook) => notebook.short_id}
+                    sorting={sorting}
+                    onSortingChange={onSortingChange}
+                />
+            </QuillPagedTableCard>
         )
     }
 

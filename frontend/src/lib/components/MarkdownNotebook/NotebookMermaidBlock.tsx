@@ -11,6 +11,7 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 
+import { handleAtomicBlockKeyDown } from './atomicBlockKeyDown'
 import { updateNotebookCodeBlockText } from './documentModel'
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { QuillNotebookMermaidEditor } from './QuillNotebookMermaidEditor'
@@ -94,31 +95,15 @@ export function NotebookMermaidBlock({
     const saveDisabledReason = draft === node.text ? 'No changes to save' : undefined
 
     // The rendered diagram has no caret, so it uses the keyboard contract for atomic notebook blocks.
-    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        if (mode !== 'edit' || event.target !== event.currentTarget) {
-            return
-        }
-
-        if (event.key === 'Backspace' || event.key === 'Delete') {
-            event.preventDefault()
-            if (!deleteSelectedNotebookBlocks()) {
-                deleteNode()
-            }
-            return
-        }
-
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            if (moveFocusToAdjacentNode(node.id, event.key === 'ArrowDown' ? 'next' : 'previous', 0)) {
-                event.preventDefault()
-            }
-            return
-        }
-
-        if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault()
-            insertParagraphAfterNode()
-        }
-    }
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void =>
+        handleAtomicBlockKeyDown(event, {
+            mode,
+            nodeId: node.id,
+            deleteNode,
+            deleteSelectedNotebookBlocks,
+            moveFocusToAdjacentNode,
+            onEnter: insertParagraphAfterNode,
+        })
 
     const renderPreview = (code: string, naturalWidth: boolean): JSX.Element => (
         <PostHogErrorBoundary
