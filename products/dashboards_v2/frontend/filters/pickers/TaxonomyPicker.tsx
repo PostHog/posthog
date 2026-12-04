@@ -15,7 +15,7 @@ import {
     IconSearch,
     IconToggle,
 } from '@posthog/icons'
-import { Button, Input, Spinner, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
+import { Button, Input, Skeleton, Spinner, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
 import {
     ALL_TAB_ROWS,
@@ -113,6 +113,24 @@ export function Coverage({ share, shareOf }: { share: number; shareOf?: string }
     )
 }
 
+const SKELETON_WIDTHS = ['55%', '35%', '70%', '45%']
+
+function SkeletonRows({ withShare }: { withShare: boolean }): JSX.Element {
+    return (
+        <div aria-busy="true" aria-label="Loading">
+            {SKELETON_WIDTHS.map((width) => (
+                <div key={width} className="TaxonomyPicker__row TaxonomyPicker__row--skeleton">
+                    <Skeleton className="TaxonomyPicker__rowIcon" />
+                    <span className="TaxonomyPicker__rowText">
+                        <Skeleton className="TaxonomyPicker__skeletonLabel" style={{ width }} />
+                    </span>
+                    {withShare && <Skeleton className="TaxonomyPicker__skeletonShare" />}
+                </div>
+            ))}
+        </div>
+    )
+}
+
 export function TaxonomyPicker({
     kinds,
     onPick,
@@ -137,7 +155,14 @@ export function TaxonomyPicker({
         const out: Record<string, RankedKind> = {}
         for (const kind of kinds) {
             const state = states[kind.id]
-            out[kind.id] = rankKind(state.suggested, state.searched, search, recent[kind.id] ?? [], state.searchedFor)
+            out[kind.id] = rankKind(
+                state.suggested,
+                state.searched,
+                search,
+                recent[kind.id] ?? [],
+                state.searchedFor,
+                state.seen
+            )
         }
         return out
     }, [kinds, states, search, recent])
@@ -187,10 +212,9 @@ export function TaxonomyPicker({
         onPick(picked)
     }
 
-    const countOf = (kindId: string): string | undefined => {
-        const state = states[kindId]
-        return state.loading ? undefined : formatCount(ranked[kindId].total)
-    }
+    const totalOf = (kindId: string): number => Math.max(ranked[kindId].total, states[kindId].total ?? 0)
+    const countOf = (kindId: string): string | undefined =>
+        states[kindId].loading ? undefined : formatCount(totalOf(kindId))
 
     let index = 0
     const renderRow = (kind: TaxonomyKind, item: TaxonomyItem): JSX.Element => {
@@ -218,7 +242,12 @@ export function TaxonomyPicker({
                         <span className="TaxonomyPicker__rowKey">{item.key}</span>
                     )}
                 </span>
-                {item.share !== undefined && <Coverage share={item.share} shareOf={kind.shareOf} />}
+                {item.share !== undefined ? (
+                    <Coverage share={item.share} shareOf={kind.shareOf} />
+                ) : (
+                    kind.shareOf &&
+                    states[kind.id].seenLoading && <Skeleton className="TaxonomyPicker__skeletonShare" />
+                )}
                 {item.count !== undefined && (
                     <span className="TaxonomyPicker__rowCount">
                         {formatCount(item.count)}
@@ -232,13 +261,7 @@ export function TaxonomyPicker({
     const status = (kind: TaxonomyKind): JSX.Element | null => {
         const state = states[kind.id]
         if (state.loading) {
-            return (
-                <div className="TaxonomyPicker__skeleton" aria-label="Loading">
-                    {[70, 45, 85].map((width) => (
-                        <span key={width} style={{ width: `${width}%` }} />
-                    ))}
-                </div>
-            )
+            return <SkeletonRows withShare={!!kind.shareOf} />
         }
         if (state.failed && state.suggested.length === 0) {
             return (
@@ -284,6 +307,8 @@ export function TaxonomyPicker({
     }
 
     const activeKind = tab === ALL ? undefined : kinds.find((kind) => kind.id === tab)
+    const shareOf = kinds.find((kind) => kind.shareOf)?.shareOf
+    const sampling = (activeKind ? [activeKind] : kinds).some((kind) => states[kind.id].seenLoading)
     const shown = current && variant === 'split' ? current : undefined
 
     return (
@@ -328,7 +353,7 @@ export function TaxonomyPicker({
                                 const count =
                                     id === ALL
                                         ? kinds.every((other) => !states[other.id].loading)
-                                            ? formatCount(kinds.reduce((sum, other) => sum + ranked[other.id].total, 0))
+                                            ? formatCount(kinds.reduce((sum, other) => sum + totalOf(other.id), 0))
                                             : undefined
                                         : countOf(id)
                                 return (
@@ -339,7 +364,12 @@ export function TaxonomyPicker({
                                         data-attr={`dashboard-v2-taxonomy-tab-${id}`}
                                     >
                                         {kind?.shortLabel ?? 'All'}
-                                        {!compact && <span className="TaxonomyPicker__tabCount">{count ?? '…'}</span>}
+                                        {!compact &&
+                                            (count === undefined ? (
+                                                <Skeleton className="TaxonomyPicker__tabCountSkeleton" />
+                                            ) : (
+                                                <span className="TaxonomyPicker__tabCount">{count}</span>
+                                            ))}
                                     </ToggleGroupItem>
                                 )
                             })}
@@ -368,7 +398,7 @@ export function TaxonomyPicker({
                                           onClick={() => setTab(group.kind.id)}
                                           data-attr="dashboard-v2-taxonomy-show-all"
                                       >
-                                          Show all {formatCount(ranked[group.kind.id].total)}{' '}
+                                          Show all {formatCount(totalOf(group.kind.id))}{' '}
                                           {group.kind.label.toLowerCase()}
                                           <IconArrowRight />
                                       </button>
@@ -402,9 +432,16 @@ export function TaxonomyPicker({
                           )}
                     {activeKind && (rows.length === 0 ? status(activeKind) : searchingRow(activeKind))}
                 </div>
-                {!compact && kinds.some((kind) => kind.shareOf) && (
-                    <div className="TaxonomyPicker__footer">
-                        % is how many {kinds.find((kind) => kind.shareOf)?.shareOf} have the property set
+                {!compact && shareOf && (
+                    <div className="TaxonomyPicker__footer" aria-live="polite">
+                        {sampling ? (
+                            <>
+                                <Spinner className="TaxonomyPicker__spinner" /> Checking {shareOf} for how often each
+                                property is set…
+                            </>
+                        ) : (
+                            `% is how many ${shareOf} have the property set`
+                        )}
                     </div>
                 )}
             </div>
@@ -499,9 +536,9 @@ function Details({
                 <>
                     <div className="TaxonomyPicker__heading">Top values</div>
                     {shown === undefined ? (
-                        <div className="TaxonomyPicker__skeleton" aria-label="Loading">
-                            {[80, 55, 65, 40].map((width) => (
-                                <span key={width} style={{ width: `${width}%` }} />
+                        <div className="TaxonomyPicker__skeleton" aria-busy="true" aria-label="Loading">
+                            {['80%', '55%', '65%', '40%'].map((width) => (
+                                <Skeleton key={width} className="TaxonomyPicker__skeletonLabel" style={{ width }} />
                             ))}
                         </div>
                     ) : shown === null ? (
