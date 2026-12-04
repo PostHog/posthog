@@ -1,0 +1,1095 @@
+import {
+    LogicWrapper,
+    MakeLogicType,
+    actions,
+    afterMount,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
+import { forms } from 'kea-forms'
+import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
+import { loaders } from 'kea-loaders'
+import { beforeUnload, router } from 'kea-router'
+import { CombinedLocation } from 'kea-router/lib/utils'
+import posthog from 'posthog-js'
+
+import api from 'lib/api'
+import { scrollToFormError } from 'lib/forms/scrollToFormError'
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { objectsEqual } from 'lib/utils/objects'
+import { recordingsQueryToUniversalFilters } from 'scenes/session-recordings/filters/recordingsQueryConversions'
+import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
+
+import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
+
+import {
+    visionScannersAffectedCohortCreate,
+    visionScannersCreate,
+    visionScannersPartialUpdate,
+    visionScannersRetrieve,
+} from '../generated/api'
+import type { ReplayScannerApi, ScannerTypeEnumApi } from '../generated/api.schemas'
+import { refreshVisionQuota } from '../logics/visionQuotaLogic'
+import { draftChanges, scannerModelChoice } from './draftChanges'
+import { clampDurationFilter, durationFilterError } from './durationBounds'
+import {
+    ExperimentScannerContext,
+    buildExperimentTargeting,
+    experimentScannerConfig,
+    scannerExperimentScope,
+} from './experimentTargeting'
+import { newScanner } from './newScanner'
+import { saveScannerEnabled } from './saveScannerEnabled'
+import {
+    ScannerEditorStep,
+    advancesWithoutSubmit,
+    firstErroredScannerStep,
+    nextScannerEditorStep,
+    scannerEditorSceneLogic,
+    scannerEditorSteps,
+    scannerStepErrors,
+    scannerStepUrl,
+    scannerStepUrlWithParams,
+} from './scannerEditorSceneLogic'
+import { type scannerWizardLogicValues, scannerWizardLogic } from './scannerWizardLogic'
+import {
+    MAX_CREDIT_LIMIT,
+    ScannerConfig,
+    defaultScannerName,
+    ScannerFormValues,
+    ScannerType,
+    ReplayScanner,
+    scannerFromApi,
+    scannerToApiBody,
+    scannerToPatchedApiBody,
+} from './types'
+
+/** Narrows a cohort to one monitor verdict or one classifier category; empty means the type's default. */
+export interface AffectedCohortQualifier {
+    verdict?: ObservationVerdictValue
+    tag?: string
+}
+
+export interface ReplayScannerLogicProps {
+    id: string
+}
+
+export type ObservationVerdictValue = 'yes' | 'no' | 'inconclusive'
+
+function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
+    if (scannerType === 'summarizer') {
+        return { prompt: '', length: 'medium' }
+    }
+    if (scannerType === 'classifier') {
+        return { prompt: '', tags: [], multi_label: true }
+    }
+    if (scannerType === 'scorer') {
+        return { prompt: '', scale: { min: 0, max: 10 } }
+    }
+    if (scannerType === 'experiment') {
+        return { prompt: '', length: 'medium', experiment_id: null, variants: null, balance_variants: true }
+    }
+    return { prompt: '' }
+}
+
+function omitQuery(scanner: ReplayScanner): Omit<ReplayScanner, 'query'> {
+    const { query: _query, ...rest } = scanner
+    return rest
+}
+
+export function omitStamps(scanner: ReplayScanner): Omit<ReplayScanner, 'created_at' | 'updated_at' | 'last_swept_at'> {
+    const { created_at: _created, updated_at: _updated, last_swept_at: _swept, ...rest } = scanner
+    return rest
+}
+
+/** The fields a toggle moves, copied from the saved scanner so the status updates without a reload. */
+function enabledFields(saved: ReplayScannerApi): Pick<ReplayScannerApi, 'enabled' | 'disabled_reason' | 'created_by'> {
+    return { enabled: saved.enabled, disabled_reason: saved.disabled_reason, created_by: saved.created_by }
+}
+
+function freeOnlyFields(
+    saved: ReplayScannerApi
+): Pick<ReplayScannerApi, 'free_only' | 'limit_reached' | 'limit_from_free_credits' | 'credits_used_against_limit'> {
+    return {
+        free_only: saved.free_only,
+        limit_reached: saved.limit_reached,
+        limit_from_free_credits: saved.limit_from_free_credits,
+        credits_used_against_limit: saved.credits_used_against_limit,
+    }
+}
+
+/** Without the wizard mounted, nothing set how the form was built, so it reads as built by hand. */
+function newScannerProvenance(
+    scannerId: string
+): Pick<scannerWizardLogicValues, 'creationMethod' | 'entryPoint' | 'goalDraftBaseline'> {
+    const wizard = scannerWizardLogic.findMounted({ id: scannerId })?.values
+    return {
+        creationMethod: wizard?.creationMethod ?? 'scratch',
+        entryPoint: wizard?.entryPoint ?? null,
+        goalDraftBaseline: wizard?.goalDraftBaseline ?? null,
+    }
+}
+
+// Generated by kea-typegen. Update if you're an agent, ignore if you're human.
+export interface replayScannerLogicValues {
+    affectedCohort: {
+        cohort_id: number
+    } | null
+    affectedCohortLoading: boolean
+    durationValidationError: string | null
+    experimentContext: ExperimentScannerContext | null
+    experimentContextLinked: boolean
+    hasUnsavedChanges: boolean
+    isNew: boolean
+    isScannerSubmitting: boolean
+    isScannerValid: boolean
+    linkedExperimentContext: ExperimentScannerContext | null
+    lockedToExperimentScanner: boolean
+    originalScanner: ScannerFormValues | null
+    savingCohortKey: string | null
+    scanner: ScannerFormValues
+    scannerAllErrors: Record<string, any>
+    scannerChanged: boolean
+    scannerErrors: DeepPartialMap<ScannerFormValues, ValidationErrorType>
+    scannerHasErrors: boolean
+    scannerLoading: boolean
+    scannerManualErrors: Record<string, any>
+    scannerTouched: boolean
+    scannerTouches: Record<string, boolean>
+    scannerValidationErrors: DeepPartialMap<ScannerFormValues, ValidationErrorType>
+    showScannerErrors: boolean
+    sidePanelContext: SidePanelSceneContext | null
+    stepErrors: Partial<Record<ScannerEditorStep, string[]>>
+    togglingEnabled: boolean
+    turningOffFreeOnly: boolean
+    turningOnSelfDriving: boolean
+}
+
+// Generated by kea-typegen. Update if you're an agent, ignore if you're human.
+export interface replayScannerLogicActions {
+    clearClassifierTags: () => {
+        value: true
+    }
+    detachExperimentContext: () => {
+        value: true
+    }
+    discardScannerDraft: () => {
+        value: true
+    }
+    linkExperimentContext: (context: ExperimentScannerContext) => {
+        context: ExperimentScannerContext
+    }
+    loadScanner: () => {
+        value: true
+    }
+    loadScannerFailure: () => {
+        value: true
+    }
+    loadScannerSuccess: (scanner: ScannerFormValues) => {
+        scanner: ScannerFormValues
+    }
+    rebuildExperimentContext: (linkedExperimentId?: number | null) => {
+        linkedExperimentId: number | null
+    }
+    resetScanner: (values?: ScannerFormValues) => {
+        values?: ScannerFormValues
+    }
+    saveAffectedCohort: (
+        windowDays: number,
+        qualifier?: AffectedCohortQualifier
+    ) => {
+        qualifier: AffectedCohortQualifier
+        windowDays: number
+    }
+    saveAffectedCohortFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    saveAffectedCohortSuccess: (
+        affectedCohort: {
+            cohort_id: number
+        } | null,
+        payload?: {
+            qualifier: AffectedCohortQualifier
+            windowDays: number
+        }
+    ) => {
+        affectedCohort: {
+            cohort_id: number
+        } | null
+        payload?: {
+            qualifier: AffectedCohortQualifier
+            windowDays: number
+        }
+    }
+    scannerDashboardLinked: (dashboardId: number) => {
+        dashboardId: number
+    }
+    scannerSaved: (scanner: ScannerFormValues) => {
+        scanner: ScannerFormValues
+    }
+    scannerWatermarkRefreshed: (scanner: ReplayScanner) => {
+        scanner: ReplayScanner
+    }
+    setExperimentContext: (context: ExperimentScannerContext | null) => {
+        context: ExperimentScannerContext | null
+    }
+    setExperimentVariant: (variantKey: string | null) => {
+        variantKey: string | null
+    }
+    setScannerExperiment: (experimentId: number | null) => {
+        experimentId: number | null
+    }
+    setScannerManualErrors: (errors: Record<string, any>) => {
+        errors: Record<string, any>
+    }
+    setScannerType: (scannerType: ScannerType) => {
+        scannerType: ScannerTypeEnumApi
+    }
+    setScannerValue: (
+        key: FieldName,
+        value: any
+    ) => {
+        name: FieldName
+        value: any
+    }
+    setScannerValues: (values: DeepPartial<ScannerFormValues>) => {
+        values: DeepPartial<ScannerFormValues>
+    }
+    submitScanner: () => {
+        value: boolean
+    }
+    submitScannerFailure: (
+        error: Error,
+        errors: Record<string, any>
+    ) => {
+        error: Error
+        errors: Record<string, any>
+    }
+    submitScannerRequest: (scanner: ScannerFormValues) => {
+        scanner: ScannerFormValues
+    }
+    submitScannerSuccess: (scanner: ScannerFormValues) => {
+        scanner: ScannerFormValues
+    }
+    toggleEnabled: () => {
+        value: true
+    }
+    toggleEnabledFailure: () => {
+        value: true
+    }
+    toggleEnabledSuccess: (saved: ReplayScannerApi) => {
+        saved: ReplayScannerApi
+    }
+    touchScannerField: (key: string) => {
+        key: string
+    }
+    turnOffFreeOnly: () => {
+        value: true
+    }
+    turnOffFreeOnlyFailure: () => {
+        value: true
+    }
+    turnOffFreeOnlySuccess: (saved: ReplayScannerApi) => {
+        saved: ReplayScannerApi
+    }
+    turnOnSelfDriving: () => {
+        value: true
+    }
+    turnOnSelfDrivingFailure: () => {
+        value: true
+    }
+    turnOnSelfDrivingSuccess: (
+        scannerVersion: number,
+        updatedAt: string
+    ) => {
+        scannerVersion: number
+        updatedAt: string
+    }
+}
+
+// Generated by kea-typegen. Update if you're an agent, ignore if you're human.
+export interface replayScannerLogicMeta {
+    key: string
+    __keaTypeGenInternalSelectorTypes: {
+        isNew: (id: string) => boolean
+        durationValidationError: (scanner: ScannerFormValues) => string | null
+        stepErrors: (
+            showScannerErrors: boolean,
+            scannerValidationErrors: DeepPartialMap<ScannerFormValues, ValidationErrorType>,
+            durationValidationError: string | null
+        ) => Partial<Record<ScannerEditorStep, string[]>>
+        linkedExperimentContext: (
+            experimentContext: ExperimentScannerContext | null,
+            experimentContextLinked: boolean
+        ) => ExperimentScannerContext | null
+        lockedToExperimentScanner: (
+            linkedExperimentContext: ExperimentScannerContext | null,
+            scanner: ScannerFormValues
+        ) => boolean
+        hasUnsavedChanges: (scanner: ScannerFormValues, originalScanner: ScannerFormValues | null) => boolean
+        sidePanelContext: (scanner: ScannerFormValues, isNew: boolean) => SidePanelSceneContext | null
+    }
+}
+
+export type replayScannerLogicType = MakeLogicType<
+    replayScannerLogicValues,
+    replayScannerLogicActions,
+    ReplayScannerLogicProps,
+    replayScannerLogicMeta
+>
+
+export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<replayScannerLogicType>([
+    path(['products', 'replay_vision', 'frontend', 'replay_scanners', 'replayScannerLogic']),
+    props({} as ReplayScannerLogicProps),
+    key((props) => props.id),
+
+    actions({
+        loadScanner: true,
+        loadScannerSuccess: (scanner: ScannerFormValues) => ({ scanner }),
+        loadScannerFailure: true,
+        // Background refetches use this instead of loadScannerSuccess, which also resets the form,
+        // originalScanner, and submitIntent, and can refire the observation loads.
+        scannerWatermarkRefreshed: (scanner: ReplayScanner) => ({ scanner }),
+        setExperimentContext: (context: ExperimentScannerContext | null) => ({ context }),
+        // The context of an experiment the wizard was entered from, as opposed to one picked in the editor.
+        linkExperimentContext: (context: ExperimentScannerContext) => ({ context }),
+        setExperimentVariant: (variantKey: string | null) => ({ variantKey }),
+        setScannerExperiment: (experimentId: number | null) => ({ experimentId }),
+        detachExperimentContext: true,
+        // Pass the experiment the wizard was entered from to restore that link with the context.
+        rebuildExperimentContext: (linkedExperimentId: number | null = null) => ({ linkedExperimentId }),
+        saveAffectedCohort: (windowDays: number, qualifier: AffectedCohortQualifier = {}) => ({
+            windowDays,
+            qualifier,
+        }),
+        setScannerType: (scannerType: ScannerType) => ({ scannerType }),
+        discardScannerDraft: true,
+        // Fired only after an actual API write, unlike submitScannerSuccess (which the advance path emits too).
+        scannerSaved: (scanner: ScannerFormValues) => ({ scanner }),
+        clearClassifierTags: true,
+        toggleEnabled: true,
+        toggleEnabledSuccess: (saved: ReplayScannerApi) => ({ saved }),
+        toggleEnabledFailure: true,
+        turnOffFreeOnly: true,
+        turnOffFreeOnlySuccess: (saved: ReplayScannerApi) => ({ saved }),
+        turnOffFreeOnlyFailure: true,
+        turnOnSelfDriving: true,
+        turnOnSelfDrivingSuccess: (scannerVersion: number, updatedAt: string) => ({ scannerVersion, updatedAt }),
+        scannerDashboardLinked: (dashboardId: number) => ({ dashboardId }),
+        turnOnSelfDrivingFailure: true,
+    }),
+
+    forms(({ props, actions }) => ({
+        scanner: {
+            defaults: newScanner(teamLogic.findMounted()?.values.currentTeam?.name),
+            errors: (scanner: ScannerFormValues) => {
+                // API-loaded scanners never carry the UI-only toggle, so fall back to whether a limit is set.
+                const creditLimitEnabled = scanner.credit_limit_enabled ?? scanner.credit_limit != null
+                const configErrors: Record<string, string | undefined> = {}
+                if (!scanner.scanner_config?.prompt?.trim()) {
+                    configErrors.prompt = 'Prompt is required'
+                }
+                if (scanner.scanner_type === 'classifier') {
+                    const tags = scanner.scanner_config.tags ?? []
+                    if (tags.length === 0) {
+                        configErrors.tags = 'Add at least one category'
+                    } else if (tags.some((t) => !t.trim())) {
+                        configErrors.tags = "Categories can't be blank"
+                    } else if (new Set(tags.map((t) => t.trim().toLowerCase())).size !== tags.length) {
+                        configErrors.tags = 'Categories must be unique'
+                    }
+                }
+                if (scanner.scanner_type === 'experiment' && !scanner.scanner_config.experiment_id) {
+                    configErrors.experiment_id = 'Pick an experiment'
+                }
+                if (scanner.scanner_type === 'scorer') {
+                    const { min, max } = scanner.scanner_config.scale
+                    if (
+                        typeof min !== 'number' ||
+                        typeof max !== 'number' ||
+                        !Number.isFinite(min) ||
+                        !Number.isFinite(max)
+                    ) {
+                        configErrors.scale = 'Scale min and max must be numbers'
+                    } else if (min >= max) {
+                        configErrors.scale = 'Scale max must be greater than min'
+                    }
+                }
+                return {
+                    sampling_rate:
+                        scanner.sampling_rate > 0 && scanner.sampling_rate <= 1
+                            ? undefined
+                            : 'Sampling rate must be between 0% and 100%',
+                    credit_limit:
+                        creditLimitEnabled && scanner.credit_limit == null
+                            ? // The toggle is on with an empty field. Block the save rather than silently saving as unlimited.
+                              'Enter a limit, or turn the limit off'
+                            : scanner.credit_limit == null ||
+                                (Number.isInteger(scanner.credit_limit) &&
+                                    scanner.credit_limit >= 1 &&
+                                    scanner.credit_limit <= MAX_CREDIT_LIMIT)
+                              ? undefined
+                              : `The limit must be a whole number of credits between 1 and ${MAX_CREDIT_LIMIT.toLocaleString()}`,
+                    scanner_config: Object.keys(configErrors).length > 0 ? configErrors : undefined,
+                }
+            },
+            submit: async (scanner: ScannerFormValues) => {
+                // A non-final step only ever offers "Next", so any submit there advances rather than persisting.
+                // Enter would otherwise save an existing scanner and leave the wizard from the middle of it.
+                const editor = scannerEditorSceneLogic.findMounted()
+                const currentStep = editor?.values.step ?? 'configure'
+                // The overview step sits outside the manual wizard's step list, so its submit must
+                // persist rather than resolve to the list's first step and navigate there.
+                const nextStep = nextScannerEditorStep(currentStep, editor?.values.steps ?? scannerEditorSteps(false))
+                if (nextStep) {
+                    router.actions.push(scannerStepUrlWithParams(nextStep, props.id, router.values.searchParams))
+                    return
+                }
+                const teamId = teamLogic.values.currentTeamId
+                if (!teamId) {
+                    return
+                }
+                // credit_limit_enabled is UI-only form state; the API payload carries only credit_limit itself.
+                const { credit_limit_enabled: _creditLimitEnabled, ...rest } = scanner
+                // The name is optional in the UI but required by the API, so an emptied one falls back.
+                const apiScanner = {
+                    ...rest,
+                    name:
+                        rest.name?.trim() || defaultScannerName(teamLogic.values.currentTeam?.name, rest.scanner_type),
+                }
+                const body = apiScanner.query == null ? omitQuery(apiScanner) : apiScanner
+                try {
+                    if (props.id === 'new') {
+                        const { creationMethod, entryPoint, goalDraftBaseline } = newScannerProvenance(props.id)
+                        // Telemetry only, and only on create: the API reports it and drops it, so a
+                        // saved scanner can be attributed to how it was built. An edit says nothing
+                        // about that, so the update payload below leaves it out.
+                        const response = await visionScannersCreate(
+                            String(teamId),
+                            scannerToApiBody({
+                                ...body,
+                                creation_method: creationMethod,
+                                entry_point: entryPoint,
+                            })
+                        )
+                        if (creationMethod === 'ai') {
+                            // Null changes mean the drafted form is unknown, not that it was saved unchanged.
+                            const changes = goalDraftBaseline ? draftChanges(goalDraftBaseline, scanner) : null
+                            posthog.capture('replay_vision_scanner_draft_saved', {
+                                scanner_id: response.id,
+                                draft_edited: changes ? changes.length > 0 : null,
+                                draft_changes: changes,
+                                drafted_scanner_type: goalDraftBaseline?.scanner_type ?? null,
+                                scanner_type: scanner.scanner_type,
+                                entry_point: entryPoint,
+                            })
+                        }
+                        // Whether a person overrode the model the AI draft or the default offered, and in which direction.
+                        posthog.capture('replay_vision_scanner_model_chosen', {
+                            scanner_id: response.id,
+                            creation_method: creationMethod,
+                            entry_point: entryPoint,
+                            ...scannerModelChoice(creationMethod, goalDraftBaseline, scanner.model),
+                        })
+                        actions.scannerSaved(scanner)
+                        leaveScannerEditor(props.id, urls.replayVision(response.id))
+                        // First scheduled results are minutes away, so the copy matches the Overview's
+                        // pending panel and the button hands off to the instant on-demand tab.
+                        lemonToast.success('Scanner created. First scan in progress.', {
+                            button: {
+                                label: 'Scan a recording now',
+                                action: () => router.actions.push(`${urls.replayVision(response.id)}?tab=run`),
+                                dataAttr: 'vision-scanner-created-scan-now',
+                            },
+                        })
+                    } else {
+                        // The toggles own `enabled`, and the sweep may have turned the scanner off while the form was open.
+                        const { enabled: _enabled, ...editedFields } = body
+                        await visionScannersPartialUpdate(
+                            String(teamId),
+                            props.id,
+                            scannerToPatchedApiBody(editedFields)
+                        )
+                        actions.scannerSaved(scanner)
+                        lemonToast.success('Scanner saved')
+                        leaveScannerEditor(props.id, urls.replayVision(props.id))
+                    }
+                } catch (error: any) {
+                    // A duplicate name is the one field error the details step can fix, so route back to it.
+                    if (error.attr === 'name' && error.detail) {
+                        actions.setScannerManualErrors({ name: error.detail })
+                        // From the goal overview, mark the trip so the details step returns there after the fix.
+                        router.actions.push(
+                            scannerStepUrlWithParams(
+                                'details',
+                                props.id,
+                                currentStep === 'overview'
+                                    ? { ...router.values.searchParams, from: 'overview' }
+                                    : router.values.searchParams
+                            )
+                        )
+                        lemonToast.error(error.detail)
+                        throw error
+                    }
+                    lemonToast.error(`Failed to save scanner${error.detail ? `: ${error.detail}` : ''}`)
+                    throw error
+                }
+            },
+        },
+    })),
+
+    loaders(({ props, values }) => ({
+        affectedCohort: [
+            null as { cohort_id: number } | null,
+            {
+                saveAffectedCohort: async ({ windowDays, qualifier }) => {
+                    const teamId = teamLogic.values.currentTeamId
+                    if (!teamId || props.id === 'new') {
+                        return values.affectedCohort
+                    }
+                    try {
+                        const response = await visionScannersAffectedCohortCreate(String(teamId), props.id, {
+                            window_days: windowDays,
+                            ...qualifier,
+                        })
+                        lemonToast.success(
+                            `Cohort "${response.name}" created with ${response.users_in_cohort.toLocaleString()} ${
+                                response.users_in_cohort === 1 ? 'person' : 'people'
+                            }`,
+                            {
+                                button: {
+                                    label: 'View cohort',
+                                    action: () => router.actions.push(urls.cohort(response.cohort_id)),
+                                },
+                            }
+                        )
+                        return { cohort_id: response.cohort_id }
+                    } catch (error: any) {
+                        lemonToast.error(`Failed to create cohort${error?.detail ? `: ${error.detail}` : ''}`)
+                        return values.affectedCohort
+                    }
+                },
+            },
+        ],
+    })),
+
+    reducers({
+        savingCohortKey: [
+            null as string | null,
+            {
+                saveAffectedCohort: (_, { qualifier }) => qualifier.verdict ?? qualifier.tag ?? null,
+                saveAffectedCohortSuccess: () => null,
+                saveAffectedCohortFailure: () => null,
+            },
+        ],
+        scanner: {
+            // Only the sweep watermark lands, so a background refresh can't clobber unsaved form edits.
+            scannerWatermarkRefreshed: (state: ReplayScanner, { scanner }: { scanner: ReplayScanner }) =>
+                state ? { ...state, last_swept_at: scanner.last_swept_at } : scanner,
+            scannerDashboardLinked: (state: ReplayScanner, { dashboardId }: { dashboardId: number }) =>
+                state ? { ...state, dashboard_id: dashboardId, dashboard_suggested: false } : state,
+        },
+        experimentContext: [
+            null as ExperimentScannerContext | null,
+            {
+                setExperimentContext: (_, { context }) => context,
+                linkExperimentContext: (_, { context }) => context,
+                setExperimentVariant: (state, { variantKey }) => (state ? { ...state, variantKey } : state),
+                detachExperimentContext: () => null,
+            },
+        ],
+        // Only an experiment the wizard was entered from carries into a new start. One picked in the
+        // editor belongs to that scanner, so a starting point clicked later must not inherit it.
+        experimentContextLinked: [
+            false,
+            {
+                linkExperimentContext: () => true,
+                setExperimentContext: () => false,
+                detachExperimentContext: () => false,
+            },
+        ],
+        originalScanner: [
+            null as ScannerFormValues | null,
+            {
+                loadScannerSuccess: (_, { scanner }) => scanner,
+                // Keyed on the real save, not submitScannerSuccess — kea-forms fires that on the no-API advance path too.
+                scannerSaved: (_, { scanner }) => scanner,
+                toggleEnabledSuccess: (state, { saved }) =>
+                    state ? { ...state, ...freeOnlyFields(saved), ...enabledFields(saved) } : state,
+                turnOffFreeOnlySuccess: (state, { saved }) =>
+                    state ? { ...state, ...freeOnlyFields(saved), ...enabledFields(saved) } : state,
+                // Self-driving changes the prompt the model gets, so the backend bumps the version with it.
+                turnOnSelfDrivingSuccess: (state, { scannerVersion, updatedAt }) =>
+                    state
+                        ? { ...state, emits_signals: true, scanner_version: scannerVersion, updated_at: updatedAt }
+                        : state,
+                // Mirrors the `scanner` patch so linking a dashboard never leaves the form looking edited.
+                scannerDashboardLinked: (state, { dashboardId }) =>
+                    state ? { ...state, dashboard_id: dashboardId, dashboard_suggested: false } : state,
+            },
+        ],
+        togglingEnabled: [
+            false,
+            {
+                toggleEnabled: () => true,
+                toggleEnabledSuccess: () => false,
+                toggleEnabledFailure: () => false,
+            },
+        ],
+        turningOffFreeOnly: [
+            false,
+            {
+                turnOffFreeOnly: () => true,
+                turnOffFreeOnlySuccess: () => false,
+                turnOffFreeOnlyFailure: () => false,
+            },
+        ],
+        turningOnSelfDriving: [
+            false,
+            {
+                turnOnSelfDriving: () => true,
+                turnOnSelfDrivingSuccess: () => false,
+                turnOnSelfDrivingFailure: () => false,
+            },
+        ],
+        scannerLoading: [
+            false,
+            {
+                loadScanner: () => true,
+                loadScannerSuccess: () => false,
+                loadScannerFailure: () => false,
+            },
+        ],
+    }),
+
+    selectors({
+        isNew: [(_, p) => [p.id], (id: string) => id === 'new'],
+        // A duration filter that can't overlap Vision's scannable window would scan nothing (e.g. active time
+        // > 1h, which the ceiling always skips). Surfaced as a save-blocking reason rather than a form error,
+        // since kea-forms can't attach a scalar error to the object-typed `query` field.
+        durationValidationError: [
+            (s) => [s.scanner],
+            (scanner: ReplayScanner | null): string | null => {
+                const durationFilter = scanner?.query
+                    ? recordingsQueryToUniversalFilters(scanner.query).duration?.[0]
+                    : undefined
+                return durationFilter ? durationFilterError(clampDurationFilter(durationFilter)) : null
+            },
+        ],
+        // Stepper badges show errors only after a failed submit; until then every step reads clean.
+        stepErrors: [
+            (s) => [s.showScannerErrors, s.scannerValidationErrors, s.durationValidationError],
+            (
+                showScannerErrors: boolean,
+                scannerValidationErrors: DeepPartialMap<ScannerFormValues, ValidationErrorType>,
+                durationValidationError: string | null
+            ): Partial<Record<ScannerEditorStep, string[]>> =>
+                showScannerErrors
+                    ? scannerStepErrors({ ...scannerValidationErrors, duration: durationValidationError })
+                    : {},
+        ],
+        linkedExperimentContext: [
+            (s) => [s.experimentContext, s.experimentContextLinked],
+            (
+                experimentContext: ExperimentScannerContext | null,
+                experimentContextLinked: boolean
+            ): ExperimentScannerContext | null => (experimentContextLinked ? experimentContext : null),
+        ],
+        // Started from an experiment as an experiment scanner: the experiment fixes the type, so the
+        // wizard offers no other type and no goal step.
+        lockedToExperimentScanner: [
+            (s) => [s.linkedExperimentContext, s.scanner],
+            (linkedExperimentContext: ExperimentScannerContext | null, scanner: ScannerFormValues | null): boolean =>
+                !!linkedExperimentContext && scanner?.scanner_type === 'experiment',
+        ],
+        hasUnsavedChanges: [
+            (s) => [s.scanner, s.originalScanner],
+            (scanner: ReplayScanner | null, original: ReplayScanner | null): boolean => {
+                if (!scanner || !original) {
+                    return false
+                }
+                return !objectsEqual(omitStamps(scanner), omitStamps(original))
+            },
+        ],
+        [SIDE_PANEL_CONTEXT_KEY]: [
+            (s) => [s.scanner, s.isNew],
+            (scanner: ReplayScanner | null, isNew: boolean): SidePanelSceneContext | null => {
+                return scanner && !isNew
+                    ? {
+                          access_control_resource: 'replay_scanner',
+                          access_control_resource_id: scanner.id,
+                      }
+                    : null
+            },
+        ],
+    }),
+
+    listeners(({ actions, props, values }) => {
+        return {
+            // kea-forms' exact rejection for failed client-side validation. API failures toast in submit's catch.
+            submitScannerFailure: async ({ error }) => {
+                if (error?.message !== 'Validation Failed') {
+                    return
+                }
+                const editor = scannerEditorSceneLogic.findMounted()
+                const currentStep = editor?.values.step
+                const recordingsFirst = editor?.values.recordingsFirst ?? false
+                const steps = scannerEditorSteps(recordingsFirst)
+                const errors = { ...values.scannerValidationErrors, duration: values.durationValidationError }
+                // Enter submits the whole form, so leaving a step whose own fields are clean must behave like
+                // its Next button: move on, rather than red-flag fields the user has not reached yet.
+                if (currentStep && advancesWithoutSubmit(currentStep, recordingsFirst, errors)) {
+                    const next = nextScannerEditorStep(currentStep, steps)
+                    if (next) {
+                        router.actions.push(scannerStepUrlWithParams(next, props.id, router.values.searchParams))
+                    }
+                    return
+                }
+                const erroredStep = firstErroredScannerStep(errors, steps)
+                if (erroredStep && erroredStep !== currentStep) {
+                    router.actions.push(scannerStepUrlWithParams(erroredStep, props.id, router.values.searchParams))
+                }
+                // Yield so the step change renders before scrollToFormError looks for `.Field--error`.
+                await Promise.resolve()
+                scrollToFormError({
+                    fallbackErrorMessage: 'Some scanner settings are invalid. Check each step for errors.',
+                })
+            },
+
+            loadScanner: async () => {
+                // The wizard builds the new-scanner form.
+                if (props.id === 'new') {
+                    return
+                }
+                const teamId = teamLogic.values.currentTeamId
+                if (!teamId) {
+                    actions.loadScannerFailure() // Clear the loading flag — a bare return would spin forever.
+                    return
+                }
+                try {
+                    const response = await visionScannersRetrieve(String(teamId), props.id)
+                    const scanner = scannerFromApi(response)
+                    // The API never carries the UI-only toggle; materialize it so clearing a loaded limit
+                    // still blocks the save instead of silently saving as unlimited.
+                    actions.loadScannerSuccess({ ...scanner, credit_limit_enabled: scanner.credit_limit != null })
+                } catch (error: any) {
+                    lemonToast.error(`Failed to load scanner${error.detail ? `: ${error.detail}` : ''}`)
+                    actions.loadScannerFailure()
+                    router.actions.replace(urls.replayVision())
+                }
+            },
+
+            loadScannerSuccess: ({ scanner }) => {
+                actions.setScannerValues(scanner)
+                actions.rebuildExperimentContext()
+            },
+
+            // Rebuilds the experiment context from the form's current experiment — a loaded scanner
+            // or a restored draft — so the editor can name it and list its variants wherever it came
+            // from. The API hides the experiment from viewers denied it, so this never fetches an
+            // experiment the viewer can't see. Fails soft: without the context the scanner still
+            // edits normally.
+            rebuildExperimentContext: async ({ linkedExperimentId }) => {
+                const scope = scannerExperimentScope(values.scanner)
+                if (!scope) {
+                    // A card left over from earlier targeting would keep offering variants of an
+                    // experiment this scanner no longer watches, and the picker would re-persist it.
+                    if (values.experimentContext) {
+                        actions.setExperimentContext(null)
+                    }
+                    return
+                }
+                if (values.experimentContext?.experiment.id === scope.experimentId) {
+                    return
+                }
+                try {
+                    const experiment = await api.experiments.get(scope.experimentId)
+                    // The form's targeting can change while this request is in flight (starting from scratch or
+                    // a draft discard resets it), so re-check before installing the card. Otherwise a late
+                    // response restores a card for targeting the scanner no longer carries, which a later
+                    // variant change would then re-persist.
+                    const current = scannerExperimentScope(values.scanner)
+                    if (
+                        current?.experimentId !== scope.experimentId ||
+                        values.experimentContext?.experiment.id === scope.experimentId
+                    ) {
+                        return
+                    }
+                    // The experiment type picks variants in its own config; only legacy targeting
+                    // narrows to one variant through the card.
+                    const variantKey =
+                        values.scanner?.scanner_type === 'experiment' ? null : (current.variants?.[0] ?? null)
+                    const context = { experiment, variantKey }
+                    if (linkedExperimentId === scope.experimentId) {
+                        actions.linkExperimentContext(context)
+                    } else {
+                        actions.setExperimentContext(context)
+                    }
+                } catch {
+                    // The card simply doesn't render; targeting stays intact on the scanner.
+                }
+            },
+
+            // The variants belong to the old experiment, so they reset with it. Only an unsaved scanner
+            // gets here: the API fixes the experiment after creation.
+            // Legacy targeting only. The reducer has already stored the new key; targeting lives in its
+            // own field, so a variant change never touches `query` and filters added by hand survive.
+            setExperimentVariant: () => {
+                const context = values.experimentContext
+                if (!context) {
+                    return
+                }
+                actions.setScannerValue('experiment_targeting', buildExperimentTargeting(context))
+            },
+
+            setScannerExperiment: ({ experimentId }) => {
+                // A failed rebuild would otherwise leave the previous experiment's context in place.
+                if (values.experimentContext && values.experimentContext.experiment.id !== experimentId) {
+                    actions.setExperimentContext(null)
+                }
+                actions.setScannerValues({ scanner_config: { experiment_id: experimentId, variants: null } })
+                actions.rebuildExperimentContext()
+            },
+
+            // Clearing the context alone would leave the persisted targeting silently filtering to
+            // exposed persons with nothing in the Triggers UI able to show or remove it.
+            detachExperimentContext: () => {
+                if (values.scanner?.experiment_targeting) {
+                    actions.setScannerValue('experiment_targeting', null)
+                }
+            },
+
+            // Changing type keeps the rest of the form: it spreads `current`, so an experiment
+            // prefill's name and query carry over untouched. Only the config is reset for the new type.
+            setScannerType: ({ scannerType }) => {
+                const current = values.scanner
+                if (!current) {
+                    return
+                }
+                const teamName = teamLogic.values.currentTeam?.name
+                // Only re-derive a name the user never edited, so a typed name always survives a type change.
+                const keepsDefaultName =
+                    !current.name?.trim() || current.name === defaultScannerName(teamName, current.scanner_type)
+                const context = values.experimentContext
+                // A wizard entered from an experiment keeps watching it when the type returns to experiment.
+                const config =
+                    scannerType === 'experiment' && context
+                        ? experimentScannerConfig(context.experiment, context.variantKey ? [context.variantKey] : null)
+                        : defaultConfigForType(scannerType)
+                actions.resetScanner({
+                    ...current,
+                    name: keepsDefaultName ? defaultScannerName(teamName, scannerType) : current.name,
+                    scanner_type: scannerType,
+                    scanner_config: config,
+                } as ScannerFormValues)
+            },
+
+            clearClassifierTags: () => {
+                const scanner = values.scanner
+                if (!scanner || scanner.scanner_type !== 'classifier') {
+                    return
+                }
+                if ((scanner.scanner_config.tags ?? []).length > 0) {
+                    actions.setScannerValue(['scanner_config', 'tags'], [])
+                }
+            },
+
+            discardScannerDraft: () => {
+                // Discarding ends the experiment flow; a scanner started next must not inherit it.
+                actions.setExperimentContext(null)
+                actions.resetScanner(values.originalScanner ?? newScanner())
+            },
+            scannerSaved: () => {
+                // Saving recomputes the persisted estimate, which shifts the org-wide fleet sum.
+                refreshVisionQuota()
+                if (props.id === 'new') {
+                    // The saved scanner's experiment association ends here; a new scanner started in
+                    // the same session must not re-apply this experiment's query and name.
+                    actions.setExperimentContext(null)
+                }
+            },
+
+            toggleEnabled: async () => {
+                const scanner = values.scanner
+                if (props.id === 'new' || !scanner) {
+                    actions.toggleEnabledFailure()
+                    return
+                }
+                const teamId = teamLogic.values.currentTeamId
+                if (!teamId) {
+                    actions.toggleEnabledFailure()
+                    return
+                }
+                const next = !scanner.enabled
+                actions.setScannerValue('enabled', next)
+                try {
+                    const saved = await saveScannerEnabled(String(teamId), props.id, next)
+                    if (!saved) {
+                        actions.setScannerValue('enabled', false)
+                        actions.toggleEnabledFailure()
+                        return
+                    }
+                    actions.setScannerValues({ ...freeOnlyFields(saved), ...enabledFields(saved) })
+                    actions.toggleEnabledSuccess(saved)
+                    refreshVisionQuota()
+                    lemonToast.success(`Scanner ${next ? 'enabled' : 'disabled'}`)
+                } catch (error: any) {
+                    actions.setScannerValue('enabled', !next)
+                    const verb = next ? 'enable' : 'disable'
+                    lemonToast.error(`Failed to ${verb} scanner${error.detail ? `: ${error.detail}` : ''}`)
+                    actions.toggleEnabledFailure()
+                }
+            },
+
+            turnOffFreeOnly: async () => {
+                const teamId = teamLogic.values.currentTeamId
+                if (props.id === 'new' || !values.scanner || !teamId) {
+                    actions.turnOffFreeOnlyFailure()
+                    return
+                }
+                // A scanner the free credits turned off is turned back on with it, so it scans now as the switch promises.
+                const turnOn = !values.scanner.enabled && values.scanner.disabled_reason === 'free_credits_used'
+                try {
+                    const saved = await visionScannersPartialUpdate(String(teamId), props.id, {
+                        free_only: false,
+                        ...(turnOn && { enabled: true }),
+                    })
+                    actions.setScannerValues({ ...freeOnlyFields(saved), ...enabledFields(saved) })
+                    actions.turnOffFreeOnlySuccess(saved)
+                    refreshVisionQuota()
+                    lemonToast.success(
+                        turnOn ? 'Free credits only turned off, scanning again' : 'Free credits only turned off'
+                    )
+                } catch (error: any) {
+                    lemonToast.error(`Couldn't turn off free credits only${error.detail ? `: ${error.detail}` : ''}`)
+                    actions.turnOffFreeOnlyFailure()
+                }
+            },
+
+            turnOnSelfDriving: async () => {
+                const teamId = teamLogic.values.currentTeamId
+                if (props.id === 'new' || !values.scanner || !teamId) {
+                    actions.turnOnSelfDrivingFailure()
+                    return
+                }
+                try {
+                    const response = await visionScannersPartialUpdate(String(teamId), props.id, {
+                        emits_signals: true,
+                    })
+                    actions.setScannerValue('emits_signals', true)
+                    actions.setScannerValue('scanner_version', response.scanner_version)
+                    actions.setScannerValue('updated_at', response.updated_at)
+                    actions.turnOnSelfDrivingSuccess(response.scanner_version, response.updated_at)
+                    lemonToast.success('Self-driving turned on')
+                } catch (error: any) {
+                    lemonToast.error(`Failed to turn on self-driving${error.detail ? `: ${error.detail}` : ''}`)
+                    actions.turnOnSelfDrivingFailure()
+                }
+            },
+        }
+    }),
+    beforeUnload(({ values, actions, props }) => ({
+        enabled: (newLocation?: CombinedLocation) =>
+            shouldGuardScannerNavigation({
+                hasUnsavedChanges: values.hasUnsavedChanges,
+                isSubmitting: values.isScannerSubmitting,
+                hasSavedDraft:
+                    (scannerWizardLogic.findMounted({ id: props.id })?.values.scannerDraftSavedAt ?? null) !== null,
+                scannerId: props.id,
+                currentPathname: router.values.location.pathname,
+                nextPathname: newLocation?.pathname,
+                browserPathname: window.location.pathname,
+            }),
+        message: 'Leave scanner editor?\nChanges you made will be discarded.',
+        onConfirm: () => {
+            if (values.originalScanner) {
+                actions.resetScanner(values.originalScanner)
+            }
+        },
+    })),
+
+    afterMount(({ actions, props, cache }) => {
+        // The wizard loads the new-scanner form once it mounts.
+        if (props.id !== 'new') {
+            actions.loadScanner()
+        }
+        // Setup re-runs when the tab becomes visible
+        cache.disposables.add(() => {
+            if (cache.teamRefreshArmed && !teamLogic.values.currentTeamLoading) {
+                teamLogic.actions.refreshCurrentTeam()
+            }
+            cache.teamRefreshArmed = true
+            return () => {}
+        }, 'refreshTeamOnVisible')
+    }),
+])
+
+export function leaveScannerEditor(scannerId: string, destination: string): void {
+    // A save can finish after the user has left this scanner's editor, and must not pull them away from where they are.
+    if (!scannerEditorPaths(scannerId).includes(removeProjectIdIfPresent(router.values.location.pathname))) {
+        return
+    }
+    const editor = scannerEditorSceneLogic.findMounted()
+    if (editor) {
+        editor.actions.leaveEditor(destination)
+    } else {
+        router.actions.replace(destination)
+    }
+}
+
+/** The step URLs of a scanner's editor wizard. */
+function scannerEditorPaths(scannerId: string): string[] {
+    return [
+        ...scannerEditorSteps(false).map((step) => scannerStepUrl(step, scannerId)),
+        // The goal flow's overview step is editor territory too, though it sits outside the manual stepper.
+        scannerStepUrl('overview', scannerId),
+    ]
+}
+
+/**
+ * Whether leaving the current location should warn about losing unsaved scanner edits.
+ * Only guards while actually inside this scanner's editor, and stays quiet for the
+ * navigation the editor triggers itself: moving between its own steps, and the
+ * programmatic redirect that a save/advance fires while submitting.
+ */
+export function shouldGuardScannerNavigation(params: {
+    hasUnsavedChanges: boolean
+    isSubmitting: boolean
+    hasSavedDraft: boolean
+    scannerId: string
+    currentPathname: string
+    nextPathname?: string
+    browserPathname?: string
+}): boolean {
+    const { hasUnsavedChanges, isSubmitting, hasSavedDraft, scannerId, currentPathname, browserPathname } = params
+    if (!hasUnsavedChanges || isSubmitting || hasSavedDraft) {
+        return false
+    }
+    // kea-router passes no destination on browser back/forward, but by then the window already shows it.
+    const nextPathname =
+        params.nextPathname ??
+        (browserPathname && removeProjectIdIfPresent(browserPathname) !== removeProjectIdIfPresent(currentPathname)
+            ? browserPathname
+            : undefined)
+    // The router's stored pathname carries the `/project/:id` prefix, while `urls.*` never do,
+    // so both sides must be normalized before comparing or the guard never engages.
+    const editorPaths = scannerEditorPaths(scannerId)
+    if (!editorPaths.includes(removeProjectIdIfPresent(currentPathname))) {
+        return false
+    }
+    if (nextPathname && editorPaths.includes(removeProjectIdIfPresent(nextPathname))) {
+        return false
+    }
+    return true
+}

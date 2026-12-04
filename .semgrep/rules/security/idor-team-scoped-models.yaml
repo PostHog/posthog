@@ -1,0 +1,2038 @@
+# Metavariable conventions used in these rules:
+#   $METHOD — in sinks/lookups, matches queryset lookup methods; constrained by metavariable-regex to (get|filter|aget)
+#   $METHOD / $METHOD2 — in sanitizers/pattern-nots, matches any queryset method (get, filter, aget, exclude, etc.)
+#   . ... . (chain ellipsis) — matches zero or more intermediate calls (select_related, prefetch_related, only, defer, etc.)
+# The $METHOD regex is nested inside pattern-either so it only applies to patterns that bind $METHOD.
+# $GOC — in lookups, matches create-like methods; constrained by metavariable-regex to (get_or_create|update_or_create|aget_or_create).
+# In pattern-nots, $METHOD2 with `. ... .` (zero or more calls) covers all methods including
+# get_or_create and update_or_create, so no separate pattern-nots are needed for those.
+rules:
+    - id: idor-taint-user-input-to-model-get
+      mode: taint
+      languages: [python]
+      severity: ERROR
+      message: |
+          IDOR: User input flows to team-scoped model lookup without team filter.
+          Fix: Add team_id=team_id to the query.
+          Use team__project_id=team.project_id only for project-level models (RootTeamMixin,
+          TeamScopedRootMixin), whose rows live on the project's root team. ProductTeamModel has
+          no team relation: filter it by its canonical team_id.
+      pattern-sources:
+          - patterns:
+                - pattern-either:
+                      # Django request params
+                      - pattern: $REQ.GET.get(...)
+                      - pattern: $REQ.POST.get(...)
+                      - pattern: $REQ.GET[...]
+                      - pattern: $REQ.POST[...]
+                      - pattern: $REQ.data.get(...)
+                      - pattern: $REQ.data[...]
+                      - pattern: $REQ.query_params.get(...)
+                      - pattern: $REQ.query_params[...]
+                      # DRF serializer
+                      - pattern: $SER.validated_data.get(...)
+                      - pattern: $SER.validated_data[...]
+                      # URL kwargs (common in DRF)
+                      - pattern: kwargs.get(...)
+                      - pattern: kwargs[...]
+                      # self.kwargs in viewsets
+                      - pattern: self.kwargs.get(...)
+                      - pattern: self.kwargs[...]
+      pattern-sinks:
+          - patterns:
+                - pattern-either:
+                      - patterns:
+                            - pattern-either:
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk__in=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id__in=$SINK, ...)
+                            - metavariable-regex:
+                                  metavariable: $METHOD
+                                  regex: ^(get|filter|aget)$
+                      # get_object_or_404
+                      - pattern: get_object_or_404($MODEL, pk=$SINK, ...)
+                      - pattern: get_object_or_404($MODEL, id=$SINK, ...)
+                - metavariable-regex:
+                      metavariable: $MODEL
+                      regex: |
+                          (?x)(
+                              AccessControl
+                              |Account
+                              |AccountAuditAdmission
+                              |AccountChannelSummary
+                              |AccountRelationship
+                              |AccountRelationshipControl
+                              |AccountRelationshipDefinition
+                              |AccountTrackRuleRun
+                              |AccountView
+                              |Action
+                              |AEOBrand
+                              |AEOCheckBrand
+                              |AEOCheckCitation
+                              |AEOCheckKeyword
+                              |AEOCheckSearch
+                              |AEOCitationCheck
+                              |AEOEngineSetting
+                              |AEOKeyword
+                              |AEOPrompt
+                              |AEOPromptVersion
+                              |AEORun
+                              |AEORunStat
+                              |AEOTeamConfig
+                              |AgentApplication
+                              |AgentArtifact
+                              |AgentIdentityCredential
+                              |AgentIdentityLinkState
+                              |AgentRevision
+                              |AgentSandboxInstance
+                              |AgentSession
+                              |AgentSessionCredential
+                              |AgentToolApprovalRequest
+                              |AgentTransportBinding
+                              |AgentUser
+                              |AIObservabilityChecklistItemState
+                              |AITrainingDeletionRequest
+                              |Alert
+                              |AlertConfiguration
+                              |InsightAlertInvestigation
+                              |Annotation
+                              |Announcement
+                              |AnnouncementDelivery
+                              |ApprovalPolicy
+                              |AutoresearchIteration
+                              |AutoresearchModel
+                              |AutoresearchPipeline
+                              |AutoresearchRun
+                              |AutoresearchSuggestion
+                              |AutoresearchTrainingRun
+                              |BaselineApproval
+                              |BaselineCommit
+                              |BaselineEntry
+                              |BatchExport
+                              |BatchExportBackfill
+                              |BatchExportFileDownload
+                              |BatchExportOnDemand
+                              |BatchExportSource
+                              |BatchImport
+                              |BriefConfig
+                              |ButtonTile
+                              |WorkloadTrustPolicy
+                              |WorkloadTrustPolicyRequest
+                              |Canvas
+                              |CanvasBuild
+                              |CanvasHomePreference
+                              |CanvasSourceVersion
+                              |CanvasState
+                              |ChangeRequest
+                              |ChannelContextGeneration
+                              |ChannelInstructions
+                              |ChannelMembership
+                              |ChannelStar
+                              |ClusteringConfig
+                              |ClusteringJob
+                              |Cohort
+                              |CohortBackfillChunk
+                              |CohortBackfillRefusal
+                              |CohortBackfillRun
+                              |CohortBackfillRunCohort
+                              |RealtimeCohortRequest
+                              |Comment
+                              |ContentAutopilotOpportunity
+                              |ContentAutopilotProposal
+                              |ContentAutopilotRun
+                              |ContentAutopilotSiteProfile
+                              |ConversionRecommendationRun
+                              |Conversation
+                              |ConversationDelivery
+                              |ConversationDeliveryPart
+                              |ConversationInboundEvent
+                              |ConversationRestoreToken
+                              |CoreMemory
+                              |CustomerJourney
+                              |CustomerProfileConfig
+                              |CustomerTask
+                              |CustomerTaskActivity
+                              |CustomOAuth2Integration
+                              |CustomPropertyDefinition
+                              |CustomPropertySource
+                              |CustomPropertySyncRun
+                              |CustomPropertyValue
+                              |DAG
+                              |TodayHighlights
+                              |TodayPulsePins
+                              |TodaySeasonalProgress
+                              |UserInterfaceFragment
+                              |Dashboard
+                              |DashboardTemplate
+                              |DashboardV2Board
+                              |DashboardWidget
+                              |DashboardV2Board
+                              |DashboardV2BoardVersion
+                              |TeamHomeTabDashboardConfig
+                              |DataColorTheme
+                              |DataModelingJob
+                              |DataQualityCheck
+                              |DataQualityCheckRun
+                              |DataQualitySuiteRun
+                              |Dataset
+                              |DatasetItem
+                              |DatasetItemVersion
+                              |DatasetRevision
+                              |DataWarehouseCredential
+                              |DataWarehouseExpression
+                              |DataWarehouseJoin
+                              |DataWarehouseManagedViewSet
+                              |DataWarehouseSavedQuery
+                              |DataWarehouseSavedQueryColumnAnnotation
+                              |DataWarehouseSavedQueryDraft
+                              |DataWarehouseSavedQueryFolder
+                              |DataWarehouseTable
+                              |Deployment
+                              |DeploymentEvent
+                              |DeploymentProject
+                              |EarlyAccessFeature
+                              |EmailMessageMapping
+                              |EmailChannelSetup
+                              |EmailThread
+                              |EmailThreadAccountLink
+                              |EmailThreadMessage
+                              |EmailThreadParticipant
+                              |EmailReputationSnapshot
+                              |EvaluationContext
+                              |Edge
+                              |Endpoint
+                              |EnterpriseEventDefinition
+                              |EnterprisePropertyDefinition
+                              |EventDefinitionMetadata
+                              |EventFilterConfig
+                              |EventFilterPipelineOverride
+                              |EventStream
+                              |EventStreamMember
+                              |ErrorTrackingAlert
+                              |ErrorTrackingAlertDestination
+                              |ErrorTrackingAlertThread
+                              |ErrorTrackingAssignmentRule
+                              |ErrorTrackingBypassRule
+                              |ErrorTrackingGroupingRule
+                              |ErrorTrackingIssue
+                              |ErrorTrackingIssueChange
+                              |ErrorTrackingIssueFingerprintV2
+                              |ErrorTrackingIssueSummary
+                              |ErrorTrackingIssueTag
+                              |ErrorTrackingIssueTagRule
+                              |ErrorTrackingRelease
+                              |ErrorTrackingRecommendation
+                              |ErrorTrackingSettings
+                              |ErrorTrackingSeverityRule
+                              |ErrorTrackingSpikeDetectionConfig
+                              |ErrorTrackingSpikeEvent
+                              |ErrorTrackingStackFrame
+                              |ErrorTrackingSuppressionRule
+                              |ErrorTrackingSymbolSet
+                              |Evaluation
+                              |EvaluationDirectory
+                              |EventsHealthDaily
+                              |Experiment
+                              |ExperimentHoldout
+                              |ExperimentMetricsRecalculation
+                              |ExperimentSavedMetric
+                              |ExperimentScoreSuiteDefault
+                              |ExportedAsset
+                              |ExportedRecording
+                              |ExternalDataDestination
+                              |ExternalDataDestinationDelivery
+                              |ExternalDataJob
+                              |ExternalDataSchema
+                              |ExternalDataSchemaDestination
+                              |ExternalDataSchemaOOMEvent
+                              |ExternalDataSource
+                              |ExternalDataSourceDestination
+                              |FeatureFlag
+                              |FeatureFlagCodeAnalysis
+                              |FeatureRequest
+                              |FeatureRequestAccountLink
+                              |FeatureRequestEvidence
+                              |FeatureRequestGitHubLink
+                              |FeatureRequestHistory
+                              |FeatureRequestProductArea
+                              |FeatureRequestProductAreaLink
+                              |GeneratedWidget
+                              |GeneratedWidgetGenerationJob
+                              |GeneratedWidgetVersion
+                              |TeamExperimentsConfig
+                              |TeamFeatureFlagDefaultsConfig
+                              |TeamMCPGatewayConfig
+                              |TeamSessionSummariesConfig
+                              |TeamWorkflowsConfig
+                              |UserCustomerAnalyticsConfig
+                              |FieldNote
+                              |FileSystem
+                              |FileSystemFolderInstructions
+                              |FileSystemFolderContextGeneration
+                              |FirstCodeSend
+                              |GithubCommentMapping
+                              |GitHubSyncConfig
+                              |GitHubSyncPlan
+                              |GitHubSyncedModel
+                              |HealthIssue
+                              |HogFlow
+                              |HogFlowBatchJob
+                              |HogFlowBatchJobAudienceMember
+                              |HogFlowConversionGoal
+                              |HogFlowOptimization
+                              |HogFlowRevision
+                              |HogFlowSchedule
+                              |HogFlowTemplate
+                              |HogFunction
+                              |HogFunctionRevision
+                              |Hook
+                              |Insight
+                              |InsightExplanation
+                              |InsightVariable
+                              |Integration
+                              |IntegrationRepositoryCacheEntry
+                              |IntervieweeContext
+                              |KnowledgeChunk
+                              |KnowledgeDocument
+                              |KnowledgeGapSuggestion
+                              |KnowledgeKeyLibrary
+                              |KnowledgeLearningRun
+                              |KnowledgeLibrary
+                              |KnowledgeLibraryRepository
+                              |KnowledgeLibrarySource
+                              |KnowledgeRunCitation
+                              |KnowledgeSource
+                              |KnowledgeUsageRecord
+                              |PlaygroundChat
+                              |PlaygroundTurn
+                              |Link
+                              |LiveDebuggerBreakpoint
+                              |LogsAlertConfiguration
+                              |LogsExclusionRule
+                              |LogsMetricRule
+                              |LogsRetentionRule
+                              |LogsSigningSecret
+                              |LogsView
+                              |Loop
+                              |LoopFire
+                              |NotebookWidgetInstance
+                              |NotebookWidgetSnapshot
+                              |LoopTrigger
+                              |LLMModelConfiguration
+                              |LLMPrompt
+                              |LLMPromptDependency
+                              |LLMPromptLabel
+                              |LLMProviderKey
+                              |LLMSkill
+                              |LLMSkillOwner
+                              |LLMTraceSummary
+                              |ManagedWarehouseBackfillPartition
+                              |ManagedWarehouseSourceJob
+                              |ManagedWarehouseViewTranslationResult
+                              |MarketingAnalyticsGoalMapping
+                              |Meeting
+                              |MeetingParticipant
+                              |MessageCategory
+                              |MessageRecipientPreference
+                              |MessageSuppression
+                              |MessageTemplate
+                              |MembershipCleanupCandidate
+                              |MembershipCleanupScan
+                              |Metric
+                              |MetricDailyQueryCount
+                              |MetricPrecomputedChunk
+                              |MetricPrecomputedMetric
+                              |MetricRecordingRule
+                              |MetricsDashboardDiscovery
+                              |MetricsDashboardSuggestion
+                              |RelationshipProposal
+                              |UsageSnapshot
+                              |MCPAnalyticsSubmission
+                              |MCPAnalyticsWrapped
+                              |MCPAuditEvent
+                              |MCPCustomHarness
+                              |MCPGatewayServer
+                              |MCPIntentClusterSnapshot
+                              |MCPIntentEmbeddingCache
+                              |MCPMeasuredStats
+                              |MCPMemberAutoConnectOptOut
+                              |MCPMemberServerRevocation
+                              |MCPOrgRule
+                              |MCPServiceAccount
+                              |MCPServiceAccountServerAccess
+                              |MCPSession
+                              |MCPToolPolicy
+                              |Opportunity
+                              |OptOutSyncConfig
+                              |Node
+                              |NotificationEvent
+                              |Notebook
+                              |NotebookAppRelease
+                              |NotebookNodeRun
+                              |NotebookRun
+                              |ObjectMediaPreview
+                              |OfflineEvaluationResult
+                              |OfflineEvaluationResultPayload
+                              |OfflineEvaluationUsageLedger
+                              |OfflineExperiment
+                              |OfflineExperimentItem
+                              |OfflineExperimentItemPayload
+                              |ParserRecipe
+                              |PendingSourceCredential
+                              |PluginConfig
+                              |ProductBrief
+                              |ProductTour
+                              |ProviderImportRun
+                              |ProjectSecretAPIKey
+                              |PropertyAccessControl
+                              |PropertyDefinitionMetadata
+                              |PullRequestAudience
+                              |PurgedTicketThread
+                              |QuarantineLiftRequest
+                              |QuarantinedIdentifier
+                              |QueryTabState
+                              |QueueJob
+                              |RevokedTeamSecretToken
+                              |QueueSchedulerDecision
+                              |QueueSchedulerState
+                              |QuickFilter
+                              |QuickFilterContext
+                              |RecommendationResolution
+                              |Release
+                              |ReleaseImportState
+                              |ReleaseAutoLinkedFlag
+                              |ReplayHighlightFeedEntry
+                              |ReplayHighlightFeedState
+                              |ReplayObservation
+                              |ReplayObservationFeedDismissal
+                              |ReplayObservationFeedImpression
+                              |ReplayObservationLabel
+                              |ReplayObservationMedia
+                              |ReplayObservationRank
+                              |ReplayObservationRequest
+                              |ReplayObservationUsage
+                              |ReplayObservationView
+                              |ReplayScanner
+                              |ReplayScannerBackfill
+                              |ReplayScannerSweepState
+                              |ReplayScannerFeedGroup
+                              |ReplayScannerSearchTheme
+                              |ReplayScannerSemanticCenter
+                              |ReplayVisionLearnedRuleset
+                              |Repo
+                              |RepoRoutingRule
+                              |ReviewInstallationClaim
+                              |ReviewProjectSettings
+                              |ReviewReport
+                              |ReviewReportArtefact
+                              |ReviewRepository
+                              |ReviewRepositoryPerson
+                              |ReviewSkillConfig
+                              |ReviewUserSettings
+                              |ReviewUserRepositoryChoice
+                              |SandboxCustomImage
+                              |SandboxEnvironment
+                              |SandboxSession
+                              |ResourceLink
+                              |ScoreDefinition
+                              |ScoreDefinitionInput
+                              |SavedHeatmap
+                              |HeatmapCaptureConfigVersion
+                              |HeatmapCaptureRequest
+                              |HeatmapScreenshotHistory
+                              |HostProxyDaily
+                              |ScheduledChange
+                              |SdkVersionsDaily
+                              |SessionGroupSummary
+                              |SessionRecording
+                              |SessionRecordingPlaylist
+                              |SharingConfiguration
+                              |SignalEmissionRecord
+                              |SignalGroupingRecord
+                              |SignalFirstReportNotification
+                              |SignalRatedUsage
+                              |SignalReport
+                              |SignalReportAction
+                              |SignalReportArtefact
+                              |SignalReportCheck
+                              |SignalReportMonitoringAttempt
+                              |SignalReportMonitoringResult
+                              |SignalReportGithubComment
+                              |SignalReportPullRequest
+                              |SignalReportAssignment
+                              |SignalReportRefund
+                              |SignalReportSlackThread
+                              |SignalReportSuggestedReviewer
+                              |SignalReportTask
+                              |SignalReportTrackerIssue
+                              |SignalReviewerExclusion
+                              |SignalReviewerExclusionRevision
+                              |SignalRepositoryAreaActivity
+                              |SignalTeamConfig
+                              |SignalSourceConfig
+                              |SignalSourceFilterState
+                              |SignalScoutConfig
+                              |SignalScoutRun
+                              |SignalScoutEmission
+                              |SignalScoutNote
+                              |SignalScoutStructuredOutput
+                              |SignalScoutMessage
+                              |SignalScoutMessageDelivery
+                              |SignalScoutPendingTrigger
+                              |SignalScoutSuggestionSet
+                              |SignalScoutBackgroundBand
+                              |SignalSpend
+                              |SignalTrialGrant
+                              |LegacySignalSpend
+
+                              |AnomalyScoringState
+                              |AnomalyScoringDueInsight
+                              |PushTokenImport
+                              |SignalScratchpad
+                              |SignalScratchpadRevision
+                              |SignalProjectProfile
+                              |SingleSessionSummary
+                              |SlackThreadTaskMapping
+                              |SlackThreadJoin
+                              |SlackDailyFocus
+                              |SourceBatch
+                              |SourceGroupLease
+                              |StreamlitApp
+                              |Subscription
+                              |SubscriptionContext
+                              |SubscriptionDelivery
+                              |PlatformAlert
+                              |PlatformAlertConfiguration
+                              |PlatformAlertDeliveryHold
+                              |PlatformAlertDeliveryPath
+                              |PlatformAlertThread
+                              |AlertDestination
+                              |AlertReceiver
+                              |AlertRoute
+                              |SupabaseAuthEmailConfig
+                              |Survey
+                              |SurveyResponseArchive
+                              |TableCertification
+                              |Tag
+                              |Task
+                              |TaskActivity
+                              |TaskArtifact
+                              |TaskCommentActivity
+                              |TaskAutomation
+                              |TaskPresence
+                              |TaskRun
+                              |TaskRunGatewayRequest
+                              |AgentEgressRegistration
+                              |TaskStatusChange
+                              |TaskWorkflowDispatch
+                              |TaskSearchDocument
+                              |TaskSession
+                              |UserTasksConfig
+                              |TaskThreadMessage
+                              |TaskThreadMessageMention
+                              |Channel
+                              |ChannelFeedMessage
+                              |EmailChannel
+                              |EvaluationReport
+                              |EvaluationBackfill
+                              |EvalSuggestion
+                              |EvalSuggestionRun
+                              |EvalSuggestionTeamState
+                              |Text
+                              |Threshold
+                              |ToleratedHash
+                              |TeamConversationsTeamsConfig
+                              |SigningSecret
+                              |Ticket
+                              |TicketView
+                              |TicketMacro
+                              |TicketViewFavorite
+                              |ZendeskImportJob
+                              |IntercomImportJob
+                              |PylonImportJob
+                              |ReviewQueue
+                              |ReviewQueueItem
+                              |TraceReview
+                              |TraceReviewScore
+                              |TracesRetentionRule
+                              |TracingView
+                              |TransactionalEmailKey
+                              |UploadedMedia
+                              |UptimeMonitor
+                              |UserInterview
+                              |UserActivitySummaryQueueState
+                              |UserActivitySummaryVersion
+                              |UserInterviewTopic
+                              |UserRepoPreference
+                              |VisionAlertConfiguration
+                              |VisionAlertMatch
+                              |WikiPageProposal
+                              |WarehouseColumnAnnotation
+                              |WarehouseColumnStatistics
+                              |WarehouseMigration
+                              |WarehouseMigrationItem
+                              |WarehouseSuggestion
+                              |WebAnalyticsAchievementProgress
+                              |WebAnalyticsFilterPreset
+                              |WebAnalyticsInteraction
+                              |WebAnalyticsVisit
+                              |WizardDetectedTool
+                              |WizardRun
+                              |WizardRunArtifact
+                              |WizardScan
+                              |WizardSession
+                              |WizardWorker
+                              |WorkflowIdea
+                              |WorkflowImport
+                              |WorkflowProposal
+                          )$
+                - focus-metavariable: $SINK
+      pattern-sanitizers:
+          - pattern: $M.objects. ... .$METHOD(..., team__project_id=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., effective_project_id=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team_id=$T, ...)
+          # for_team() is the team filter on fail-closed (TeamScopedManager) models
+          - pattern: $M.objects.for_team(...). ... .$METHOD(...)
+          # on_exact_team() and in_project() are the team and project filters of a queryset that names its scopes,
+          # such as ExperimentQuerySet. They filter team= and team__project_id=, which the patterns above accept.
+          - pattern: $M.objects.on_exact_team(...). ... .$METHOD(...)
+          - pattern: $M.objects.in_project(...). ... .$METHOD(...)
+          # get_object_or_404
+          - pattern: get_object_or_404($M, ..., team__project_id=$T, ...)
+          - pattern: get_object_or_404($M, ..., effective_project_id=$T, ...)
+          - pattern: get_object_or_404($M, ..., team=$T, ...)
+          - pattern: get_object_or_404($M, ..., team_id=$T, ...)
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          owasp: 'A01:2021 - Broken Access Control'
+          confidence: HIGH
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # Combined pattern rule: any lookup without team filter
+    - id: idor-lookup-without-team
+      patterns:
+          - pattern-either:
+                - patterns:
+                      - pattern-either:
+                            - pattern: $MODEL.objects. ... .$METHOD(pk=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(pk__in=$IDS, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id__in=$IDS, ...)
+                      - metavariable-regex:
+                            metavariable: $METHOD
+                            regex: ^(get|filter|aget)$
+                # get_or_create / update_or_create
+                - patterns:
+                      - pattern: $MODEL.objects.$GOC(...)
+                      - metavariable-regex:
+                            metavariable: $GOC
+                            regex: ^(get_or_create|update_or_create|aget_or_create)$
+                # get_object_or_404
+                - pattern: get_object_or_404($MODEL, pk=$ID, ...)
+                - pattern: get_object_or_404($MODEL, id=$ID, ...)
+          - metavariable-regex:
+                metavariable: $MODEL
+                regex: |
+                    (?x)(
+                        AccessControl
+                        |Account
+                        |AccountAuditAdmission
+                        |AccountChannelSummary
+                        |AccountRelationship
+                        |AccountRelationshipControl
+                        |AccountRelationshipDefinition
+                        |AccountTrackRuleRun
+                        |AccountView
+                        |Action
+                        |AgentApplication
+                        |AgentArtifact
+                        |AgentIdentityCredential
+                        |AgentIdentityLinkState
+                        |AgentRevision
+                        |AgentSandboxInstance
+                        |AgentSession
+                        |AgentSessionCredential
+                        |AgentToolApprovalRequest
+                        |AgentTransportBinding
+                        |AgentUser
+                        |AIObservabilityChecklistItemState
+                        |AITrainingDeletionRequest
+                        |Alert
+                        |AlertConfiguration
+                        |InsightAlertInvestigation
+                        |Annotation
+                        |Announcement
+                        |AnnouncementDelivery
+                        |ApprovalPolicy
+                        |AutoresearchIteration
+                        |AutoresearchModel
+                        |AutoresearchPipeline
+                        |AutoresearchRun
+                        |AutoresearchSuggestion
+                        |AutoresearchTrainingRun
+                        |BaselineApproval
+                        |BaselineCommit
+                        |BaselineEntry
+                        |BatchExport
+                        |BatchExportBackfill
+                        |BatchExportFileDownload
+                        |BatchExportOnDemand
+                        |BatchExportSource
+                        |BatchImport
+                        |BriefConfig
+                        |ButtonTile
+                        |WorkloadTrustPolicy
+                        |WorkloadTrustPolicyRequest
+                        |Canvas
+                        |CanvasBuild
+                        |CanvasHomePreference
+                        |CanvasSourceVersion
+                        |CanvasState
+                        |ChangeRequest
+                        |ChannelContextGeneration
+                        |ChannelInstructions
+                        |ChannelMembership
+                        |ChannelStar
+                        |ClusteringConfig
+                        |ClusteringJob
+                        |Cohort
+                        |CohortBackfillChunk
+                        |CohortBackfillRefusal
+                        |CohortBackfillRun
+                        |CohortBackfillRunCohort
+                        |RealtimeCohortRequest
+                        |Comment
+                        |ContentAutopilotOpportunity
+                        |ContentAutopilotProposal
+                        |ContentAutopilotRun
+                        |ContentAutopilotSiteProfile
+                        |ConversionRecommendationRun
+                        |Conversation
+                        |ConversationDelivery
+                        |ConversationDeliveryPart
+                        |ConversationInboundEvent
+                        |ConversationRestoreToken
+                        |CoreMemory
+                        |CustomerJourney
+                        |CustomerProfileConfig
+                        |CustomerTask
+                        |CustomerTaskActivity
+                        |CustomOAuth2Integration
+                        |CustomPropertyDefinition
+                        |CustomPropertySource
+                        |CustomPropertySyncRun
+                        |CustomPropertyValue
+                        |DAG
+                        |TodayHighlights
+                        |TodayPulsePins
+                        |TodaySeasonalProgress
+                        |UserInterfaceFragment
+                        |Dashboard
+                        |DashboardTemplate
+                        |DashboardV2Board
+                        |DashboardWidget
+                        |DashboardV2Board
+                        |DashboardV2BoardVersion
+                        |TeamHomeTabDashboardConfig
+                        |DataColorTheme
+                        |DataModelingJob
+                        |DataQualityCheck
+                        |DataQualityCheckRun
+                        |DataQualitySuiteRun
+                        |Dataset
+                        |DatasetItem
+                        |DatasetItemVersion
+                        |DatasetRevision
+                        |DataWarehouseCredential
+                        |DataWarehouseExpression
+                        |DataWarehouseJoin
+                        |DataWarehouseManagedViewSet
+                        |DataWarehouseSavedQuery
+                        |DataWarehouseSavedQueryColumnAnnotation
+                        |DataWarehouseSavedQueryDraft
+                        |DataWarehouseSavedQueryFolder
+                        |DataWarehouseTable
+                        |Deployment
+                        |DeploymentEvent
+                        |DeploymentProject
+                        |EarlyAccessFeature
+                        |EmailMessageMapping
+                        |EmailChannelSetup
+                        |EmailThread
+                        |EmailThreadAccountLink
+                        |EmailThreadMessage
+                        |EmailThreadParticipant
+                        |EmailReputationSnapshot
+                        |EvaluationContext
+                        |Edge
+                        |Endpoint
+                        |EnterpriseEventDefinition
+                        |EnterprisePropertyDefinition
+                        |EventDefinitionMetadata
+                        |EventFilterConfig
+                        |EventFilterPipelineOverride
+                        |EventStream
+                        |EventStreamMember
+                        |ErrorTrackingAlert
+                        |ErrorTrackingAlertDestination
+                        |ErrorTrackingAlertThread
+                        |ErrorTrackingAssignmentRule
+                        |ErrorTrackingBypassRule
+                        |ErrorTrackingGroupingRule
+                        |ErrorTrackingIssue
+                        |ErrorTrackingIssueChange
+                        |ErrorTrackingIssueFingerprintV2
+                        |ErrorTrackingIssueSummary
+                        |ErrorTrackingIssueTag
+                        |ErrorTrackingIssueTagRule
+                        |ErrorTrackingRelease
+                        |ErrorTrackingRecommendation
+                        |ErrorTrackingSettings
+                        |ErrorTrackingSeverityRule
+                        |ErrorTrackingSpikeDetectionConfig
+                        |ErrorTrackingSpikeEvent
+                        |ErrorTrackingStackFrame
+                        |ErrorTrackingSuppressionRule
+                        |ErrorTrackingSymbolSet
+                        |Evaluation
+                        |EvaluationDirectory
+                        |EventsHealthDaily
+                        |Experiment
+                        |ExperimentHoldout
+                        |ExperimentMetricsRecalculation
+                        |ExperimentSavedMetric
+                        |ExperimentScoreSuiteDefault
+                        |ExportedAsset
+                        |ExportedRecording
+                        |ExternalDataJob
+                        |ExternalDataSchema
+                        |ExternalDataSchemaOOMEvent
+                        |ExternalDataSource
+                        |FeatureFlag
+                        |FeatureFlagCodeAnalysis
+                        |FeatureRequest
+                        |FeatureRequestAccountLink
+                        |FeatureRequestEvidence
+                        |FeatureRequestGitHubLink
+                        |FeatureRequestHistory
+                        |FeatureRequestProductArea
+                        |FeatureRequestProductAreaLink
+                        |GeneratedWidget
+                        |GeneratedWidgetGenerationJob
+                        |GeneratedWidgetVersion
+                        |TeamExperimentsConfig
+                        |TeamFeatureFlagDefaultsConfig
+                        |TeamMCPGatewayConfig
+                        |TeamSessionSummariesConfig
+                        |TeamWorkflowsConfig
+                        |UserCustomerAnalyticsConfig
+                        |FieldNote
+                        |FileSystem
+                        |FileSystemFolderInstructions
+                        |FileSystemFolderContextGeneration
+                        |FirstCodeSend
+                        |GithubCommentMapping
+                        |GitHubSyncConfig
+                        |GitHubSyncPlan
+                        |GitHubSyncedModel
+                        |HealthIssue
+                        |HogFlow
+                        |HogFlowBatchJob
+                        |HogFlowBatchJobAudienceMember
+                        |HogFlowConversionGoal
+                        |HogFlowOptimization
+                        |HogFlowRevision
+                        |HogFlowSchedule
+                        |HogFlowTemplate
+                        |HogFunction
+                        |HogFunctionRevision
+                        |Hook
+                        |Insight
+                        |InsightExplanation
+                        |InsightVariable
+                        |Integration
+                        |IntegrationRepositoryCacheEntry
+                        |IntervieweeContext
+                        |KnowledgeChunk
+                        |KnowledgeDocument
+                        |KnowledgeGapSuggestion
+                        |KnowledgeKeyLibrary
+                        |KnowledgeLearningRun
+                        |KnowledgeLibrary
+                        |KnowledgeLibraryRepository
+                        |KnowledgeLibrarySource
+                        |KnowledgeRunCitation
+                        |KnowledgeSource
+                        |KnowledgeUsageRecord
+                        |PlaygroundChat
+                        |PlaygroundTurn
+                        |Link
+                        |LiveDebuggerBreakpoint
+                        |Loop
+                        |LoopFire
+                        |LoopTrigger
+                        |NotebookWidgetInstance
+                        |NotebookWidgetSnapshot
+                        |LLMModelConfiguration
+                        |LLMPrompt
+                        |LLMPromptDependency
+                        |LLMPromptLabel
+                        |LLMProviderKey
+                        |LLMSkill
+                        |LLMSkillOwner
+                        |LLMTraceSummary
+                        |ManagedWarehouseBackfillPartition
+                        |ManagedWarehouseSourceJob
+                        |ManagedWarehouseViewTranslationResult
+                        |MarketingAnalyticsGoalMapping
+                        |Meeting
+                        |MeetingParticipant
+                        |MessageCategory
+                        |MessageRecipientPreference
+                        |MessageSuppression
+                        |MessageTemplate
+                        |MembershipCleanupCandidate
+                        |MembershipCleanupScan
+                        |Metric
+                        |MetricDailyQueryCount
+                        |MetricPrecomputedChunk
+                        |MetricPrecomputedMetric
+                        |MetricsDashboardDiscovery
+                        |MetricsDashboardSuggestion
+                        |RelationshipProposal
+                        |UsageSnapshot
+                        |MCPAnalyticsWrapped
+                        |MCPAuditEvent
+                        |MCPCustomHarness
+                        |MCPGatewayServer
+                        |MCPIntentClusterSnapshot
+                        |MCPIntentEmbeddingCache
+                        |MCPMemberAutoConnectOptOut
+                        |MCPMemberServerRevocation
+                        |MCPOrgRule
+                        |MCPServiceAccount
+                        |MCPServiceAccountServerAccess
+                        |MCPSession
+                        |MCPToolPolicy
+                        |Opportunity
+                        |OptOutSyncConfig
+                        |Node
+                        |NotificationEvent
+                        |Notebook
+                        |NotebookAppRelease
+                        |NotebookNodeRun
+                        |NotebookRun
+                        |ObjectMediaPreview
+                        |OfflineEvaluationResult
+                        |OfflineEvaluationResultPayload
+                        |OfflineEvaluationUsageLedger
+                        |OfflineExperiment
+                        |OfflineExperimentItem
+                        |OfflineExperimentItemPayload
+                        |ParserRecipe
+                        |PendingSourceCredential
+                        |PluginConfig
+                        |ProductBrief
+                        |ProductTour
+                        |ProviderImportRun
+                        |ProjectSecretAPIKey
+                        |PropertyAccessControl
+                        |PropertyDefinitionMetadata
+                        |PullRequestAudience
+                        |PurgedTicketThread
+                        |QuarantineLiftRequest
+                        |QuarantinedIdentifier
+                        |QueryTabState
+                        |QueueJob
+                        |RevokedTeamSecretToken
+                        |QueueSchedulerDecision
+                        |QueueSchedulerState
+                        |QuickFilter
+                        |QuickFilterContext
+                        |RecommendationResolution
+                        |Release
+                        |ReleaseImportState
+                        |ReleaseAutoLinkedFlag
+                        |ReplayHighlightFeedEntry
+                        |ReplayHighlightFeedState
+                        |ReplayObservation
+                        |ReplayObservationFeedDismissal
+                        |ReplayObservationFeedImpression
+                        |ReplayObservationLabel
+                        |ReplayObservationMedia
+                        |ReplayObservationRank
+                        |ReplayObservationRequest
+                        |ReplayObservationUsage
+                        |ReplayObservationView
+                        |ReplayScanner
+                        |ReplayScannerBackfill
+                        |ReplayScannerSweepState
+                        |ReplayScannerFeedGroup
+                        |ReplayScannerSearchTheme
+                        |ReplayScannerSemanticCenter
+                        |ReplayVisionLearnedRuleset
+                        |Repo
+                        |RepoRoutingRule
+                        |ReviewInstallationClaim
+                        |ReviewProjectSettings
+                        |ReviewReport
+                        |ReviewReportArtefact
+                        |ReviewRepository
+                        |ReviewRepositoryPerson
+                        |ReviewSkillConfig
+                        |ReviewUserSettings
+                        |ReviewUserRepositoryChoice
+                        |SandboxCustomImage
+                        |SandboxEnvironment
+                        |SandboxSession
+                        |ResourceLink
+                        |ScoreDefinition
+                        |ScoreDefinitionInput
+                        |SavedHeatmap
+                        |HeatmapCaptureConfigVersion
+                        |HeatmapCaptureRequest
+                        |HeatmapScreenshotHistory
+                        |HostProxyDaily
+                        |ScheduledChange
+                        |SdkVersionsDaily
+                        |SessionGroupSummary
+                        |SessionRecording
+                        |SessionRecordingPlaylist
+                        |SharingConfiguration
+                        |SignalEmissionRecord
+                        |SignalGroupingRecord
+                        |SignalFirstReportNotification
+                        |SignalRatedUsage
+                        |SignalReport
+                        |SignalReportAction
+                        |SignalReportArtefact
+                        |SignalReportCheck
+                        |SignalReportMonitoringAttempt
+                        |SignalReportMonitoringResult
+                        |SignalReportGithubComment
+                        |SignalReportPullRequest
+                        |SignalReportAssignment
+                        |SignalReportRefund
+                        |SignalReportSlackThread
+                        |SignalReportSuggestedReviewer
+                        |SignalReportTask
+                        |SignalReportTrackerIssue
+                        |SignalReviewerExclusion
+                        |SignalReviewerExclusionRevision
+                        |SignalRepositoryAreaActivity
+                        |SignalTeamConfig
+                        |SignalSourceConfig
+                        |SignalSourceFilterState
+                        |SignalScoutConfig
+                        |SignalScoutRun
+                        |SignalScoutEmission
+                        |SignalScoutNote
+                        |SignalScoutStructuredOutput
+                        |SignalScoutMessage
+                        |SignalScoutMessageDelivery
+                        |SignalScoutPendingTrigger
+                        |SignalScoutSuggestionSet
+                        |SignalScoutBackgroundBand
+                        |SignalSpend
+                        |SignalTrialGrant
+                        |LegacySignalSpend
+
+                        |AnomalyScoringState
+                        |AnomalyScoringDueInsight
+                        |PushTokenImport
+                        |SignalScratchpad
+                        |SignalScratchpadRevision
+                        |SignalProjectProfile
+                        |SingleSessionSummary
+                        |SlackThreadTaskMapping
+                        |SlackThreadJoin
+                        |SlackDailyFocus
+                        |SourceBatch
+                        |SourceGroupLease
+                        |StreamlitApp
+                        |Subscription
+                        |SubscriptionContext
+                        |SubscriptionDelivery
+                        |PlatformAlert
+                        |PlatformAlertConfiguration
+                        |PlatformAlertDeliveryHold
+                        |PlatformAlertDeliveryPath
+                        |PlatformAlertThread
+                        |AlertDestination
+                        |AlertReceiver
+                        |AlertRoute
+                        |SupabaseAuthEmailConfig
+                        |Survey
+                        |SurveyResponseArchive
+                        |TableCertification
+                        |Tag
+                        |Task
+                        |TaskActivity
+                        |TaskArtifact
+                        |TaskCommentActivity
+                        |TaskAutomation
+                        |TaskPresence
+                        |TaskRun
+                        |TaskRunGatewayRequest
+                        |AgentEgressRegistration
+                        |TaskStatusChange
+                        |TaskWorkflowDispatch
+                        |TaskSession
+                        |UserTasksConfig
+                        |TaskThreadMessage
+                        |TaskThreadMessageMention
+                        |Channel
+                        |ChannelFeedMessage
+                        |EmailChannel
+                        |EvaluationReport
+                        |EvaluationBackfill
+                        |EvalSuggestion
+                        |EvalSuggestionRun
+                        |EvalSuggestionTeamState
+                        |Text
+                        |Threshold
+                        |ToleratedHash
+                        |TeamConversationsTeamsConfig
+                        |SigningSecret
+                        |Ticket
+                        |TicketView
+                        |TicketMacro
+                        |TicketViewFavorite
+                        |ZendeskImportJob
+                        |IntercomImportJob
+                        |PylonImportJob
+                        |ReviewQueue
+                        |ReviewQueueItem
+                        |TraceReview
+                        |TraceReviewScore
+                        |TracesRetentionRule
+                        |TracingView
+                        |TransactionalEmailKey
+                        |UploadedMedia
+                        |UptimeMonitor
+                        |UserInterview
+                        |UserActivitySummaryQueueState
+                        |UserActivitySummaryVersion
+                        |UserInterviewTopic
+                        |UserRepoPreference
+                        |VisionAlertConfiguration
+                        |VisionAlertMatch
+                        |WikiPageProposal
+                        |WarehouseColumnAnnotation
+                        |WarehouseColumnStatistics
+                        |WarehouseMigration
+                        |WarehouseMigrationItem
+                        |WarehouseSuggestion
+                        |WebAnalyticsAchievementProgress
+                        |WebAnalyticsFilterPreset
+                        |WebAnalyticsInteraction
+                        |WebAnalyticsVisit
+                        |WizardDetectedTool
+                        |WizardRun
+                        |WizardRunArtifact
+                        |WizardScan
+                        |WizardSession
+                        |WizardWorker
+                        |WorkflowIdea
+                        |WorkflowImport
+                        |WorkflowProposal
+                    )$
+          # Exclude when team filter is present
+          - pattern-not: $M.objects. ... .$METHOD2(..., team__project_id=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., effective_project_id=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team_id=$T, ...)
+          # for_team() is the team filter on fail-closed (TeamScopedManager) models
+          - pattern-not: $M.objects.for_team(...). ... .$METHOD2(...)
+          # on_exact_team() and in_project() are the team and project filters of a queryset that names its scopes,
+          # such as ExperimentQuerySet. They filter team= and team__project_id=, which the patterns above accept.
+          - pattern-not: $M.objects.on_exact_team(...). ... .$METHOD2(...)
+          - pattern-not: $M.objects.in_project(...). ... .$METHOD2(...)
+          # get_object_or_404
+          - pattern-not: get_object_or_404($M, ..., team__project_id=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., effective_project_id=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., team=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., team_id=$T, ...)
+          # Refetching an existing instance by its pk/id attribute
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.id, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.id, ...)
+      message: |
+          IDOR risk: Lookup on team-scoped model without team filter.
+          Fix: Add team_id=team_id to the query.
+          Use team__project_id=team.project_id only for project-level models (RootTeamMixin,
+          TeamScopedRootMixin), whose rows live on the project's root team. ProductTeamModel has
+          no team relation: filter it by its canonical team_id.
+      languages: [python]
+      severity: WARNING
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          confidence: MEDIUM
+          subcategory: audit
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/tasks/**'
+              - '**/temporal/**'
+              - '**/dags/**'
+              - '**/models/**'
+              - '**/signals.py'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # Environment-scoped models keep one set of rows per environment. A project holds
+    # several environments, so a team__project_id filter on these models also returns
+    # rows of sibling environments.
+    - id: environment-model-scoped-by-project
+      languages: [python]
+      severity: ERROR
+      message: |
+          $M is environment-scoped, so team__project_id also returns rows of sibling environments in the same project.
+          Fix: Filter by team_id (the environment's own id).
+          A route under /api/projects/ is still team-scoped unless it is registered with ["project_id"].
+          If project-wide access is intended, add `# nosemgrep: environment-model-scoped-by-project -- <why>`.
+      patterns:
+          - pattern-either:
+                - pattern: $M.$MGR. ... .$METHOD(..., team__project_id=$P, ...)
+                - pattern: $M.$MGR. ... .$METHOD(..., team__project_id__in=$P, ...)
+                - pattern: get_object_or_404($M, ..., team__project_id=$P, ...)
+                - pattern: get_object_or_404($M, ..., team__project_id__in=$P, ...)
+          # Generated list. Regenerate with:
+          # python .github/scripts/check-idor-model-coverage.py --regenerate-environment-models
+          - metavariable-regex:
+                metavariable: $M
+                regex: |
+                    (?x)^(
+                        AccessControl
+                        |ActivityLog
+                        |AgentArtifact
+                        |AgentEgressRegistration
+                        |AgentMemory
+                        |AITrainingDeletionRequest
+                        |Alert
+                        |AlertConfiguration
+                        |Annotation
+                        |ApprovalPolicy
+                        |AsyncDeletion
+                        |BatchExport
+                        |BatchExportBackfill
+                        |BatchExportFileDownload
+                        |BatchImport
+                        |ButtonTile
+                        |ChangeRequest
+                        |ClusteringConfig
+                        |ClusteringJob
+                        |ColumnConfiguration
+                        |Conversation
+                        |ConversationRestoreToken
+                        |ConversionRecommendationRun
+                        |CoreEvent
+                        |CoreMemory
+                        |CustomerJourney
+                        |CustomerProfileConfig
+                        |DAG
+                        |DashboardTile
+                        |DataDeletionRequest
+                        |DataModelingJob
+                        |Dataset
+                        |DatasetItem
+                        |DatasetItemVersion
+                        |DatasetRevision
+                        |DataWarehouseCredential
+                        |DataWarehouseJoin
+                        |DataWarehouseManagedViewSet
+                        |DataWarehouseSavedQuery
+                        |DataWarehouseSavedQueryDraft
+                        |DataWarehouseSavedQueryFolder
+                        |DataWarehouseTable
+                        |DataWarehouseViewLink
+                        |Edge
+                        |ElementGroup
+                        |EmailChannel
+                        |EmailMessageMapping
+                        |EmailOutboxMessage
+                        |Endpoint
+                        |EndpointVersion
+                        |ErrorTrackingAssignmentRule
+                        |ErrorTrackingAutoCaptureControls
+                        |ErrorTrackingBypassRule
+                        |ErrorTrackingGroup
+                        |ErrorTrackingGroupingRule
+                        |ErrorTrackingIssue
+                        |ErrorTrackingIssueAssignment
+                        |ErrorTrackingIssueFingerprint
+                        |ErrorTrackingIssueFingerprintV2
+                        |ErrorTrackingRecommendation
+                        |ErrorTrackingRelease
+                        |ErrorTrackingSettings
+                        |ErrorTrackingSpikeDetectionConfig
+                        |ErrorTrackingSpikeEvent
+                        |ErrorTrackingStackFrame
+                        |ErrorTrackingSuppressionRule
+                        |ErrorTrackingSymbolSet
+                        |EvalSuggestion
+                        |EvalSuggestionRun
+                        |EvalSuggestionTeamState
+                        |Evaluation
+                        |EvaluationConfig
+                        |EvaluationContext
+                        |EvaluationReport
+                        |Event
+                        |EventDefinitionMetadata
+                        |EventFilterConfig
+                        |EventFilterPipelineOverride
+                        |EventsHealthDaily
+                        |ExperimentScoreSuiteDefault
+                        |ExperimentTimeseriesRecalculation
+                        |ExplicitTeamMembership
+                        |ExportedAsset
+                        |ExportedRecording
+                        |ExternalDataJob
+                        |ExternalDataSchema
+                        |ExternalDataSource
+                        |FeatureFlagHashKeyOverride
+                        |FeatureFlagOverride
+                        |FileSystemShortcut
+                        |FileSystemViewLog
+                        |FlatPersonOverride
+                        |GithubCommentMapping
+                        |GitHubSyncConfig
+                        |GitHubSyncedModel
+                        |GitHubSyncPlan
+                        |Group
+                        |GroupUsageMetric
+                        |HealthIssue
+                        |HogFlow
+                        |HogFlowTemplate
+                        |HogFunction
+                        |Hook
+                        |HostProxyDaily
+                        |InsightViewed
+                        |Integration
+                        |IntegrationRepositoryCacheEntry
+                        |IntervieweeContext
+                        |KernelRuntime
+                        |KnowledgeChunk
+                        |KnowledgeDocument
+                        |KnowledgeSource
+                        |KnowledgeUsageRecord
+                        |Link
+                        |LiveDebuggerBreakpoint
+                        |LLMModelConfiguration
+                        |LLMPrompt
+                        |LLMPromptDependency
+                        |LLMPromptLabel
+                        |LLMProviderKey
+                        |LLMSkill
+                        |LLMSkillOwner
+                        |LLMTraceSummary
+                        |LogsAlertConfiguration
+                        |LogsExclusionRule
+                        |LogsRetentionRule
+                        |LogsSigningSecret
+                        |LogsView
+                        |MarketingAnalyticsGoalMapping
+                        |MaterializedColumnSlot
+                        |MCPAnalyticsSubmission
+                        |MCPMeasuredStats
+                        |MCPOAuthState
+                        |MCPServerInstallation
+                        |MessageCategory
+                        |MessageRecipientPreference
+                        |MessageTemplate
+                        |Node
+                        |NotificationEvent
+                        |ObjectMediaPreview
+                        |OfflineEvaluationResult
+                        |OfflineEvaluationResultPayload
+                        |OfflineEvaluationUsageLedger
+                        |OfflineExperiment
+                        |OfflineExperimentItem
+                        |OfflineExperimentItemPayload
+                        |OptOutSyncConfig
+                        |PendingPersonOverride
+                        |Person
+                        |PersonalAPIKey
+                        |PersonDistinctId
+                        |PersonOverride
+                        |PersonOverrideMapping
+                        |PluginAttachment
+                        |PluginConfig
+                        |PreaggregationJob
+                        |ProductTour
+                        |ProjectSecretAPIKey
+                        |PropertyAccessControl
+                        |PropertyDefinitionMetadata
+                        |QueryTabState
+                        |QueueJob
+                        |QueueSchedulerDecision
+                        |QueueSchedulerState
+                        |QuickFilter
+                        |QuickFilterContext
+                        |RealtimeCohortTeamAccess
+                        |RemoteConfig
+                        |ReplayObservation
+                        |ReplayObservationLabel
+                        |ReplayObservationUsage
+                        |ReplayScanner
+                        |RepoRoutingRule
+                        |ResourceTransfer
+                        |ReviewQueue
+                        |ReviewQueueItem
+                        |RevokedTeamSecretToken
+                        |SandboxEnvironment
+                        |SavedHeatmap
+                        |ScoreDefinition
+                        |SdkVersionsDaily
+                        |SessionRecording
+                        |SessionRecordingEvent
+                        |SessionRecordingPlaylist
+                        |SessionRecordingPlaylistViewed
+                        |SessionRecordingViewed
+                        |SharingConfiguration
+                        |SignalEmissionRecord
+                        |SignalFirstReportNotification
+                        |SignalReport
+                        |SignalReportArtefact
+                        |SignalReportCheck
+                        |SignalReportMonitoringAttempt
+                        |SignalReportMonitoringResult
+                        |SignalReportSlackThread
+                        |SignalReportTask
+                        |SignalSourceConfig
+                        |SignalTeamConfig
+                        |SigningSecret
+                        |SlackThreadTaskMapping
+                        |SourceBatch
+                        |SourceGroupLease
+                        |Subscription
+                        |SubscriptionDelivery
+                        |SurveyResponseArchive
+                        |TableCertification
+                        |TaggedItem
+                        |Task
+                        |TaskRun
+                        |TeamAccessControlConfig
+                        |TeamBusinessKnowledgeConfig
+                        |TeamConversationsSlackConfig
+                        |TeamConversationsTeamsConfig
+                        |TeamConversationsTicketConfig
+                        |TeamCustomerAnalyticsConfig
+                        |TeamDataQualityConfig
+                        |TeamDataWarehouseConfig
+                        |TeamDefaultEvaluationContext
+                        |TeamEventsPlanDeletion
+                        |TeamEventsRetentionConfig
+                        |TeamEventVolume
+                        |TeamExperimentsConfig
+                        |TeamFeatureFlagDefaultsConfig
+                        |TeamFeatureFlagPolicyConfig
+                        |TeamFeatureFlagsConfig
+                        |TeamHeatmapConfig
+                        |TeamHomeTabDashboardConfig
+                        |TeamJsSnippetConfig
+                        |TeamLogsConfig
+                        |TeamMarketingAnalyticsConfig
+                        |TeamProvisioningConfig
+                        |TeamReplayVisionConfig
+                        |TeamRevenueAnalyticsConfig
+                        |TeamTasksConfig
+                        |TeamTracingConfig
+                        |TeamWorkflowsConfig
+                        |Text
+                        |Threshold
+                        |Ticket
+                        |TicketView
+                        |TraceReview
+                        |TraceReviewScore
+                        |TracesRetentionRule
+                        |TransactionalEmailKey
+                        |User
+                        |UserGroup
+                        |UserInterview
+                        |UserInterviewTopic
+                        |UserRepoPreference
+                        |WarehouseSuggestionTeamConfig
+                        |WebAnalyticsFilterPreset
+                    )$
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          confidence: HIGH
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/.semgrep/**'
+
+    # Organization-scoped model taint rule
+    - id: idor-taint-user-input-to-org-model
+      mode: taint
+      languages: [python]
+      severity: ERROR
+      message: |
+          IDOR: User input flows to organization-scoped model lookup without organization filter.
+          Fix: Add organization=organization or organization_id=organization_id to the query.
+          For RoleMembership, use role__organization= or role__organization_id=.
+          For IdJagIdentity, use identity_provider_config= or identity_provider_config_id=.
+      pattern-sources:
+          - patterns:
+                - pattern-either:
+                      - pattern: $REQ.GET.get(...)
+                      - pattern: $REQ.POST.get(...)
+                      - pattern: $REQ.GET[...]
+                      - pattern: $REQ.POST[...]
+                      - pattern: $REQ.data.get(...)
+                      - pattern: $REQ.data[...]
+                      - pattern: $REQ.query_params.get(...)
+                      - pattern: $REQ.query_params[...]
+                      - pattern: $SER.validated_data.get(...)
+                      - pattern: $SER.validated_data[...]
+                      - pattern: kwargs.get(...)
+                      - pattern: kwargs[...]
+                      - pattern: self.kwargs.get(...)
+                      - pattern: self.kwargs[...]
+      pattern-sinks:
+          - patterns:
+                - pattern-either:
+                      - patterns:
+                            - pattern-either:
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk__in=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id__in=$SINK, ...)
+                            - metavariable-regex:
+                                  metavariable: $METHOD
+                                  regex: ^(get|filter|aget)$
+                      # get_object_or_404
+                      - pattern: get_object_or_404($MODEL, pk=$SINK, ...)
+                      - pattern: get_object_or_404($MODEL, id=$SINK, ...)
+                - metavariable-regex:
+                      metavariable: $MODEL
+                      regex: |
+                          (?x)(
+                              AgentTranscriptSubmission
+                              |BillingAlertConfiguration
+                              |BillingAlertEvaluationClaim
+                              |BillingAlertEvent
+                              |CIMDVerificationToken
+                              |ContextLayerConfig
+                              |CrossProjectDashboard
+                              |CrossProjectDashboardTile
+                              |DesktopBetaTermsAcceptance
+                              |IdJagIdentity
+                              |IdentityProviderConfig
+                              |LegalDocument
+                              |ManagedWarehouseOrgSettings
+                              |ManagedWarehouseSourceLifecycle
+                              |ManagedWarehouseViewTranslationJob
+                              |OrganizationMembership
+                              |OrganizationMemberNotificationLock
+                              |OrganizationDomain
+                              |OrganizationIPRestrictions
+                              |OrganizationEntitlementAppliedState
+                              |OrganizationEventsRetentionConfig
+                              |OrganizationExternalProjectLink
+                              |OrganizationFeatureFlagsConfig
+                              |OrganizationIntegration
+                              |OrganizationInvite
+                              |Plugin
+                              |Project
+                              |ProxyRecord
+                              |ReplayVisionOrgAdmissionBudget
+                              |Role
+                              |RoleExternalReference
+                              |RoleMembership
+                              |SandboxSenderOrganizationBlock
+                              |SlackChannelSettings
+                          )$
+                - focus-metavariable: $SINK
+      pattern-sanitizers:
+          - pattern: $M.objects. ... .$METHOD(..., organization=$O, ...)
+          - pattern: $M.objects. ... .$METHOD(..., organization_id=$O, ...)
+          - pattern: $M.objects. ... .$METHOD(..., organization__id=$O, ...)
+          - pattern: $M.objects. ... .$METHOD(..., role__organization=$O, ...)
+          - pattern: $M.objects. ... .$METHOD(..., role__organization_id=$O, ...)
+          - pattern: $M.objects. ... .$METHOD(..., identity_provider_config=$C, ...)
+          - pattern: $M.objects. ... .$METHOD(..., identity_provider_config_id=$C, ...)
+          # get_object_or_404
+          - pattern: get_object_or_404($M, ..., organization=$O, ...)
+          - pattern: get_object_or_404($M, ..., organization_id=$O, ...)
+          - pattern: get_object_or_404($M, ..., organization__id=$O, ...)
+          - pattern: get_object_or_404($M, ..., role__organization=$O, ...)
+          - pattern: get_object_or_404($M, ..., role__organization_id=$O, ...)
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          owasp: 'A01:2021 - Broken Access Control'
+          confidence: HIGH
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # Organization-scoped model lookup rule
+    - id: idor-lookup-without-org
+      patterns:
+          - pattern-either:
+                - patterns:
+                      - pattern-either:
+                            - pattern: $MODEL.objects. ... .$METHOD(pk=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(pk__in=$IDS, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id__in=$IDS, ...)
+                      - metavariable-regex:
+                            metavariable: $METHOD
+                            regex: ^(get|filter|aget)$
+                - patterns:
+                      - pattern: $MODEL.objects.$GOC(...)
+                      - metavariable-regex:
+                            metavariable: $GOC
+                            regex: ^(get_or_create|update_or_create|aget_or_create)$
+                # get_object_or_404
+                - pattern: get_object_or_404($MODEL, pk=$ID, ...)
+                - pattern: get_object_or_404($MODEL, id=$ID, ...)
+          - metavariable-regex:
+                metavariable: $MODEL
+                regex: |
+                    (?x)(
+                        AgentTranscriptSubmission
+                        |BillingAlertConfiguration
+                        |BillingAlertEvaluationClaim
+                        |BillingAlertEvent
+                        |CIMDVerificationToken
+                        |ContextLayerConfig
+                        |CrossProjectDashboard
+                        |CrossProjectDashboardTile
+                        |DesktopBetaTermsAcceptance
+                        |IdJagIdentity
+                        |IdentityProviderConfig
+                        |LegalDocument
+                        |ManagedWarehouseOrgSettings
+                        |ManagedWarehouseSourceLifecycle
+                        |ManagedWarehouseViewTranslationJob
+                        |OrganizationMembership
+                        |OrganizationMemberNotificationLock
+                        |OrganizationDomain
+                        |OrganizationIPRestrictions
+                        |OrganizationEntitlementAppliedState
+                        |OrganizationEventsRetentionConfig
+                        |OrganizationExternalProjectLink
+                        |OrganizationFeatureFlagsConfig
+                        |OrganizationIntegration
+                        |OrganizationInvite
+                        |Plugin
+                        |Project
+                        |ProxyRecord
+                        |ReplayVisionOrgAdmissionBudget
+                        |Role
+                        |RoleExternalReference
+                        |RoleMembership
+                        |SandboxSenderOrganizationBlock
+                        |SlackChannelSettings
+                    )$
+          - pattern-not: $M.objects. ... .$METHOD2(..., organization=$O, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., organization_id=$O, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., organization__id=$O, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., role__organization=$O, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., role__organization_id=$O, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., identity_provider_config=$C, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., identity_provider_config_id=$C, ...)
+          # get_object_or_404
+          - pattern-not: get_object_or_404($M, ..., organization=$O, ...)
+          - pattern-not: get_object_or_404($M, ..., organization_id=$O, ...)
+          - pattern-not: get_object_or_404($M, ..., organization__id=$O, ...)
+          - pattern-not: get_object_or_404($M, ..., role__organization=$O, ...)
+          - pattern-not: get_object_or_404($M, ..., role__organization_id=$O, ...)
+          # Refetching an existing instance by its pk/id attribute
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.id, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.id, ...)
+      message: |
+          IDOR risk: Lookup on organization-scoped model without organization filter.
+          Fix: Add organization_id=organization_id or organization=organization to the query.
+          For RoleMembership, use role__organization= or role__organization_id=.
+          For IdJagIdentity, use identity_provider_config= or identity_provider_config_id=.
+      languages: [python]
+      severity: WARNING
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          confidence: MEDIUM
+          subcategory: audit
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/tasks/**'
+              - '**/temporal/**'
+              - '**/dags/**'
+              - '**/models/**'
+              - '**/signals.py'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # User-scoped model taint rule
+    - id: idor-taint-user-input-to-user-model
+      mode: taint
+      languages: [python]
+      severity: ERROR
+      message: |
+          IDOR: User input flows to user-scoped model lookup without user filter.
+          Fix: Add user=user or user_id=user_id to the query.
+      pattern-sources:
+          - patterns:
+                - pattern-either:
+                      - pattern: $REQ.GET.get(...)
+                      - pattern: $REQ.POST.get(...)
+                      - pattern: $REQ.GET[...]
+                      - pattern: $REQ.POST[...]
+                      - pattern: $REQ.data.get(...)
+                      - pattern: $REQ.data[...]
+                      - pattern: $REQ.query_params.get(...)
+                      - pattern: $REQ.query_params[...]
+                      - pattern: $SER.validated_data.get(...)
+                      - pattern: $SER.validated_data[...]
+                      - pattern: kwargs.get(...)
+                      - pattern: kwargs[...]
+                      - pattern: self.kwargs.get(...)
+                      - pattern: self.kwargs[...]
+      pattern-sinks:
+          - patterns:
+                - pattern-either:
+                      - patterns:
+                            - pattern-either:
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk__in=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id__in=$SINK, ...)
+                            - metavariable-regex:
+                                  metavariable: $METHOD
+                                  regex: ^(get|filter|aget)$
+                      # get_object_or_404
+                      - pattern: get_object_or_404($MODEL, pk=$SINK, ...)
+                      - pattern: get_object_or_404($MODEL, id=$SINK, ...)
+                - metavariable-regex:
+                      metavariable: $MODEL
+                      regex: |
+                          (?x)(
+                              AccountAuditCredential
+                              |AdventCalendarAnswer
+                              |AdventCalendarDoorOpen
+                              |CommunitySkillVote
+                              |GitHubInstallRequest
+                              |IdentityProviderEmailVerification
+                              |PersonalAPIKey
+                              |ScoreDefinitionVersion
+                              |SignalUserAutonomyConfig
+                              |TaskPin
+                              |UserPushToken
+                              |WebauthnCredential
+                          )$
+                - focus-metavariable: $SINK
+      pattern-sanitizers:
+          - pattern: $M.objects. ... .$METHOD(..., user=$U, ...)
+          - pattern: $M.objects. ... .$METHOD(..., user_id=$U, ...)
+          # get_object_or_404
+          - pattern: get_object_or_404($M, ..., user=$U, ...)
+          - pattern: get_object_or_404($M, ..., user_id=$U, ...)
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          owasp: 'A01:2021 - Broken Access Control'
+          confidence: HIGH
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # User-scoped model lookup rule
+    - id: idor-lookup-without-user
+      patterns:
+          - pattern-either:
+                - patterns:
+                      - pattern-either:
+                            - pattern: $MODEL.objects. ... .$METHOD(pk=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(pk__in=$IDS, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id__in=$IDS, ...)
+                      - metavariable-regex:
+                            metavariable: $METHOD
+                            regex: ^(get|filter|aget)$
+                - patterns:
+                      - pattern: $MODEL.objects.$GOC(...)
+                      - metavariable-regex:
+                            metavariable: $GOC
+                            regex: ^(get_or_create|update_or_create|aget_or_create)$
+                # get_object_or_404
+                - pattern: get_object_or_404($MODEL, pk=$ID, ...)
+                - pattern: get_object_or_404($MODEL, id=$ID, ...)
+          - metavariable-regex:
+                metavariable: $MODEL
+                regex: |
+                    (?x)(
+                        AccountAuditCredential
+                        |AdventCalendarAnswer
+                        |AdventCalendarDoorOpen
+                        |CommunitySkillVote
+                        |GitHubInstallRequest
+                        |IdentityProviderEmailVerification
+                        |PersonalAPIKey
+                        |ScoreDefinitionVersion
+                        |SignalUserAutonomyConfig
+                        |TaskPin
+                        |UserPushToken
+                        |WebauthnCredential
+                    )$
+          - pattern-not: $M.objects. ... .$METHOD2(..., user=$U, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., user_id=$U, ...)
+          # get_object_or_404
+          - pattern-not: get_object_or_404($M, ..., user=$U, ...)
+          - pattern-not: get_object_or_404($M, ..., user_id=$U, ...)
+          # Refetching an existing instance by its pk/id attribute
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.id, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.id, ...)
+      message: |
+          IDOR risk: Lookup on user-scoped model without user filter.
+          Fix: Add user_id=user_id or user=user to the query.
+      languages: [python]
+      severity: WARNING
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          confidence: MEDIUM
+          subcategory: audit
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/tasks/**'
+              - '**/temporal/**'
+              - '**/dags/**'
+              - '**/models/**'
+              - '**/signals.py'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # Composite user+team scoped model taint rule
+    - id: idor-taint-user-input-to-user-team-model
+      mode: taint
+      languages: [python]
+      severity: ERROR
+      message: |
+          IDOR: User input flows to user+team-scoped model lookup without both filters.
+          Fix: Add BOTH user= (or user_id=) AND team= (or team_id=) to the query.
+      pattern-sources:
+          - patterns:
+                - pattern-either:
+                      - pattern: $REQ.GET.get(...)
+                      - pattern: $REQ.POST.get(...)
+                      - pattern: $REQ.GET[...]
+                      - pattern: $REQ.POST[...]
+                      - pattern: $REQ.data.get(...)
+                      - pattern: $REQ.data[...]
+                      - pattern: $REQ.query_params.get(...)
+                      - pattern: $REQ.query_params[...]
+                      - pattern: $SER.validated_data.get(...)
+                      - pattern: $SER.validated_data[...]
+                      - pattern: kwargs.get(...)
+                      - pattern: kwargs[...]
+                      - pattern: self.kwargs.get(...)
+                      - pattern: self.kwargs[...]
+      pattern-sinks:
+          - patterns:
+                - pattern-either:
+                      - patterns:
+                            - pattern-either:
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(pk__in=$SINK, ...)
+                                  - pattern: $MODEL.objects. ... .$METHOD(id__in=$SINK, ...)
+                            - metavariable-regex:
+                                  metavariable: $METHOD
+                                  regex: ^(get|filter|aget)$
+                      # get_object_or_404
+                      - pattern: get_object_or_404($MODEL, pk=$SINK, ...)
+                      - pattern: get_object_or_404($MODEL, id=$SINK, ...)
+                - metavariable-regex:
+                      metavariable: $MODEL
+                      regex: |
+                          (?x)(
+                              AgentMemory
+                              |DevGatewayToken
+                              |FileSystemHomeFolder
+                              |FileSystemShortcut
+                              |FileSystemViewLog
+                              |InsightAgentRead
+                              |InsightViewed
+                              |KernelRuntime
+                              |MCPServerInstallation
+                              |PersonalInboxRanking
+                              |Reminder
+                              |SessionRecordingViewed
+                              |UserActivitySummary
+                              |UserFacetSettings
+                              |UserHomeSettings
+                              |UserScenePersonalisation
+                              |WebAnalyticsUserConfig
+                          )$
+                - focus-metavariable: $SINK
+      pattern-sanitizers:
+          # Must have BOTH user AND team filters (all orderings)
+          - pattern: $M.objects. ... .$METHOD(..., user=$U, ..., team=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., user=$U, ..., team_id=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., user_id=$U, ..., team=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., user_id=$U, ..., team_id=$T, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team=$T, ..., user=$U, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team=$T, ..., user_id=$U, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team_id=$T, ..., user=$U, ...)
+          - pattern: $M.objects. ... .$METHOD(..., team_id=$T, ..., user_id=$U, ...)
+          # get_object_or_404
+          - pattern: get_object_or_404($M, ..., user=$U, ..., team=$T, ...)
+          - pattern: get_object_or_404($M, ..., user=$U, ..., team_id=$T, ...)
+          - pattern: get_object_or_404($M, ..., user_id=$U, ..., team=$T, ...)
+          - pattern: get_object_or_404($M, ..., user_id=$U, ..., team_id=$T, ...)
+          - pattern: get_object_or_404($M, ..., team=$T, ..., user=$U, ...)
+          - pattern: get_object_or_404($M, ..., team=$T, ..., user_id=$U, ...)
+          - pattern: get_object_or_404($M, ..., team_id=$T, ..., user=$U, ...)
+          - pattern: get_object_or_404($M, ..., team_id=$T, ..., user_id=$U, ...)
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          owasp: 'A01:2021 - Broken Access Control'
+          confidence: HIGH
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'
+
+    # Composite user+team scoped model lookup rule
+    - id: idor-lookup-without-user-and-team
+      patterns:
+          - pattern-either:
+                - patterns:
+                      - pattern-either:
+                            - pattern: $MODEL.objects. ... .$METHOD(pk=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id=$ID, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(pk__in=$IDS, ...)
+                            - pattern: $MODEL.objects. ... .$METHOD(id__in=$IDS, ...)
+                      - metavariable-regex:
+                            metavariable: $METHOD
+                            regex: ^(get|filter|aget)$
+                - patterns:
+                      - pattern: $MODEL.objects.$GOC(...)
+                      - metavariable-regex:
+                            metavariable: $GOC
+                            regex: ^(get_or_create|update_or_create|aget_or_create)$
+                # get_object_or_404
+                - pattern: get_object_or_404($MODEL, pk=$ID, ...)
+                - pattern: get_object_or_404($MODEL, id=$ID, ...)
+          - metavariable-regex:
+                metavariable: $MODEL
+                regex: |
+                    (?x)(
+                        AgentMemory
+                        |DevGatewayToken
+                        |FileSystemHomeFolder
+                        |FileSystemShortcut
+                        |FileSystemViewLog
+                        |InsightAgentRead
+                        |InsightViewed
+                        |KernelRuntime
+                        |PersonalInboxRanking
+                        |Reminder
+                        |SessionRecordingViewed
+                        |UserActivitySummary
+                        |UserFacetSettings
+                        |UserHomeSettings
+                        |UserScenePersonalisation
+                        |WebAnalyticsUserConfig
+                    )$
+          # Exclude when BOTH user AND team filters are present
+          - pattern-not: $M.objects. ... .$METHOD2(..., user=$U, ..., team=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., user=$U, ..., team_id=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., user_id=$U, ..., team=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., user_id=$U, ..., team_id=$T, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team=$T, ..., user=$U, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team=$T, ..., user_id=$U, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team_id=$T, ..., user=$U, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(..., team_id=$T, ..., user_id=$U, ...)
+          # get_object_or_404
+          - pattern-not: get_object_or_404($M, ..., user=$U, ..., team=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., user=$U, ..., team_id=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., user_id=$U, ..., team=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., user_id=$U, ..., team_id=$T, ...)
+          - pattern-not: get_object_or_404($M, ..., team=$T, ..., user=$U, ...)
+          - pattern-not: get_object_or_404($M, ..., team=$T, ..., user_id=$U, ...)
+          - pattern-not: get_object_or_404($M, ..., team_id=$T, ..., user=$U, ...)
+          - pattern-not: get_object_or_404($M, ..., team_id=$T, ..., user_id=$U, ...)
+          # Refetching an existing instance by its pk/id attribute
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(pk=$X.id, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.pk, ...)
+          - pattern-not: $M.objects. ... .$METHOD2(id=$X.id, ...)
+      message: |
+          IDOR risk: Lookup on user+team-scoped model without BOTH user AND team filters.
+          Fix: Add BOTH user_id= (or user=) AND team_id= (or team=) to the query.
+      languages: [python]
+      severity: WARNING
+      metadata:
+          category: security
+          cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+          confidence: MEDIUM
+          subcategory: audit
+      paths:
+          exclude:
+              - '**/test*/**'
+              - '**/migrations/**'
+              - '**/management/**'
+              - '**/.semgrep/**'
+              - '**/tasks/**'
+              - '**/temporal/**'
+              - '**/dags/**'
+              - '**/models/**'
+              - '**/signals.py'
+              - '**/admin/admins/**'
+              - '**/backend/admin.py'
+              - '**/backend/admin/**'

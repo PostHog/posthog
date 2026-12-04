@@ -1,0 +1,243 @@
+import datetime
+
+from posthog.test.base import BaseTest
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from rest_framework.exceptions import ValidationError
+
+from posthog.constants import AvailableFeature
+from posthog.models import Team, User
+from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.user import UserType
+
+from products.access_control.backend.models.access_control import AccessControl
+
+
+class TestUser(BaseTest):
+    def test_create_user_with_distinct_id(self):
+        with self.settings(TEST=False):
+            user = User.objects.create_user(first_name="Tim", email="tim@gmail.com", password=None)
+        self.assertNotEqual(user.distinct_id, "")
+        self.assertNotEqual(user.distinct_id, None)
+
+    def test_create_superuser_raises_with_guidance(self):
+        with self.assertRaises(CommandError) as ctx:
+            User.objects.create_superuser(email="admin@posthog.com", password="12345678")
+        self.assertIn("doesn't support `createsuperuser`", str(ctx.exception))
+        self.assertIn("generate_demo_data", str(ctx.exception))
+        self.assertIn("is_staff", str(ctx.exception))
+
+    def test_createsuperuser_command_fails_with_guidance(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command("createsuperuser", "--noinput", "--email", "admin@posthog.com")
+        self.assertIn("doesn't support `createsuperuser`", str(ctx.exception))
+
+    def test_analytics_metadata(self):
+        self.maxDiff = None
+        # One org, one team, anonymized
+        organization, team, user = User.objects.bootstrap(
+            organization_name="Test Org",
+            email="test_org@posthog.com",
+            password="12345678",
+            anonymize_data=True,
+        )
+
+        with self.is_cloud(True):
+            self.assertEqual(
+                user.get_analytics_metadata(),
+                {
+                    "realm": "cloud",
+                    "anonymize_data": True,
+                    "email": None,
+                    "is_signed_up": True,
+                    "organization_count": 1,
+                    "project_count": 1,
+                    "team_member_count_all": 1,
+                    "completed_onboarding_once": False,
+                    "organization_id": str(organization.id),
+                    "current_organization_membership_level": 15,
+                    "current_organization_membership_level_name": "owner",
+                    "project_id": str(team.uuid),
+                    "project_setup_complete": False,
+                    "has_password_set": True,
+                    "joined_at": user.date_joined,
+                    "has_social_auth": False,
+                    "social_providers": [],
+                    "strapi_id": None,
+                    "instance_url": "http://localhost:8010",
+                    "instance_tag": "none",
+                    "is_email_verified": None,
+                    "has_seen_product_intro_for": None,
+                },
+            )
+
+        # Multiple teams, multiple members, completed onboarding
+        self.team.completed_snippet_onboarding = True
+        self.team.ingested_event = True
+        self.team.save()
+        Team.objects.create(organization=self.organization)
+        user_2: User = User.objects.create(email="test_org_2@posthog.com")
+        user_2.join(organization=self.organization)
+
+        with self.is_cloud(False):
+            self.assertEqual(
+                user_2.get_analytics_metadata(),
+                {
+                    "realm": "hosted-clickhouse",
+                    "anonymize_data": False,
+                    "email": "test_org_2@posthog.com",
+                    "is_signed_up": True,
+                    "organization_count": 1,
+                    "project_count": 2,
+                    "team_member_count_all": 2,
+                    "completed_onboarding_once": True,
+                    "organization_id": str(self.organization.id),
+                    "current_organization_membership_level": 1,
+                    "current_organization_membership_level_name": "member",
+                    "project_id": str(self.team.uuid),
+                    "project_setup_complete": True,
+                    "has_password_set": True,
+                    "joined_at": user_2.date_joined,
+                    "has_social_auth": False,
+                    "social_providers": [],
+                    "strapi_id": None,
+                    "instance_url": "http://localhost:8010",
+                    "instance_tag": "none",
+                    "is_email_verified": None,
+                    "has_seen_product_intro_for": None,
+                },
+            )
+
+    def test_join_with_new_access_control_sets_allowed_team(self):
+        # Org WITH ACCESS_CONTROL
+        org = Organization.objects.create(name="RBAC Org")
+        org.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}]
+        org.save()
+
+        t1 = Team.objects.create(organization=org, name="T1")
+        t2 = Team.objects.create(organization=org, name="T2")
+
+        # Block T1 by default using AccessControl
+        AccessControl.objects.create(team=t1, resource="project", resource_id=str(t1.id), access_level="none")
+
+        user = User.objects.create(email="rbac@example.com")
+        user.join(organization=org, level=OrganizationMembership.Level.MEMBER)
+
+        user.refresh_from_db()
+        # RBAC should pick t2
+        self.assertEqual(user.current_team, t2)
+
+    def test_join_refuses_a_level_above_member_for_a_service_account(self):
+        service_account = User.objects.create(email="deploys@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        with self.assertRaises(ValidationError) as raised:
+            service_account.join(organization=self.organization, level=OrganizationMembership.Level.ADMIN)
+
+        self.assertEqual(raised.exception.get_codes(), {"level": "service_account_level"})
+        self.assertFalse(OrganizationMembership.objects.filter(user=service_account).exists())
+
+    def test_join_admin_prefers_first_project_even_with_rbac(self):
+        # Admins bypass RBAC filtering
+        org = Organization.objects.create(name="Admin Org")
+        org.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}]
+        org.save()
+
+        t1 = Team.objects.create(organization=org, name="T1")
+        Team.objects.create(organization=org, name="T2")
+
+        # RBAC: explicitly block T1
+        AccessControl.objects.create(team=t1, resource="project", resource_id=str(t1.id), access_level="none")
+
+        user = User.objects.create(email="admin@example.com")
+        user.join(organization=org, level=OrganizationMembership.Level.ADMIN)
+
+        # Admin should be set to the first team
+        user.refresh_from_db()
+        self.assertEqual(user.current_team, t1)
+
+    def test_humans_excludes_service_accounts_and_the_default_manager_does_not(self):
+        service_account = User.objects.create(email="automation@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        self.assertNotIn(service_account, User.objects.humans())
+        self.assertIn(self.user, User.objects.humans())
+        self.assertIn(service_account, User.objects.all())
+
+    def test_from_db_sets_original_is_active(self):
+        user = User.objects.create(email="from_db@example.com", is_active=True)
+
+        loaded = User.objects.get(pk=user.pk)
+
+        self.assertTrue(loaded._original_is_active)
+        self.assertEqual(loaded._original_is_active, loaded.is_active)
+
+    def test_from_db_sets_original_is_active_for_inactive_user(self):
+        user = User.objects.create(email="inactive@example.com", is_active=False)
+
+        loaded = User.objects.get(pk=user.pk)
+
+        self.assertFalse(loaded._original_is_active)
+        self.assertEqual(loaded._original_is_active, loaded.is_active)
+
+    def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(self):
+        user = User.objects.create(email="withheld@example.com", is_staff=True)
+        loaded = User.objects.get(pk=user.pk)
+        loaded.withhold_staff_rights()
+
+        loaded.first_name = "Changed"
+        loaded.save()
+
+        assert loaded.is_staff is False
+        stored = User.objects.get(pk=user.pk)
+        assert stored.is_staff is True
+        assert stored.first_name == "Changed"
+
+    def test_get_by_natural_key_exact_match(self):
+        user = User.objects.create(email="alice@example.com")
+        self.assertEqual(User.objects.get_by_natural_key("alice@example.com"), user)
+
+    def test_get_by_natural_key_is_case_insensitive(self):
+        user = User.objects.create(email="Alastair.Pharo@example.com")
+
+        self.assertEqual(User.objects.get_by_natural_key("alastair.pharo@example.com"), user)
+        self.assertEqual(User.objects.get_by_natural_key("ALASTAIR.PHARO@example.com"), user)
+        self.assertEqual(User.objects.get_by_natural_key("Alastair.Pharo@example.com"), user)
+
+    def test_get_by_natural_key_raises_does_not_exist_when_missing(self):
+        with self.assertRaises(User.DoesNotExist):
+            User.objects.get_by_natural_key("nobody@example.com")
+
+    def test_get_by_natural_key_finds_inactive_user(self):
+        # Active-state filtering is the responsibility of ModelBackend.user_can_authenticate, not
+        # this lookup. Mirror Django's default get_by_natural_key, which doesn't filter by is_active.
+        user = User.objects.create(email="inactive@example.com", is_active=False)
+        self.assertEqual(User.objects.get_by_natural_key("inactive@example.com"), user)
+
+    def test_get_by_natural_key_with_multiple_case_variants_picks_most_recent_login(self):
+        older = User.objects.create(email="dup@example.com")
+        older.last_login = datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        older.save(update_fields=["last_login"])
+
+        newer = User.objects.create(email="Dup@example.com")
+        newer.last_login = datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
+        newer.save(update_fields=["last_login"])
+
+        # Every typed casing resolves to the account in active use, so a login, a password reset,
+        # and the login precheck cannot disagree about who is signing in.
+        for typed_email in ("dup@example.com", "Dup@example.com", "DUP@example.com"):
+            with self.subTest(email=typed_email):
+                self.assertEqual(User.objects.get_by_natural_key(typed_email), newer)
+
+    def test_get_by_natural_key_prefers_the_active_case_variant(self):
+        active = User.objects.create(email="Shadow@example.com")
+        active.last_login = datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        active.save(update_fields=["last_login"])
+
+        deactivated = User.objects.create(email="shadow@example.com", is_active=False)
+        deactivated.last_login = datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
+        deactivated.save(update_fields=["last_login"])
+
+        for typed_email in ("shadow@example.com", "Shadow@example.com"):
+            with self.subTest(email=typed_email):
+                self.assertEqual(User.objects.get_by_natural_key(typed_email), active)

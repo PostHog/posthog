@@ -1,0 +1,12 @@
+{# The blocks of a console Page. `page` is a Page from posthog/admin/console/tools.py. #}
+<div class="flex flex-col gap-4">
+    {% for block in page.blocks %}
+        {% if block.kind == "live" %}
+            {% with live_path=tool_path|add:"live/"|add:block.key|add:"/" %}
+                {% include "admin_console/_live.html" with live=block live_url=live_path|add:query_suffix %}
+            {% endwith %}
+        {% else %}
+            {% include "admin_console/_block.html" %}
+        {% endif %}
+    {% endfor %}
+</div>

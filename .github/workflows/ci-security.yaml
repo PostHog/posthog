@@ -1,0 +1,897 @@
+on:
+    push:
+        branches:
+            - master
+    pull_request:
+
+name: Security
+
+concurrency:
+    # Push runs key by SHA. A shared group keeps one pending run, so intermediate master commits would lose their scan.
+    # PR runs key by github.ref (refs/pull/<N>/merge), not head_ref, so fork PRs on the same branch name stay apart.
+    group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+    contents: read
+
+env:
+    SEMGREP_ENABLE_VERSION_CHECK: 'false'
+    SEMGREP_IMAGE: semgrep/semgrep:1.175.0@sha256:b94b53d02fd4a022f9eac4e2af1380f5c3c4c21400e79d3336bdff1d1db5e796
+
+jobs:
+    # Job to decide which path-scoped semgrep scans need to run.
+    # See .github/actions/paths-filter/README.md for filter semantics
+    # Pushes and PRs above GitHub's 3000-file API limit run every scan.
+    changes:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
+        if: (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (github.repository_owner == 'PostHog')
+        name: Determine need to run Semgrep checks
+        permissions:
+            contents: read
+            pull-requests: read
+        outputs:
+            python: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.python || 'true' }}
+            go: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.go || 'true' }}
+            rust: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.rust || 'true' }}
+            js: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.js || 'true' }}
+            products-frontend: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.products-frontend || 'true' }}
+            general: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.general || 'true' }}
+            devex: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.devex || 'true' }}
+            test-rules: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.test-rules || 'true' }}
+            desktop: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.desktop || 'true' }}
+            # Pushes default to 'false' because the semgrep-ci action already scans the whole tree on a push.
+            scan-setup: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.scan-setup || 'false' }}
+            idor-rule: ${{ steps.filter.outputs.idor-rule || 'false' }}
+            devex-rules: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.devex-rules || 'false' }}
+            sdk-pins: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.sdk-pins || 'true' }}
+        steps:
+            # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+            - uses: actions/checkout@v6.0.2
+              with:
+                  clean: false
+                  persist-credentials: false
+                  sparse-checkout: .github/actions/paths-filter
+                  sparse-checkout-cone-mode: false
+            - name: Force all scans for oversized pull requests
+              id: oversized
+              if: github.event_name == 'pull_request' && github.event.pull_request.changed_files > 3000
+              run: echo "force_all=true" >> "$GITHUB_OUTPUT"
+            # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+            - uses: actions/create-github-app-token@v3.1.1
+              id: app-token
+              # forks can't read org secrets — fall back to github.token
+              if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
+                  # paths-filter only calls pulls.listFiles
+                  permission-pull-requests: read
+            - uses: ./.github/actions/paths-filter
+              id: filter
+              if: github.event_name != 'push' && steps.oversized.outputs.force_all != 'true'
+              with:
+                  token: ${{ steps.app-token.outputs.token || github.token }}
+                  filters: |
+                      python:
+                        - 'bin/**'
+                        - 'common/**'
+                        - 'ee/**'
+                        - 'posthog/**'
+                        - 'products/**'
+                        # the scan --excludes products/desktop (semgrep-desktop covers it)
+                        - '!products/desktop/**'
+                        - 'services/stripe-mock/**'
+                        - 'tools/**'
+                        - '.semgrep/rules/security/**'
+                        - '.github/workflows/ci-security.yaml'
+                      go:
+                        - 'livestream/**'
+                        - '.github/workflows/ci-security.yaml'
+                      rust:
+                        - 'cli/**'
+                        - 'rust/**'
+                        - '.github/workflows/ci-security.yaml'
+                      js:
+                        - 'frontend/**'
+                        - 'nodejs/**'
+                        - 'packages/**'
+                        - 'services/agent-proxy/**'
+                        - 'services/credentials-service/**'
+                        - 'services/mcp/**'
+                        - 'services/oauth-proxy/**'
+                        - 'services/stripe-app/**'
+                        - '.semgrep/rules/security/**'
+                        - '.github/workflows/ci-security.yaml'
+                      products-frontend:
+                        - 'products/**'
+                        - '.semgrep/rules/security/prefer-codegen-api.yaml'
+                        - '.github/workflows/ci-security.yaml'
+                      # semgrep-general scans whatever the language-specific jobs
+                      # don't. Keep these excludes aligned with its --exclude list.
+                      general:
+                        - '**'
+                        - '!cli/**'
+                        - '!common/**'
+                        - '!ee/**'
+                        - '!frontend/**'
+                        - '!livestream/**'
+                        - '!nodejs/**'
+                        - '!packages/**'
+                        - '!posthog/**'
+                        - '!products/**'
+                        - '!rust/**'
+                        - '!.semgrep/**'
+                        - '!docs/**'
+                        - '!services/**'
+                      # Keep these paths aligned with semgrep-devex's scan targets.
+                      # The test sleep step can target any changed Python file, so '**/*.py' is listed too.
+                      devex:
+                        - '**/*.py'
+                        - 'bin/**'
+                        - 'common/**'
+                        - 'docs/onboarding/**'
+                        - 'ee/**'
+                        - 'frontend/**'
+                        - 'hog/**'
+                        - 'packages/**'
+                        - 'posthog/**'
+                        - 'products/**'
+                        - 'services/**'
+                        - 'tools/**'
+                        - '.semgrep/rules/devex/**'
+                        - '.github/workflows/ci-security.yaml'
+                      # Rule tests only read fixtures under .semgrep/.
+                      test-rules:
+                        - '.semgrep/**'
+                        - '.github/workflows/ci-security.yaml'
+                      # products/desktop is an imported standalone app. It doesn't follow the
+                      # monorepo's semgrep *convention* rules, so those jobs exclude it; this
+                      # filter gates semgrep-desktop, which gives it universal security coverage.
+                      desktop:
+                        - 'products/desktop/**'
+                        - '.github/workflows/ci-security.yaml'
+                      # A change to the rules or the scan setup can change findings in
+                      # unchanged code, so the jobs that pass local rules scan the whole tree.
+                      # Every new team-scoped model edits the IDOR rule, so semgrep-python
+                      # scans the whole tree with that rule file only.
+                      scan-setup:
+                        - '.semgrep/rules/security/**'
+                        - '!.semgrep/rules/security/idor-team-scoped-models.yaml'
+                        - '.github/workflows/ci-security.yaml'
+                      idor-rule:
+                        - '.semgrep/rules/security/idor-team-scoped-models.yaml'
+                      # An edited devex rule can match code the pull request does not
+                      # touch, so a pull request that edits one scans the whole tree.
+                      # Only the rule files are listed. Editing this workflow or a
+                      # rule's README cannot change what an unchanged rule matches in
+                      # unchanged code, and paying a full scan for either would cost
+                      # more than it guards.
+                      devex-rules:
+                        - '.semgrep/rules/devex/**'
+                        - '!.semgrep/rules/devex/**/*.md'
+                      # Keep these paths aligned with the paths.include of the rule semgrep-sdk-pins runs.
+                      sdk-pins:
+                        - '**/package.json'
+                        - 'pnpm-workspace.yaml'
+                        - '**/pyproject.toml'
+                        - '**/requirements*.txt'
+                        - '**/requirements*.in'
+                        - '**/Cargo.toml'
+                        - '.semgrep/rules/devex/posthog-sdk-major-pin.yaml'
+                        - '.github/workflows/ci-security.yaml'
+
+    semgrep-python:
+        needs: changes
+        if: needs.changes.outputs.python == 'true'
+        # A full scan runs as parallel shards to cut its wall time. A changed-files scan is
+        # mostly job setup, so it stays one job: each extra shard would only add setup.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.scan-setup == 'true') && '["core", "products-a-m", "products-n-s", "products-t-z"]' || '["all"]') }}
+        runs-on: ubuntu-24.04
+        # A copy of the repository lands on a slower GitHub-hosted runner pool, so
+        # it gets a longer budget for the full scan.
+        timeout-minutes: ${{ github.repository == 'PostHog/posthog' && 45 || 75 }}
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            # The login only lifts the Docker Hub pull rate limit, and anonymous pulls still
+            # work, so every Docker Hub login in CI is best-effort.
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            - name: Pick the scan targets of this shard
+              id: targets
+              env:
+                  SHARD: ${{ matrix.shard }}
+              run: |
+                  core='--include /bin --include /common --include /ee --include /posthog --include /services/stripe-mock --include /tools'
+                  case "$SHARD" in
+                      all) paths="$core --include /products" ;;
+                      core) paths="$core" ;;
+                      products-a-m) paths='--include /products/[a-m]*' ;;
+                      products-n-s) paths='--include /products/[n-s]*' ;;
+                      # The negated range also takes a product whose name starts with a digit or
+                      # another character, so every product lands in exactly one shard.
+                      products-t-z) paths='--include /products/[!a-s]*' ;;
+                      *)
+                          echo "::error::Unknown semgrep-python shard: $SHARD"
+                          exit 1
+                          ;;
+                  esac
+                  echo "paths=$paths" >> "$GITHUB_OUTPUT"
+
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: ${{ needs.changes.outputs.scan-setup }}
+                  args: >-
+                      --config p/python
+                      --config p/owasp-top-ten
+                      --config p/security-audit
+                      --config p/trailofbits
+                      --config .semgrep/rules/security
+                      --exclude-rule trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
+                      --exclude-rule python.django.security.audit.csrf-exempt.no-csrf-exempt
+                      --exclude-rule generic.html-templates.security.var-in-href.var-in-href
+                      ${{ steps.targets.outputs.paths }}
+                      --exclude products/desktop
+                      --jobs 4
+
+            # The scan above checks only the changed files. A newly listed model can
+            # already have unscoped lookups in unchanged files. Keep the paths aligned
+            # with the scan above.
+            - name: Run the IDOR rule over the whole tree
+              if: needs.changes.outputs.idor-rule == 'true' && needs.changes.outputs.scan-setup != 'true'
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: 'true'
+                  args: >-
+                      --config .semgrep/rules/security/idor-team-scoped-models.yaml
+                      ${{ steps.targets.outputs.paths }}
+                      --exclude products/desktop
+                      --jobs 4
+
+    semgrep-go:
+        needs: changes
+        if: needs.changes.outputs.go == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  args: >-
+                      --config p/golang
+                      --config p/owasp-top-ten
+                      --config p/security-audit
+                      --config p/trailofbits
+                      --config r/go.lang.security
+                      --exclude-rule go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter
+                      --include /livestream
+
+    semgrep-rust:
+        needs: changes
+        if: needs.changes.outputs.rust == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  args: >-
+                      --config p/rust
+                      --config p/owasp-top-ten
+                      --config p/security-audit
+                      --config p/trailofbits
+                      --config r/rust.lang.security
+                      --exclude-rule trailofbits.generic.curl-unencrypted-url.curl-unencrypted-url
+                      --exclude-rule trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
+                      --exclude-rule trailofbits.rs.panic-in-function-returning-result.panic-in-function-returning-result
+                      --include /cli
+                      --include /rust
+
+    semgrep-js:
+        needs: changes
+        if: needs.changes.outputs.js == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: ${{ needs.changes.outputs.scan-setup }}
+                  args: >-
+                      --config .semgrep/rules/security
+                      --config p/javascript
+                      --config p/owasp-top-ten
+                      --config p/security-audit
+                      --config p/trailofbits
+                      --include /frontend
+                      --include /nodejs
+                      --include /packages
+                      --include /services/agent-proxy
+                      --include /services/credentials-service
+                      --include /services/mcp
+                      --include /services/oauth-proxy
+                      --include /services/stripe-app
+
+    semgrep-products-frontend:
+        needs: changes
+        if: needs.changes.outputs.products-frontend == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            # Single-rule scan — keeps the failure surface here aligned with the
+            # job name. Other custom TS rules (no-direct-fuse-instantiation,
+            # require-iframe-sandbox, ...) live in semgrep-js. When more
+            # product-specific rules land, extend the --config list explicitly.
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: ${{ needs.changes.outputs.scan-setup }}
+                  args: >-
+                      --config .semgrep/rules/security/prefer-codegen-api.yaml
+                      --include /products
+
+    # scans GitHub Actions and other repo-wide config
+    semgrep-general:
+        needs: changes
+        if: needs.changes.outputs.general == 'true'
+        runs-on: ubuntu-24.04
+        # The scan itself sits around 12 minutes, so 20 left too little headroom
+        # for a slow runner and the job was tripping the timeout.
+        timeout-minutes: 30
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            # exclude all directories already scanned by other jobs
+            #
+            # This job is the only one that scans .github/, so a workflow rule in
+            # .semgrep/rules/security/ gates nothing until it is named here. The jobs
+            # that load that whole directory restrict their targets to trees that hold
+            # no workflow file.
+            - name: Run Semgrep
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  args: >-
+                      --config p/owasp-top-ten
+                      --config p/security-audit
+                      --config p/trailofbits
+                      --config p/github-actions
+                      --config .semgrep/rules/security/github-actions-publish-on-pull-request.yaml
+                      --exclude-rule dockerfile.security.no-sudo-in-dockerfile.no-sudo-in-dockerfile
+                      --exclude-rule trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
+                      --exclude-rule trailofbits.yaml.docker-compose.port-all-interfaces.port-all-interfaces
+                      --exclude-rule yaml.github-actions.security.audit.unsafe-add-mask-workflow-command.unsafe-add-mask-workflow-command
+                      --exclude /cli
+                      --exclude /common
+                      --exclude /ee
+                      --exclude /frontend
+                      --exclude /livestream
+                      --exclude /nodejs
+                      --exclude /packages
+                      --exclude /posthog
+                      --exclude /products
+                      --exclude /rust
+                      --exclude /.semgrep
+                      --exclude /docs
+                      --exclude /services
+                      --jobs 4
+
+    # Devex / hygiene rules. Two passes:
+    #   - WARNING-severity rules print findings without failing the job
+    #     (used while migrating away from a pattern with a known backlog).
+    #   - ERROR-severity rules fail the job on any finding (regression guards).
+    # See `.semgrep/rules/devex/README.md`.
+    #
+    # The passes scan the same tree with different severities and share nothing, so
+    # they run as three parallel legs rather than one sequential job. Each leg still
+    # scans what it scanned before; only the grouping changed.
+    #
+    # Measured on 11 merged PRs (2026-11-05..07): this job took 548-881s (median
+    # 705s) and the Security lane ends on it for 19 of 40 merged PRs, so for those
+    # the job's wall is the PR's wait. Its steps were 301s of whole-tree WARNING
+    # scan, 265s of ERROR scan, 110s of ratchet and 22s of new-warning diffing, plus
+    # ~55s of checkout and image pull per runner. Split three ways the wall is the
+    # slowest leg rather than the sum: the replay predicted 356s, and this job's
+    # first production run measured 389s, 361s and 226s (lane 12.0 -> 6.8 min).
+    # Whole-PR wait, replayed over 40 merged PRs: median 12.57 -> 10.69 min.
+    #
+    # `Semgrep Checks Pass` needs no change: a matrix job reports failure when any
+    # leg fails, which is what its `needs.semgrep-devex.result` check reads.
+    #
+    # GitHub-hosted runners are unmetered on a public repository, so the two extra
+    # runners cost nothing. They are deliberately not Depot: the checkout contains
+    # code a PR controls, and Depot injects cache credentials on the host.
+    #
+    # The two passes whose name ends in "(informational)" cannot fail this job:
+    # they print a backlog that is a property of the tree, not of the diff. A pull
+    # request's own findings are gated by "New warnings (blocking)", which applies
+    # the same WARNING rules against the PR base in a median 20s. So the informational
+    # passes run on pushes and the hourly schedule only. On a pull request they were a
+    # median 309s and 43s of a 743s job (7 runs on 2026-11-11), and this job ended the
+    # required-check lane for 27 of 34 recently merged pull requests, so that scan time
+    # was the pull request's wait rather than a signal.
+    #
+    # On a pull request the warnings leg then has no steps left to run: master moved the
+    # informational scans to pushes and the hourly schedule, so the split there is errors
+    # against ratchet, and the matrix still reports each leg's own verdict.
+    #
+    semgrep-devex:
+        needs: changes
+        if: needs.changes.outputs.devex == 'true'
+        name: semgrep-devex (${{ matrix.leg }})
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        strategy:
+            # Report every leg's verdict, not just the first failure's.
+            fail-fast: false
+            matrix:
+                # warnings: the whole-tree WARNING scan and its backlog print (301s).
+                # errors: the blocking ERROR scan (265s).
+                # ratchet: the per-file baselines and the new-warning diff (154s).
+                leg: [warnings, errors, ratchet]
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  # PR merge commit plus both parents, so the new-warnings
+                  # pass can baseline against the PR base (HEAD^1)
+                  fetch-depth: 2
+                  persist-credentials: false
+
+            # Pass 1: print WARNING-severity findings. No --error — this step
+            # does not fail CI. Backlogs from migration-in-progress rules show
+            # up here. Informational, so master-level; see the job comment.
+            - name: Warnings (informational)
+              if: matrix.leg == 'warnings' && github.event_name != 'pull_request'
+              run: |
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config ".semgrep/rules/devex/" \
+                      --severity=WARNING \
+                      --metrics=off \
+                      --verbose \
+                      --timeout 300 \
+                      bin/ common/ docs/onboarding/ ee/ frontend/ hog/ packages/ posthog/ products/ services/ tools/
+
+            # Pass 2: enforce ERROR-severity rules. Any finding fails the
+            # job — regression guards live here.
+            #
+            # Uses the shared action like every other semgrep job, so a pull
+            # request scans only the files it changes and a push scans the whole
+            # tree. Master passes the whole-tree scan, so a finding in a changed
+            # file is one the pull request introduces. A pull request that edits a
+            # devex rule keeps the whole-tree scan (devex-rules above), because an
+            # edited rule can match code the pull request does not touch.
+            # `--include` per top-level directory keeps the target set identical to
+            # the whole-tree scan this replaced.
+            - name: Errors (blocking)
+              if: matrix.leg == 'errors'
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: ${{ needs.changes.outputs.devex-rules }}
+                  args: >-
+                      --config .semgrep/rules/devex/ --severity=ERROR --include /bin --include /common --include /docs/onboarding --include /ee --include /frontend --include /hog --include /packages --include /posthog --include /products --include /services --include /tools --exclude products/desktop
+
+            # Per-file ratchet: the INFO rule integration-model-through-sdk has a backlog, and its
+            # baseline file lists the allowed count per file. More findings than the baseline fails, and
+            # so do fewer, so each migration lowers the baseline. See .semgrep/rules/devex/README.md.
+            # Skip on unrebased branches: the rule may not exist there yet.
+            - name: Integration model ratchet (blocking)
+              if: matrix.leg == 'ratchet'
+              run: |
+                  if [ ! -f .semgrep/rules/devex/integration-model-through-sdk.yaml ]; then
+                      echo "integration-model-through-sdk not present on this branch yet, skipping (rebase to pick it up)"
+                      exit 0
+                  fi
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config ".semgrep/rules/devex/integration-model-through-sdk.yaml" \
+                      --json \
+                      --output semgrep-integration-model.json \
+                      --metrics=off \
+                      --timeout 300 \
+                      common/ ee/ posthog/ products/
+                  python3 bin/semgrep_ratchet.py \
+                    --findings semgrep-integration-model.json \
+                    --baseline posthog/integrations/model_access_baseline.txt
+
+            # Pass 3 (PRs only): fail on newly-introduced WARNING findings.
+            # --baseline-commit diffs against the PR base (first parent of the
+            # merge commit), so the pass-1 backlog is grandfathered while new
+            # violations block. See .semgrep/rules/devex/README.md.
+            - name: New warnings (blocking)
+              if: matrix.leg == 'ratchet' && github.event_name == 'pull_request'
+              run: |
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config ".semgrep/rules/devex/" \
+                      --severity=WARNING \
+                      --baseline-commit "$(git rev-parse HEAD^1)" \
+                      --error \
+                      --metrics=off \
+                      --verbose \
+                      --timeout 300 \
+                      bin/ common/ docs/onboarding/ ee/ frontend/ hog/ packages/ posthog/ products/ services/ tools/
+
+            - name: New sleeps in Python tests (blocking)
+              # The ratchet leg, with the other diff-based passes: this one scans only the
+              # files the pull request changes, so a second leg repeats the same scan.
+              if: matrix.leg == 'ratchet' && github.event_name == 'pull_request'
+              run: |
+                  # The baseline scan reports findings only in files the pull request changes.
+                  # The rule's paths.include selects the test files among them.
+                  mapfile -d '' -t python_files < <(git diff -z --name-only --diff-filter=d HEAD^1 HEAD -- '*.py')
+                  if [ "${#python_files[@]}" -eq 0 ]; then
+                      echo "no changed Python files"
+                      exit 0
+                  fi
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config .semgrep/rules/devex/no-fixed-sleeps-in-tests.yaml \
+                      --baseline-commit "$(git rev-parse HEAD^1)" \
+                      --error --metrics=off --timeout 300 \
+                      -- "${python_files[@]}"
+
+    # The devex scan skips rust/, nodejs/, cli/ and the root manifests, so this job runs the
+    # SDK major-pin rule over every manifest in the tree. The rule reads manifests only, so a
+    # full scan is cheap, and it also catches a pin that an unchanged file already breaks.
+    semgrep-sdk-pins:
+        needs: changes
+        if: needs.changes.outputs.sdk-pins == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  persist-credentials: false
+
+            - name: Check PostHog SDK major pins
+              uses: ./.github/actions/semgrep-ci
+              with:
+                  image: ${{ env.SEMGREP_IMAGE }}
+                  full-scan: 'true'
+                  args: >-
+                      --config .semgrep/rules/devex/posthog-sdk-major-pin.yaml
+                      --exclude /.semgrep
+
+    semgrep-test-rules:
+        needs: changes
+        if: needs.changes.outputs.test-rules == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  persist-credentials: false
+                  sparse-checkout: |
+                      .semgrep/
+                      .github/workflows/
+                      .gitignore
+                      .gitattributes
+                  sparse-checkout-cone-mode: false
+
+            - name: Test custom Semgrep rules
+              run: |
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep --test .semgrep/
+
+            # On a pull request semgrep-general scans only the changed files. A rule-only change
+            # leaves every workflow unchanged, so that scan cannot report what the edited rule
+            # now matches. This full scan can.
+            - name: Scan workflows with the workflow rules
+              run: |
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep scan --error --metrics=off --timeout 300 \
+                    --config .semgrep/rules/security/github-actions-publish-on-pull-request.yaml \
+                    .github/workflows/
+
+    # products/desktop is an imported standalone app that does not follow the monorepo's
+    # semgrep *convention* rules (.semgrep custom rules, devex), so those jobs exclude it.
+    # This job gives its TS/Python real static security coverage from the universal registry
+    # packs, blocking on ERROR-severity findings only (the repo's ERROR-fails model).
+    semgrep-desktop:
+        needs: changes
+        if: needs.changes.outputs.desktop == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+        steps:
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/login-action@v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Checkout
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  persist-credentials: false
+                  sparse-checkout: |
+                      /products/desktop/
+                      /.gitignore
+                      /.semgrepignore
+                  sparse-checkout-cone-mode: false
+
+            - name: Run Semgrep (desktop, universal security packs)
+              run: |
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config "p/javascript" \
+                      --config "p/python" \
+                      --config "p/owasp-top-ten" \
+                      --config "p/security-audit" \
+                      --config "p/trailofbits" \
+                      --severity=ERROR \
+                      --error \
+                      --metrics=off \
+                      --verbose \
+                      --timeout 300 \
+                      products/desktop/
+
+    semgrep_checks:
+        needs:
+            - changes
+            - semgrep-python
+            - semgrep-go
+            - semgrep-rust
+            - semgrep-js
+            - semgrep-products-frontend
+            - semgrep-general
+            - semgrep-devex
+            - semgrep-sdk-pins
+            - semgrep-test-rules
+            - semgrep-desktop
+        name: Semgrep Checks Pass
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        steps:
+            - name: Check matrix outcome
+              run: |
+                  if [[ "${{ needs.changes.result }}" != "success" && "${{ needs.changes.result }}" != "skipped" ]]; then
+                    echo "changes (path filter) job did not succeed - cannot trust skips."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.changes.result }}" == "skipped" && "${{ github.repository != 'PostHog/posthog' && (github.event_name == 'push' || github.event_name == 'schedule') }}" != "true" ]]; then
+                    echo "changes (path filter) job was skipped - cannot trust skips."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-python.result }}" != "success" && "${{ needs.semgrep-python.result }}" != "skipped" ]]; then
+                    echo "semgrep-python did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-go.result }}" != "success" && "${{ needs.semgrep-go.result }}" != "skipped" ]]; then
+                    echo "semgrep-go did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-rust.result }}" != "success" && "${{ needs.semgrep-rust.result }}" != "skipped" ]]; then
+                    echo "semgrep-rust did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-js.result }}" != "success" && "${{ needs.semgrep-js.result }}" != "skipped" ]]; then
+                    echo "semgrep-js did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-products-frontend.result }}" != "success" && "${{ needs.semgrep-products-frontend.result }}" != "skipped" ]]; then
+                    echo "semgrep-products-frontend did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-general.result }}" != "success" && "${{ needs.semgrep-general.result }}" != "skipped" ]]; then
+                    echo "semgrep-general did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-devex.result }}" != "success" && "${{ needs.semgrep-devex.result }}" != "skipped" ]]; then
+                    echo "semgrep-devex did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-sdk-pins.result }}" != "success" && "${{ needs.semgrep-sdk-pins.result }}" != "skipped" ]]; then
+                    echo "semgrep-sdk-pins did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-test-rules.result }}" != "success" && "${{ needs.semgrep-test-rules.result }}" != "skipped" ]]; then
+                    echo "semgrep-test-rules did not complete successfully."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.semgrep-desktop.result }}" != "success" && "${{ needs.semgrep-desktop.result }}" != "skipped" ]]; then
+                    echo "semgrep-desktop did not complete successfully."
+                    exit 1
+                  fi
+
+                  echo "All checks passed."
