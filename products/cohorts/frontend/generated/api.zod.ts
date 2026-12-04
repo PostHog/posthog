@@ -216,3 +216,17 @@ export const CohortsRealtimeCreateBody = /* @__PURE__ */ zod.object({
 export const CohortsRemovePersonFromStaticCohortPartialUpdateBody = /* @__PURE__ */ zod.object({
     person_id: zod.uuid().optional().describe('Person UUID to remove from the cohort'),
 })
+
+/**
+ * Check which criteria can update in real time, before the cohort is saved. Returns one entry per criterion, with the reason it keeps the cohort out of real time.
+ */
+export const CohortsRealtimeCriteriaCreateBody = /* @__PURE__ */ zod.object({
+    filters: zod
+        .object({
+            properties: zod
+                .record(zod.string(), zod.unknown())
+                .describe('Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'),
+            filterTestAccounts: zod.union([zod.boolean(), zod.null()]).optional(),
+        })
+        .describe("Cohort criteria to check, in the shape a cohort's `filters` takes. Nothing is saved."),
+})

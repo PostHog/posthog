@@ -13,6 +13,8 @@ import type {
     CohortApi,
     CohortCalculationHistoryResponseApi,
     CohortPersonsResponseApi,
+    CohortRealtimeCriteriaRequestApi,
+    CohortRealtimeCriteriaResponseApi,
     CohortRealtimeRequestApi,
     CohortUsedInResponseApi,
     CohortUsedInWorkflowsBlockApi,
@@ -434,6 +436,26 @@ export const cohortsAllActivityRetrieve = async (projectId: string, options?: Re
     return apiMutator<void>(getCohortsAllActivityRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getCohortsRealtimeCriteriaCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/cohorts/realtime_criteria/`
+}
+
+/**
+ * Check which criteria can update in real time, before the cohort is saved. Returns one entry per criterion, with the reason it keeps the cohort out of real time.
+ */
+export const cohortsRealtimeCriteriaCreate = async (
+    projectId: string,
+    cohortRealtimeCriteriaRequestApi: CohortRealtimeCriteriaRequestApi,
+    options?: RequestInit
+): Promise<CohortRealtimeCriteriaResponseApi> => {
+    return apiMutator<CohortRealtimeCriteriaResponseApi>(getCohortsRealtimeCriteriaCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(cohortRealtimeCriteriaRequestApi),
     })
 }
 

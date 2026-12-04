@@ -23,6 +23,7 @@ from prometheus_client import Counter, Histogram
 from pydantic import (
     BaseModel,
     Field,
+    TypeAdapter,
     ValidationError as PydanticValidationError,
     model_validator,
 )
@@ -143,7 +144,11 @@ from products.cohorts.backend.cohort_enablement import (
     turn_realtime_on,
     turn_realtime_on_for_included_cohorts,
 )
-from products.cohorts.backend.facade.api import get_dynamic_cohort_criteria, legacy_groups_criteria
+from products.cohorts.backend.facade.api import (
+    criterion_realtime_reason,
+    get_dynamic_cohort_criteria,
+    legacy_groups_criteria,
+)
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import (
     COHORT_REALTIME_SWITCH_FIELDS,
@@ -847,6 +852,24 @@ def _calculate_realtime_support(group: CohortFilterGroup) -> bool:
     return True
 
 
+_PROPERTY_FILTER = TypeAdapter(PropertyFilter)
+
+
+def _criteria_realtime_support(node: Any, team: Team, path: tuple[int, ...] = ()) -> Iterator[dict[str, Any]]:
+    if not isinstance(node, dict):
+        return
+    if node.get("type") in ("AND", "OR"):
+        for index, child in enumerate(node.get("values") or []):
+            yield from _criteria_realtime_support(child, team, (*path, index))
+        return
+    try:
+        criterion = _PROPERTY_FILTER.validate_python(node, context={"team": team})
+    except PydanticValidationError:
+        return
+    reason = criterion_realtime_reason(criterion.model_dump(exclude_none=True))
+    yield {"path": list(path), "realtime": reason is None, "reason": reason}
+
+
 class CohortFilters(BaseModel, extra="forbid"):
     properties: CohortFilterGroup
     # When true, the team's person-scoped "internal and test account" filters are ANDed
@@ -1194,6 +1217,35 @@ class CohortFiltersField(serializers.JSONField):
     """Custom JSONField that exposes proper OpenAPI schema for cohort filters."""
 
     pass
+
+
+class CohortRealtimeCriteriaRequestSerializer(serializers.Serializer):
+    filters = CohortFiltersField(
+        help_text="Cohort criteria to check, in the shape a cohort's `filters` takes. Nothing is saved.",
+    )
+
+
+class CohortCriterionRealtimeSerializer(serializers.Serializer):
+    path = serializers.ListField(
+        child=serializers.IntegerField(min_value=0),
+        help_text="Where the criterion sits: its index in each nested `values` list, from `filters.properties` down.",
+    )
+    realtime = serializers.BooleanField(
+        help_text="Whether the criterion can update in real time. A cohort updates in real time only when all of "
+        "its criteria can, and when cohort-wide checks pass, such as its member count and the plan's history limit.",
+    )
+    reason = serializers.ChoiceField(
+        choices=CohortRealtimeUnavailableReason.choices,
+        allow_null=True,
+        help_text="Why the criterion keeps its cohort out of real time, or null when it doesn't.",
+    )
+
+
+class CohortRealtimeCriteriaResponseSerializer(serializers.Serializer):
+    criteria = CohortCriterionRealtimeSerializer(
+        many=True,
+        help_text="One entry per complete criterion. A criterion that isn't filled in yet is left out.",
+    )
 
 
 # Keep in sync with CohortConditionFlags / Cohort.compute_condition_type in
@@ -4270,6 +4322,19 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
                 request=request,
             )
         return Response(self.get_serializer(cohort).data)
+
+    @validated_request(
+        request_serializer=CohortRealtimeCriteriaRequestSerializer,
+        responses={200: CohortRealtimeCriteriaResponseSerializer},
+        description="Check which criteria can update in real time, before the cohort is saved. Returns one entry per "
+        "criterion, with the reason it keeps the cohort out of real time.",
+    )
+    @action(methods=["POST"], detail=False, required_scopes=["cohort:read"])
+    def realtime_criteria(self, request: ValidatedRequest, **kwargs) -> Response:
+        if not is_realtime_cohort_flag_targeting_enabled(request, team=self.team):
+            raise ValidationError("Real-time cohorts aren't available for this project.", code="realtime_unavailable")
+        properties = (request.validated_data["filters"] or {}).get("properties")
+        return Response({"criteria": list(_criteria_realtime_support(properties, self.team))})
 
     def _refuse_turning_off_a_cohort_that_is_read(self, request: Request, cohort: Cohort) -> None:
         # Flags, active workflows and cohorts that are on check this cohort's readiness stamps, which a turn-off clears,
