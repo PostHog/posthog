@@ -845,6 +845,11 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "knowledge-writer-docs-queue",
+    "product": "knowledge_writer",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "knowledge-writer-merge-check",
     "product": "knowledge_writer",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -896,26 +901,6 @@
   },
   {
     "temporal_workflow_type": "llma-evaluation-backfill",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-clustering",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-clustering-coordinator",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-sampler",
-    "product": "temporal/ai_observability",
-    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "llma-evaluation-sampler-coordinator",
     "product": "temporal/ai_observability",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
   },

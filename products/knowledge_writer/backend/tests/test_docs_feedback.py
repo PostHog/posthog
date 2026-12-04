@@ -13,6 +13,8 @@ from django.core.cache import caches
 from django.core.management import call_command
 from django.test import Client, override_settings
 
+import httpx
+
 from posthog.ingress.dispatch.dedup import INGRESS_DEDUP_CACHE_ALIAS
 from posthog.ingress.dispatch.loading import reset_consumer_registry
 from posthog.models.integration import Integration
@@ -23,7 +25,7 @@ from products.knowledge_writer.backend.adapters.docs_feedback import (
     SCOUT_TAG,
     findings_schema,
 )
-from products.knowledge_writer.backend.logic import docs_feedback_intake, intake
+from products.knowledge_writer.backend.logic import docs_feedback_intake
 from products.knowledge_writer.backend.logic.docs_feedback_intake import run_docs_feedback_intake
 from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.api import ScoutStructuredRecord
@@ -133,7 +135,7 @@ def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
 @pytest.mark.parametrize(
     "payload, expected_statuses",
     [
-        ({"findings": [_finding()]}, ["started"]),
+        ({"findings": [_finding()]}, ["queued"]),
         ({"findings": [_finding(verdict="right")]}, ["no_docs"]),
         ({"findings": [_finding(page_quote="Recordings are kept for a year.")]}, ["no_docs"]),
         ({"findings": [_finding(page_path="/handbook/retention")]}, []),
@@ -162,31 +164,25 @@ def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
         patch.object(
             docs_feedback_intake.signals_facade, "latest_structured_output_for_source", return_value=_record(payload)
         ),
-        patch(
-            "products.knowledge_writer.backend.logic.intake.launch_request",
-            return_value=MagicMock(status="started", task_id=None),
-        ) as launch,
+        patch("products.knowledge_writer.backend.logic.intake.launch_refusal", return_value=None),
     ):
-        statuses = run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID)
+        enqueue = MagicMock()
+        statuses = run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID, enqueue=enqueue)
     assert statuses == expected_statuses
-    assert launch.called is ("started" in expected_statuses)
+    assert enqueue.called is ("queued" in expected_statuses)
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "flag_state, launch_error, expected_error",
+    "flag_state, page_read_error, expected_error",
     [
         (None, None, docs_feedback_intake.DocsFeedbackFlagUnavailable),
-        (
-            True,
-            intake.WriterLaunchDeferred("docs repository unreadable"),
-            docs_feedback_intake.DocsFeedbackFindingsDeferred,
-        ),
+        (True, httpx.ConnectError("docs repository unreachable"), docs_feedback_intake.DocsFeedbackFindingsDeferred),
     ],
-    ids=["flag_unreadable", "launch_deferred"],
+    ids=["flag_unreadable", "page_read_failed"],
 )
 def test_a_transient_failure_raises_so_temporal_retries_the_run(
-    team, writer_env, flag_state, launch_error, expected_error
+    team, writer_env, flag_state, page_read_error, expected_error
 ) -> None:
     Integration.objects.create(
         team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
@@ -200,10 +196,10 @@ def test_a_transient_failure_raises_so_temporal_retries_the_run(
             "latest_structured_output_for_source",
             return_value=_record({"findings": [_finding()]}),
         ),
-        patch("products.knowledge_writer.backend.logic.intake.launch_request", side_effect=launch_error),
+        patch.object(docs_feedback_intake, "read_page", side_effect=page_read_error),
         pytest.raises(expected_error),
     ):
-        run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID)
+        run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID, enqueue=MagicMock())
 
 
 @pytest.mark.django_db

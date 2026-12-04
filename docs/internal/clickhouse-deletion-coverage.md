@@ -402,7 +402,7 @@ When one of those runs starts during a copy, the shard stops, and its error name
 
 ## Related, and deliberately unchanged
 
-`_fetch_stats` counts only the events tables. It feeds `AUTO_APPROVE_MAX_EVENTS`, a cost heuristic rather than a completeness claim, so a request auto-approved as small may move somewhat more rows than measured.
+`_fetch_stats` counts only the events tables. It feeds the auto-approval limits `AUTO_APPROVE_MAX_TEAM_UUIDS` and `AUTO_APPROVE_MAX_TOTAL_UUIDS`, a cost heuristic rather than a completeness claim, so a request auto-approved as small may move somewhat more rows than measured.
 
 `cleanup_old_events_by_partition` stays events-only. It enforces the events retention that staff set for each team.
 The sessions tables are built from events and have no TTL, so `cleanup_old_sessions_by_partition` deletes them with the same retention after the events are gone.

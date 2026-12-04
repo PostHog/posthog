@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from urllib.parse import urljoin
 
 import httpx
@@ -20,6 +21,7 @@ from ..adapters.docs_feedback import (
     DocsFeedbackFinding,
     DocsFeedbackFindings,
 )
+from ..facade.contracts import DocsRequest
 from ..feature_flags import docs_feedback_flag_state
 from ..settings import WriterSettings, docs_source_for, writer_settings
 from . import intake
@@ -52,7 +54,7 @@ RETRYABLE_FINDING_ERRORS = (
 FINDING_ERRORS = (UnexpectedGitHubResponse, ValueError)
 
 
-def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
+def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[DocsRequest], None]) -> list[str]:
     writer = writer_settings()
     if writer is None or writer.team_id != team_id:
         logger.info("knowledge_writer_docs_feedback_skipped", reason="writer_unavailable", run_id=run_id)
@@ -80,7 +82,9 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
     tree_paths, _ = read_docs_tree(github, writer.docs_repository, "HEAD")
     source_path_by_suffix = docs_source_path_by_suffix(tree_paths)
     outcomes = [
-        take_finding(finding, writer, github, source_path_by_suffix, team_id=team_id, check_id=record.run_id)
+        take_finding(
+            finding, writer, github, source_path_by_suffix, team_id=team_id, check_id=record.run_id, enqueue=enqueue
+        )
         for finding in findings
     ]
     if "deferred" in outcomes:
@@ -96,6 +100,7 @@ def take_finding(
     *,
     team_id: int,
     check_id: str,
+    enqueue: Callable[[DocsRequest], None],
 ) -> str:
     docs_url_prefix = docs_source_for(writer.docs_repository).docs_url_prefix
     page_url = urljoin(docs_url_prefix, finding.page_path)
@@ -107,7 +112,7 @@ def take_finding(
         if not verdict.needs_docs:
             intake.capture_verdict(verdict, team_id=team_id)
             return "no_docs"
-        return intake.submit(verdict, team_id=team_id).status
+        return intake.submit_to_queue(verdict, team_id=team_id, enqueue=enqueue).status
     except (*RETRYABLE_FINDING_ERRORS, *FINDING_ERRORS) as error:
         capture_exception(error, {"team_id": team_id, "page_url": page_url})
         return "deferred" if isinstance(error, RETRYABLE_FINDING_ERRORS) else "failed"

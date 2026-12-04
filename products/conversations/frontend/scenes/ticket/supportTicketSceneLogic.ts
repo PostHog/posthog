@@ -137,6 +137,34 @@ function classifySendFailure(error: any): UnconfirmedSendReason {
     return null
 }
 
+function startMessagePolling(
+    cache: Record<string, any>,
+    actions: { loadMessages: () => void; pollDiscussionThread: () => void }
+): void {
+    cache.disposables.dispose('messagePolling')
+    cache.discussionPollTick = 0
+    // The plugin skips this setup while the tab is hidden and runs it each time the tab becomes visible.
+    // A message that arrived in between must not wait for the next tick.
+    let refreshOnSetup = document.hidden
+    cache.disposables.add(() => {
+        if (refreshOnSetup) {
+            actions.loadMessages()
+        }
+        refreshOnSetup = true
+        const intervalId = setInterval(() => {
+            actions.loadMessages()
+            // A discussion is a slower conversation than the ticket itself, and a Slack
+            // reply landing a few seconds late costs nothing — so it rides the same timer
+            // at a fraction of the rate rather than starting a second one.
+            cache.discussionPollTick = (cache.discussionPollTick ?? 0) + 1
+            if (cache.discussionPollTick % DISCUSSION_POLL_EVERY_N_TICKS === 0) {
+                actions.pollDiscussionThread()
+            }
+        }, MESSAGE_POLL_INTERVAL)
+        return () => clearInterval(intervalId)
+    }, 'messagePolling')
+}
+
 function regionFromUrl(url?: string): Region | undefined {
     if (url) {
         try {
@@ -1447,22 +1475,7 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 // Refresh the unread count since viewing a ticket marks it as read
                 supportTicketCounterLogic.findMounted()?.actions.refreshCount()
 
-                // Start message polling using disposables pattern
-                cache.disposables.dispose('messagePolling')
-                cache.discussionPollTick = 0
-                cache.disposables.add(() => {
-                    const intervalId = setInterval(() => {
-                        actions.loadMessages()
-                        // A discussion is a slower conversation than the ticket itself, and a Slack
-                        // reply landing a few seconds late costs nothing — so it rides the same timer
-                        // at a fraction of the rate rather than starting a second one.
-                        cache.discussionPollTick = (cache.discussionPollTick ?? 0) + 1
-                        if (cache.discussionPollTick % DISCUSSION_POLL_EVERY_N_TICKS === 0) {
-                            actions.pollDiscussionThread()
-                        }
-                    }, MESSAGE_POLL_INTERVAL)
-                    return () => clearInterval(intervalId)
-                }, 'messagePolling')
+                startMessagePolling(cache, actions)
             } catch (error) {
                 console.error('Failed to load ticket:', error)
                 lemonToast.error('Failed to load ticket')
