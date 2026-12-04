@@ -48,8 +48,10 @@ So a cross-sell rule must clear a higher bar than other rules:
 
 - Rules run in the order of `rules/index.ts`, and the first rule that matches takes the call.
 - The feature flag in `flag` decides only whether the text is sent.
-  A matching call is stamped either way, with `mcp_guidance_rule` and `mcp_guidance_outcome` (`shown`, `flag_off`, `holdout`, `suppressed`, or `no_consent`) on the `$mcp_tool_call` event.
+  A matching call is stamped either way, with `mcp_guidance_rule` and `mcp_guidance_outcome` (`shown`, `flag_off`, `holdout`, `suppressed`, `no_consent`, or `already_shown`) on the `$mcp_tool_call` event.
   `flag_off` calls are the control group, and `holdout` calls are the control of an experiment rule.
+- A rule with `oncePerUserDays` shows its notice once per user, across sessions, for that many days.
+  A later call that would show it is stamped `already_shown` and gets no text.
 - `condition` runs for every outcome, so it must not depend on the flag.
 - All lookups of one evaluation in `product-state.ts` share one time budget, because the tool result waits for them.
   A lookup returns `undefined` when the answer is unknown, and a rule must stay silent then.
