@@ -87,6 +87,7 @@ export const IssueStatusButton = ({
                                             <IssueResolvedRule
                                                 resolvedUntil={mode.value}
                                                 latestRelease={latestRelease}
+                                                showReleaseDetails={false}
                                             />
                                         }
                                         onClick={() => resolve(mode.value)}
