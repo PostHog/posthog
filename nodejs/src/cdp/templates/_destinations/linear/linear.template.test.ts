@@ -80,6 +80,23 @@ describe('linear template', () => {
         )
     })
 
+    it.each<[string, string | undefined, string | null]>([
+        ['sends the chosen priority', '2', 'teamId: "linear-team-id" priority: 2 })'],
+        ['sends no priority when the input is empty', undefined, null],
+        ['sends no priority when the input is cleared', '', null],
+    ])('%s', async (_name, priority, expectedMutationPart) => {
+        const response = await tester.invoke({ ...baseInputs, priority })
+
+        expect(response.error).toBeUndefined()
+        const mutation = parseJSON((response.invocation.queueParameters as any).body).query
+        if (expectedMutationPart) {
+            expect(mutation).toContain(expectedMutationPart)
+        } else {
+            expect(mutation).toContain('teamId: "linear-team-id" })')
+            expect(mutation).not.toContain('priority')
+        }
+    })
+
     it('surfaces non-2xx Linear API errors instead of stack underflow', async () => {
         const response = await tester.invoke(baseInputs, {
             event: {
