@@ -328,7 +328,7 @@ class ThresholdDecision:
 
 
 def threshold_decision(
-    settings: TrendsThresholdSettings, query: Any, calculation_result: InsightResult
+    settings: TrendsThresholdSettings, query: object, calculation_result: InsightResult
 ) -> ThresholdDecision:
     extraction = _PreparedExtraction.of(settings, query)
     extracted = extraction.extract(calculation_result)
