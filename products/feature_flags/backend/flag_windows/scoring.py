@@ -18,6 +18,7 @@ reached nobody or brought no regression.
   The score leaves those closes to it.
 """
 
+import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from time import monotonic
@@ -61,7 +62,6 @@ from products.feature_flags.backend.flag_windows.window_data import (
     ActorHours,
     WindowData,
     advance_with_data,
-    chunks,
     read_window_data,
     start_of_day,
     start_of_hour,
@@ -213,7 +213,7 @@ def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime, deadli
         by_day.setdefault(start_of_day(edit.edited_at), []).append(edit)
     data: dict[str, WindowData] = {}
     for day, day_edits in sorted(by_day.items()):
-        for chunk in chunks(day_edits, EDITS_PER_QUERY):
+        for chunk in itertools.batched(day_edits, EDITS_PER_QUERY, strict=False):
             data |= _read_chunk(team, chunk, day, until, deadline)
     return data
 

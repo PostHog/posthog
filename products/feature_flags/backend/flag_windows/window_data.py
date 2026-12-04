@@ -6,7 +6,7 @@ way in both. The counts by last value depend on the range start, so both read th
 midnight before its edit.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
@@ -57,11 +57,6 @@ def start_of_hour(moment: datetime) -> datetime:
 
 def start_of_day(moment: datetime) -> datetime:
     return start_of_hour(moment).replace(hour=0)
-
-
-def chunks(items: Sequence[WatchedEdit], size: int) -> Iterable[list[WatchedEdit]]:
-    for index in range(0, len(items), size):
-        yield list(items[index : index + size])
 
 
 def read_window_data(
