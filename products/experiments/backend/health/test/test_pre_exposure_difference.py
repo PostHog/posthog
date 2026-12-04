@@ -88,6 +88,17 @@ class TestPreExposureDifference(TestCase):
                 _context(_group("a", 1000, 1.2), _group("b", 1000, 1.4)),
                 "b",
             ),
+            # A normal approximation gives p = 0.00089 here, while Welch's t-test with 198 degrees of freedom gives 0.00106.
+            (
+                "welch_degrees_of_freedom_at_the_threshold",
+                _context(_group("test", 100, 1.47), control=_group("control", 100, 1.0)),
+                None,
+            ),
+            (
+                "every_user_had_one_value_and_the_variants_differ",
+                _context(_group("test", 1000, 1.0, variance=0.0), control=_group("control", 1000, 0.0, variance=0.0)),
+                "test",
+            ),
             (
                 "a_variant_under_the_minimum_is_not_compared",
                 _context(_group("small", 50, 3.0), _group("test", 1000, 1.0)),

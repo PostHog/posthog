@@ -9,7 +9,7 @@ with each result, so it runs only where CUPED ran on the primary metric.
 
 import math
 
-from scipy.stats import norm
+from scipy.stats import ttest_ind_from_stats
 
 from posthog.dataclasses import frozen
 
@@ -171,8 +171,8 @@ def _comparisons(pre_exposure: PreExposure) -> tuple[_Comparison, ...] | CheckSk
     if not sized:
         return not_applicable(NEEDS_EXPOSURES)
     comparisons = tuple(comparison for variant in sized if (comparison := _compare(baseline, variant)) is not None)
-    # Without spread in either group, every user had the same value before exposure, which in practice means none.
-    # That says nothing about balance, so the check doesn't pass it.
+    # Every user had the same value before exposure, which in practice means none. That says nothing about balance, so
+    # the check doesn't pass it.
     if not comparisons:
         return not_applicable(NO_ACTIVITY_BEFORE_EXPOSURE)
     return comparisons
@@ -180,17 +180,29 @@ def _comparisons(pre_exposure: PreExposure) -> tuple[_Comparison, ...] | CheckSk
 
 def _compare(control: PreExposureVariant, variant: PreExposureVariant) -> _Comparison | None:
     control_moments, variant_moments = _moments(control), _moments(variant)
-    standard_error = math.sqrt(
-        control_moments.variance / control.number_of_samples + variant_moments.variance / variant.number_of_samples
-    )
-    if standard_error == 0:
-        return None
-    z = (variant_moments.mean - control_moments.mean) / standard_error
+    if control_moments.variance == 0 and variant_moments.variance == 0:
+        # Every user in each group had the same value. Equal values say nothing about balance, and different values
+        # separate the groups completely.
+        if control_moments.mean == variant_moments.mean:
+            return None
+        p_value = 0.0
+    else:
+        p_value = float(
+            ttest_ind_from_stats(
+                variant_moments.mean,
+                math.sqrt(variant_moments.variance),
+                variant.number_of_samples,
+                control_moments.mean,
+                math.sqrt(control_moments.variance),
+                control.number_of_samples,
+                equal_var=False,
+            ).pvalue
+        )
     return _Comparison(
         variant=variant,
         control_mean=control_moments.mean,
         variant_mean=variant_moments.mean,
-        p_value=float(2 * norm.sf(abs(z))),
+        p_value=p_value,
     )
 
 
