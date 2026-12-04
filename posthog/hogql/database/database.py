@@ -629,12 +629,12 @@ def _resolve_flag_call_catalog(team: Team, *, is_direct_query: bool) -> _FlagCal
     )
 
 
-# We only ever load our own freshly-built blob, but restrict the unpickler anyway as defense in depth:
-# it can reconstruct only the classes the catalog is built from, so even a future change that fed it
-# untrusted bytes couldn't instantiate arbitrary code (os.system, etc.). Every catalog class lives
-# under posthog.hogql.* except the Workload enum and product-owned facade schema modules
-# (allowlisted individually, not by prefix, to keep the surface minimal), so new table/field/AST
-# types keep working and anything else fails loudly.
+# The catalog unpickler is defense in depth: it only ever loads blobs this process just built. It resolves only the
+# globals that our own code wrote into a catalog blob in this process, recorded by _record_catalog_globals as each
+# blob is built, so bytes from anywhere else cannot name another callable (os.system, a posthog.hogql function).
+# The module check runs first, at record time too, so a catalog class from an unexpected module fails the build
+# loudly instead of being recorded. Every catalog class lives under posthog.hogql.* except the Workload enum and
+# product-owned facade schema modules, which are listed individually, not by prefix, to keep the surface minimal.
 _CATALOG_PICKLE_MODULE_PREFIXES = ("posthog.hogql.",)
 _CATALOG_PICKLE_MODULES = frozenset(
     {
@@ -643,14 +643,29 @@ _CATALOG_PICKLE_MODULES = frozenset(
         "products.customer_analytics.backend.facade.hogql",
     }
 )
+# Grows only, and only under _DATABASE_ROOT_NODE_BLOBS_LOCK, before the blob that needs the new entries is published.
+_CATALOG_PICKLE_GLOBALS: set[tuple[str, str]] = set()
+
+
+def _catalog_module_allowed(module: str) -> bool:
+    return module.startswith(_CATALOG_PICKLE_MODULE_PREFIXES) or module in _CATALOG_PICKLE_MODULES
 
 
 class _CatalogUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
-        if module.startswith(_CATALOG_PICKLE_MODULE_PREFIXES) or module in _CATALOG_PICKLE_MODULES:
+        if _catalog_module_allowed(module) and (module, name) in _CATALOG_PICKLE_GLOBALS:
             return super().find_class(module, name)
-        # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (allowlist guard rejecting a class, not deserialising untrusted data)
+        # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (guard rejecting a global, not deserialising data)
         raise pickle.UnpicklingError(f"refusing to unpickle disallowed catalog global {module}.{name}")
+
+
+class _CatalogGlobalsRecorder(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        if not _catalog_module_allowed(module):
+            # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (guard rejecting a global, not deserialising data)
+            raise pickle.UnpicklingError(f"refusing to unpickle disallowed catalog global {module}.{name}")
+        _CATALOG_PICKLE_GLOBALS.add((module, name))
+        return super().find_class(module, name)
 
 
 def build_database_root_node(*, include_posthog_tables: bool = True) -> TableNode:
@@ -667,18 +682,31 @@ def build_database_root_node(*, include_posthog_tables: bool = True) -> TableNod
                     _construct_database_root_node(include_posthog_tables=include_posthog_tables)
                 )
                 _DATABASE_ROOT_NODE_BLOBS[include_posthog_tables] = blob
-    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler restricts find_class to catalog classes, so untrusted bytes still can't execute code)
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler resolves only globals our own code wrote into a catalog blob in this process)
     return _CatalogUnpickler(io.BytesIO(blob)).load()
 
 
 def _dump_catalog_blob(obj: Any) -> bytes:
+    """Pickle a catalog object and record the globals its blob names, so _CatalogUnpickler can load it.
+
+    Callers hold _DATABASE_ROOT_NODE_BLOBS_LOCK and publish the blob only after this returns."""
     # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (serialising our own code-built catalog; loads are restricted by _CatalogUnpickler)
-    blob = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
-    return pickletools.optimize(blob)
+    blob = pickletools.optimize(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+    _record_catalog_globals(blob)
+    return blob
+
+
+def _record_catalog_globals(blob: bytes) -> None:
+    # Loading the blob is the reliable way to see every global it names, because protocol 4 takes a global's module
+    # and name from the stack and the memo, not from opcode arguments. These bytes are the ones the caller just built
+    # from our own objects, so loading them here is safe. A root skeleton loads without its tables, which are in
+    # blobs of their own.
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (loads bytes this function's caller just pickled from our own catalog objects)
+    _CatalogGlobalsRecorder(io.BytesIO(blob)).load()
 
 
 def _load_lazy_table_blob(blob_index: int) -> list[FieldOrTable]:
-    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler restricts find_class to catalog classes, so untrusted bytes still can't execute code)
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler resolves only globals our own code wrote into a catalog blob in this process)
     return _CatalogUnpickler(io.BytesIO(_LAZY_TABLE_BLOBS[blob_index])).load()
 
 

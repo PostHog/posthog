@@ -1,10 +1,12 @@
 import io
+import os
 import re
 import copy
 import json
 import time
 import pickle
 import threading
+import subprocess
 import dataclasses
 from collections.abc import Callable, Collection
 from contextlib import suppress
@@ -421,20 +423,27 @@ class TestBuildDatabaseRootNode(TestCase):
             f"posthog/hogql/database/database.py, or the catalog will fail to load at request time."
         )
 
-    def test_catalog_unpickler_allowlists_catalog_classes_and_rejects_others(self):
-        # Restricted unpickler resolves catalog classes but rejects anything else, so a tampered blob
-        # can't instantiate code-execution gadgets.
-        unpickler = _CatalogUnpickler(io.BytesIO(b""))
-        assert unpickler.find_class("posthog.hogql.database.models", "StringDatabaseField") is not None
-        assert unpickler.find_class("posthog.clickhouse.workload", "Workload") is not None
-        for module, name in [
-            ("os", "system"),
-            ("builtins", "eval"),
-            ("subprocess", "Popen"),
-            ("posthog.models", "Team"),
-        ]:
-            with self.assertRaises(pickle.UnpicklingError):
-                unpickler.find_class(module, name)
+    def test_catalog_unpickler_loads_a_catalog_blob(self):
+        events = build_database_root_node().get_child(["events"]).get()
+
+        assert isinstance(events, Table)
+        assert isinstance(events.fields["event"], StringDatabaseField)
+
+    @parameterized.expand(
+        [
+            ("os_system", os.system),
+            ("builtins_eval", eval),
+            ("subprocess_popen", subprocess.Popen),
+            ("model_outside_the_catalog", Team),
+            ("catalog_module_global_no_blob_holds", parse_expr),
+        ]
+    )
+    def test_catalog_unpickler_rejects_a_global_no_catalog_blob_holds(self, _name: str, global_object: Any):
+        build_database_root_node()
+        blob = pickle.dumps(global_object, protocol=pickle.HIGHEST_PROTOCOL)
+
+        with self.assertRaises(pickle.UnpicklingError):
+            _CatalogUnpickler(io.BytesIO(blob)).load()
 
 
 def _catalog_node(names: list[str]) -> TableNode:
