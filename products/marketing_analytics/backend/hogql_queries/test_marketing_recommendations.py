@@ -40,6 +40,10 @@ GENERIC_POLICY_FIX = (
 )
 
 
+PRIMARY_ACTION_LINKS = ("Goals", None, None)
+UTM_CHECK_LINKS = (None, "marketing analytics docs")
+
+
 def _campaign(**overrides: object) -> CampaignStats:
     values: dict = {
         "id": "c1",
@@ -1632,40 +1636,71 @@ class TestMarketingRecommendations(SimpleTestCase):
             (
                 "google_counts_six_times",
                 {"google_conversions": 60.0},
+                {},
                 False,
-                ("60 conversions in Generic, where your PostHog goals count 10", "Goals"),
+                (
+                    ["Google Ads counts 60 conversions in Generic, where your PostHog goals count 10"],
+                    [*PRIMARY_ACTION_LINKS],
+                ),
             ),
             (
                 "posthog_counts_none",
                 {"google_conversions": 30.0, "conversions": 0.0},
+                {},
                 False,
-                ("30 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+                (
+                    ["Google Ads counts 30 conversions in Generic, and your PostHog goals count none from them"],
+                    ["Account settings", *UTM_CHECK_LINKS],
+                ),
             ),
-            ("under_three_times", {"google_conversions": 25.0}, False, None),
-            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, False, None),
-            ("google_count_unknown", {}, False, None),
-            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, False, None),
+            ("under_three_times", {"google_conversions": 25.0}, {}, False, None),
+            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, {}, False, None),
+            ("google_count_unknown", {}, {}, False, None),
+            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, {}, False, None),
             (
                 "fractional_posthog_count",
                 {"google_conversions": 60.0, "conversions": 0.4},
+                {},
                 False,
-                ("60 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+                (
+                    ["Google Ads counts 60 conversions in Generic, and your PostHog goals count none from them"],
+                    ["Account settings", *UTM_CHECK_LINKS],
+                ),
             ),
-            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, False, None),
+            (
+                "one_campaign_counts_none_and_another_some",
+                {"google_conversions": 60.0},
+                {"google_conversions": 30.0, "conversions": 0.0},
+                False,
+                (
+                    [
+                        "Google Ads counts 30 conversions in Docs, and your PostHog goals count none from them",
+                        "Google Ads counts 60 conversions in Generic, where your PostHog goals count 10",
+                    ],
+                    ["Campaigns", *UTM_CHECK_LINKS, *PRIMARY_ACTION_LINKS],
+                ),
+            ),
+            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, {}, False, None),
             (
                 "posthog_conversions_unmatched",
                 {"google_conversions": 60.0},
+                {},
                 True,
                 None,
             ),
         ]
     )
     def test_conversion_mismatch_needs_google_ads_to_count_far_more_than_posthog(
-        self, _name: str, campaign: dict[str, object], unmatched: bool, expected: tuple[str, str] | None
+        self,
+        _name: str,
+        campaign: dict[str, object],
+        docs: dict[str, object],
+        unmatched: bool,
+        expected: tuple[list[str], list[str | None]] | None,
     ) -> None:
         campaigns = (
             _campaign(id="c1", name="Generic", **campaign),
-            _campaign(id="c2", name="Docs", cost=960.0, google_conversions=10.0),
+            _campaign(id="c2", name="Docs", **{"cost": 960.0, "google_conversions": 10.0, **docs}),
         )
 
         rows = [
@@ -1676,9 +1711,15 @@ class TestMarketingRecommendations(SimpleTestCase):
             if rec.rule == "conversion_mismatch"
         ]
 
-        assert [(rec.level, rec.subject, rec.reason.split(". ")[0], (rec.steps or [])[0].linkText) for rec in rows] == (
-            [("account", "Acme Ads", f"Google Ads counts {expected[0]}", expected[1])] if expected else []
-        )
+        assert [
+            (
+                rec.level,
+                rec.subject,
+                [sentence for sentence in rec.reason.split(". ") if sentence.startswith("Google Ads counts")],
+                [step.linkText for step in rec.steps or []],
+            )
+            for rec in rows
+        ] == ([("account", "Acme Ads", expected[0], expected[1])] if expected else [])
 
 
 class TestHiddenSearchSpend(SimpleTestCase):
