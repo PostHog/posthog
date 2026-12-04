@@ -1057,12 +1057,12 @@ const FlagWindowsListSchema = () => {
     return FlagWindowsListQueryParams
 }
 
-const flagWindowsList = (): ToolBase<ReturnType<typeof FlagWindowsListSchema>, Schemas.FlagWindowList[]> => ({
+const flagWindowsList = (): ToolBase<ReturnType<typeof FlagWindowsListSchema>, Schemas.FlagWindowList> => ({
     name: 'flag-windows-list',
     schema: FlagWindowsListSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsListSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<Schemas.FlagWindowList[]>({
+        const result = await context.api.request<Schemas.FlagWindowList>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/flag_windows/`,
             query: {

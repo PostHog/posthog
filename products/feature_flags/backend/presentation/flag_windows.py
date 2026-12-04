@@ -10,7 +10,7 @@ from typing import cast
 
 from django.utils import timezone
 
-from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import OpenApiResponse, extend_schema_serializer
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -73,6 +73,7 @@ class FlagWindowListQuerySerializer(serializers.Serializer):
     )
 
 
+@extend_schema_serializer(many=False)
 class FlagWindowListSerializer(serializers.Serializer):
     results = FlagWindowSerializer(many=True, help_text="The suspicious windows, oldest first.")
 
