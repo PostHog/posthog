@@ -1418,6 +1418,9 @@ jobs:
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-e2e-spec-selection'
+                  # The properties block is parsed as JSON, so it can't hold comments.
+                  # Depot bills an 8 vCPU runner at 4x a 2 vCPU one and a 16 vCPU runner at 8x,
+                  # and the job picks its runner size above, so the multiplier follows the run.
                   properties: |
                       {
                         "mode": ${{ toJSON(needs.select-specs.outputs.mode || 'full') }},
@@ -1431,8 +1434,6 @@ jobs:
                         "selection_reason_category": ${{ toJSON(needs.select-specs.outputs.selection_reason_category || '') }},
                         "playwright_test_seconds": ${{ needs.playwright.outputs.test_seconds || 'null' }},
                         "playwright_result": ${{ toJSON(needs.playwright.result) }},
-                        # Depot bills an 8 vCPU runner at 4x a 2 vCPU one and a 16 vCPU runner at 8x,
-                        # and the job picks its runner size above, so the multiplier follows the run.
                         "runner_billing_multiplier": ${{ startsWith(github.head_ref, 'trunk-merge/') && 8 || 4 }},
                         "event_type": ${{ toJSON(github.event_name) }},
                         "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
