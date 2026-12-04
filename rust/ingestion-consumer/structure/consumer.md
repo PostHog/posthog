@@ -29,7 +29,7 @@ status: proposed
 
 ## Belongs here / does not belong here
 
-Belongs: what must happen on the loop, in loop order; everything that calls the rdkafka consumer (one call is in `settlement` today, see below). Does not belong: when to poll or commit (`polling`), which offsets are safe (`settlement`), how messages reach a worker (`batcher`).
+Belongs: what must happen on the loop, in loop order; everything that calls the rdkafka consumer, including the commit call behind `settlement`'s `CommitClient`. Does not belong: when to poll or commit (`polling`), which offsets are safe (`settlement`), how messages reach a worker (`batcher`).
 
 ## Dependencies
 
@@ -37,4 +37,4 @@ It is the only unit that drives `polling`, `settlement` and the `batcher` togeth
 
 ## Known violations and the plan
 
-None of its own. `rebalance/` imports `RevokeId` from the batcher's boundary file; when `RevokeId` moves to `src/types.rs`, `rebalance/` does not use the batcher. `settlement` uses this unit: `committer.rs` implements the commit call for `StreamConsumer<RebalanceContext>` (see `settlement.md`).
+None of its own. `rebalance/` imports `RevokeId` from the batcher's boundary file; when `RevokeId` moves to `src/types.rs`, `rebalance/` does not use the batcher.

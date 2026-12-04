@@ -33,13 +33,11 @@ Every non-test `.rs` file under `src/` belongs to exactly one leaf unit. Members
 
 The order above is top to bottom. Every leaf except `vocabulary` has a `uses` list (its own, never inherited from the order), so the rule is explicit: a unit may use the units its list names, and `vocabulary`. Read the order as the picture and the lists as the law; the check reports a list entry that the order draws above its user.
 
-In one paragraph: `app` wires everything. `consumer` owns the loop and talks to `polling`, `settlement` and the `batcher`, the last through its boundary (`batcher-api`) only. `config` turns environment settings into the settings types of the units below it; nothing below `consumer` reads `Config`. `transport` and `workers` use nothing but `vocabulary`, and so will `settlement` when its known violation is fixed: each can be read and tested alone. Inside `batcher`, only `batcher-api` knows the transport.
+In one paragraph: `app` wires everything. `consumer` owns the loop and talks to `polling`, `settlement` and the `batcher`, the last through its boundary (`batcher-api`) only. `config` turns environment settings into the settings types of the units below it; nothing below `consumer` reads `Config`. `settlement`, `transport` and `workers` use nothing but `vocabulary`: each can be read and tested alone. Inside `batcher`, only `batcher-api` knows the transport.
 
 ## Known violations and the plan
 
 `baseline.toml` holds them: `batcher-machine` imports `RevokeId` from the facade file `batcher/mod.rs`, which closes a cycle between `batcher-api` and `batcher-machine`. `batcher-machine.md` says how it goes away.
-
-One violation is not in `baseline.toml`, because the check does not see it: `settlement` uses `consumer`. `committer.rs` has `impl CommitClient for StreamConsumer<RebalanceContext>`, and `RebalanceContext` is in `rebalance/`. The tool does not count a type argument in an `impl` header as a reference, so the check reports neither the `upward` reference nor the cycle it makes. A baseline entry for it would be reported as `stale-allow`. See `settlement.md`.
 
 ## Status
 
@@ -82,4 +80,4 @@ ingestion-consumer (root, layers)
   vocabulary (vocabulary)
 ```
 
-Check, from a checkout of posthog-harness: `node tools/entity-graph/src/structure-check.ts --repo <posthog> --lang rust --package rust/ingestion-consumer --docs rust/ingestion-consumer/structure --tree`. At posthog-harness `5e249de` this command is wrong on a Rust crate in two ways. It counts references from `#[cfg(test)]` modules, so it reports `upward` findings that are not real. It misses references from `main.rs` through `ingestion_consumer::…`. It does not read the tags.
+Check, from a checkout of posthog-harness: `node tools/entity-graph/src/structure-check.ts --repo <posthog> --lang rust --package rust/ingestion-consumer --docs rust/ingestion-consumer/structure --tree`. At posthog-harness `5e249de` this command is wrong on a Rust crate. It counts references from `#[cfg(test)]` modules, so it reports `upward` findings that are not real. It misses references from `main.rs` through `ingestion_consumer::…`. It does not read the tags. It does not see a type that is named only as a type argument of an `impl` header (`impl Trait for Outer<Inner>`); `settlement` depended on `consumer` that way until the commit client moved.

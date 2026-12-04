@@ -9,7 +9,7 @@ use common_kafka_consumer::{
 };
 use lifecycle::Handle;
 use metrics::{counter, gauge, histogram};
-use rdkafka::consumer::{Consumer, StreamConsumer};
+use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::error::KafkaError;
 use rdkafka::message::BorrowedMessage;
 use rdkafka::TopicPartitionList;
@@ -18,7 +18,7 @@ use tracing::{error, info, warn};
 
 use crate::batcher::{make_batch_id, Batcher, BatcherCompletion, BatcherObserver, BatcherOutputs};
 use crate::charge_limit::ChargeLimit;
-use crate::committer::{CommitError, Committer};
+use crate::committer::{CommitClient, CommitError, Committer};
 use crate::config::Config;
 use crate::debug_recorder::{record_if, CommitOffset, DebugEventKind, DebugRecorder};
 use crate::discovery::DiscoveryMode;
@@ -678,6 +678,20 @@ impl Drop for IngestionConsumer {
         for unassign in self.rebalance().on_dropped() {
             unassign.apply(&*self.consumer);
         }
+    }
+}
+
+impl CommitClient for StreamConsumer<RebalanceContext> {
+    fn commit_sync(&self, offsets: &HashMap<TopicPartition, Offset>) -> Result<(), KafkaError> {
+        let mut tpl = TopicPartitionList::new();
+        for (topic_partition, next_to_read) in offsets {
+            tpl.add_partition_offset(
+                &topic_partition.topic,
+                topic_partition.partition,
+                rdkafka::Offset::Offset(next_to_read.0),
+            )?;
+        }
+        self.commit(&tpl, CommitMode::Sync)
     }
 }
 

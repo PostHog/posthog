@@ -26,7 +26,7 @@ Keeps the account, per partition, of what was polled, what is in flight and what
 
 ## Belongs here / does not belong here
 
-Belongs: offset accounting, commit pacing, the commit call and its errors, budgets and charge limits, reporting a ledger rejection. Does not belong: fetching (`polling`), sending (`batcher`), reading settings (`config` builds `BudgetLimits` and `ChargeLimit` and hands them in).
+Belongs: offset accounting, commit pacing, the commit port (`CommitClient`), the retry of a rejected commit and its errors, budgets and charge limits, reporting a ledger rejection. Does not belong: fetching (`polling`), sending (`batcher`), reading settings (`config` builds `BudgetLimits` and `ChargeLimit` and hands them in).
 
 ## Dependencies
 
@@ -34,4 +34,4 @@ May use only `vocabulary`. Used by `consumer` and `polling`, and by `config` for
 
 ## Known violations and the plan
 
-`committer.rs` uses `consumer`: it imports `RebalanceContext` from `rebalance/` for `impl CommitClient for StreamConsumer<RebalanceContext>`, the rdkafka commit call. The check does not report it (the tool does not count a type argument in an `impl` header as a reference), so it is not in `baseline.toml`. The fix: the impl moves to the `consumer` unit, beside the client it adapts; `settlement` keeps the `CommitClient` port and the retry.
+None.
