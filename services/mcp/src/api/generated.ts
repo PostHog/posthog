@@ -41731,6 +41731,20 @@ export namespace Schemas {
       snapshots: DecisionRefusal[];
     }
 
+    /**
+     * * `available` - Available
+     * * `ai_data_processing_not_approved` - AI data processing not approved
+     * * `unavailable` - Unavailable
+     */
+    export type DecisionModelRuleAvailabilityEnum = typeof DecisionModelRuleAvailabilityEnum[keyof typeof DecisionModelRuleAvailabilityEnum];
+
+
+    export const DecisionModelRuleAvailabilityEnum = {
+      Available: 'available',
+      AiDataProcessingNotApproved: 'ai_data_processing_not_approved',
+      Unavailable: 'unavailable',
+    } as const;
+
     export interface RunProgress {
       /** Changed, new and removed snapshots that gate the run, plus rejected quarantined ones. */
       total: number;
@@ -48871,6 +48885,18 @@ export namespace Schemas {
       readonly properties?: { [key: string]: unknown };
     } | null;
 
+    /**
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes
+     */
+    export type IssueTagRuleKindEnum = typeof IssueTagRuleKindEnum[keyof typeof IssueTagRuleKindEnum];
+
+
+    export const IssueTagRuleKindEnum = {
+      Property: 'property',
+      DecisionModel: 'decision_model',
+    } as const;
+
     export interface ErrorTrackingIssueTagRuleFilterGroup {
       type: FilterLogicalOperator;
       values: EventPropertyFilter[];
@@ -48904,9 +48930,16 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      readonly kind: IssueTagRuleKindEnum;
+      /** The yes/no question that a `decision_model` rule asks the decision model about each new issue. Empty for a `property` rule. */
+      readonly question: string;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. A `decision_model` rule has an empty filter group. */
       filters: ErrorTrackingIssueTagRuleFilters;
-      /** Starts at 1, and goes up by one each time the filters change. */
+      /** Starts at 1, and goes up by one each time the filters or the question change. */
       readonly version: number;
       /** Position in the list of tag rules. Lower values come first. Every matching rule applies its tag, whatever its position. */
       order_key: number;
@@ -48943,8 +48976,18 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
-      filters: ErrorTrackingIssueTagRuleFilters;
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      kind?: IssueTagRuleKindEnum;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters. */
+      filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
       /**
          * Position in the list of tag rules. Lower values come first. Defaults to 0.
          * @minimum -2147483648
@@ -48956,6 +48999,12 @@ export namespace Schemas {
     export interface ErrorTrackingIssueTagRuleListResponse {
       /** Tag rules in ascending order key. */
       results: ErrorTrackingIssueTagRule[];
+      /** Whether the project can create `decision_model` rules. `available` means it can. `ai_data_processing_not_approved` means it can after an organization admin approves AI data processing in organization settings. `unavailable` means it cannot.
+       *
+       * * `available` - Available
+       * * `ai_data_processing_not_approved` - AI data processing not approved
+       * * `unavailable` - Unavailable */
+      decision_model_rule_availability: DecisionModelRuleAvailabilityEnum;
     }
 
     export interface ErrorTrackingIssueTagRuleUpdateRequest {
@@ -48980,8 +49029,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface ErrorTrackingIssueValue {
@@ -97537,8 +97591,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface PatchedErrorTrackingIssueTagWrite {
