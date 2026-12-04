@@ -24684,8 +24684,6 @@ export namespace Schemas {
          * @nullable
          */
       created_by_id: number | null;
-      /** The user who created the board, or null. */
-      readonly created_by: UserBasic | null;
       /** When the board was last saved. */
       last_modified_at: string;
       /**
@@ -24733,8 +24731,6 @@ export namespace Schemas {
          * @nullable
          */
       created_by_id: number | null;
-      /** The user who created the board, or null. */
-      readonly created_by: UserBasic | null;
       /** When the board was last saved. */
       last_modified_at: string;
       /**
@@ -24742,6 +24738,8 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
       /**
          * When the requesting user last opened the board, or null if never.
          * @nullable

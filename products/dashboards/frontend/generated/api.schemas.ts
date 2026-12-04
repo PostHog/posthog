@@ -376,8 +376,6 @@ export interface BoardListItemApi {
      * @nullable
      */
     created_by_id: number | null
-    /** The user who created the board, or null. */
-    readonly created_by: UserBasicApi | null
     /** When the board was last saved. */
     last_modified_at: string
     /**
@@ -385,6 +383,8 @@ export interface BoardListItemApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /** The user who created the board, or null. */
+    readonly created_by: UserBasicApi | null
     /**
      * When the requesting user last opened the board, or null if never.
      * @nullable
@@ -452,8 +452,6 @@ export interface BoardDetailApi {
      * @nullable
      */
     created_by_id: number | null
-    /** The user who created the board, or null. */
-    readonly created_by: UserBasicApi | null
     /** When the board was last saved. */
     last_modified_at: string
     /**

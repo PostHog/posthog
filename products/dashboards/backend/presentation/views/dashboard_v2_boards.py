@@ -46,7 +46,6 @@ class BoardSpecField(serializers.JSONField):
         return super().to_internal_value(data)
 
 
-# The type the board scene logs views under, as a canvas logs `canvas`.
 BOARD_VIEW_TYPE = "dashboard_v2"
 
 
@@ -99,31 +98,25 @@ class BoardSummarySerializer(serializers.Serializer):
     )
     created_at = serializers.DateTimeField(help_text="When the board was first saved.")
     created_by_id = serializers.IntegerField(allow_null=True, help_text="ID of the user who created the board.")
-    created_by = serializers.SerializerMethodField(help_text="The user who created the board, or null.")
     last_modified_at = serializers.DateTimeField(help_text="When the board was last saved.")
     last_modified_by_id = serializers.IntegerField(
         allow_null=True, help_text="ID of the user who last saved the board."
     )
 
-    @extend_schema_field(UserBasicSerializer(allow_null=True))
-    def get_created_by(self, board: BoardSummary) -> dict[str, Any] | None:
-        if board.created_by_id is None:
-            return None
-        creators = self.context.get("creators")
-        if creators is None:
-            user = User.objects.filter(id=board.created_by_id).first()
-        else:
-            user = creators.get(board.created_by_id)
-        return UserBasicSerializer(user).data if user else None
-
 
 class BoardListItemSerializer(BoardSummarySerializer):
+    created_by = serializers.SerializerMethodField(help_text="The user who created the board, or null.")
     last_viewed_at = serializers.SerializerMethodField(
         help_text="When the requesting user last opened the board, or null if never."
     )
 
     class Meta:
         list_serializer_class = _BoardListSerializer
+
+    @extend_schema_field(UserBasicSerializer(allow_null=True))
+    def get_created_by(self, board: BoardSummary) -> dict[str, Any] | None:
+        user = self.context.get("creators", {}).get(board.created_by_id)
+        return UserBasicSerializer(user).data if user else None
 
     @extend_schema_field(serializers.DateTimeField(allow_null=True))
     def get_last_viewed_at(self, board: BoardSummary) -> str | None:

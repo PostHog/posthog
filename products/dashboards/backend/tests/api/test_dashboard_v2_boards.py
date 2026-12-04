@@ -3,6 +3,9 @@ from typing import Any
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -113,6 +116,28 @@ class TestDashboardV2Boards(APIBaseTest):
         other = User.objects.create_and_join(self.organization, "other@example.com", None)
         self.client.force_login(other)
         assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] is None
+
+    def test_list_query_count_does_not_grow_with_rows_or_creators(self) -> None:
+        self._create(_board("Mine"))
+        # Warm per-request caches so both captures measure the same steady state.
+        self.client.get(self._url())
+        with CaptureQueriesContext(connection) as one_row:
+            self.client.get(self._url())
+
+        for index in range(3):
+            creator = User.objects.create_and_join(self.organization, f"creator{index}@example.com", None)
+            self.client.force_login(creator)
+            self._create(_board(f"Board {index}"))
+        self.client.force_login(self.user)
+        with CaptureQueriesContext(connection) as four_rows:
+            listed = self.client.get(self._url()).json()["results"]
+
+        assert len(listed) == 4
+        assert {row["created_by"]["email"] for row in listed} == {
+            self.user.email,
+            *(f"creator{index}@example.com" for index in range(3)),
+        }
+        assert len(four_rows.captured_queries) == len(one_row.captured_queries)
 
     def test_a_save_outside_a_request_is_logged(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
