@@ -68,8 +68,12 @@ if [ "$(read_env_value "$MARKER" || true)" = "done" ]; then
 fi
 
 # The exit trap is set only after this run holds the lock, so a run that finds the lock taken
-# leaves the other run's temporary server and the marker alone.
-exec 9>.merge-objectstorage.lock
+# leaves the other run's temporary server and the marker alone. The lock is opened read-only,
+# because upgrades run this with sudo and the installer runs it as the install user: a lock file
+# that one of them created must not stop the other from retrying a failed merge.
+LOCK=.merge-objectstorage.lock
+[ -e "$LOCK" ] || : >"$LOCK"
+exec 9<"$LOCK"
 if ! flock -n 9; then
     echo "❌ Another merge is already running. Wait for it to finish." >&2
     exit 1
@@ -200,7 +204,8 @@ sleep 5
 # of the docker compose arguments, which every account on the host can read. NODE_ENV=development
 # clears the tool's guard against running outside development; both endpoints are on the
 # stack's own network. general-storage is the whole posthog bucket apart from recordings and the
-# query cache, which PostHog rebuilds.
+# query cache, which PostHog rebuilds. --clear-bucket-policy removes any bucket policy a client of
+# the old open-access seaweedfs server set on the recordings volume.
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
 
@@ -215,7 +220,7 @@ for service in general-storage ai-blobs; do
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
         -v "$COPY_TOOL:/code/nodejs/bin/migrate-minio-to-seaweedfs.js:ro" \
         plugins \
-        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --skip-existing
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --skip-existing --clear-bucket-policy
 done
 
 stop_source

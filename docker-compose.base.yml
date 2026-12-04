@@ -187,7 +187,7 @@ services:
                     # list, delete, copy, rename or reconfigure anything through this route.
                     # SeaweedFS picks the S3 operation from the query string and from headers, so
                     # object requests may only carry the presign parameters. A path with a dot
-                    # segment, a double slash or an encoded dot, slash or backslash is refused
+                    # segment, a double slash, a backslash, or an encoded dot or slash is refused
                     # before Caddy cleans it, so it cannot reach a recording.
                     @objectstorage-object {
                         method GET HEAD PUT
@@ -202,6 +202,7 @@ services:
                             && {query}.matches('(^|&)X-Amz-Credential=[^&]+')
                             && {query}.matches('(^|&)X-Amz-Signature=[0-9a-f]{64}(&|$$)')
                             && !{http.request.uri}.matches('^[^?]*((?i:%2e|%2f|%5c)|//|/[.][.]?(/|[?]|$$))')
+                            && !{http.request.uri.path}.contains('\\')
                             CEL
                     }
                     @objectstorage-post-policy {

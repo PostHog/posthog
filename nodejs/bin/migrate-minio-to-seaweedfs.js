@@ -16,6 +16,7 @@
  *   --mode <mode>          Mode: migrate | sync (default: migrate)
  *   --force                Overwrite existing objects in destination
  *   --skip-existing        In migrate mode, never write a key the destination already has
+ *   --clear-bucket-policy  In migrate mode, delete the destination bucket's policy first
  *   --dry-run              Show what would be migrated without copying
  *   --workers <n>          Number of concurrent workers (default: 5)
  *   --resume               Resume from last checkpoint
@@ -46,6 +47,7 @@ const {
     HeadObjectCommand,
     CreateBucketCommand,
     DeleteObjectCommand,
+    DeleteBucketPolicyCommand,
 } = require('@aws-sdk/client-s3')
 const { createHash } = require('crypto')
 const { existsSync, readFileSync, writeFileSync } = require('fs')
@@ -236,6 +238,7 @@ function parseArgs() {
         mode: 'migrate',
         force: false,
         skipExisting: false,
+        clearBucketPolicy: false,
         dryRun: false,
         workers: 5,
         resume: false,
@@ -260,6 +263,9 @@ function parseArgs() {
                 break
             case '--skip-existing':
                 options.skipExisting = true
+                break
+            case '--clear-bucket-policy':
+                options.clearBucketPolicy = true
                 break
             case '--dry-run':
                 options.dryRun = true
@@ -493,6 +499,19 @@ function plainMd5(etag) {
     return /^[0-9a-f]{32}$/.test(value) ? value : null
 }
 
+// PostHog never sets a bucket policy. One on the destination came from a client of the old
+// open-access server, and it can grant anonymous reads that keys do not override.
+async function deleteBucketPolicy(client, bucket) {
+    try {
+        await client.send(new DeleteBucketPolicyCommand({ Bucket: bucket }))
+        console.log(`✅ Bucket '${bucket}' has no bucket policy`)
+    } catch (err) {
+        if (err.name !== 'NoSuchBucketPolicy') {
+            throw err
+        }
+    }
+}
+
 async function listAllObjectsWithMetadata(client, bucket, prefix) {
     const allObjects = []
     let continuationToken = undefined
@@ -618,6 +637,10 @@ async function migrateService(serviceName, config, options, checkpoint) {
 
     // Ensure bucket exists in destination
     await ensureBucketExists(destClient, config.bucket)
+
+    if (options.clearBucketPolicy && !options.dryRun) {
+        await deleteBucketPolicy(destClient, config.bucket)
+    }
 
     // Test connectivity
     const minioOk = await testConnectivity(minioClient, 'MinIO', config.bucket)
