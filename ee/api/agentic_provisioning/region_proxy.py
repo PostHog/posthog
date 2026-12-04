@@ -37,7 +37,7 @@ from posthog.utils import get_instance_region
 
 from ee.api.agentic_provisioning.analytics import capture_region_proxy_event
 from ee.api.agentic_provisioning.constants import (
-    AUTH_CODE_CACHE_PREFIX,
+    AUTH_CODE_CACHE_KEYS,
     is_well_formed_token,
     provisioning_cache,
     provisioning_memo_cache,
@@ -194,7 +194,7 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
         if not is_well_formed_token(code):
             return False
         try:
-            return provisioning_cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is None
+            return all(provisioning_cache.get(key) is None for key in AUTH_CODE_CACHE_KEYS.lookups(code))
         except Exception:
             # An unreachable cache can't confirm the code is local, and a local exchange would need that same
             # cache. Forwarding gives a code minted in the other region a working path.

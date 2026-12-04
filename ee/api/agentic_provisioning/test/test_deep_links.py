@@ -12,7 +12,7 @@ from posthog.caching.signed_provisioning_records import ProvisioningRecordType, 
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
-from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX, provisioning_cache
+from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_KEYS, DEEP_LINK_CACHE_PREFIX, provisioning_cache
 from ee.api.agentic_provisioning.test.base import ProvisioningTestBase, UnreachableCache
 
 
@@ -169,12 +169,12 @@ class TestAgenticLogin(ProvisioningTestBase):
         self.client.logout()
         return parse_qs(urlparse(res.json()["url"]).query)["token"][0]
 
-    def _create_deep_link_token(self) -> str:
+    def _create_deep_link_token(self, hashed_key: bool = False) -> str:
         token = "test_deep_link_token"
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.AGENTIC_DEEP_LINK,
-            f"{DEEP_LINK_CACHE_PREFIX}{token}",
+            DEEP_LINK_CACHE_KEYS.for_token(token) if hashed_key else f"{DEEP_LINK_CACHE_PREFIX}{token}",
             self._link_record(),
             timeout=600,
         )
@@ -278,8 +278,9 @@ class TestAgenticLogin(ProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["email"] == self.user.email
 
-    def test_token_is_single_use(self):
-        token = self._create_deep_link_token()
+    @parameterized.expand([("hashed_key", True), ("legacy_key", False)])
+    def test_token_is_single_use(self, _name: str, hashed_key: bool) -> None:
+        token = self._create_deep_link_token(hashed_key=hashed_key)
         res1 = self.client.get(f"/agentic/login?token={token}")
         assert res1.status_code == 302
         assert "/project/" in res1["Location"]

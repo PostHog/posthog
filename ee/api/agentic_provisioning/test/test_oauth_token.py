@@ -129,8 +129,9 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
         assert restricted_team.id not in [team["id"] for team in listed]
         assert restricted_team.name not in [team["name"] for team in listed]
 
-    def test_code_is_single_use(self):
-        code, verifier = self._mint_auth_code()
+    @parameterized.expand([("hashed_key", True), ("legacy_key", False)])
+    def test_code_is_single_use(self, _name: str, hashed_key: bool) -> None:
+        code, verifier = self._mint_auth_code(hashed_key=hashed_key)
         assert self._exchange_code(code, verifier).status_code == 200
         res = self._exchange_code(code, verifier)
         assert res.status_code == 400

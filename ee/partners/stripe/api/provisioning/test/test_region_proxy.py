@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from django.utils import timezone
 
 from django_redis.exceptions import ConnectionInterrupted
+from parameterized import parameterized
 
 from ee.api.agentic_provisioning.test.base import RunsCodeWhenLoaded, planted_redis_value
 from ee.partners.stripe.api.provisioning.region_proxy import BEARER_EXISTS_CACHE_PREFIX
@@ -107,6 +108,24 @@ class TestRegionProxy(StripeProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["access_token"] == "pha_eu"
         proxied.assert_called_once()
+
+    @parameterized.expand([("hashed_key", True), ("legacy_key", False)])
+    def test_local_auth_code_is_exchanged_here(self, _name: str, hashed_key: bool) -> None:
+        self._seed_auth_code("code_minted_here", hashed_key=hashed_key)
+        with (
+            patch("ee.partners.stripe.api.provisioning.region_proxy.get_instance_region", return_value="US"),
+            patch(
+                "ee.partners.stripe.api.provisioning.region_proxy.requests.request",
+                side_effect=AssertionError("forwarded to the other region"),
+            ),
+        ):
+            res = self._post_signed(
+                f"{BASE_PATH}/oauth/token",
+                data={"grant_type": "authorization_code", "code": "code_minted_here"},
+                content_type="application/x-www-form-urlencoded",
+            )
+        assert res.status_code == 200
+        assert res.json()["token_type"] == "bearer"
 
     def test_failed_body_region_proxy_returns_502(self):
         import requests as requests_lib

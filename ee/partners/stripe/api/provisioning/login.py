@@ -24,14 +24,14 @@ import structlog
 
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
-from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_token_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
 from posthog.models.oauth import has_live_oauth_connection, login_with_live_oauth_connection
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_KEYS
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, is_well_formed_token, provisioning_cache
 from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path
@@ -121,21 +121,22 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         logger.warning("stripe_provisioning.login.malformed_token")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
-    cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
-
     try:
-        link_data = get_signed_record(provisioning_cache, ProvisioningRecordType.STRIPE_DEEP_LINK, cache_key)
+        stored_link = get_token_record(
+            provisioning_cache, ProvisioningRecordType.STRIPE_DEEP_LINK, DEEP_LINK_CACHE_KEYS, token
+        )
     except Exception:
         capture_exception(additional_properties={"step": "stripe_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
 
-    if link_data is None:
+    if stored_link is None:
         _capture("expired_or_invalid_token")
         logger.warning("stripe_provisioning.login.expired_or_invalid_token")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
+    link_data = stored_link.record
 
     # Atomic delete: if another request already consumed this token, reject.
-    if not provisioning_cache.delete(cache_key):
+    if not provisioning_cache.delete(stored_link.cache_key):
         _capture("expired_or_invalid_token")
         logger.warning("stripe_provisioning.login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")

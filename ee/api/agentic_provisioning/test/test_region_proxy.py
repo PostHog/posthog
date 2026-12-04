@@ -11,7 +11,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_KEYS, AUTH_CODE_CACHE_PREFIX
 from ee.api.agentic_provisioning.region_proxy import (
     BEARER_EXISTS_CACHE_PREFIX,
     _proxy_to_region,
@@ -76,8 +76,14 @@ class TestShouldProxyTokenLookup(SimpleTestCase):
         with patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()):
             assert _should_proxy_token_lookup(request, "US") is True
 
-    def test_skips_when_auth_code_in_cache(self):
-        cache.set(f"{AUTH_CODE_CACHE_PREFIX}known_code", {"user_id": 1}, timeout=300)
+    @parameterized.expand(
+        [
+            ("hashed_key", AUTH_CODE_CACHE_KEYS.for_token("known_code")),
+            ("legacy_key", f"{AUTH_CODE_CACHE_PREFIX}known_code"),
+        ]
+    )
+    def test_skips_when_auth_code_in_cache(self, _name: str, cache_key: str) -> None:
+        cache.set(cache_key, {"user_id": 1}, timeout=300)
         request = _make_drf_request({"grant_type": "authorization_code", "code": "known_code"})
         assert _should_proxy_token_lookup(request, "US") is False
 

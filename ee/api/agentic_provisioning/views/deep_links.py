@@ -19,7 +19,7 @@ from rest_framework.response import Response
 
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
-from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_token_record, set_signed_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
 from posthog.models.oauth import (
@@ -34,6 +34,7 @@ from posthog.models.user import User
 
 from ee.api.agentic_provisioning.analytics import capture_deep_link_event, capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
+    DEEP_LINK_CACHE_KEYS,
     DEEP_LINK_CACHE_PREFIX,
     DEEP_LINK_DISALLOWED_PATH_CHARS,
     DEEP_LINK_MAX_PATH_LENGTH,
@@ -166,21 +167,22 @@ def agentic_login(request: Any) -> HttpResponseBase:
         logger.warning("agentic_login.malformed_token")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
-    cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
-
     try:
-        link_data = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_DEEP_LINK, cache_key)
+        stored_link = get_token_record(
+            provisioning_cache, ProvisioningRecordType.AGENTIC_DEEP_LINK, DEEP_LINK_CACHE_KEYS, token
+        )
     except Exception:
         capture_exception(additional_properties={"step": "agentic_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
 
-    if link_data is None:
+    if stored_link is None:
         capture_deep_link_event("expired_or_invalid_token")
         logger.warning("agentic_login.expired_or_invalid_token")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
+    link_data = stored_link.record
 
     # Atomic delete — if another request already consumed this token, reject
-    if not provisioning_cache.delete(cache_key):
+    if not provisioning_cache.delete(stored_link.cache_key):
         capture_deep_link_event("expired_or_invalid_token")
         logger.warning("agentic_login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")

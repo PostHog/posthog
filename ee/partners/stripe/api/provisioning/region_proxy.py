@@ -34,7 +34,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_token
 from posthog.utils import get_instance_region
 
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS
 from ee.partners.stripe.api.provisioning.analytics import capture_region_proxy_event
 from ee.partners.stripe.api.provisioning.constants import (
     is_well_formed_token,
@@ -210,14 +210,17 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
         code = payload.get("code", "")
         if not is_well_formed_token(code):
             return False
-        cached = _cache_get(provisioning_cache, f"{AUTH_CODE_CACHE_PREFIX}{code}")
-        # An unreachable cache can't confirm the code is local, and handling it
-        # here would need that same cache to succeed. Forwarding gives a code
-        # minted in the other region a working path, and turns one minted here
-        # into that region's invalid_grant rather than a 500.
-        if cached is _CACHE_UNAVAILABLE:
-            return True
-        return cached is None
+        for key in AUTH_CODE_CACHE_KEYS.lookups(code):
+            cached = _cache_get(provisioning_cache, key)
+            # An unreachable cache can't confirm the code is local, and handling it
+            # here would need that same cache to succeed. Forwarding gives a code
+            # minted in the other region a working path, and turns one minted here
+            # into that region's invalid_grant rather than a 500.
+            if cached is _CACHE_UNAVAILABLE:
+                return True
+            if cached is not None:
+                return False
+        return True
 
     if grant_type == "refresh_token":
         refresh_token_value = payload.get("refresh_token", "")

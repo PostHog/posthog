@@ -34,7 +34,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_token_record, set_signed_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
@@ -44,7 +44,7 @@ from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_access_token, generate_random_oauth_refresh_token
 from posthog.utils import get_instance_region
 
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
@@ -309,11 +309,13 @@ class OAuthTokenView(StripeProvisioningAPIView):
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
-        cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = get_signed_record(provisioning_cache, ProvisioningRecordType.STRIPE_AUTH_CODE, cache_key)
-        if code_data is None:
+        stored_code = get_token_record(
+            provisioning_cache, ProvisioningRecordType.STRIPE_AUTH_CODE, AUTH_CODE_CACHE_KEYS, code
+        )
+        if stored_code is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
+        code_data = stored_code.record
 
         # Auth check: PKCE codes require code_verifier, non-PKCE codes require HMAC.
         # All verification happens BEFORE cache.delete so a failed attempt doesn't consume the code.
@@ -344,7 +346,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # (rate-limited client loses the code) is acceptable - clients can
         # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
         # the code, so only the one whose delete removes the key may mint tokens.
-        if not provisioning_cache.delete(cache_key):
+        if not provisioning_cache.delete(stored_code.cache_key):
             capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
