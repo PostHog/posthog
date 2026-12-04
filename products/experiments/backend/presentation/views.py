@@ -1160,6 +1160,15 @@ class EnterpriseExperimentsViewSet(
         sample that the running time estimate plans for, and shows every variant as not
         significant. Neither fires while `early_significance` reports the experiment.
 
+        A running experiment gets the info `secondary_significance` (subcode `within_chance`) when
+        its first primary metric shows every variant as not significant, at least one secondary
+        metric shows a variant as significant in either direction, and none of those results
+        would stay significant at the confidence level divided by the number of comparisons.
+        `evidence` holds `significant_metric_count`, `secondary_metric_count`, `comparison_count`
+        (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
+        confidence level divided across those comparisons, which no significant result passed. It
+        needs a current result for every secondary metric.
+
         A launched experiment whose first primary metric ran with CUPED gets the warning
         `pre_exposure_difference` when a variant's mean of that metric in the CUPED lookback
         before each user's first exposure differs from the control's (Welch's test, p below

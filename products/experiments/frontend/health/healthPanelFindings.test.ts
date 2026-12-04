@@ -97,8 +97,11 @@ describe('healthPanelFindings', () => {
             expected: ['no_metric', 'srm', 'bias_risk_multiple_excluded', 'forced_variant_release_condition'],
         },
         {
-            name: 'the note that the result is ready steps aside for a bias warning of the exposure answer',
-            health: { findings: [serverFinding('result_ready', 'info')], checks: [] },
+            name: 'the notes that read the results step aside for a bias warning of the exposure answer',
+            health: {
+                findings: [serverFinding('result_ready', 'info'), serverFinding('secondary_significance', 'info')],
+                checks: [],
+            },
             exposures: UNEVEN_EXPOSURES,
             isExperimentDraft: false,
             expected: ['srm', 'bias_risk_multiple_excluded'],
