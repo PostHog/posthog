@@ -1,8 +1,7 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { ReactNode } from 'react'
 
-import { IconSidebarClose } from '@posthog/icons'
-import { LemonBadge, LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
+import { LemonBadge, LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { highlightPicksLogic } from '../highlightPicksLogic'
 import { highlightPicksStarterLogic } from '../highlightPicksStarterLogic'
@@ -21,44 +20,33 @@ export function HighlightPicksListColumn({ recordingsList, onCollapse }: Highlig
 
     return (
         <>
-            <div className="mb-2 flex items-center gap-1">
-                <LemonSegmentedButton
-                    size="small"
-                    fullWidth
-                    className="min-w-0 flex-1"
-                    value={effectiveListMode}
-                    onChange={setListMode}
-                    options={[
-                        {
-                            value: 'picks',
-                            label: (
-                                <span className="flex items-center gap-1">
-                                    <span>Highlights</span>
-                                    {unwatchedCount > 0 && (
-                                        <LemonBadge.Number count={unwatchedCount} size="small" status="muted" />
-                                    )}
-                                </span>
-                            ),
-                            'data-attr': 'vision-highlight-picks-mode-picks',
-                        },
-                        {
-                            value: 'recordings',
-                            label: 'All recordings',
-                            'data-attr': 'vision-highlight-picks-mode-recordings',
-                        },
-                    ]}
-                />
-                {onCollapse && effectiveListMode === 'picks' && (
-                    <LemonButton
-                        icon={<IconSidebarClose className="rotate-180" />}
-                        onClick={onCollapse}
-                        tooltip="Collapse playlist"
-                        size="xsmall"
-                        data-attr="collapse-playlist"
-                    />
-                )}
-            </div>
-            {effectiveListMode === 'picks' ? <HighlightPicksList /> : recordingsList}
+            <LemonSegmentedButton
+                size="small"
+                fullWidth
+                className="mb-2"
+                value={effectiveListMode}
+                onChange={setListMode}
+                options={[
+                    {
+                        value: 'picks',
+                        label: (
+                            <span className="flex items-center gap-1">
+                                <span>Highlights</span>
+                                {unwatchedCount > 0 && (
+                                    <LemonBadge.Number count={unwatchedCount} size="small" status="muted" />
+                                )}
+                            </span>
+                        ),
+                        'data-attr': 'vision-highlight-picks-mode-picks',
+                    },
+                    {
+                        value: 'recordings',
+                        label: 'All recordings',
+                        'data-attr': 'vision-highlight-picks-mode-recordings',
+                    },
+                ]}
+            />
+            {effectiveListMode === 'picks' ? <HighlightPicksList onCollapse={onCollapse} /> : recordingsList}
         </>
     )
 }

@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { ToggleGroup, ToggleGroupItem, cn } from '@posthog/quill'
+import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
@@ -13,15 +13,12 @@ const STAFF_REPLAY_LAYOUT_LABELS: Partial<Record<ReplayLayout, string>> = {
     youtube: 'YouTube',
 }
 
-const SELECTED_CLASS =
-    'aria-pressed:border-(--primary) aria-pressed:bg-(--primary) aria-pressed:text-(--primary-foreground)'
-
 export function ReplayLayoutSwitch(): JSX.Element | null {
     const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
     const { setStaffLayoutOverride } = useActions(playerSettingsLogic)
     const { switchLayout } = useActions(replayLayoutFeedbackLogic)
     const size = useFeatureFlag('TODAY_RAIL_NAV') ? 'default' : 'sm'
-    const itemClass = cn(SELECTED_CLASS, size === 'sm' && 'text-xs')
+    const itemClass = size === 'sm' ? 'text-xs' : undefined
 
     if (canOverrideLayout) {
         return (

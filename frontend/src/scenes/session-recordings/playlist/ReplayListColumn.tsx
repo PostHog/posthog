@@ -1,10 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { ReactNode, useEffect } from 'react'
 
-import { IconSidebarClose } from '@posthog/icons'
-import { Badge, Button, Tabs, TabsList, TabsTrigger } from '@posthog/quill'
-
-import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
+import { Badge, Tabs, TabsList, TabsTrigger } from '@posthog/quill'
 
 import { ReplayCollectionsSegment } from './ReplayCollectionsSegment'
 import { ReplayListPicksMode, ReplayListSegment, replayListColumnLogic } from './replayListColumnLogic'
@@ -30,15 +27,13 @@ export function ReplayListColumn({
     onPicksSelected,
 }: ReplayListColumnProps): JSX.Element {
     const logic = replayListColumnLogic({ logicKey })
-    const { effectiveSegmentFor, openCollectionShortId } = useValues(logic)
-    const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
+    const { effectiveSegmentFor } = useValues(logic)
     const { setSegment, settleSegment } = useActions(logic)
 
     const segment = effectiveSegmentFor(picksMode)
     useEffect(() => {
         settleSegment(picksMode)
     }, [picksMode, settleSegment])
-    const collapseInTabRow = segment === 'picks' || (segment === 'collections' && !openCollectionShortId)
 
     const options: { value: ReplayListSegment; label: ReactNode; dataAttr: string }[] = [
         ...(picksList
@@ -68,43 +63,31 @@ export function ReplayListColumn({
     return (
         <div className="flex flex-col h-full min-h-0">
             {options.length > 1 && (
-                <div data-quill className="mb-2 flex shrink-0 items-center gap-1 text-foreground">
-                    <Tabs
-                        value={segment}
-                        onValueChange={(value) => {
-                            const next = value as ReplayListSegment
-                            setSegment(next)
-                            if ((next === 'picks') !== (segment === 'picks')) {
-                                onPicksSelected?.(next === 'picks')
-                            }
-                        }}
-                        className="min-w-0 flex-1"
-                    >
-                        <TabsList className="w-full [--quill-tabs-active-bg:var(--primary)]">
-                            {options.map((option) => (
-                                <TabsTrigger
-                                    key={option.value}
-                                    value={option.value}
-                                    className="text-xs data-active:text-(--primary-foreground)"
-                                    data-attr={option.dataAttr}
-                                >
-                                    {option.label}
-                                </TabsTrigger>
-                            ))}
-                        </TabsList>
-                    </Tabs>
-                    {collapseInTabRow && (
-                        <Button
-                            size="icon-sm"
-                            onClick={() => setPlaylistCollapsed(true)}
-                            tooltip="Collapse playlist"
-                            aria-label="Collapse playlist"
-                            data-attr="collapse-playlist"
-                        >
-                            <IconSidebarClose className="rotate-180" />
-                        </Button>
-                    )}
-                </div>
+                <Tabs
+                    data-quill
+                    value={segment}
+                    onValueChange={(value) => {
+                        const next = value as ReplayListSegment
+                        setSegment(next)
+                        if ((next === 'picks') !== (segment === 'picks')) {
+                            onPicksSelected?.(next === 'picks')
+                        }
+                    }}
+                    className="mb-2 shrink-0"
+                >
+                    <TabsList className="w-full [--quill-tabs-active-bg:var(--primary)]">
+                        {options.map((option) => (
+                            <TabsTrigger
+                                key={option.value}
+                                value={option.value}
+                                className="text-xs data-active:text-(--primary-foreground)"
+                                data-attr={option.dataAttr}
+                            >
+                                {option.label}
+                            </TabsTrigger>
+                        ))}
+                    </TabsList>
+                </Tabs>
             )}
             <div className="flex flex-col flex-1 min-h-0">
                 {segment === 'picks' ? (
