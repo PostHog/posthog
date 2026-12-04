@@ -1507,7 +1507,6 @@ core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	po
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.dags.tests.test_postgres_to_clickhouse_etl	import	1
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.hogql.database.schema.test.test_system_tables	import	1
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.hogql_queries.test.test_property_values_query_runner	import	1
-core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.generate_random_product_tours	import	1
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.reencrypt_flag_payloads	import	1
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.sync_feature_flags	import	1
 core-internals	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.sync_feature_flags_from_api	import	1
@@ -1805,12 +1804,7 @@ core-internals	products.posthog_ai.backend.models.assistant.CoreMemory	posthog.h
 core-internals	products.posthog_ai.backend.models.assistant.CoreMemory	posthog.llm.semantic_enrichment	import	1
 core-internals	products.posthog_ai.backend.temporal.activities.MirrorConversationInputs	posthog.temporal.ai.chat_agent	import	1
 core-internals	products.posthog_ai.backend.temporal.workflows.ConversationMirrorWorkflow	posthog.temporal.ai.chat_agent	import	1
-core-internals	products.product_tours.backend.api.product_tour.ProductTourSerializer	posthog.api.test.test_search_match_type_mixin	import	1
-core-internals	products.product_tours.backend.api.product_tour.product_tours	posthog.urls	import	1
-core-internals	products.product_tours.backend.models.ProductTour	posthog.admin.test_admin	import	1
-core-internals	products.product_tours.backend.models.ProductTour	posthog.management.commands.generate_random_product_tours	import	1
 core-internals	products.product_tours.backend.models.ProductTour	posthog.models.product_intent.product_intent	import	1
-core-internals	products.product_tours.backend.models.ProductTour	posthog.models.remote_config	import	1
 core-internals	products.revenue_analytics.backend.views.RevenueAnalyticsBaseView	posthog.hogql.database.database	import	1
 core-internals	products.revenue_analytics.backend.views.RevenueAnalyticsChargeView	posthog.hogql.database.test.test_database	import	1
 core-internals	products.revenue_analytics.backend.views.RevenueAnalyticsCustomerView	posthog.hogql.database.schema.groups_revenue_analytics	import	1
@@ -5106,7 +5100,6 @@ model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	p
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.api.cohort	instance-many(filter)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.api.cohort	instance-single	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.api.search	in-collection	1
-model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.generate_random_product_tours	write(create)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.reencrypt_flag_payloads	instance-many(order_by)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.reencrypt_flag_payloads	lock	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.management.commands.reencrypt_flag_payloads	write(update)	1
@@ -5135,7 +5128,6 @@ model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	p
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.experiments.backend.experiment_service	lock	5
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.experiments.backend.max_tools	instance-single	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.marketing_analytics.backend.demo.config	write(update_or_create)	1
-model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.product_tours.backend.api.product_tour	instance-single	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.reminders.backend.constants	in-collection	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.signals.backend.scout_harness.profile.builders	instance-many(filter)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.slack_app.backend.slack_link_unfurl	instance-many(only)	1
@@ -5274,7 +5266,6 @@ model-crossings	products.product_analytics.backend.models.insight.Insight	produc
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.logic.visibility	instance-many(manager)	2
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.temporal.snapshot_activities	instance-many(only)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.surveys.backend.api.survey	instance-single	1
-model-crossings	products.product_tours.backend.models.ProductTour	posthog.management.commands.generate_random_product_tours	write(create)	1
 model-crossings	products.signals.backend.models.SignalReport	products.tasks.backend.facade.api	instance-many(all)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.fingerprint	instance-many(filter)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	instance-many(exclude)	1
@@ -5343,8 +5334,6 @@ model-crossings	products.surveys.backend.models.Survey	products.feature_flags.ba
 model-crossings	products.surveys.backend.models.Survey	products.feature_flags.backend.facade.release_candidates	instance-many(filter)	1
 model-crossings	products.surveys.backend.models.Survey	products.feature_flags.backend.facade.release_candidates	other(Attribute:get_internal_flag_ids)	1
 model-crossings	products.surveys.backend.models.Survey	products.feature_flags.backend.local_evaluation_v2	other(Attribute:get_internal_flag_ids)	1
-model-crossings	products.surveys.backend.models.Survey	products.product_tours.backend.api.product_tour	instance-single	3
-model-crossings	products.surveys.backend.models.Survey	products.product_tours.backend.api.product_tour	write(create)	1
 model-crossings	products.surveys.backend.models.Survey	products.reminders.backend.constants	in-collection	1
 model-crossings	products.surveys.backend.models.Survey	products.signals.backend.scout_harness.profile.builders	instance-many(filter)	1
 model-crossings	products.surveys.backend.models.Survey	products.slack_app.backend.slack_link_unfurl	instance-single	1
