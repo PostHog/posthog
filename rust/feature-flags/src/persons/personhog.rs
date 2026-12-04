@@ -1,8 +1,8 @@
 //! Bounds each personhog call by the persons DB deadline, caps the calls in flight in a pod,
 //! and retries a fast connection failure once.
 
+use std::collections::HashMap;
 use std::error::Error as _;
-
 use std::future::Future;
 use std::time::Duration;
 
@@ -11,12 +11,15 @@ use metrics::histogram;
 use personhog_common::client::{ChannelSettings, Keepalive, RouterClient};
 use personhog_common::grpc::code_as_str;
 use personhog_proto::personhog::types::v1::{
-    GetFlagContextRequest, GetFlagContextResponse, ResolvePersonIdsRequest,
+    GetFlagContextRequest, GetFlagContextResponse, GroupIdentifier, ResolvePersonIdsRequest,
 };
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
+use tonic::codegen::http::uri::Authority;
 use tonic::{Code, Status};
 
+use crate::cohorts::cohort_models::CohortId;
+use crate::flags::flag_group_type_mapping::GroupTypeIndex;
 use crate::metrics::consts::FLAG_PERSONHOG_CALL_DURATION_MS;
 
 /// A Service pins each connection to one router pod, so this many router pods share a pod's calls.
@@ -48,7 +51,7 @@ pub enum PersonhogError {
 }
 
 impl PersonhogError {
-    pub(crate) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Deadline => "deadline",
             Self::BulkheadFull => "bulkhead_full",
@@ -56,6 +59,13 @@ impl PersonhogError {
             Self::Connection => "connection",
             Self::Status(code) => code_as_str(code),
         }
+    }
+}
+
+pub(crate) fn outcome_label<T>(result: &Result<T, PersonhogError>) -> &'static str {
+    match result {
+        Ok(_) => "ok",
+        Err(error) => error.as_str(),
     }
 }
 
@@ -69,6 +79,53 @@ impl From<&Status> for PersonhogError {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Method {
+    ResolvePersonIds,
+    GetFlagContext,
+}
+
+impl Method {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ResolvePersonIds => "ResolvePersonIds",
+            Self::GetFlagContext => "GetFlagContext",
+        }
+    }
+}
+
+/// Keeps personhog's wire types inside this module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlagContextQuery {
+    pub team_id: TeamId,
+    pub person_id: Option<PersonId>,
+    pub static_cohort_ids: Vec<CohortId>,
+    pub groups: HashMap<GroupTypeIndex, String>,
+}
+
+impl From<FlagContextQuery> for GetFlagContextRequest {
+    fn from(query: FlagContextQuery) -> Self {
+        Self {
+            team_id: query.team_id.into(),
+            person_id: query.person_id,
+            static_cohort_ids: query
+                .static_cohort_ids
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            group_identifiers: query
+                .groups
+                .into_iter()
+                .map(|(group_type_index, group_key)| GroupIdentifier {
+                    group_type_index,
+                    group_key,
+                })
+                .collect(),
+            override_distinct_ids: Vec::new(),
+        }
+    }
+}
+
 pub struct PersonhogClient {
     router: RouterClient,
     timeout: Duration,
@@ -76,7 +133,7 @@ pub struct PersonhogClient {
 }
 
 impl PersonhogClient {
-    pub fn new(addr: &str, timeout: Duration) -> Result<Self, tonic::transport::Error> {
+    pub fn new(addr: &Authority, timeout: Duration) -> Result<Self, tonic::transport::Error> {
         let router = RouterClient::with_channel_settings(
             &format!("http://{addr}"),
             timeout,
@@ -101,12 +158,12 @@ impl PersonhogClient {
         deadline: Option<Instant>,
     ) -> Result<Option<PersonId>, PersonhogError> {
         let request = ResolvePersonIdsRequest {
-            team_id: i64::from(team_id),
+            team_id: team_id.into(),
             distinct_ids: vec![distinct_id.to_owned()],
             read_options: None,
         };
         let response = self
-            .call("ResolvePersonIds", deadline, |timeout| {
+            .call(Method::ResolvePersonIds, deadline, |timeout| {
                 self.router.resolve_person_ids(request.clone(), timeout)
             })
             .await?;
@@ -119,10 +176,11 @@ impl PersonhogClient {
 
     pub async fn flag_context(
         &self,
-        request: GetFlagContextRequest,
+        query: FlagContextQuery,
         deadline: Option<Instant>,
     ) -> Result<GetFlagContextResponse, PersonhogError> {
-        self.call("GetFlagContext", deadline, |timeout| {
+        let request = GetFlagContextRequest::from(query);
+        self.call(Method::GetFlagContext, deadline, |timeout| {
             self.router.get_flag_context(request.clone(), timeout)
         })
         .await
@@ -131,7 +189,7 @@ impl PersonhogClient {
     /// `RouterClient` records each attempt, but not one that this call's timer drops.
     async fn call<T, Fut>(
         &self,
-        method: &'static str,
+        method: Method,
         deadline: Option<Instant>,
         attempt: impl FnMut(Duration) -> Fut,
     ) -> Result<T, PersonhogError>
@@ -142,18 +200,18 @@ impl PersonhogClient {
         let result = self
             .attempt_within_budget(method, started, deadline, attempt)
             .await;
-        let outcome = match &result {
-            Ok(_) => "ok",
-            Err(error) => error.as_str(),
-        };
-        histogram!(FLAG_PERSONHOG_CALL_DURATION_MS, "method" => method, "outcome" => outcome)
-            .record(started.elapsed().as_secs_f64() * 1000.0);
+        histogram!(
+            FLAG_PERSONHOG_CALL_DURATION_MS,
+            "method" => method.as_str(),
+            "outcome" => outcome_label(&result)
+        )
+        .record(started.elapsed().as_secs_f64() * 1000.0);
         result
     }
 
     async fn attempt_within_budget<T, Fut>(
         &self,
-        method: &'static str,
+        method: Method,
         started: Instant,
         deadline: Option<Instant>,
         mut attempt: impl FnMut(Duration) -> Fut,
@@ -185,9 +243,9 @@ impl PersonhogClient {
     }
 }
 
-fn log_failure(method: &'static str, status: &Status) {
+fn log_failure(method: Method, status: &Status) {
     tracing::debug!(
-        method,
+        method = method.as_str(),
         code = code_as_str(status.code()),
         detail = status.message(),
         "personhog call failed"
@@ -345,8 +403,9 @@ mod tests {
             .unwrap()
             .local_addr()
             .unwrap();
-        let client = PersonhogClient::new(&closed_port.to_string(), Duration::from_secs(5))
-            .expect("a valid router address");
+        let addr = closed_port.to_string().parse().unwrap();
+        let client =
+            PersonhogClient::new(&addr, Duration::from_secs(5)).expect("a valid router address");
 
         let result = client.resolve_person_id(TEAM_ID, VISITOR, None).await;
 
@@ -501,7 +560,7 @@ mod tests {
 
         let timed_out = impatient.resolve_person_id(TEAM_ID, VISITOR, None).await;
         let answered = patient
-            .flag_context(GetFlagContextRequest::default(), None)
+            .flag_context(FlagContextQuery::default(), None)
             .await;
 
         assert_eq!(timed_out, Err(PersonhogError::Timeout));
