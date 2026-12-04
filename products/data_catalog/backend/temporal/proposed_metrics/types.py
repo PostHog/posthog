@@ -19,3 +19,8 @@ class SuggestTeamInput:
     window_start: datetime
     window_end: datetime
     manual: bool = False
+
+
+@frozen
+class DeleteExpiredInput:
+    renewed_before: datetime
