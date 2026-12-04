@@ -71,8 +71,7 @@ const NOT_OVER_TIME =
 const NOT_FUNNEL_STEPS =
     'This tool explains a funnel that shows steps, and this one shows conversion over time or time to convert. Write the explanation in the chat instead.'
 
-// The kinds the insight page can redraw as an insight. A kind's wrapper schema is narrower than the query's, so evidence
-// the wrapper would refuse keeps its link and no chart.
+// A kind's wrapper schema is narrower than the query's, so evidence the wrapper would refuse keeps its link and no chart.
 const REDRAWABLE_KINDS = new Set([
     'TrendsQuery',
     'FunnelsQuery',

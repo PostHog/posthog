@@ -21,7 +21,6 @@ export interface StoryEvidence {
     url: string | null
     query?: Record<string, unknown> | null
     insightShortId?: string | null
-    /** Whether the insight page can redraw `query`. */
     redrawable?: boolean
     redraw?: StoryEvidenceRedraw | null
     chart?: StoryEvidenceChartData | null

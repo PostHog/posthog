@@ -58,7 +58,6 @@ QUERY_KIND_BY_SHAPE = {
 }
 
 
-# The kinds the insight page can draw as an insight.
 REDRAWABLE_QUERY_KINDS = {
     "TrendsQuery",
     "FunnelsQuery",
