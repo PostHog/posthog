@@ -65,6 +65,7 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
     PlatformAlertConfigurationRecurrenceUnit,
     PlatformAlertConfigurationSourceKind,
+    PlatformAlertConfigurationStatus,
     PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
@@ -361,6 +362,13 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Only alerts created by the user with this UUID.",
     )
+    status = serializers.ChoiceField(
+        required=False,
+        choices=PlatformAlertConfigurationStatus.choices,
+        help_text="Only alerts in this status: `disabled` when turned off, `not_checked` before a check returns "
+        "a group, otherwise the most urgent state among the alert's groups, from `broken`, `errored`, `firing`, "
+        "`snoozed` to `not_firing`. Use `firing` to find the alerts that are firing now.",
+    )
 
 
 class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
@@ -370,9 +378,19 @@ class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
     count = serializers.IntegerField(help_text="How many alerts are of this source kind.")
 
 
+class PlatformAlertStatusFacetValueSerializer(serializers.Serializer):
+    value = serializers.ChoiceField(
+        choices=PlatformAlertConfigurationStatus.choices, help_text="The status, as `status` takes it."
+    )
+    count = serializers.IntegerField(help_text="How many alerts are in this status.")
+
+
 class PlatformAlertFacetsSerializer(serializers.Serializer):
     source_kinds = PlatformAlertSourceKindFacetValueSerializer(
         many=True, help_text="Each source kind with at least one alert."
+    )
+    statuses = PlatformAlertStatusFacetValueSerializer(
+        many=True, help_text="Each status with at least one alert, from most to least urgent."
     )
 
 
@@ -1363,6 +1381,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             offset=paginator.get_offset(request),
             legacy_configuration_id=query.validated_data.get("legacy_configuration_id"),
             created_by_uuid=query.validated_data.get("created_by"),
+            status=PlatformAlertConfigurationStatus(chosen) if (chosen := query.validated_data.get("status")) else None,
             reader=self._reader,
         )
         paginator.set_count(page.total)
@@ -1374,7 +1393,8 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
 
     @extend_schema(
         summary="Count alerts for each filter value",
-        description="How many alerts are of each source kind, as `source_kind` filters on it. "
+        description="How many alerts are of each source kind and in each status, as `source_kind` and `status` "
+        "filter on them. "
         "The counts cover every alert the caller can read, and no filter narrows them.",
         responses={200: PlatformAlertFacetsSerializer},
     )

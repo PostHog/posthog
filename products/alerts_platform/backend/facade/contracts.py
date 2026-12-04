@@ -1670,6 +1670,7 @@ class PlatformAlertFacets:
     can read and not narrowed by any filter."""
 
     source_kinds: tuple[PlatformAlertFacetValue, ...]
+    statuses: tuple[PlatformAlertFacetValue, ...]
 
 
 @frozen

@@ -265,6 +265,11 @@ const FACETS: PlatformAlertFacetsApi = {
         { value: 'logs', count: 3 },
         { value: 'metrics', count: 1 },
     ],
+    statuses: [
+        { value: 'firing', count: 2 },
+        { value: 'not_firing', count: 1 },
+        { value: 'disabled', count: 1 },
+    ],
 }
 
 function drawerGroup(

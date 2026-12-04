@@ -298,6 +298,28 @@ export const PlatformAlertConfigurationSourceKindEnumApi = {
 } as const
 
 /**
+ * * `broken` - Broken
+ * * `errored` - Errored
+ * * `firing` - Firing
+ * * `snoozed` - Snoozed
+ * * `not_firing` - Not firing
+ * * `not_checked` - Not checked yet
+ * * `disabled` - Disabled
+ */
+export type PlatformAlertConfigurationStatusEnumApi =
+    (typeof PlatformAlertConfigurationStatusEnumApi)[keyof typeof PlatformAlertConfigurationStatusEnumApi]
+
+export const PlatformAlertConfigurationStatusEnumApi = {
+    Broken: 'broken',
+    Errored: 'errored',
+    Firing: 'firing',
+    Snoozed: 'snoozed',
+    NotFiring: 'not_firing',
+    NotChecked: 'not_checked',
+    Disabled: 'disabled',
+} as const
+
+/**
  * * `threshold` - Threshold
  * * `appearance` - Appearance
  */
@@ -2945,9 +2967,26 @@ export interface PlatformAlertSourceKindFacetValueApi {
     count: number
 }
 
+export interface PlatformAlertStatusFacetValueApi {
+    /** The status, as `status` takes it.
+     *
+     * * `broken` - Broken
+     * * `errored` - Errored
+     * * `firing` - Firing
+     * * `snoozed` - Snoozed
+     * * `not_firing` - Not firing
+     * * `not_checked` - Not checked yet
+     * * `disabled` - Disabled */
+    value: PlatformAlertConfigurationStatusEnumApi
+    /** How many alerts are in this status. */
+    count: number
+}
+
 export interface PlatformAlertFacetsApi {
     /** Each source kind with at least one alert. */
     source_kinds: PlatformAlertSourceKindFacetValueApi[]
+    /** Each status with at least one alert, from most to least urgent. */
+    statuses: PlatformAlertStatusFacetValueApi[]
 }
 
 export type PlatformAlertsListParams = {
@@ -2981,7 +3020,32 @@ export type PlatformAlertsListParams = {
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind
+    /**
+     * Only alerts in this status: `disabled` when turned off, `not_checked` before a check returns a group, otherwise the most urgent state among the alert's groups, from `broken`, `errored`, `firing`, `snoozed` to `not_firing`. Use `firing` to find the alerts that are firing now.
+     *
+     * * `broken` - Broken
+     * * `errored` - Errored
+     * * `firing` - Firing
+     * * `snoozed` - Snoozed
+     * * `not_firing` - Not firing
+     * * `not_checked` - Not checked yet
+     * * `disabled` - Disabled
+     * @minLength 1
+     */
+    status?: PlatformAlertsListStatus
 }
+
+export type PlatformAlertsListStatus = (typeof PlatformAlertsListStatus)[keyof typeof PlatformAlertsListStatus]
+
+export const PlatformAlertsListStatus = {
+    Broken: 'broken',
+    Errored: 'errored',
+    Firing: 'firing',
+    Snoozed: 'snoozed',
+    NotFiring: 'not_firing',
+    NotChecked: 'not_checked',
+    Disabled: 'disabled',
+} as const
 
 export type PlatformAlertsListSourceKind =
     (typeof PlatformAlertsListSourceKind)[keyof typeof PlatformAlertsListSourceKind]

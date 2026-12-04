@@ -13,8 +13,10 @@ from uuid import UUID
 
 from django.db.models import (
     Case,
+    CharField,
     Count,
     Exists,
+    F,
     FloatField,
     Max,
     OuterRef,
@@ -61,6 +63,7 @@ from products.alerts_platform.backend.facade.contracts import (
 )
 from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
+    PlatformAlertConfigurationStatus,
     PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
@@ -184,19 +187,47 @@ def _viewable_objects(
     return viewable
 
 
+_INSTANCE_STATES_BY_URGENCY = (
+    PlatformAlertConfigurationStatus.BROKEN,
+    PlatformAlertConfigurationStatus.ERRORED,
+    PlatformAlertConfigurationStatus.FIRING,
+    PlatformAlertConfigurationStatus.SNOOZED,
+    PlatformAlertConfigurationStatus.NOT_FIRING,
+)
+
+
+def _status(team_id: int) -> Case:
+    """A configuration's `PlatformAlertConfigurationStatus`, as the list's `configurationStateCounts` derives it
+    from what the read API returns, so a status filter matches the status the row shows."""
+    instances = PlatformAlert.objects.for_team(team_id, canonical=True).filter(configuration=OuterRef("pk"))
+    return Case(
+        When(enabled=False, then=Value(PlatformAlertConfigurationStatus.DISABLED.value)),
+        When(~Exists(instances), then=Value(PlatformAlertConfigurationStatus.NOT_CHECKED.value)),
+        # A failed check replaces every instance's state, as `InstanceCheckState.composed` does.
+        When(~Q(check_status=PlatformAlertCheckStatus.OK), then=F("check_status")),
+        *(
+            When(Exists(instances.filter(state=state.value)), then=Value(state.value))
+            for state in _INSTANCE_STATES_BY_URGENCY
+        ),
+        default=Value(PlatformAlertConfigurationStatus.NOT_CHECKED.value),
+        output_field=CharField(),
+    )
+
+
 def configuration_facets(
     *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
 ) -> PlatformAlertFacets:
     """The count of readable configurations for each value the list filters on."""
-    kinds = dict(
-        _readable(team_id, source_kinds, Q(), reader)
-        .prefetch_related(None)
-        .order_by()
-        .values_list("source_kind")
-        .annotate(count=Count("pk"))
-    )
+    readable = _readable(team_id, source_kinds, Q(), reader).prefetch_related(None).order_by()
+    kinds = dict(readable.values_list("source_kind").annotate(count=Count("pk")))
+    statuses = dict(readable.annotate(status=_status(team_id)).values_list("status").annotate(count=Count("pk")))
     return PlatformAlertFacets(
-        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds))
+        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds)),
+        statuses=tuple(
+            PlatformAlertFacetValue(value=status.value, count=statuses[status.value])
+            for status in PlatformAlertConfigurationStatus
+            if status.value in statuses
+        ),
     )
 
 
@@ -210,11 +241,13 @@ def list_configurations(
     configuration_ids: Collection[UUID] | None = None,
     created_by_uuid: UUID | None = None,
     held_only: bool = False,
+    status: PlatformAlertConfigurationStatus | None = None,
     reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationPage:
     """One page of configurations, newest first, with the total behind it. With a
     `legacy_configuration_id`, only the copy of that source row. With `configuration_ids`, only those.
-    With `created_by_uuid`, only the ones that user created. With `held_only`, only the ones whose
+    With `created_by_uuid`, only the ones that user created. With `status`, only the ones the list
+    shows in that status. With `held_only`, only the ones whose
     settings the platform holds: those with no source row, and the copies it owns.
 
     The page is taken in the database rather than in the caller, so a team with many alerts
@@ -233,6 +266,8 @@ def list_configurations(
     if held_only:
         where &= _HELD
     readable = _readable(team_id, source_kinds, where, reader)
+    if status is not None:
+        readable = readable.alias(status=_status(team_id)).filter(status=status.value)
     return PlatformAlertConfigurationPage(
         configurations=tuple(_configuration_view(row) for row in readable[offset : offset + limit]),
         total=readable.count(),

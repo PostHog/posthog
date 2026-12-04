@@ -270,7 +270,7 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
             {
                 toggleFilterValue: (state, { param, value }) => ({
                     ...state,
-                    // The list filters on one source kind, so choosing a type replaces the chosen one.
+                    // The list filters on one value per parameter, so choosing a value replaces the chosen one.
                     [param]: state[param].includes(value) ? [] : [value],
                 }),
             },

@@ -746,13 +746,28 @@ class TestPlatformAlertAPI(APIBaseTest):
         logged = ActivityLog.objects.filter(scope="PlatformAlertConfiguration", activity="reset", user=self.user)
         assert logged.count() == (1 if expected == status.HTTP_200_OK else 0)
 
-    def test_facets_count_each_source_kind_over_every_readable_alert(self) -> None:
+    def test_facets_count_every_readable_alert_and_each_status_filters_the_list_to_its_count(self) -> None:
         self._set_flag(True)
-        self._create_configuration(self.team, "Logs one")
+        firing = self._create_configuration(self.team, "Logs one")
         self._create_configuration(self.team, "Logs two")
-        self._create_configuration(self.team, "Metrics", source_kind=PlatformAlertConfiguration.SourceKind.METRICS)
-        self._create_configuration(self.team, "Traces", source_kind=PlatformAlertConfiguration.SourceKind.TRACES)
+        disabled = self._create_configuration(
+            self.team, "Metrics", source_kind=PlatformAlertConfiguration.SourceKind.METRICS
+        )
+        errored = self._create_configuration(
+            self.team, "Traces", source_kind=PlatformAlertConfiguration.SourceKind.TRACES
+        )
         self._create_configuration(self.organization.teams.create(name="Other"), "Elsewhere")
+        with team_scope(self.team.id):
+            # The most urgent group decides, a failed check overrides every group, and turned off beats both.
+            for configuration, key, state in [
+                (firing, "a", PlatformAlert.State.NOT_FIRING),
+                (firing, "b", PlatformAlert.State.FIRING),
+                (disabled, "", PlatformAlert.State.FIRING),
+                (errored, "", PlatformAlert.State.NOT_FIRING),
+            ]:
+                PlatformAlert.objects.create(team=self.team, configuration=configuration, grouping_key=key, state=state)
+            PlatformAlertConfiguration.objects.filter(id=disabled.id).update(enabled=False)
+            PlatformAlertConfiguration.objects.filter(id=errored.id).update(check_status="errored")
 
         response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/facets/?source_kind=metrics")
 
@@ -762,5 +777,27 @@ class TestPlatformAlertAPI(APIBaseTest):
                 {"value": "logs", "count": 2},
                 {"value": "metrics", "count": 1},
                 {"value": "traces", "count": 1},
+            ],
+            "statuses": [
+                {"value": "errored", "count": 1},
+                {"value": "firing", "count": 1},
+                {"value": "not_checked", "count": 1},
+                {"value": "disabled", "count": 1},
+            ],
+        }
+        listed = {
+            value: [
+                row["name"]
+                for row in self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?status={value}").json()[
+                    "results"
+                ]
             ]
+            for value in ["errored", "firing", "not_checked", "disabled", "not_firing"]
+        }
+        assert listed == {
+            "errored": ["Traces"],
+            "firing": ["Logs one"],
+            "not_checked": ["Logs two"],
+            "disabled": ["Metrics"],
+            "not_firing": [],
         }
