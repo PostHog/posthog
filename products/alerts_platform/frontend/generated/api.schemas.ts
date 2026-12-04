@@ -2927,6 +2927,26 @@ export interface PlatformAlertGroupSnoozeApi {
     snooze_until: string | null
 }
 
+export interface PlatformAlertSourceKindFacetValueApi {
+    /** The source kind, as `source_kind` takes it.
+     *
+     * * `logs` - Logs
+     * * `insight` - Insight
+     * * `warehouse_source` - Warehouse source
+     * * `warehouse_destination` - Warehouse destination
+     * * `metrics` - Metrics
+     * * `traces` - Traces
+     * * `error_tracking` - Error tracking */
+    value: PlatformAlertConfigurationSourceKindEnumApi
+    /** How many alerts are of this source kind. */
+    count: number
+}
+
+export interface PlatformAlertFacetsApi {
+    /** Each source kind with at least one alert. */
+    source_kinds: PlatformAlertSourceKindFacetValueApi[]
+}
+
 export type PlatformAlertsListParams = {
     /**
      * Only alerts created by the user with this UUID.
