@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import ClassVar, cast
 
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase
 
@@ -18,8 +18,13 @@ from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from products.error_tracking.backend.logic import team_flags
 from products.error_tracking.backend.logic.issue_tags import registry, runner
 from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG
-from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
+from products.error_tracking.backend.logic.issue_tags.registry import (
+    JEV_STATE_PROPERTIES,
+    IssueTagDefinition,
+    JevTaggerConfig,
+)
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
+from products.error_tracking.backend.logic.issue_tags.taggers import jev
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer, TagContext
 from products.error_tracking.backend.logic.issue_tags.taggers.jev import JevTagger
 from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL
@@ -119,14 +124,64 @@ class TestJevTagger(SimpleTestCase):
             ("at_no_threshold", 0.2, False),
         ]
     )
-    def test_applies_the_label_only_at_or_above_the_yes_threshold(
+    def test_applies_the_label_at_or_above_the_yes_threshold_and_logs_only_the_number_below_it(
         self, _name: str, probability: float, applied: bool
     ) -> None:
-        with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=probability)})):
-            answers = JevTagger().answer(self._context(), [BLOCKS_CHECKOUT])
+        context = self._context()
+
+        with (
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=probability)})),
+            patch.object(jev, "logger") as logger,
+        ):
+            answers = JevTagger().answer(context, [BLOCKS_CHECKOUT])
 
         label = TagAnswer(value=True, probability=probability, model="jev-model", question_version=2, set_by=None)
         assert answers == ({"blocks_checkout": label} if applied else {})
+        below_threshold = call(
+            "error_tracking_jev_tagger_below_threshold",
+            team_id=1,
+            issue_id=str(context.issue.id),
+            key="blocks_checkout",
+            probability=probability,
+            write_only=True,
+        )
+        assert logger.info.call_args_list == ([] if applied else [below_threshold])
+
+    def test_asks_only_the_first_tags_up_to_the_rule_limit(self) -> None:
+        context = self._context()
+
+        with (
+            patch.object(jev, "MAX_JEV_RULES_PER_TEAM", 1),
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide,
+            patch.object(jev, "logger") as logger,
+        ):
+            answers = JevTagger().answer(context, [BLOCKS_CHECKOUT, RETRIES_ITSELF])
+
+        assert (list(decide.call_args.args[0].questions), list(answers)) == (["blocks_checkout"], ["blocks_checkout"])
+        logger.warning.assert_called_once_with(
+            "error_tracking_jev_tagger_tags_left_out",
+            team_id=1,
+            issue_id=str(context.issue.id),
+            left_out=["retries_itself"],
+        )
+
+    def test_builds_the_request_only_from_the_properties_that_hide_a_jev_tag(self) -> None:
+        properties = {
+            **EVENT_PROPERTIES,
+            "$current_url": "https://shop.example.com/pay",
+            "$lib": "web",
+            "plan": "scale",
+        }
+        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=properties)
+
+        with (
+            patch(DECIDE, return_value=_decision({})),
+            patch.object(jev, "render_stacktrace", wraps=jev.render_stacktrace) as render,
+            patch.object(jev, "build_exception_state", wraps=jev.build_exception_state) as build,
+        ):
+            JevTagger().answer(context, [BLOCKS_CHECKOUT])
+
+        assert set(render.call_args.args[0]) == set(build.call_args.args[1]) == JEV_STATE_PROPERTIES
 
     def test_asks_every_tag_in_one_private_request_and_leaves_out_an_unanswered_tag(self) -> None:
         with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
@@ -141,10 +196,11 @@ class TestJevTagger(SimpleTestCase):
                 type=DecisionQuestionType.NOUL, instructions="Does the application retry the failed call by itself?"
             ),
         }
-        assert (request.state, request.privacy_mode, request.model) == (
+        assert (request.state, request.privacy_mode, request.model, request.ai_product) == (
             "TypeError: cart is undefined\nsubmitOrder in src/checkout/cart.ts line 42\nLevel: error",
             True,
             SEVERITY_INFERENCE_MODEL,
+            "error_tracking_issue_tags",
         )
         assert list(answers) == ["blocks_checkout"]
 
