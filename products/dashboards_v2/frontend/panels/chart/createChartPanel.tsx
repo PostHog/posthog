@@ -42,6 +42,7 @@ import { LineLoading } from './viz/line/LineLoading'
 import { lineSpec } from './viz/line/lineSpec'
 import { MetricLoading } from './viz/metric/MetricLoading'
 import { metricSpec } from './viz/metric/metricSpec'
+import { ThresholdsEditor } from './viz/metric/ThresholdsEditor'
 import { PieLoading } from './viz/pie/PieLoading'
 import { pieSpec } from './viz/pie/pieSpec'
 import { ProportionLoading } from './viz/proportion/ProportionLoading'
@@ -103,8 +104,18 @@ const FlameGraphViz = lazyWithRetry(() =>
 
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
-    defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
-    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
+    defineViz({
+        ...metricSpec,
+        Component: MetricViz,
+        Loading: MetricLoading,
+        optionEditors: { thresholds: ThresholdsEditor },
+    }),
+    defineViz({
+        ...bigNumberSpec,
+        Component: BigNumberViz,
+        Loading: BigNumberLoading,
+        optionEditors: { thresholds: ThresholdsEditor },
+    }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
     defineViz({
         ...barSpec,
