@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ingestion_framework::{IngestionOutputs, OutputMessage};
+use ingestion_framework_node_port::{IngestionOutputs, OutputMessage};
 use metrics::{counter, gauge, histogram};
 
 use crate::js::{json_stringify, JsObject, JsValue};

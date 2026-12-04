@@ -297,7 +297,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
         assert first.status_code == 200
         body = first.json()
         assert [item["id"] for item in body["items"]] == ["trace-2"]
-        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0, "slow": 0, "needsReview": 0}
+        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0, "needsReview": 0}
         assert body["nextCursor"] is not None
         page = second.json()
         assert ([item["id"] for item in page["items"]], page["counts"], page["nextCursor"]) == (["trace-1"], None, None)
@@ -393,6 +393,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
             ("limit too large", {"limit": 101}),
             ("limit too small", {"limit": 0}),
             ("unknown view", {"view": "sluggish"}),
+            ("slow view, no longer offered", {"view": "slow"}),
             ("person id that is not a uuid", {"person_id": "not-a-uuid"}),
             ("empty error scope", {"error": ""}),
             ("empty tool scope", {"tool": ""}),
@@ -454,8 +455,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("quick filter", {"view": "errors"}, ["errored"]),
-            ("slow quick filter", {"view": "slow"}, ["sluggish"]),
-            ("needs review quick filter", {"view": "needs_review"}, ["sluggish", "errored"]),
+            ("needs review quick filter", {"view": "needs_review"}, ["errored"]),
             ("search", {"search": "  invoice  "}, ["searched"]),
             ("blank search", {"search": "  "}, ["sluggish", "grouped", "searched", "errored", "personal"]),
             ("person", {"person_id": "00000000-0000-4000-8000-0000000000aa"}, ["personal"]),

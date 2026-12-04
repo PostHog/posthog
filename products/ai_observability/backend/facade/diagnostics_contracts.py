@@ -7,7 +7,7 @@ from posthog.enums import LabeledStrEnum
 from posthog.paging import Page
 
 from ..logic.traces.lookback import LOOKBACK
-from .contracts import Contract, TraceMetricChangeTone
+from .contracts import LAST_BUCKET_PARTIAL_DESCRIPTION, Contract, TraceMetricChangeTone
 
 _BUCKET_STARTS_DESCRIPTION = "The start of each hour or day of the date range in the project's time zone, oldest first."
 _NEXT_DESCRIPTION = "The URL of the next page, or null on the last one."
@@ -72,6 +72,7 @@ class ErrorList(Contract):
         description="How many errors the selection holds, and how many of them are increasing or decreasing."
     )
     bucket_starts: list[datetime] = Field(description=_BUCKET_STARTS_DESCRIPTION)
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     nothing_captured: bool = Field(
         description="Whether the project captured no error from 30 days before the date range to its end. Sent on "
         "the first page only, and false on the others."
@@ -87,6 +88,7 @@ class ErrorPage:
     page: Page[ErrorListItem]
     counts: ErrorListCounts
     bucket_starts: list[datetime]
+    last_bucket_partial: bool
     nothing_captured: bool
     order: ErrorOrder
 
@@ -94,6 +96,7 @@ class ErrorPage:
 class ErrorGroupDetail(Contract):
     item: ErrorListItem = Field(description="The error as the errors list shows it.")
     bucket_starts: list[datetime] = Field(description=_BUCKET_STARTS_DESCRIPTION)
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     previous_series: list[int] = Field(
         description="The occurrences in each bucket of the period of the same length before the date range, one per "
         "bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket "
@@ -191,6 +194,7 @@ class ToolList(Contract):
     results: list[ToolListItem] = Field(description="A page of tools.")
     counts: ToolListCounts = Field(description="How many tools the selection holds, and how many of them are failing.")
     bucket_starts: list[datetime] = Field(description=_BUCKET_STARTS_DESCRIPTION)
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     nothing_captured: bool = Field(
         description="Whether no generation called a tool from 30 days before the date range to its end. Sent on the "
         "first page only, and false on the others."
@@ -205,6 +209,7 @@ class ToolPage:
     page: Page[ToolListItem]
     counts: ToolListCounts
     bucket_starts: list[datetime]
+    last_bucket_partial: bool
     nothing_captured: bool
     order: ToolOrder
 
@@ -212,6 +217,7 @@ class ToolPage:
 class ToolGroupDetail(Contract):
     item: ToolListItem = Field(description="The tool as the tools list shows it.")
     bucket_starts: list[datetime] = Field(description=_BUCKET_STARTS_DESCRIPTION)
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     previous_series: list[int] = Field(
         description="The calls in each bucket of the period of the same length before the date range, one per bucket "
         "of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is "

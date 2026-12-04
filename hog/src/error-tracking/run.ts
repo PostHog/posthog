@@ -9,6 +9,7 @@ import { absolutePath, canonical, isInside } from '@/core/paths'
 
 import { discover, isHermesBundlePath, isIgnored, listFiles, type Artifact, type Root } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
+import { bundleSources, readBundle, writeMeta } from './jvm'
 import { packageNative } from './native'
 import { injectPairs, isBundle, preparePairs, readPairs, type InjectedPairs, type OwnedPair } from './pairs'
 import { resolveRelease, type Release } from './release'
@@ -37,40 +38,54 @@ export interface SymbolSetReport {
     status: UploadStatus | 'planned'
 }
 
-export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
-    let roots: Root[]
-    let cwd: string
-    if (paths.length > 0) {
-        roots = paths.map((path) => ({ path, kind: options.kind, mapId: options.mapId }))
-        cwd = ctx.runtime.cwd()
-    } else {
-        const loaded = await ctx.config()
-        const sources = loaded?.config.errorTracking?.sources ?? []
-        if (!loaded || sources.length === 0) {
+// posthog.json can come from someone else, and hog rewrites, deletes and uploads files under these
+// folders. A folder on the command line is the person's own choice, so it can be anywhere.
+function checkSourcesInsideProject(root: string, sources: readonly { path: string }[]): void {
+    const project = canonical(root)
+    for (const source of sources) {
+        const folder = canonical(absolutePath(root, source.path))
+        if (folder !== project && !isInside(project, folder)) {
             throw new HogError(
-                'no_paths',
-                'Pass the files or folders to process, or list them under errorTracking.sources in posthog.json.',
-                'Run `hog config schema` to see the posthog.json format.',
-                EXIT_USAGE
+                'unsafe_source_path',
+                `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
+                'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
             )
         }
-        // posthog.json can come from someone else, and hog rewrites and can delete files under these
-        // folders. A folder on the command line is the person's own choice, so it can be anywhere.
-        const project = canonical(loaded.root)
-        for (const source of sources) {
-            const folder = canonical(absolutePath(loaded.root, source.path))
-            if (folder !== project && !isInside(project, folder)) {
-                throw new HogError(
-                    'unsafe_source_path',
-                    `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
-                    'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
-                )
-            }
-        }
-
-        roots = sources.map((source) => ({ ...source, kind: options.kind ?? source.kind }))
-        cwd = loaded.root
     }
+}
+
+// The paths given, or else the sources in posthog.json. With `only`, posthog.json sources of other
+// kinds are left out, and paths given count as that kind.
+export async function selectRoots(
+    ctx: Context,
+    paths: string[],
+    options: Pick<ErrorTrackingOptions, 'kind' | 'mapId'>,
+    only?: ArtifactKind
+): Promise<{ roots: Root[]; cwd: string }> {
+    const kind = only ?? options.kind
+    if (paths.length > 0) {
+        return { roots: paths.map((path) => ({ path, kind, mapId: options.mapId })), cwd: ctx.runtime.cwd() }
+    }
+    const loaded = await ctx.config()
+    const sources = (loaded?.config.errorTracking?.sources ?? []).filter(
+        (source) => only === undefined || source.kind === only
+    )
+    if (!loaded || sources.length === 0) {
+        throw new HogError(
+            'no_paths',
+            only === undefined
+                ? 'Pass the files or folders to process, or list them under errorTracking.sources in posthog.json.'
+                : `Pass the folders to process, or list them under errorTracking.sources in posthog.json with "kind": "${only}".`,
+            'Run `hog config schema` to see the posthog.json format.',
+            EXIT_USAGE
+        )
+    }
+    checkSourcesInsideProject(loaded.root, sources)
+    return { roots: sources.map((source) => ({ ...source, kind: kind ?? source.kind })), cwd: loaded.root }
+}
+
+export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
+    const { roots, cwd } = await selectRoots(ctx, paths, options)
     const artifacts = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
     return { artifacts, roots, cwd }
 }
@@ -82,6 +97,16 @@ export interface UploadReport {
     skipped: Skip[]
     warnings: string[]
     deletedMaps: string[]
+    meta: string | null
+}
+
+// Folders of JVM sources: roots of the `jvm` kind that hold no bundle `hog error-tracking bundle`
+// wrote. `process` bundles them, and `upload` refuses them.
+export function jvmSourceRoots(selection: Selection): Root[] {
+    const withBundles = new Set(
+        selection.artifacts.filter((artifact) => artifact.kind === 'jvm').map((artifact) => artifact.root)
+    )
+    return selection.roots.filter((root) => root.kind === 'jvm' && !withBundles.has(root))
 }
 
 interface Planned {
@@ -172,6 +197,80 @@ async function uploadFrom(
     const fields = await releaseFields(ctx, options)
     const planned: Planned[] = []
     let reported: ReleaseReport | null = injected?.release ?? null
+
+    const sourceRoots = jvmSourceRoots(selection)
+    const jvmBundles = selection.artifacts.filter((artifact) => artifact.kind === 'jvm')
+    const jvmCount = jvmBundles.length + (sourceRoots.length > 0 ? 1 : 0)
+    if (options.metaOut !== undefined && jvmCount === 0) {
+        throw new HogError(
+            'meta_out_needs_one_jvm_bundle',
+            '--meta-out writes the ID of a JVM source bundle, and hog found none to upload.',
+            'Pass the folder `hog error-tracking bundle` wrote to, or source folders with --kind jvm to `hog error-tracking process`.',
+            EXIT_USAGE
+        )
+    }
+    if (options.metaOut !== undefined && jvmCount > 1) {
+        throw new HogError(
+            'meta_out_needs_one_jvm_bundle',
+            `--meta-out writes the ID of one JVM source bundle, and hog found ${jvmCount}.`,
+            'Upload one bundle at a time, or leave out --meta-out.',
+            EXIT_USAGE
+        )
+    }
+    // The bundle uploads without a release, so that unchanged sources in a new release reuse the
+    // stored symbol set. The release ID goes into posthog-meta.properties instead, and the server
+    // SDK sends it as `$release_id` with each exception.
+    const jvmPolicy = {
+        force: options.force,
+        skipOnConflict: options.skipOnConflict,
+        batchSize: options.batchSize ?? 50,
+    }
+    const jvmPlan = (
+        artifact: Artifact,
+        bundle: { id: string; file: string | null; size: number; contentHash: string }
+    ): Planned => ({
+        artifact,
+        upload: {
+            chunkId: bundle.id,
+            releaseId: null,
+            file: bundle.file,
+            size: bundle.size,
+            contentHash: bundle.contentHash,
+        },
+        policy: jvmPolicy,
+    })
+    const jvmPlanned: Planned[] = []
+    let gitStart: string | undefined
+    if (sourceRoots.length > 0) {
+        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder)
+        skipped.push(...bundled.skipped)
+        warnings.push(...bundled.warnings)
+        gitStart = resolve(selection.cwd, sourceRoots[0]!.path)
+        const display = sourceRoots.map((root) => root.path).join(', ')
+        jvmPlanned.push(jvmPlan({ kind: 'jvm', path: gitStart, display, root: sourceRoots[0]! }, bundled))
+    }
+    for (const artifact of jvmBundles) {
+        const read = await readBundle(ctx, artifact.path, artifact.display)
+        gitStart ??= dirname(artifact.path)
+        jvmPlanned.push(jvmPlan(artifact, { ...read, file: artifact.path }))
+    }
+    let metaReleaseId: string | null = null
+    if (options.metaOut !== undefined && gitStart !== undefined) {
+        const resolved = resolveJsRelease(fields, ctx.runtime, gitStart, warnings)
+        if (resolved) {
+            reported = { name: resolved.name, version: resolved.version, id: null }
+            if (!options.dryRun) {
+                metaReleaseId = (await releases.get(resolved.name, resolved.version, resolved.git)).id
+                reported.id = metaReleaseId
+            }
+        }
+    }
+    if (jvmPlanned.length > 0 && options.metaOut === undefined) {
+        warnings.push(
+            "hog wrote no posthog-meta.properties, because --meta-out isn't set. The PostHog SDK reads the source bundle ID and the release ID from that file, so pass --meta-out with a folder on the classpath, or write the file yourself."
+        )
+    }
+    planned.push(...jvmPlanned)
 
     const mappings = selection.artifacts.filter((artifact) => artifact.kind === 'proguard')
     if (mappings.length > 0) {
@@ -437,6 +536,7 @@ async function uploadFrom(
             skipped,
             warnings,
             deletedMaps: [],
+            meta: null,
         }
     }
 
@@ -491,6 +591,11 @@ async function uploadFrom(
     }
     finished()
 
+    let meta: string | null = null
+    if (options.metaOut !== undefined) {
+        meta = relative(ctx.runtime.cwd(), writeMeta(options.metaOut, jvmPlanned[0]!.upload.chunkId, metaReleaseId))
+    }
+
     let deletedMaps: string[] = []
     if (options.deleteAfter && jsUploadable) {
         const rootPaths = selection.roots.map((root) => resolve(selection.cwd, root.path))
@@ -519,6 +624,7 @@ async function uploadFrom(
         skipped,
         warnings,
         deletedMaps,
+        meta,
     }
 }
 

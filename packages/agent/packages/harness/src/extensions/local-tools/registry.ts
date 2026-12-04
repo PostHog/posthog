@@ -54,6 +54,7 @@ export interface LocalToolGateMeta {
   background?: boolean;
   finishTool?: boolean;
   reportActivityTool?: boolean;
+  toolOnly?: boolean;
 }
 
 /**

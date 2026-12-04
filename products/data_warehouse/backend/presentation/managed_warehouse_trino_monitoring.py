@@ -99,6 +99,12 @@ class ManagedWarehouseTrinoMonitoringQuerySerializer(serializers.Serializer):
     user = serializers.CharField(
         allow_blank=True, help_text="Warehouse username that ran the query. Blank when it cannot be resolved."
     )
+    principal = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Label of the login that ran the query, the same as the principal in query history. "
+        "Falls back to the user when the control plane does not report one.",
+    )
     source = serializers.CharField(  # type: ignore[assignment]  # Response field shadows DRF's source option.
         allow_blank=True, help_text="Client-reported source of the query, such as a tool name. Blank when not set."
     )
@@ -121,6 +127,12 @@ class ManagedWarehouseTrinoMonitoringQuerySerializer(serializers.Serializer):
         help_text="Best-effort progress percentage, or null when Trino cannot estimate it.",
     )
     blocked = serializers.BooleanField(help_text="Whether all of the query's work is waiting on data or metadata.")
+
+    def validate(self, attrs: dict) -> dict:
+        # An older control plane sends no principal.
+        if not attrs.get("principal"):
+            attrs["principal"] = attrs["user"]
+        return attrs
 
 
 class ManagedWarehouseTrinoMonitoringSnapshotResponseSerializer(serializers.Serializer):

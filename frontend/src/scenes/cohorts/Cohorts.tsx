@@ -144,7 +144,7 @@ export function Cohorts(): JSX.Element {
                                         // pinned: data-attr, because autocapture insights find the click by it
                                         data-attr="cohorts-list-turn-on-realtime"
                                     >
-                                        Turn on realtime
+                                        Turn on real-time
                                     </LemonButton>
                                 )}
                                 {cohortId && (

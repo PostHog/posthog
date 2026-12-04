@@ -29772,7 +29772,8 @@
                 "edit_exposure_criteria",
                 "adjust_distribution",
                 "use_first_seen_variant",
-                "move_start_date"
+                "move_start_date",
+                "show_setup_code"
             ],
             "type": "string"
         },
@@ -35451,6 +35452,7 @@
                 "s3-compatible",
                 "snowflake",
                 "motherduck",
+                "notion",
                 "youtube-analytics",
                 "twitter-ads"
             ],
@@ -63584,6 +63586,12 @@
                 "annotationsScope": {
                     "$ref": "#/definitions/AnnotationScope",
                     "description": "Render only annotations with this scope. Unset renders every scope."
+                },
+                "annotationsStyle": {
+                    "default": "markers",
+                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered.",
+                    "enum": ["markers", "lines", "hover"],
+                    "type": "string"
                 },
                 "breakdown_histogram_bin_count": {
                     "type": "number"

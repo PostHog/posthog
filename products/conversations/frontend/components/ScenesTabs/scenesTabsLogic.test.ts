@@ -14,6 +14,7 @@ describe('scenesTabsLogic', () => {
     test.each([
         ['/support', 'overview'],
         ['/support/tickets', 'tickets'],
+        ['/support/handoffs', 'handoffs'],
         ['/support/tickets/abc', 'tickets'],
         ['/support/settings', 'settings'],
     ])('%s activates the %s tab', async (url, tab) => {
