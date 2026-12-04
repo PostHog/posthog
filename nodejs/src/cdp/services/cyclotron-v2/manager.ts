@@ -287,6 +287,7 @@ const CONNECT_REFUSED = 'ECONNREFUSED'
 const SERVER_STARTING_UP = '57P03'
 const ROWS_ALREADY_EXIST = '23505'
 const SQLSTATE = /^[0-9A-Z]{5}$/
+const CONNECTION_EXCEPTION = /^08/
 
 class CyclotronQueueFullError extends Error {
     readonly code = QUEUE_FULL
@@ -305,7 +306,13 @@ export const isDefiniteRefusal = (error: unknown): boolean => {
     if (code === QUEUE_FULL || code === CONNECT_REFUSED || code === SERVER_STARTING_UP) {
         return true
     }
-    return 'severity' in error && error.severity === 'ERROR' && SQLSTATE.test(code) && code !== ROWS_ALREADY_EXIST
+    return (
+        'severity' in error &&
+        error.severity === 'ERROR' &&
+        SQLSTATE.test(code) &&
+        !CONNECTION_EXCEPTION.test(code) &&
+        code !== ROWS_ALREADY_EXIST
+    )
 }
 
 // The operation keeps running past the deadline, so its late result goes to `onLate`.

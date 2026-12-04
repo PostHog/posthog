@@ -853,6 +853,12 @@ describe('Cyclotron V2', () => {
                     definite: false,
                 },
                 { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
+                { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
+                {
+                    name: 'a protocol violation from a pooler',
+                    error: () => answeredByPostgres('08P01'),
+                    definite: false,
+                },
                 {
                     name: 'a lost connection',
                     error: () => new Error('Connection terminated unexpectedly'),
