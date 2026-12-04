@@ -76,13 +76,13 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
     user = User.objects.filter(id=user_id, is_active=True).first()
     if user is None:
         return False
-    all_entries = list(
-        MessagingFailureDigestEntry.objects.unscoped()
+    latest = {
+        entry.episode_id: entry
+        for entry in MessagingFailureDigestEntry.objects.unscoped()
         .filter(digest__in=digests)
         .select_related("episode")
         .order_by("created_at")
-    )
-    latest = {entry.episode_id: entry for entry in all_entries}
+    }
     entries = sorted(latest.values(), key=lambda entry: entry.created_at)
     teams = Team.objects.select_related("organization", "project").in_bulk({entry.team_id for entry in entries})
     wanted = still_wanted(user, teams.values(), {entry.episode.resource_id for entry in entries})
@@ -95,9 +95,9 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         return False
     items = [_item(entry, project_name) for entry, project_name in kept]
     message = EmailMessage(
-        # Workflows replays a key it already took, so a retry with the same entries never sends twice, and an entry a
-        # report adds between attempts gets a new key and its own email instead of a replay that leaves it out.
-        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{_entries_key(all_entries)}",
+        # Workflows replays a key it already took, so a retry with the same entries never sends twice, and an entry
+        # that joins the email between attempts gets a new key and its own email instead of a replay that leaves it out.
+        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{_entries_key([entry for entry, _ in kept])}",
         template_name=TEMPLATE_NAME,
         # SMTP refuses a subject with a line break, which a saved workflow name can hold.
         subject=single_line(items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more"),

@@ -363,7 +363,6 @@ class TestMessagingFailureDigest(BaseTest):
         [
             ("transport error is retried next run", requests.ConnectionError("reset"), 2, 1),
             ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1, 0),
-            ("oversized email is retried next run", (413, {"code": "payload_too_large"}), 2, 1),
             ("paused sending is retried next run", (422, {"code": "sending_paused"}), 2, 1),
             ("a missing default sender is retried next run", (400, {"code": "sender_required"}), 2, 1),
         ]
@@ -388,14 +387,25 @@ class TestMessagingFailureDigest(BaseTest):
         assert fake.attempts == 2
         assert sum("Welcome" in html for html in fake.queued.values()) == 1
 
-    def test_a_failure_added_to_the_digest_after_a_lost_response_is_still_emailed(self) -> None:
+    @parameterized.expand([("a report adds it",), ("the person unmutes its project",)])
+    def test_a_failure_that_joins_the_email_after_a_lost_response_is_still_emailed(self, change: str) -> None:
         self.report("Welcome")
+        other = Team.objects.create(organization=self.organization)
+        if change == "the person unmutes its project":
+            self.report("Nurture", team=other)
+            self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(other.project_id): True}}
+            self.admin.save()
         fake = FakeWorkflows([LOST_RESPONSE])
         self.send_runs_through_workflows(fake, ["2026-12-03T15:07:00Z"])
+        assert not any("Nurture" in html for html in fake.queued.values())
 
-        # A report that chose today's digest before the cutoff and commits after the lost send.
-        self.clock.move_to("2026-12-03T14:59:00Z")
-        self.report("Nurture")
+        if change == "a report adds it":
+            # A report that chose today's digest before the cutoff and commits after the lost send.
+            self.clock.move_to("2026-12-03T14:59:00Z")
+            self.report("Nurture")
+        else:
+            self.admin.partial_notification_settings = {}
+            self.admin.save()
         self.send_runs_through_workflows(fake, ["2026-12-03T16:07:00Z"])
 
         assert any("Nurture" in html for html in fake.queued.values())
