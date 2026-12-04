@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, time, timedelta
 from urllib.parse import urlencode
 
-from django.core.cache import cache
+from django.core.cache import caches
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -64,9 +64,9 @@ def send_due_digests(now: datetime) -> int:
                     continue
                 # Workflows may have queued an earlier attempt whose response was lost. Sending that batch again keeps
                 # its campaign key, so Workflows replays it instead of sending its failures a second time.
-                held = set(cache.get(batch_key) or ())
+                held = set(caches["messaging_failure_digest"].get(batch_key) or ())
                 digests = [digest for digest in digests if str(digest.id) in held] or digests
-                cache.set(
+                caches["messaging_failure_digest"].set(
                     batch_key, [str(digest.id) for digest in digests], timeout=int(BATCH_HELD_FOR.total_seconds())
                 )
                 # Claimed before the send, so the only write after the provider takes the email is the commit.
@@ -75,7 +75,7 @@ def send_due_digests(now: datetime) -> int:
                 )
                 if _send_digest(user_id, digests):
                     sent += 1
-            cache.delete(batch_key)
+            caches["messaging_failure_digest"].delete(batch_key)
         except Exception:
             # The claim rolls back, so the next run tries these digests again. A retry reuses the campaign key, whose
             # idempotency key stops Workflows from sending an email it already took.
@@ -130,12 +130,9 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
 
 
 def _is_permanent(err: WorkflowsEmailError) -> bool:
-    return (
-        err.status_code is not None
-        and 400 <= err.status_code < 500
-        and err.status_code not in (408, 429)
-        and err.code != "idempotency_key_in_flight"
-    )
+    # Only a malformed or oversized request fails the same way again. Other refusals, such as paused sending or the
+    # quota, can lift before the next run.
+    return err.status_code in (400, 413)
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:

@@ -921,6 +921,14 @@ CACHES["data_deletion_stats"] = {
     "OPTIONS": {**CACHES["default"]["OPTIONS"], "SERIALIZER": "django_redis.serializers.json.JSONSerializer"},
 }
 
+# A digest retry must read the batch its earlier attempt held, so it reads the writer. JSON, so a read never unpickles
+# a value someone with Redis write access placed under the key.
+CACHES["messaging_failure_digest"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SERIALIZER": "django_redis.serializers.json.JSONSerializer"},
+}
+
 # AEO prompt suggestion jobs are polled right after the job is created. A lagging replica would report a new
 # job as unknown, and the client treats that as expired, so read from the writer.
 CACHES["aeo_prompt_suggestions"] = {
@@ -1048,6 +1056,7 @@ if TEST:
     CACHES["admin_console_results"] = CACHES["default"]
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]
+    CACHES["messaging_failure_digest"] = CACHES["default"]
     CACHES["current_alias_usage"] = CACHES["default"]
     CACHES["slack_app_frustration_gif"] = CACHES["default"]
     CACHES["vercel_installation_tokens"] = CACHES["default"]
