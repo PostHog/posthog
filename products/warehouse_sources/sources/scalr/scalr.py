@@ -98,6 +98,22 @@ def flatten_state_version(row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def flatten_drifted_workspace(row: dict[str, Any]) -> dict[str, Any]:
+    result = {key.replace("-", "_"): value for key, value in row.items()}
+    if not result.get("workspace_id"):
+        raise ValueError("Scalr returned a drifted workspace without a workspace ID.")
+    for key in ("last_check_at", "next_check_at"):
+        if isinstance(result.get(key), str):
+            result[key] = datetime.fromisoformat(result[key])
+    return result
+
+
+ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "state_versions": flatten_state_version,
+    "drifted_workspaces": flatten_drifted_workspace,
+}
+
+
 def included_rows(relationship: str, resource_type: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
     def rows(body: dict[str, Any]) -> list[dict[str, Any]]:
         runs = body.get("data")
@@ -149,13 +165,12 @@ def _resource(
         endpoint_config.update(
             {"data_selector": "data", "data_selector_required": True, "data_selector_empty_ok": True}
         )
-        resource["data_map"] = flatten_state_version if endpoint.per_workspace else flatten_resource
-    if endpoint.per_workspace:
-        endpoint_config["path"] = f"{endpoint.path}?filter[workspace]={{workspace_id}}"
-        params["workspace_id"] = {"type": "resolve", "resource": "workspaces", "field": "id"}
+        resource["data_map"] = ROW_MAPS.get(name, flatten_resource)
+    if endpoint.parent:
+        params["parent_id"] = {"type": "resolve", "resource": endpoint.parent, "field": "id"}
         # Without an explicit paginator, a fan-out child reads only its first page.
         endpoint_config["paginator"] = PAGINATOR
-        # A workspace deleted after the parent page was read returns 404.
+        # A parent deleted after the parent page was read returns 404.
         endpoint_config["response_actions"] = [{"status_code": 404, "action": "ignore"}]
     return resource
 
@@ -179,14 +194,15 @@ def scalr_source(
     resources: list[str | EndpointResource] = [
         _resource(inputs.schema_name, endpoint, params, inputs.should_use_incremental_field)
     ]
-    if endpoint.per_workspace:
+    if endpoint.parent:
+        parent = ENDPOINTS[endpoint.parent]
         resources.insert(
             0,
             {
-                "name": "workspaces",
+                "name": endpoint.parent,
                 "endpoint": {
-                    "path": ENDPOINTS["workspaces"].path,
-                    "params": _list_params(ENDPOINTS["workspaces"], config.account_id),
+                    "path": parent.path,
+                    "params": _list_params(parent, config.account_id),
                     "data_selector": "data",
                     "data_selector_required": True,
                     "data_selector_empty_ok": True,
@@ -203,7 +219,7 @@ def scalr_source(
             "allow_redirects": False,
             "request_timeout": 30,
             # A sampled response would keep the state file that flatten_state_version removes.
-            "capture": not endpoint.per_workspace,
+            "capture": inputs.schema_name != "state_versions",
             "paginator": PAGINATOR,
         },
         "resources": resources,
@@ -211,7 +227,7 @@ def scalr_source(
 
     resume = manager.load_state() if manager.can_resume() else None
 
-    if endpoint.per_workspace:
+    if endpoint.parent:
 
         def save_fan_out(state: dict[str, Any] | None) -> None:
             if state:
@@ -251,5 +267,5 @@ def scalr_source(
         partition_keys=[endpoint.partition_key] if endpoint.partition_key else None,
         partition_mode="datetime" if endpoint.partition_key else None,
         partition_format="month" if endpoint.partition_key else None,
-        sort_mode=None if endpoint.per_workspace else "asc" if endpoint.sort else "desc",
+        sort_mode=None if endpoint.parent else "asc" if endpoint.sort else "desc",
     )

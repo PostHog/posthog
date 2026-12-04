@@ -5,17 +5,20 @@ All requests use a customer token with Bearer authentication and an account ID f
 Connections use HTTPS. The host check rejects internal addresses under the shared cloud policy.
 The source rejects redirects and reads page numbers from `meta.pagination.next-page`.
 
-| Table          | GET path                                 | Required access                       | Key  | Sync                        | Partition    |
-| -------------- | ---------------------------------------- | ------------------------------------- | ---- | --------------------------- | ------------ |
-| environments   | `/environments`                          | Read environments in the account      | `id` | Full refresh                | `created_at` |
-| workspaces     | `/workspaces`                            | Read workspaces in the account        | `id` | Incremental on `updated_at` | `created_at` |
-| runs           | `/runs`                                  | Read runs in the account              | `id` | Full refresh                | `created_at` |
-| users          | `/users`                                 | Read users in the account             | `id` | Full refresh                | `created_at` |
-| plans          | `/runs?include=plan`                     | Read runs in the account              | `id` | Full refresh                | None         |
-| cost_estimates | `/runs?include=cost-estimate`            | Read runs in the account              | `id` | Full refresh                | None         |
-| policy_checks  | `/runs?include=policy-checks`            | Read runs in the account              | `id` | Full refresh                | None         |
-| tags           | `/tags`                                  | Read tags in the account              | `id` | Full refresh                | None         |
-| state_versions | `/state-versions?filter[workspace]=<id>` | Read state versions of each workspace | `id` | Full refresh                | `created_at` |
+| Table              | GET path                                        | Required access                        | Key            | Sync                        | Partition    |
+| ------------------ | ----------------------------------------------- | -------------------------------------- | -------------- | --------------------------- | ------------ |
+| environments       | `/environments`                                 | Read environments in the account       | `id`           | Full refresh                | `created_at` |
+| workspaces         | `/workspaces`                                   | Read workspaces in the account         | `id`           | Incremental on `updated_at` | `created_at` |
+| runs               | `/runs`                                         | Read runs in the account               | `id`           | Full refresh                | `created_at` |
+| users              | `/users`                                        | Read users in the account              | `id`           | Full refresh                | `created_at` |
+| plans              | `/runs?include=plan`                            | Read runs in the account               | `id`           | Full refresh                | None         |
+| cost_estimates     | `/runs?include=cost-estimate`                   | Read runs in the account               | `id`           | Full refresh                | None         |
+| policy_checks      | `/runs?include=policy-checks`                   | Read runs in the account               | `id`           | Full refresh                | None         |
+| tags               | `/tags`                                         | Read tags in the account               | `id`           | Full refresh                | None         |
+| state_versions     | `/state-versions?filter[workspace]=<id>`        | Read state versions of each workspace  | `id`           | Full refresh                | `created_at` |
+| account_users      | `/account-users`                                | Read account users                     | `id`           | Full refresh                | None         |
+| resource_usages    | `/reports/resources`                            | Read resource usage reports            | `id`           | Full refresh                | None         |
+| drifted_workspaces | `/reports/environments/<id>/drifted-workspaces` | Read drift reports of each environment | `workspace_id` | Full refresh                | None         |
 
 Workspace requests use `sort=updated-at` and `filter[updated-at]=gte:<timestamp>` after the first sync.
 Full refresh omits the time filter. Environment requests use `sort=created-at`.
@@ -29,6 +32,13 @@ State versions require a workspace filter, so the source lists the workspaces an
 A workspace that returns 404 during this fan-out is skipped. A resumed fan-out skips the workspaces it finished.
 State version requests are left out of HTTP sample capture, because the response holds the state file.
 The source removes the base64 `state` attribute and the values of sensitive outputs, because they can hold secrets.
+
+Account users use `sort=created-at` and the account filter. Their documented attributes have no creation time, so the table has no partition.
+Resource usages use `sort=name`. The route documents no account filter, so the request sends none.
+Drifted workspaces require an environment in the path, so the source lists the environments and then reads each one.
+An environment that returns 404 during this fan-out is skipped.
+The drift report rows are plain JSON objects without a JSON:API `id`, so the key is `workspace_id`.
+The requests send `format=json` and `sort=workspace-name`.
 
 The billing usage report (`/reports/billing`) is not a table.
 Its rows have no ID and no period, and a required date range sets what each row counts.
@@ -56,5 +66,8 @@ Sources:
 - [Policy check list](https://docs.scalr.io/reference/list_policy_checks)
 - [Tag list](https://docs.scalr.io/reference/list_tags)
 - [State version list](https://docs.scalr.io/reference/list_state_versions)
+- [Account user list](https://docs.scalr.io/reference/get_account_users)
+- [Terraform resource usage list](https://docs.scalr.io/reference/list_terraform_resource_usages)
+- [Drifted workspace list](https://docs.scalr.io/reference/list_drifted_workspaces_for_environment)
 - [Billing usage report](https://docs.scalr.io/reference/list_billing_usage)
 - [API tokens](https://docs.scalr.io/reference/api-tokens)

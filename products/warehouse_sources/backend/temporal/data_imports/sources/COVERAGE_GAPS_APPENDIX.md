@@ -13024,9 +13024,9 @@ Diffed against: <https://docs.scalr.io/llms.txt>
 - [x] `State versions (GET /api/iacp/v3/state-versions)` — resolve run state-version IDs and analyze infrastructure state history (high)
 - [ ] `Billing usages (GET /api/iacp/v3/reports/billing)` — analyze billed run usage by account, environment, workspace, and period (high) Skipped: each row is a run total for a required date range with no period column, so it is not a stable table; the runs table holds the same run counts.
 - [x] `Policy checks (GET /api/iacp/v3/runs/{run}/policy-checks)` — analyze policy failures and overrides associated with infrastructure changes (medium)
-- [ ] `Drifted workspaces (GET /api/iacp/v3/reports/environments/{environment}/drifted-workspaces)` — measure infrastructure drift and identify affected workspaces and resources (medium)
-- [ ] `Terraform resource usages (GET /api/iacp/v3/reports/resources)` — compare active and deleted infrastructure resources across workspaces (medium)
-- [ ] `Account to User relationships (GET /api/iacp/v3/account-users)` — analyze account membership, team relationships, status, and last login activity (medium)
+- [x] `Drifted workspaces (GET /api/iacp/v3/reports/environments/{environment}/drifted-workspaces)` — measure infrastructure drift and identify affected workspaces and resources (medium) → `drifted_workspaces`
+- [x] `Terraform resource usages (GET /api/iacp/v3/reports/resources)` — compare active and deleted infrastructure resources across workspaces (medium) → `resource_usages`
+- [x] `Account to User relationships (GET /api/iacp/v3/account-users)` — analyze account membership, team relationships, status, and last login activity (medium) → `account_users`
 
 Note: The official index and individual embedded OpenAPI definitions were fetched with curl to verify paths and response fields. Run and workspace schemas expose the user, tag, cost-estimate, plan, and state-version IDs behind the highest priorities. Costs and plans require requests for each referenced ID; policy checks and drift reports require requests for each run or environment. Tokens, provider credentials, variables, hooks, and other operational configuration are excluded.
 

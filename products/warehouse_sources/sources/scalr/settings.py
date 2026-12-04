@@ -10,7 +10,8 @@ class ScalrEndpoint:
     account_filter: bool = True
     include: str | None = None
     included_type: str | None = None
-    per_workspace: bool = False
+    # A table whose IDs fill the `{parent_id}` placeholder in the path, one request series per parent row.
+    parent: str | None = None
 
 
 ENDPOINTS = {
@@ -31,7 +32,24 @@ ENDPOINTS = {
     # Tags have no creation time and can only be sorted by name.
     "tags": ScalrEndpoint(path="tags", sort="name", account_filter=False, partition_key=None),
     # The route requires a workspace filter, so it fans out over workspaces.
-    "state_versions": ScalrEndpoint(path="state-versions", sort="created-at", account_filter=False, per_workspace=True),
+    "state_versions": ScalrEndpoint(
+        path="state-versions?filter[workspace]={parent_id}",
+        sort="created-at",
+        account_filter=False,
+        parent="workspaces",
+    ),
+    "account_users": ScalrEndpoint(path="account-users", sort="created-at", partition_key=None),
+    # The report is scoped to the token's account and documents no account filter or creation time.
+    "resource_usages": ScalrEndpoint(path="reports/resources", sort="name", account_filter=False, partition_key=None),
+    # Drift reports exist only per environment, and their rows are plain objects keyed by workspace.
+    "drifted_workspaces": ScalrEndpoint(
+        path="reports/environments/{parent_id}/drifted-workspaces?format=json",
+        sort="workspace-name",
+        primary_keys=("workspace_id",),
+        partition_key=None,
+        account_filter=False,
+        parent="environments",
+    ),
 }
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
