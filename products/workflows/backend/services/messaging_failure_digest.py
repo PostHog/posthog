@@ -1,6 +1,6 @@
 """Sends each person's daily email of the messaging failures they were notified about."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from urllib.parse import urlencode
 
 from django.db import transaction
@@ -27,53 +27,66 @@ def send_due_digests(now: datetime) -> int:
         return 0
     utc = now.astimezone(UTC)
     due = Q(digest_date__lt=utc.date()) | (Q(digest_date=utc.date()) if utc.time() >= DIGEST_CUTOFF else Q())
+    start_of_day = datetime.combine(utc.date(), time.min, tzinfo=UTC)
     sent = 0
-    failed: set[str] = set()
-    while True:
-        digest: MessagingFailureDigest | None = None
+    for user_id in (
+        MessagingFailureDigest.objects.filter(due, sent_at__isnull=True)
+        .values_list("user_id", flat=True)
+        .distinct()
+        .order_by()
+    ):
         try:
             with transaction.atomic():
-                # A report that is still adding an entry holds the row, so this run skips it and the next run sends it.
-                digest = (
-                    MessagingFailureDigest.objects.select_for_update(skip_locked=True)
-                    .filter(due, sent_at__isnull=True)
-                    .exclude(id__in=failed)
+                # Locks in date order, as a report does, so a report that is still adding an entry finishes first and
+                # a second sender waits here and then finds the digests sent.
+                digests = list(
+                    MessagingFailureDigest.objects.select_for_update()
+                    .filter(due, user_id=user_id, sent_at__isnull=True)
                     .order_by("digest_date")
-                    .first()
                 )
-                if digest is None:
-                    return sent
-                digest.sent_at = now
-                digest.save(update_fields=["sent_at"])
-                if _send_digest(digest):
+                # A person gets at most one email a UTC day, so a digest that falls due after today's email waits a day.
+                if (
+                    not digests
+                    or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
+                ):
+                    continue
+                # Claimed before the send, so the only write after the broker takes the email is the commit.
+                MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
+                    sent_at=now
+                )
+                if _send_digest(user_id, digests):
                     sent += 1
         except Exception:
-            if digest is None:
-                raise
-            # The claim rolls back, so the next run tries this digest again.
+            # The claim rolls back, so the next run tries these digests again.
             capture_exception()
-            logger.exception("messaging_failure_digest_send_failed", digest_id=str(digest.id))
-            failed.add(str(digest.id))
+            logger.exception("messaging_failure_digest_send_failed", user_id=user_id)
+    return sent
 
 
-def _send_digest(digest: MessagingFailureDigest) -> bool:
-    user = User.objects.filter(id=digest.user_id, is_active=True).first()
+def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
+    user = User.objects.filter(id=user_id, is_active=True).first()
     if user is None:
         return False
-    entries = list(
-        MessagingFailureDigestEntry.objects.unscoped()
-        .filter(digest=digest)
+    latest = {
+        entry.episode_id: entry
+        for entry in MessagingFailureDigestEntry.objects.unscoped()
+        .filter(digest__in=digests)
         .select_related("episode")
         .order_by("created_at")
-    )
-    teams = Team.objects.select_related("organization").in_bulk({entry.team_id for entry in entries})
+    }
+    entries = sorted(latest.values(), key=lambda entry: entry.created_at)
+    teams = Team.objects.select_related("organization", "project").in_bulk({entry.team_id for entry in entries})
     wanted = still_wanted(user, teams.values(), {entry.episode.resource_id for entry in entries})
-    kept = [entry for entry in entries if (entry.team_id, entry.episode.resource_id) in wanted]
+    kept = [
+        (entry, wanted[(entry.team_id, entry.episode.resource_id)])
+        for entry in entries
+        if (entry.team_id, entry.episode.resource_id) in wanted
+    ]
     if not kept:
         return False
-    items = [_item(entry, teams[entry.team_id]) for entry in kept]
+    items = [_item(entry, project_name) for entry, project_name in kept]
     message = EmailMessage(
-        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{digest.digest_date.isoformat()}",
+        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{digests[-1].digest_date.isoformat()}",
         template_name=TEMPLATE_NAME,
         # SMTP refuses a subject with a line break, which a saved workflow name can hold.
         subject=single_line(items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more"),
@@ -85,7 +98,7 @@ def _send_digest(digest: MessagingFailureDigest) -> bool:
     return True
 
 
-def _item(entry: MessagingFailureDigestEntry, team: Team) -> dict[str, str]:
+def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:
     text = notice_text(
         kind=MessagingFailureKind(entry.kind),
         resource_name=entry.resource_name,
@@ -100,6 +113,6 @@ def _item(entry: MessagingFailureDigestEntry, team: Team) -> dict[str, str]:
     return {
         "title": defanged(text.title),
         "summary": text.summary,
-        "project": defanged(team.name),
+        "project": defanged(project_name),
         "fix_url": f"{entry.fix_url}{separator}{tags}",
     }

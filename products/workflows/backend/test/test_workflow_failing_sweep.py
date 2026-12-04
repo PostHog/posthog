@@ -87,9 +87,21 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
 
-    def flow(self, name: str, status: str = HogFlow.State.ACTIVE, team: Team | None = None) -> HogFlow:
+    def flow(
+        self,
+        name: str,
+        status: str = HogFlow.State.ACTIVE,
+        team: Team | None = None,
+        actions: list | None = None,
+        edges: list | None = None,
+    ) -> HogFlow:
         return HogFlow.objects.create(
-            team=team or self.team, name=name, actions=[], status=status, created_by=self.user
+            team=team or self.team,
+            name=name,
+            actions=actions or [],
+            edges=edges or [],
+            status=status,
+            created_by=self.user,
         )
 
     def metric(self, flow: HogFlow, metric_name: str, count: int, step: str = "", hours_ago: float = 1) -> None:
@@ -140,6 +152,40 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         bells = [n for n in stored_notifications_for_team(self.team.id) if n.resource_id == str(failing.id)]
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
         assert bells[0].source_url == f"/project/{self.team.id}/workflows/{failing.id}/invocations"
+
+    @parameterized.expand(
+        [
+            ("a webhook the run continues past", "function", 0, 1),
+            ("a wait whose cohort lookup ends the run", "wait_until_condition", 8, 2),
+        ]
+    )
+    def test_a_step_error_changes_the_notice_only_when_it_can_end_the_run(
+        self, _name: str, step_type: str, failed_runs: int, notices: int
+    ) -> None:
+        flow = self.flow(
+            "Welcome",
+            actions=[
+                {"id": "send_email", "type": "function_email", "on_error": "abort"},
+                {"id": "second_step", "type": step_type},
+                {"id": "exit", "type": "exit"},
+            ],
+            edges=[
+                {"from": "send_email", "to": "second_step", "type": "continue"},
+                {"from": "second_step", "to": "exit", "type": "continue"},
+            ],
+        )
+        self.metric(flow, "failed", 12)
+        self.metric(flow, "succeeded", 8)
+        self.metric(flow, "failed", 12, step="send_email")
+        sweep_failing_workflows(timezone.now())
+
+        self.metric(flow, "failed", 8, step="second_step")
+        if failed_runs:
+            self.metric(flow, "failed", failed_runs)
+        sweep_failing_workflows(timezone.now())
+
+        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(flow.id)).count() == notices
+        assert len(stored_notifications_for_team(self.team.id)) == notices
 
     def test_a_workflow_in_a_child_environment_stays_open_while_it_keeps_failing(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)

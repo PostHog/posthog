@@ -96,23 +96,33 @@ def notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
     )
 
 
-def is_muted(user: User, team_id: int) -> bool:
-    return bool(user.notification_settings.get("messaging_failures_disabled", {}).get(str(team_id), False))
+def is_muted(user: User, environment: Team) -> bool:
+    # The settings list the organization's projects, so the mute keys on the project the environment belongs to.
+    return bool(
+        user.notification_settings.get("messaging_failures_disabled", {}).get(str(environment.project_id), False)
+    )
 
 
-def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[str]) -> set[tuple[int, str]]:
-    """The (entry team id, workflow id) pairs whose failures still pass the report's checks for `user` at send time."""
+def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[str]) -> dict[tuple[int, str], str]:
+    """Maps each (entry team id, workflow id) pair whose failure still passes the report's checks for `user` at send
+    time to the name of the project the workflow lives in."""
     live = {
         team.id: team
         for team in teams
         if not (team.organization.is_pending_deletion or team.organization.is_active is False)
-        and not is_muted(user, team.id)
     }
     if not live or not workflow_ids:
-        return set()
+        return {}
     # Entries live on the team `resolve_effective_team_id` gives, but the report checked the workflow's own environment.
-    environments = [*live.values(), *Team.objects.filter(parent_team_id__in=live).select_related("organization")]
-    wanted: set[tuple[int, str]] = set()
+    environments = [
+        environment
+        for environment in [
+            *live.values(),
+            *Team.objects.filter(parent_team_id__in=live).select_related("organization", "project"),
+        ]
+        if not is_muted(user, environment)
+    ]
+    wanted: dict[tuple[int, str], str] = {}
     with authorization.authorization_session():
         for environment in environments:
             workflows = [
@@ -125,7 +135,7 @@ def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[s
                 continue
             readable = workflows_user_can_view(environment, user, workflows)
             entry_team_id = environment.parent_team_id or environment.id
-            wanted.update((entry_team_id, workflow_id) for workflow_id in readable)
+            wanted.update(((entry_team_id, workflow_id), environment.project.name) for workflow_id in readable)
     return wanted
 
 
@@ -153,7 +163,7 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
             return _skipped(claim)
         episode, targets = claim
         # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
-        email_recipients = sorted((user for user in targets if not is_muted(user, scope_id)), key=lambda user: user.id)
+        email_recipients = sorted((user for user in targets if not is_muted(user, team)), key=lambda user: user.id)
         bell_recipient_ids = _ring_bell(team, failure, episode, targets)
         if not bell_recipient_ids and not email_recipients:
             # Nothing went out, so the claim must not start the reminder interval or mark anyone reached.
