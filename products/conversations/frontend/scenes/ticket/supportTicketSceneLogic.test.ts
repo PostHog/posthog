@@ -986,6 +986,36 @@ describe('supportTicketSceneLogic send outcome handling', () => {
         expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
     })
 
+    it.each(['after', 'before'])(
+        'loads a message as soon as the tab is visible when the tab was hidden %s the ticket loaded',
+        async (hiddenWhen) => {
+            const setTabHidden = (hidden: boolean): void => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+                Object.defineProperty(document, 'visibilityState', {
+                    configurable: true,
+                    value: hidden ? 'hidden' : 'visible',
+                })
+                document.dispatchEvent(new Event('visibilitychange'))
+            }
+            try {
+                setTabHidden(true)
+                if (hiddenWhen === 'before') {
+                    await expectLogic(logic, () => logic.actions.loadTicket()).toDispatchActions([
+                        'setTicket',
+                        'setMessages',
+                    ])
+                }
+                commentsListMock.mockResolvedValue({ results: [makeSupportComment()] })
+
+                await expectLogic(logic, () => setTabHidden(false)).toDispatchActions(['setMessages'])
+
+                expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
+            } finally {
+                setTabHidden(false)
+            }
+        }
+    )
+
     // 429 and 4xx rejections happen before anything is written, so the operator can just resend.
     // Sending them down the recovery path would tell them to go check a thread that never changed.
     it.each<[string, number]>([

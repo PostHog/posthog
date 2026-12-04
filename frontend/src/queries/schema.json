@@ -41315,6 +41315,10 @@
         "MarketingAnalyticsRecommendationsSource": {
             "additionalProperties": false,
             "properties": {
+                "adGroupTable": {
+                    "description": "Google Ads ad group table, used to tell which ad groups are paused or removed.",
+                    "type": "string"
+                },
                 "adTable": {
                     "description": "Google Ads ad table, used to read the ad copy and landing pages of each ad group.",
                     "type": "string"

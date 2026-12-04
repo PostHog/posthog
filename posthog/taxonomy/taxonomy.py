@@ -2447,6 +2447,24 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "examples": [245760],
             "type": "Numeric",
         },
+        "$ai_content_removal_reason": {
+            "label": "AI content removal reason (LLM)",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "type": "String",
+        },
+        "$ai_event_bytes_before_removal": {
+            "label": "AI event size before content removal (LLM)",
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "type": "Numeric",
+        },
+        "$ai_event_bytes": {
+            "label": "AI event size (LLM)",
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "type": "Numeric",
+        },
         "$ai_output_choices": {
             "label": "AI output (LLM)",
             "description": "The output message choices JSON that was received from the LLM API.",

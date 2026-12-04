@@ -243,7 +243,7 @@ describe('ReportScreen', () => {
                 if (scenario === 'left-report') {
                     focus(false)
                     focus(true)
-                    await waitFor(() => expect(screen.queryByTestId('ai-action-sheet')).toBeNull())
+                    await waitFor(() => expect(screen.queryByTestId('ai-action-sheet')).not.toBeOnTheScreen())
                     fireEvent.press(screen.getByTestId('ai-action-get_it_merged'))
                     expect(screen.getByTestId('ai-action-confirm').props.accessibilityState.disabled).toBe(true)
                     fireEvent.press(screen.getByTestId('ai-action-confirm'))
