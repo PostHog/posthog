@@ -9,6 +9,7 @@ from products.warehouse_sources.sources.deel.deel import (
 from products.warehouse_sources.sources.deel.settings import (
     DEEL_API_VERSION_2026_01_01,
     DEEL_API_VERSION_V2,
+    INCREMENTAL_FIELDS,
     endpoints_for_version,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -60,7 +61,7 @@ class DeelSource(ResumableSource[DeelSourceConfig, DeelResumeConfig]):
             label="Deel",
             caption="""Enter your Deel API token to pull your Deel workforce and payroll data into the PostHog Data warehouse.
 
-Create an organization token in [Deel](https://app.deel.com/developer-center) under More > Developer with read scopes for the data you want to sync (`people:read`, `contracts:read`, `accounting:read`, `timesheets:read`, `time-off:read`, `legal-entity:read`, `organizations:read`, `groups:read`, `global-payroll:read`, `payslips:read`, `it-seats:read`, `it-service-requests:read`, `equities:read`). Prefer an organization token over a personal token — personal tokens stop working when the user leaves the organization.""",
+Create an organization token in [Deel](https://app.deel.com/developer-center) under More > Developer with read scopes for the data you want to sync (`people:read`, `contracts:read`, `accounting:read`, `timesheets:read`, `time-off:read`, `legal-entity:read`, `organizations:read`, `groups:read`, `global-payroll:read`, `payslips:read`, `it-seats:read`, `it-service-requests:read`, `equities:read`, `adjustments:read`, `milestones:read`, `ats:read`, `worker:read`). Prefer an organization token over a personal token — personal tokens stop working when the user leaves the organization.""",
             iconPath="/static/services/deel.png",
             docsUrl="https://posthog.com/docs/cdp/sources/deel",
             releaseStatus=ReleaseStatus.BETA,
@@ -93,9 +94,9 @@ Create an organization token in [Deel](https://app.deel.com/developer-center) un
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Core Deel objects have no updated-since filter, so every stream is an
-        # honest full refresh (no incremental fields).
-        return build_endpoint_schemas(endpoints_for_version(self.resolve_api_version(api_version)), {}, names)
+        return build_endpoint_schemas(
+            endpoints_for_version(self.resolve_api_version(api_version)), INCREMENTAL_FIELDS, names
+        )
 
     def validate_credentials(
         self, config: DeelSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
@@ -118,5 +119,8 @@ Create an organization token in [Deel](https://app.deel.com/developer-center) un
             job_id=inputs.job_id,
             resumable_source_manager=resumable_source_manager,
             api_version=self.resolve_api_version(inputs.api_version),
-            db_incremental_field_last_value=None,  # every Deel endpoint is full refresh
+            should_use_incremental_field=inputs.should_use_incremental_field,
+            db_incremental_field_last_value=inputs.db_incremental_field_last_value
+            if inputs.should_use_incremental_field
+            else None,
         )

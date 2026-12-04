@@ -91,6 +91,13 @@ class GoogleAdsSessions:
     with_keyword: int
 
 
+@frozen
+class GoogleAdsCustomer:
+    descriptive_name: str | None = None
+    tracking_url_template: str | None = None
+    final_url_suffix: str | None = None
+
+
 ROW_LIMIT = 50000
 # Steps name a few flagged ads per campaign. The rest only add rows, and some carry no finding worth naming.
 FLAGGED_ADS_PER_CAMPAIGN = 20
@@ -402,6 +409,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             has_performance_max = any(campaign.channel_type == "PERFORMANCE_MAX" for campaign in campaigns)
             data_gaps.extend(self._data_gaps(source, actions, missing, has_performance_max))
             currency = self._currency(source)
+            customer = self._customer(source)
             term_cost = self._search_term_cost_by_campaign(source)
             if term_cost is not None and (hidden := hidden_search_spend(campaigns, term_cost, currency)):
                 data_gaps.append(
@@ -422,14 +430,14 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         days=self._days_with_data(source) or days,
                         term_keywords=tuple(self._term_keywords(source)),
                         ranking_pages=ranking_pages,
-                        keyword_tracking=self._keyword_tracking(source),
+                        keyword_tracking=self._keyword_tracking(customer),
                         ads=tuple(self._ads(source)),
                         keywords=tuple(self._keywords(source, organic_queries)),
                         excluded_searches=self._excluded_searches(source),
                         policy_ads=tuple(self._policy_ads(source)),
                         flagged_ads=tuple(self._flagged_ads(source)),
                         customer_id=self._customer_id(source),
-                        account_name=self._account_name(source),
+                        account_name=self._account_name(source, customer),
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
@@ -607,38 +615,39 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             return GoogleAdsSessions(total=0, with_keyword=0)
         return GoogleAdsSessions(total=int(rows[0][0] or 0), with_keyword=int(rows[0][1] or 0))
 
-    def _keyword_tracking(self, source: MarketingAnalyticsRecommendationsSource) -> KeywordTracking | None:
+    def _customer(self, source: MarketingAnalyticsRecommendationsSource) -> GoogleAdsCustomer:
+        table = source.customerTable
+        if not self._readable(table):
+            return GoogleAdsCustomer()
+        assert table
+        rows = self._select(
+            "SELECT any(toString({name})), any(toString({template})), any(toString({suffix})) FROM {table}",
+            table,
+            name=self._field(table, "customer_descriptive_name"),
+            template=self._field(table, "customer_tracking_url_template"),
+            suffix=self._field(table, "customer_final_url_suffix"),
+        )
+        if not rows:
+            return GoogleAdsCustomer()
+        name, template, suffix = rows[0]
+        return GoogleAdsCustomer(
+            descriptive_name=name or None, tracking_url_template=template or None, final_url_suffix=suffix or None
+        )
+
+    def _keyword_tracking(self, customer: GoogleAdsCustomer) -> KeywordTracking | None:
         sessions = self._google_ads_sessions
         if not sessions.total:
             return None
-        template, suffix = None, None
-        table = source.customerTable
-        if self._readable(table):
-            assert table
-            rows = self._select(
-                "SELECT any(toString({template})), any(toString({suffix})) FROM {table}",
-                table,
-                template=self._field(table, "customer_tracking_url_template"),
-                suffix=self._field(table, "customer_final_url_suffix"),
-            )
-            if rows:
-                template, suffix = rows[0]
         return KeywordTracking(
             sessions=sessions.total,
             sessions_with_keyword=sessions.with_keyword,
-            account_tracking_url_template=template or None,
-            account_final_url_suffix=suffix or None,
+            account_tracking_url_template=customer.tracking_url_template,
+            account_final_url_suffix=customer.final_url_suffix,
         )
 
-    def _account_name(self, source: MarketingAnalyticsRecommendationsSource) -> str:
-        table = source.customerTable
-        if self._readable(table):
-            assert table
-            rows = self._select(
-                "SELECT any(toString({name})) FROM {table}", table, name=self._field(table, "customer_descriptive_name")
-            )
-            if rows and rows[0][0]:
-                return rows[0][0]
+    def _account_name(self, source: MarketingAnalyticsRecommendationsSource, customer: GoogleAdsCustomer) -> str:
+        if customer.descriptive_name:
+            return customer.descriptive_name
         customer_id = self._customer_id(source)
         if customer_id and len(customer_id) == 10:
             customer_id = f"{customer_id[:3]}-{customer_id[3:6]}-{customer_id[6:]}"
