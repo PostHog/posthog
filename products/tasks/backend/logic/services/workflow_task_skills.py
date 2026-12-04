@@ -15,7 +15,9 @@ from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.skills.backend.api.skill_services import skill_name_is_well_formed
 from products.skills.backend.models.skills import LLMSkill
 
@@ -73,21 +75,24 @@ def validate_skill_names(team: Team, owner_id: int, names: list[str] | None) -> 
 
     readable_names: set[str] = set()
     if owner is not None and valid_names:
-        access_control = UserAccessControl(user=owner, team=team)
         active_candidates = LLMSkill.objects.filter(team=team, name__in=valid_names, deleted=False, is_latest=True)
         active_names = set(active_candidates.values_list("name", flat=True))
         readable_names.update(
-            access_control.filter_queryset_by_access_level(active_candidates, resource="llm_skill").values_list(
-                "name", flat=True
-            )
+            filter_queryset(
+                active_candidates,
+                resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+                subject=Subject(user_id=owner.pk),
+            ).values_list("name", flat=True)
         )
 
         archived_only_names = valid_names - active_names
         archived_candidates = LLMSkill.objects.filter(team=team, name__in=archived_only_names, deleted=True)
         readable_names.update(
-            access_control.filter_queryset_by_access_level(archived_candidates, resource="llm_skill").values_list(
-                "name", flat=True
-            )
+            filter_queryset(
+                archived_candidates,
+                resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+                subject=Subject(user_id=owner.pk),
+            ).values_list("name", flat=True)
         )
 
     unavailable = sorted(requested - readable_names)
@@ -115,9 +120,10 @@ def resolve_attached_skills(team: Team, owner: User, names: list[str] | None) ->
 
     # Not `get_active_skill_queryset`: it annotates version-history metadata with three
     # correlated subqueries per row, none of which the manifest reads.
-    readable = UserAccessControl(user=owner, team=team).filter_queryset_by_access_level(
+    readable = filter_queryset(
         LLMSkill.objects.filter(team=team, name__in=wanted, deleted=False, is_latest=True),
-        resource="llm_skill",
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        subject=Subject(user_id=owner.pk),
     )
     live = {
         name: (version, description)

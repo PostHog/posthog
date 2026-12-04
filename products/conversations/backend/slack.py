@@ -38,7 +38,9 @@ from posthog.models.user import User
 from posthog.ph_client import ph_scoped_capture
 from posthog.slack.identity import resolve_posthog_user_for_slack, resolve_slack_user
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 from .cache import (
     NUDGE_COOLDOWN_TTL,
@@ -1746,8 +1748,10 @@ def handle_link_shared(event: dict, team: Team, slack_team_id: str) -> None:
     # resource, so a member can be denied the resource or a single ticket. The card is rendered
     # here instead of in the app, so nothing downstream would apply that rule, and pasting guessed
     # URLs would otherwise read out status for tickets the person cannot open.
-    readable = UserAccessControl(sharer_user, team=team).filter_queryset_by_access_level(
-        Ticket.objects.filter(team=team, ticket_number__in=set(candidates.values())), resource="ticket"
+    readable = filter_queryset(
+        Ticket.objects.filter(team=team, ticket_number__in=set(candidates.values())),
+        resource=Resource(type=ResourceType.TICKET, project_id=team.id),
+        subject=Subject(user_id=sharer_user.pk),
     )
     tickets = {ticket.ticket_number: ticket for ticket in readable}
     unfurls = {url: ticket_unfurl(tickets[number], team) for url, number in candidates.items() if number in tickets}

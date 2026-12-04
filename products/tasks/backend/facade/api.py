@@ -82,7 +82,9 @@ from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE, resolve_scopes
 from posthog.user_permissions import UserPermissions
 from posthog.utils import absolute_uri
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.facade import api as cdp_facade
 from products.posthog_ai.backend.task_ownership import (
     detach_conversations_for_task_handoff,
@@ -1436,12 +1438,16 @@ def get_task_run_completed_at(run_ids: Iterable[str | UUID], team_id: int) -> di
 
 def task_access_scope(*, team_id: int, user: User) -> contracts.TaskAccessScope:
     team = Team.objects.get(id=team_id)
-    access = UserAccessControl(user=user, team=team)
+    visibility = authorization.list_objects(
+        resource=Resource(type=ResourceType.TASK, project_id=team.pk),
+        action=Action.QUERY,
+        subject=Subject(user_id=user.pk),
+    )
     return contracts.TaskAccessScope(
         user_id=user.id,
-        has_resource_access=access.has_resource_access("task"),
-        allowed_ids=access.allowlisted_resource_ids_by_scope.get("task", frozenset()),
-        blocked_ids=access.blocked_resource_ids_by_scope.get("task", frozenset()),
+        has_resource_access=visibility.excluded,
+        allowed_ids=frozenset() if visibility.excluded else visibility.ids,
+        blocked_ids=visibility.ids if visibility.excluded else frozenset(),
     )
 
 
@@ -13982,8 +13988,10 @@ def task_mobile_push_delivery_allowed(*, task_id: str, team_id: int, user_id: in
     if task is None or not task_mobile_push_eligible(task, user_id):
         return False
     user = User.objects.filter(id=user_id, is_active=True).first()
-    return user is not None and UserAccessControl(user=user, team=task.team).check_access_level_for_resource(
-        "task", "viewer"
+    return user is not None and authorization.check(
+        resource=Resource(type=ResourceType.TASK, project_id=task.team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
     )
 
 

@@ -42,7 +42,7 @@ from rest_framework.views import APIView
 
 from posthog.schema import QuerySchemaRoot
 
-from posthog.api.mixins import validated_request
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import sse_streaming_response
@@ -59,6 +59,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_mcp_built_in_agent_oauth_request,
+    request_subject,
     scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import TaskRunChartRenderThrottle
@@ -80,6 +81,9 @@ from products.exports.backend.facade.api import render_png_export
 if TYPE_CHECKING:
     from products.exports.backend.facade.api import ExportedAsset
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.tasks.backend.facade import (
     access as tasks_access,
     agent_run_starts as tasks_agent_run_starts,
@@ -5218,7 +5222,7 @@ class TaskRunLivingArtifactViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewS
         required_scopes=["task:write", "query:read"],
         throttle_classes=[TaskRunChartRenderThrottle],
     )
-    def chart(self, request, *args, **kwargs):
+    def chart(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         task_id = self._ensure_task_accessible()
         run_id = self._run_id()
         # Refuse unknown runs before the expensive render, like every sibling action does.
@@ -5277,7 +5281,11 @@ class TaskRunLivingArtifactViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewS
                 )
             # query:read only gates tokens — session auth skips scopes entirely, and the facade's
             # object-level check covers insight_id, not an ad-hoc export_context.
-            if not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.QUERY, project_id=self.team_id),
+                action=Action.VIEW,
+                subject=request_subject(request),
+            ):
                 raise PermissionDenied("You do not have permission to run queries in this project")
         if not isinstance(request.user, User):
             # Scoped-token auth guarantees a real user; the facade's access checks need one.

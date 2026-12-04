@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
-from posthog.user_permissions import UserPermissions
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.consistency import fresh_authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
@@ -42,7 +46,10 @@ def loop_owner_eligible_for_credentials(user_id: int | None, team: Team) -> bool
     OrganizationMembership.objects.select_for_update().filter(
         user_id=user_id, organization_id=team.organization_id
     ).first()
-    return UserPermissions(user=owner, team=team).current_team.effective_membership_level is not None
+    with fresh_authorization():
+        return authorization.check(
+            resource=Resource.project(team.pk), action=Action.VIEW, subject=Subject(user_id=owner.pk)
+        )
 
 
 def user_has_current_team_access(user: User, team: Team, *, raise_on_error: bool = False) -> bool:
@@ -52,7 +59,10 @@ def user_has_current_team_access(user: User, team: Team, *, raise_on_error: bool
     if not user.is_active:
         return False
     try:
-        return UserPermissions(user=user, team=team).current_team.effective_membership_level is not None
+        with fresh_authorization():
+            return authorization.check(
+                resource=Resource.project(team.pk), action=Action.VIEW, subject=Subject(user_id=user.pk)
+            )
     except Exception:
         if raise_on_error:
             raise
@@ -103,8 +113,8 @@ def get_task_run_actor_user(
         return fallback_actor()
 
     try:
-        has_team_access = (
-            UserPermissions(user=actor, team=task.team).current_team.effective_membership_level is not None
+        has_team_access = authorization.check(
+            resource=Resource.project(task.team_id), action=Action.VIEW, subject=Subject(user_id=actor.pk)
         )
     except Exception:
         if raise_on_error:
