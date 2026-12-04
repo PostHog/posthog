@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
@@ -120,7 +121,8 @@ class TestFlagWindowJudgment(APIBaseTest):
         self._window(denied, FlagWindowState.SUSPICIOUS)
         visible = self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
 
-        response = self.client.get(self._url(), {"limit": 1})
+        with patch("products.feature_flags.backend.flag_windows.judgment.MAX_WINDOWS_PER_RUN", 1):
+            response = self.client.get(self._url())
 
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [window["id"] for window in response.json()["results"]] == [str(visible.id)]

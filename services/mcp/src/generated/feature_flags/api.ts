@@ -1605,18 +1605,6 @@ export const FlagWindowsListParams = () => zod.object({
         ),
 })
 
-export const flagWindowsListQueryLimitDefault = 5
-export const flagWindowsListQueryLimitMax = 20
-
-export const FlagWindowsListQueryParams = () => zod.object({
-    limit: zod
-        .number()
-        .min(1)
-        .max(flagWindowsListQueryLimitMax)
-        .default(flagWindowsListQueryLimitDefault)
-        .describe('The most windows to return, oldest first. Judge these, and leave the rest for a later run.'),
-})
-
 /**
  * Closes the suspicious window with your verdict and the reversibility of the edit.
  * @summary Record the verdict on a suspicious flag window

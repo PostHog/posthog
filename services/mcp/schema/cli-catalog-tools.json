@@ -27866,13 +27866,7 @@
             "path": "/api/projects/{project_id}/flag_windows/",
             "pathParams": [],
             "fallbacks": [],
-            "query": [
-                {
-                    "param": "limit",
-                    "key": "limit",
-                    "csv": false
-                }
-            ],
+            "query": null,
             "body": null,
             "injectBody": {},
             "softDelete": null,
