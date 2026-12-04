@@ -193,6 +193,15 @@ PROGRESS_SAVED_PREFIX = "Built through "
 PROGRESS_SAVED_SENTENCE = "Progress is saved, and the next run continues from there."
 
 
+def _readable_key(through: object) -> str:
+    """A saved key as a person reads it: a datetime in UTC with no offset, anything else as it is."""
+    if isinstance(through, dt.datetime):
+        if through.tzinfo is None:
+            return through.strftime("%Y-%m-%d %H:%M:%S")
+        return through.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return str(through)
+
+
 def progress_saved_error(through: object, error: str) -> str:
     """The error of a failed job that saved progress, which says how far the build got."""
     return built_through_error(through, f"{PROGRESS_SAVED_SENTENCE} Last error: {error}")
@@ -201,7 +210,7 @@ def progress_saved_error(through: object, error: str) -> str:
 def built_through_error(through: object, error: str) -> str:
     """``error`` after how far the build got. Without the progress-saved sentence, so a failure that no
     later run gets past still counts toward suspension."""
-    return f"{PROGRESS_SAVED_PREFIX}{through} so far. {error}"
+    return f"{PROGRESS_SAVED_PREFIX}{_readable_key(through)} so far. {error}"
 
 
 def saved_progress(error: str) -> bool:

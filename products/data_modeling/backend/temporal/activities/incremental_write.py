@@ -155,6 +155,10 @@ class UniqueKeyTracker:
     build side is that small grouped batch. The stored keys are kept as a list of per-batch chunks and
     are never merged into one buffer or inserted into a hash table again. Each call only looks them up
     in the batch's small table, which is much cheaper than regrouping everything seen so far.
+
+    A caller that reads in ranges can wrap each range in ``begin_window`` and ``commit_window``. A
+    range that fails is dropped with ``rollback_window``, and its keys leave the tracker, so the
+    retry of that range is not counted as a repeat of its own earlier rows.
     """
 
     def __init__(self, unique_key: tuple[str, ...], max_bytes: int = MAX_UNIQUE_KEY_CHECK_BYTES) -> None:
@@ -164,6 +168,8 @@ class UniqueKeyTracker:
         self._seen_bytes = 0
         self._spill: sqlite3.Connection | None = None
         self._spill_directory: TemporaryDirectory[str] | None = None
+        # The chunks and bytes held in memory when the open window began, None without an open window.
+        self._window_mark: tuple[int, int] | None = None
         self._running = threading.Lock()
         self._closed = threading.Event()
 
@@ -181,6 +187,32 @@ class UniqueKeyTracker:
         finally:
             self._running.release()
 
+    def begin_window(self) -> None:
+        """Start a window whose keys ``rollback_window`` can take out again."""
+        with self._running:
+            self._raise_if_closed()
+            self._window_mark = (len(self._seen_chunks), self._seen_bytes)
+
+    def commit_window(self) -> None:
+        """Keep the keys of the open window."""
+        with self._running:
+            self._window_mark = None
+            if self._spill is not None and not self._closed.is_set():
+                self._spill.commit()
+
+    def rollback_window(self) -> None:
+        """Forget every key the open window added."""
+        with self._running:
+            mark, self._window_mark = self._window_mark, None
+            if mark is None or self._closed.is_set():
+                return
+            if self._spill is not None:
+                # Keys stored before the window are committed. Only the window's own are rolled back.
+                self._spill.rollback()
+            else:
+                del self._seen_chunks[mark[0] :]
+                self._seen_bytes = mark[1]
+
     def _raise_if_closed(self) -> None:
         if self._closed.is_set():
             raise _TrackerClosed()
@@ -194,9 +226,10 @@ class UniqueKeyTracker:
     def _raise_if_over_disk_budget(self) -> None:
         assert self._spill_directory is not None
         directory = Path(self._spill_directory.name)
-        if (directory / _SPILL_FILE).stat().st_size > MAX_UNIQUE_KEY_SPILL_BYTES or (
-            shutil.disk_usage(directory).free < MIN_FREE_SPILL_DISK_BYTES
-        ):
+        # A window's rollback journal sits beside the index, so it counts against the same budget.
+        journal = directory / f"{_SPILL_FILE}-journal"
+        spill_bytes = (directory / _SPILL_FILE).stat().st_size + (journal.stat().st_size if journal.exists() else 0)
+        if spill_bytes > MAX_UNIQUE_KEY_SPILL_BYTES or (shutil.disk_usage(directory).free < MIN_FREE_SPILL_DISK_BYTES):
             raise UniqueKeyCapError(
                 "This query returns too many unique keys to verify. Reduce the rows the query returns, or "
                 "turn off incremental materialization for this view to fall back to a full refresh."
@@ -211,9 +244,14 @@ class UniqueKeyTracker:
 
     def _store(self, distinct_keys: pa.Table) -> None:
         assert self._spill is not None
+        insert = "INSERT INTO unique_keys (key) VALUES (?)"
         try:
-            with self._spill:
-                self._spill.executemany("INSERT INTO unique_keys (key) VALUES (?)", self._spill_keys(distinct_keys))
+            if self._window_mark is not None:
+                # The open window's transaction stays open until it commits or rolls back.
+                self._spill.executemany(insert, self._spill_keys(distinct_keys))
+            else:
+                with self._spill:
+                    self._spill.executemany(insert, self._spill_keys(distinct_keys))
         except sqlite3.IntegrityError as error:
             # The keys are distinct, so a rejected one appears here once and was stored once before.
             raise self._duplicate_key_error(2) from error
@@ -236,11 +274,18 @@ class UniqueKeyTracker:
         self._spill_directory = TemporaryDirectory(prefix="posthog-materialization-keys-")
         # Each check is awaited before the next starts, but asyncio.to_thread may choose another thread.
         self._spill = sqlite3.connect(Path(self._spill_directory.name) / _SPILL_FILE, check_same_thread=False)
-        # The index is discarded with the run, so journaling and fsync buy nothing.
-        self._spill.execute("PRAGMA journal_mode=OFF")
+        # The index is discarded with the run, so fsync buys nothing. The rollback journal stays on
+        # disk: a window can touch most of the index, and an in-memory journal would grow with it.
+        self._spill.execute("PRAGMA journal_mode=TRUNCATE")
         self._spill.execute("PRAGMA synchronous=OFF")
         self._spill.execute("CREATE TABLE unique_keys (key TEXT PRIMARY KEY) WITHOUT ROWID")
-        for chunk in self._seen_chunks:
+        window_mark, self._window_mark = self._window_mark, None
+        before_window = len(self._seen_chunks) if window_mark is None else window_mark[0]
+        for chunk in self._seen_chunks[:before_window]:
+            self._store(chunk)
+        # What the open window added goes in after the committed keys, so a rollback leaves those.
+        self._window_mark = None if window_mark is None else (0, 0)
+        for chunk in self._seen_chunks[before_window:]:
             self._store(chunk)
         self._seen_chunks = []
 
