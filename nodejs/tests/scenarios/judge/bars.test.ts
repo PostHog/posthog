@@ -400,6 +400,27 @@ describe('judgeBars', () => {
             { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 1800, part: 'db:reader' }) },
         ],
         [
+            'charges the last step for its own minute, not for the quiet convergence after it',
+            [
+                ...Array.from({ length: 25 }, (_, i) => ({
+                    at: T + i * 5000,
+                    bytes: i <= 12 ? 50 * i : 600 + 150 * (i - 12),
+                })),
+                ...[125, 180, 240].map((atS) => ({ at: T + atS * 1000, bytes: 2400 })),
+            ],
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 10, value: 1800 }) },
+        ],
+        [
+            'counts a burst between two samples in the step it may have come from',
+            [
+                { at: T, bytes: 0 },
+                { at: T + 58_000, bytes: 0 },
+                { at: T + 63_000, bytes: 5000 },
+                { at: T + 120_000, bytes: 5000 },
+            ],
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 5000 }) },
+        ],
+        [
             'stays unjudged when the events consumer read past the edge',
             undefined,
             { passed: false, unjudged: expect.stringContaining('read proxy') },

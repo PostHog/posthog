@@ -126,10 +126,8 @@ function parkedFlow(teamId: number, { name, trigger, actionId, step, parks }: Fl
         .build()
 }
 
-// No traffic kind sends this event, so a workflow on it never runs.
-const IDLE_EVENT = 'scenario_idle'
+const UNSENT_EVENT = 'scenario_idle'
 
-// An active workflow whose actions serialize to about actionsBytes, padded in its exit's description.
 export function idleFlow(teamId: number, index: number, actionsBytes: number): HogFlow {
     const build = (description: string): HogFlow =>
         new FixtureHogFlowBuilder()
@@ -138,7 +136,7 @@ export function idleFlow(teamId: number, index: number, actionsBytes: number): H
             .withStatus('active')
             .withWorkflow({
                 actions: {
-                    trigger: { type: 'trigger', config: eventTrigger(IDLE_EVENT) },
+                    trigger: { type: 'trigger', config: eventTrigger(UNSENT_EVENT) },
                     exit: { type: 'exit', config: {}, description },
                 },
                 edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],

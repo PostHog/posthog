@@ -56,7 +56,6 @@ export function readActivity(
     )
 }
 
-// The bytes the edge's read proxy has passed from the main read database to the events consumer so far.
 export type ReadSample = { at: number; bytes: number }
 
 export type Probed = {
@@ -167,16 +166,13 @@ export const roleRestarts: MeasurementDefinition = {
 }
 
 export const NOT_THROUGH_READ_PROXY =
-    'the read proxy took fewer than two samples, so the events consumer read past the edge'
+    'the read proxy took no sample before the window and after it, so the events consumer may have read past the edge'
 
 export function readBytesBetween(reads: readonly ReadSample[] | undefined, from: number, to: number) {
-    const within = (reads ?? []).filter(({ at }) => at >= from && at <= to)
-    if (within.length < 2) {
-        return undefined
-    }
-    const first = within[0]
-    const last = within[within.length - 1]
-    return { bytes: last.bytes - first.bytes, ms: last.at - first.at }
+    const samples = reads ?? []
+    const start = samples.filter(({ at }) => at <= from).at(-1)
+    const end = to === Infinity ? samples.at(-1) : samples.find(({ at }) => at >= to)
+    return start === undefined || end === undefined || end.at <= start.at ? undefined : end.bytes - start.bytes
 }
 
 export const pgReadBytes: MeasurementDefinition = {
@@ -184,11 +180,11 @@ export const pgReadBytes: MeasurementDefinition = {
     params: z.object({}).strict(),
     unit: 'bytes',
     measure: ({ reads, drive }) => {
-        const read = readBytesBetween(reads, drive.startedAt, drive.endedAt)
+        const bytes = readBytesBetween(reads, drive.startedAt, drive.endedAt)
         return [
-            read === undefined
+            bytes === undefined
                 ? { value: null, censored: true, unmeasured: NOT_THROUGH_READ_PROXY }
-                : { value: read.bytes },
+                : { value: bytes },
         ]
     },
 }

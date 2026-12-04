@@ -256,6 +256,24 @@ describe('measurements', () => {
             { value: 1000 },
         ],
         [
+            'counts the reads between the samples on either side of the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 2000, bytes: 5100 },
+                { at: FROM + 30_000, bytes: 5600 },
+                { at: FROM + 62_000, bytes: 6100 },
+            ],
+            { value: 6000 },
+        ],
+        [
+            'reports no value when no sample came after the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 30_000, bytes: 5600 },
+            ],
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+        [
             'reports no value when the events consumer read past the edge',
             undefined,
             { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },

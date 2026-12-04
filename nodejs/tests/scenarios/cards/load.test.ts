@@ -345,6 +345,41 @@ describe('load', () => {
             'valves.0.dose.share: ',
         ],
         [
+            'a read bar on a card that stops on break',
+            {
+                ...card,
+                drive: {
+                    ...card.drive,
+                    ramp: [
+                        { scale: 1, for: '15s' },
+                        { scale: 2, for: '15s' },
+                    ],
+                    stopOnBreak: true,
+                },
+                bars: [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1000 } }],
+            },
+            undefined,
+            'bars: pg_read_bytes_per_minute_under is judged after the run, so a stopOnBreak card cannot stop on it',
+        ],
+        [
+            'seeded workflows smaller than a bare workflow',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 999 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too small: expected number to be >=1000',
+        ],
+        [
+            'seeded workflows larger than a string can build',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 1_000_000_001 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too big: expected number to be <=1000000',
+        ],
+        [
+            'more seeded workflows than a team loads',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1001, actionsBytes: 1000 } } },
+            undefined,
+            'setup.hogflows.count: Too big: expected number to be <=1000',
+        ],
+        [
             'a pool exhaustion that waits longer than a timer can',
             {
                 ...card,

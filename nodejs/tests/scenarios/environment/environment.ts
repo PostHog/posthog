@@ -82,7 +82,6 @@ export interface Environment {
     dependencyHealth(): Promise<{ healthy: boolean; down: ProbeFailure[] }>
     runConfig(): Promise<RunConfig>
     exits(): RoleExit[]
-    // Undefined while the events consumer reads its database directly.
     readBytes?(): Promise<number | undefined>
     groupLag(group: string): Promise<number>
     wiring(signal: AbortSignal): Promise<Wiring>

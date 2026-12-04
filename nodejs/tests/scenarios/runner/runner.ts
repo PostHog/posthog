@@ -215,13 +215,13 @@ async function startProbes(
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())
     )
+    const readSample = async (): Promise<ReadSample | undefined> => {
+        const at = Date.now()
+        const bytes = await readBytes?.().catch(() => undefined)
+        return bytes === undefined ? undefined : { at, bytes }
+    }
     const reads: Sampling<ReadSample | undefined> | undefined =
-        readBytes &&
-        sampleEvery(QUEUE_PROBE_EVERY_MS, async () => {
-            const at = Date.now()
-            const bytes = await readBytes().catch(() => undefined)
-            return bytes === undefined ? undefined : { at, bytes }
-        })
+        readBytes && sampleEvery(QUEUE_PROBE_EVERY_MS, readSample)
     let stopping: Promise<Probed> | undefined
     return {
         commits: () => writer.taken(),
@@ -233,7 +233,7 @@ async function startProbes(
                     queue.stop(),
                     activity.stop(),
                     vacuum.stop().then(async (taken) => [...taken, await readVacuum()]),
-                    reads?.stop(),
+                    reads?.stop().then(async (taken) => [...taken, await readSample()]),
                 ])
                 await writerProbe.end()
                 return {

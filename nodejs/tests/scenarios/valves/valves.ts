@@ -319,7 +319,6 @@ export type Routing = { cyclotronThroughEdge: boolean; readerThroughEdge: boolea
 const anyValve = (entries: readonly ValveEntry[], routes: (valve: ValveDefinition) => boolean): boolean =>
     entries.some(({ valve }) => VALVES.some((definition) => definition.name === valve && routes(definition)))
 
-// A card that reads the bytes the reader sends needs the reads to cross the edge's read proxy that counts them.
 const READS_COUNTED = new Set([pgReadBytes.name, pgReadBytesPerMinuteUnder.name])
 
 export const routingOf = ({ valves, measure, bars }: Pick<Card, 'valves' | 'measure' | 'bars'>): Routing => ({
