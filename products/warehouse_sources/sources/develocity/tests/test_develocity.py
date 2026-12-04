@@ -146,17 +146,30 @@ class TestDevelocity(TestCase):
 
     @parameterized.expand(
         [
-            ("build_tests", "/api/tests/build/", {}, False, None, "0"),
-            ("build_failures", "/api/failures/builds/", {"maxFailures": "1000"}, False, None, "0"),
-            ("build_tests", "/api/tests/build/", {}, True, 5000, "4999"),
-            ("build_failures", "/api/failures/builds/", {"maxFailures": "1000"}, True, 5000, "4999"),
+            ("build_tests", "/api/tests/build/", "", {}, None, False, None, "0"),
+            ("build_failures", "/api/failures/builds/", "", {"maxFailures": "1000"}, None, False, None, "0"),
+            ("build_tests", "/api/tests/build/", "", {}, None, True, 5000, "4999"),
+            ("build_failures", "/api/failures/builds/", "", {"maxFailures": "1000"}, None, True, 5000, "4999"),
+            (
+                "gradle_dependencies",
+                "/api/builds/",
+                "/gradle-dependencies",
+                {},
+                "buildTool:gradle",
+                False,
+                None,
+                "0",
+            ),
+            ("maven_dependencies", "/api/builds/", "/maven-dependencies", {}, "buildTool:maven", True, 5000, "4999"),
         ]
     )
     def test_child_tables_fan_out_over_builds(
         self,
         name: str,
         child_path: str,
+        child_suffix: str,
         child_params: dict[str, str],
+        parent_query: str | None,
         incremental: bool,
         last_value: int | None,
         from_instant: str,
@@ -177,12 +190,23 @@ class TestDevelocity(TestCase):
         )
         assert result.raised is None
         assert result.rows == [
-            {"buildToolType": "gradle", "path": f"{child_path}build-one", "buildId": "build-one", "availableAt": 6000},
-            {"buildToolType": "gradle", "path": f"{child_path}build-two", "buildId": "build-two", "availableAt": 7000},
+            {
+                "buildToolType": "gradle",
+                "path": f"{child_path}build-one{child_suffix}",
+                "buildId": "build-one",
+                "availableAt": 6000,
+            },
+            {
+                "buildToolType": "gradle",
+                "path": f"{child_path}build-two{child_suffix}",
+                "buildId": "build-two",
+                "availableAt": 7000,
+            },
         ]
         builds_requests = [request for request in result.requests if request.path == "/api/builds"]
         assert [request.param("fromBuild") for request in builds_requests] == [None, "build-one", "build-two"]
         assert {request.param("fromInstant") for request in builds_requests} == {from_instant}
+        assert {request.param("query") for request in builds_requests} == {parent_query}
         for request in result.requests:
             if request.path != "/api/builds":
                 assert {key: values[0] for key, values in request.query.items()} == child_params

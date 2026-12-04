@@ -19,6 +19,7 @@ import {
     mergeNotAppliedRetriesCounter,
     mergeResponseMismatchCounter,
     mergeSettledFailureCounter,
+    mergeUnavailableRetriesCounter,
     mergeUnsettledCounter,
 } from './person-merge-service'
 import {
@@ -31,7 +32,7 @@ import {
     TargetPersonNotFoundError,
     createDefaultSyncMergeMode,
 } from './person-merge-types'
-import { MergePersonsOutcome, MergePersonsResult, PersonsBackend } from './persons-store'
+import { MergePersonsOutcome, MergePersonsResult } from './persons-store'
 import { PersonsStoreForBatch } from './persons-store-for-batch'
 
 const counterTotal = async (counter: { get: () => Promise<{ values: { value: number }[] }> }): Promise<number> =>
@@ -55,7 +56,6 @@ describe('PersonMergeService store-owned merges', () => {
     let store: {
         mergePersons: jest.Mock
         fetchForUpdate: jest.Mock
-        backend?: PersonsBackend
     }
     let outputs: { queueMessages: jest.Mock }
 
@@ -63,7 +63,7 @@ describe('PersonMergeService store-owned merges', () => {
         eventName = '$identify',
         mergeFoldPlan?: MergeFoldPlan,
         identityEmitsMergeWarnings = false,
-        mergeNotAppliedWaitMs = 0
+        mergeResendWaitMs = 0
     ) => {
         const event = {
             event: eventName,
@@ -91,7 +91,7 @@ describe('PersonMergeService store-owned merges', () => {
             false,
             mergeFoldPlan,
             identityEmitsMergeWarnings,
-            mergeNotAppliedWaitMs
+            mergeResendWaitMs
         )
         return new PersonMergeService(context)
     }
@@ -316,6 +316,181 @@ describe('PersonMergeService store-owned merges', () => {
             expect(result.success).toBe(true)
             expect(warningTypes()).toContain('merge_settled_failure')
             expect(await outcomes()).toEqual({ accepted_failed: 1 })
+        })
+    })
+
+    describe('a merge call that fails with the leader unavailable', () => {
+        const leaderUnavailable = (): Error =>
+            new PersonMergeCallFailedError(
+                'personhog merge call failed with no verdict',
+                new ConnectError(
+                    'leader refused the write precondition (handoff or ownership); retries exhausted',
+                    Code.Unavailable
+                )
+            )
+        const warningTypes = (): string[] =>
+            outputs.queueMessages.mock.calls
+                .flat(3)
+                .filter((entry: any) => entry?.value)
+                .map((entry: any) => parseJSON(Buffer.from(entry.value).toString()).type)
+        const outcomes = async (): Promise<Record<string, number>> =>
+            Object.fromEntries(
+                (await mergeUnavailableRetriesCounter.get()).values.map((entry) => [entry.labels.outcome, entry.value])
+            )
+
+        beforeEach(() => {
+            mergeUnavailableRetriesCounter.reset()
+            mergeNotAppliedRetriesCounter.reset()
+            jest.useFakeTimers()
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+        })
+
+        it('is re-sent past the bounded retries until the leader answers', async () => {
+            const finalBefore = await counterTotal(mergeFinalFailuresCounter)
+            for (let i = 0; i < 5; i++) {
+                store.mergePersons.mockRejectedValueOnce(leaderUnavailable())
+            }
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(5_000)
+            const mergeResult = await merging
+
+            expect(mergeResult).toMatchObject({ success: true, person: survivor })
+            expect(store.mergePersons).toHaveBeenCalledTimes(6)
+            expect(warningTypes()).toEqual([])
+            expect(await counterTotal(mergeFinalFailuresCounter)).toBe(finalBefore)
+            expect(await outcomes()).toEqual({ recovered: 1 })
+        })
+
+        it('settles as lost with the warning once the batch wait runs out', async () => {
+            const finalBefore = await counterTotal(mergeFinalFailuresCounter)
+            store.mergePersons.mockRejectedValue(leaderUnavailable())
+            const service = makeService('$identify', undefined, false, 1_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(10_000)
+            const mergeResult = await merging
+
+            expect(mergeResult.success).toBe(true)
+            expect(store.mergePersons.mock.calls.length).toBeGreaterThan(3)
+            expect(warningTypes()).toContain('merge_settled_failure')
+            expect(await counterTotal(mergeFinalFailuresCounter)).toBe(finalBefore + 1)
+            expect(await outcomes()).toEqual({ exhausted: 1 })
+        })
+
+        it('a re-send that fails another way settles at once, counted apart from recovered', async () => {
+            store.mergePersons
+                .mockRejectedValueOnce(leaderUnavailable())
+                .mockRejectedValueOnce(leaderUnavailable())
+                .mockRejectedValueOnce(leaderUnavailable())
+                .mockRejectedValue(
+                    new PersonMergeCallFailedError(
+                        'personhog merge call failed with no verdict',
+                        new Error('transport')
+                    )
+                )
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(5_000)
+            const mergeResult = await merging
+
+            expect(mergeResult.success).toBe(true)
+            expect(store.mergePersons).toHaveBeenCalledTimes(4)
+            expect(warningTypes()).toContain('merge_settled_failure')
+            expect(await outcomes()).toEqual({ failed: 1 })
+        })
+
+        it('keeps waiting when a refused merge then meets an unavailable leader', async () => {
+            for (let i = 0; i < 3; i++) {
+                store.mergePersons.mockRejectedValueOnce(
+                    new PersonMergeNotAppliedError('refused before it ran', 'load_shed', new Error('shed'))
+                )
+            }
+            for (let i = 0; i < 3; i++) {
+                store.mergePersons.mockRejectedValueOnce(leaderUnavailable())
+            }
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(5_000)
+            const mergeResult = await merging
+
+            expect(mergeResult).toMatchObject({ success: true, person: survivor })
+            expect(warningTypes()).toEqual([])
+            expect(await outcomes()).toEqual({ recovered: 1 })
+            expect(await counterTotal(mergeNotAppliedRetriesCounter)).toBe(0)
+        })
+
+        it('counts a merge as exhausted when the leader goes away as the refused wait runs out', async () => {
+            // Without jitter, the last re-send lands exactly when the 5 s wait ends.
+            const random = jest.spyOn(Math, 'random').mockReturnValue(1)
+            const start = Date.now()
+            store.mergePersons.mockImplementation(() =>
+                Promise.reject(
+                    Date.now() - start >= 5_000
+                        ? leaderUnavailable()
+                        : new PersonMergeNotAppliedError('refused before it ran', 'load_shed', new Error('shed'))
+                )
+            )
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            try {
+                const merging = service.handleIdentifyOrAlias()
+                await jest.advanceTimersByTimeAsync(10_000)
+                await merging
+            } finally {
+                random.mockRestore()
+            }
+
+            expect(warningTypes()).toEqual(['merge_settled_failure'])
+            expect(await outcomes()).toEqual({ exhausted: 1 })
+            expect(await counterTotal(mergeNotAppliedRetriesCounter)).toBe(0)
+        })
+
+        it.each([
+            { name: 'an internal error', failure: new ConnectError('saga failed', Code.Internal) },
+            { name: 'a deadline', failure: new ConnectError('deadline exceeded', Code.DeadlineExceeded) },
+            { name: 'a non-gRPC error', failure: new Error('transport') },
+        ])('does not wait out a no-verdict failure from $name', async ({ failure }) => {
+            store.mergePersons.mockRejectedValue(
+                new PersonMergeCallFailedError('personhog merge call failed with no verdict', failure)
+            )
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(10_000)
+            const mergeResult = await merging
+
+            expect(mergeResult.success).toBe(true)
+            expect(store.mergePersons).toHaveBeenCalledTimes(3)
+            expect(warningTypes()).toContain('merge_settled_failure')
+            expect(await outcomes()).toEqual({})
+        })
+
+        it('shares the batch wait with the not-applied re-sends, so a spent wait settles at once', async () => {
+            store.mergePersons.mockRejectedValue(
+                new PersonMergeNotAppliedError('refused before it ran', 'load_shed', new Error('shed'))
+            )
+            const first = makeService('$identify', undefined, false, 1_000)
+                .handleIdentifyOrAlias()
+                .catch((e) => e)
+            await jest.advanceTimersByTimeAsync(10_000)
+            await first
+            store.mergePersons.mockReset()
+            store.mergePersons.mockRejectedValue(leaderUnavailable())
+
+            const second = makeService('$identify', undefined, false, 1_000).handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(10_000)
+            const mergeResult = await second
+
+            expect(mergeResult.success).toBe(true)
+            expect(store.mergePersons).toHaveBeenCalledTimes(3)
+            expect(await outcomes()).toEqual({})
         })
     })
 
@@ -781,10 +956,6 @@ describe('PersonMergeService store-owned merges', () => {
                 .filter((entry: any) => entry?.value)
                 .map((entry: any) => parseJSON(Buffer.from(entry.value).toString()).type)
 
-        beforeEach(() => {
-            store.backend = 'personhog'
-        })
-
         it.each(['skipped_already_identified', 'skipped_illegal', 'skipped_race', 'skipped_refused', 'error'])(
             'a settled %s verdict acks without a consumer-side warning',
             async (outcome) => {
@@ -863,16 +1034,6 @@ describe('PersonMergeService store-owned merges', () => {
 
             expect(store.mergePersons).not.toHaveBeenCalled()
             expect(warnedTypes()).toContain('cannot_merge_with_illegal_distinct_id')
-        })
-
-        it('the setting is inert on the postgres backend', async () => {
-            store.backend = 'postgres'
-            store.mergePersons.mockResolvedValue(result('skipped_already_identified'))
-            const service = makeService('$identify', undefined, true)
-
-            await service.merge('anon-1', 'd1', 1, timestamp)
-
-            expect(warnedTypes()).toContain('cannot_merge_already_identified')
         })
 
         it('a fold leaves its settled verdicts to the identity service and still counts them', async () => {

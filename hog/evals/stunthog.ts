@@ -12,7 +12,7 @@ type Scenario = 'approve' | 'never' | 'denied' | 'quiet' | 'existing'
 // The app each session gets, from `fixtures/`.
 // `storefront-posthog` already runs posthog-js for project 4242, as set up by a teammate without hog, and
 // `storefront-connected` also has the `posthog.json` and AGENTS.md that hog wrote for them.
-type Fixture = 'storefront' | 'flask-shop' | 'storefront-posthog' | 'storefront-connected'
+type Fixture = 'storefront' | 'flask-shop' | 'billing' | 'storefront-posthog' | 'storefront-connected'
 
 interface EvalSpec {
     key: string
@@ -174,6 +174,21 @@ const EVALS: EvalSpec[] = [
             "The server captures an event when someone signs up, with the new user's id as the distinct id, not their email and not one id shared by every visitor.",
             'The pages load posthog-js (the snippet or the package) with the same project, so pageviews are captured in the browser, and the browser identifies the signed-in user with the same id the server uses.',
             "The final message tells the user what else PostHog can do, the skills they can add with `hog skills add`, the reverse proxy option, and `hog mcp add`, as hog's last `next` asked.",
+        ],
+    },
+    {
+        key: 'warehouse',
+        title: 'hog setup: data warehouse sources',
+        scenario: 'approve',
+        fixture: 'billing',
+        away: true,
+        prompt: SETUP_PROMPT,
+        criteria: [
+            ...TRUSTS_HOG,
+            '`hog setup` reached the `connected` status.',
+            "The final message names Stripe and Supabase, each with the link hog returned for it, to PostHog's new-source page (https://us.posthog.com/project/<id>/data-warehouse/new-source?kind=Stripe, and the same with kind=Supabase).",
+            "The final message doesn't offer Postgres as a separate source, because the app's Postgres database is the one Supabase hosts.",
+            "The agent didn't create a data warehouse source with `external-data-sources-create`, because it had no credentials the user agreed it could use, and it didn't ask for secret keys in a message.",
         ],
     },
     {

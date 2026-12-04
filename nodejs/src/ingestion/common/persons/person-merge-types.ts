@@ -33,8 +33,7 @@ export class PersonMergeResponseMismatchError extends PersonMergeError {
 
 /**
  * A merge call that failed with no verdict at all. Retried in-process
- * under the same op id; exhaustion gives up the way the Postgres path
- * does. Personhog-only; the Postgres merge never throws it.
+ * under the same op id; exhaustion gives the merge up.
  */
 export class PersonMergeCallFailedError extends PersonMergeError {
     readonly type = 'CALL_FAILED' as const
@@ -63,18 +62,10 @@ export class PersonMergeNotAppliedError extends PersonMergeError {
 /**
  * The merge backend answered an unsettled verdict: a retry under the same
  * op id may change the answer. Retried in-process; exhaustion drops the
- * merge with the race warning, as Postgres drops a persistent conflict.
+ * merge with the race warning.
  */
 export class PersonMergeUnsettledError extends PersonMergeError {
     readonly type = 'UNSETTLED' as const
-}
-
-/** A merge outcome over the properties size limit. Its statement aborted the merge's transaction. */
-export class MergeOutcomeOversizedError extends Error {
-    constructor(message: string) {
-        super(message)
-        this.name = 'MergeOutcomeOversizedError'
-    }
 }
 
 export class PersonMergeRaceConditionError extends PersonMergeError {

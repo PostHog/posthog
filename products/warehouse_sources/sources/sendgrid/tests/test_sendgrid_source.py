@@ -25,6 +25,7 @@ ALL_ENDPOINTS = {
     "singlesends",
     "singlesend_stats",
     "singlesend_link_stats",
+    "contacts",
 }
 
 

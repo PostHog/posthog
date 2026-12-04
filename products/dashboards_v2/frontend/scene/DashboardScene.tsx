@@ -28,6 +28,7 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
+import type { FilterPreset } from '../filters/presets/filterPresets'
 import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -60,6 +61,28 @@ export const scene: SceneExport = {
     logic: dashboardSceneLogic,
     paramsToProps: ({ params: { uid } }): DashboardSceneLogicProps => ({ uid }),
 }
+
+function eventPropertyIs(label: string, key: string, value: string): FilterPreset['filters'][number] {
+    return {
+        filter: { type: 'property', label, config: { key, source: 'event' } },
+        value: [{ operator: 'exact', value: [value] }],
+    }
+}
+
+// TODO(2026-12-03): replace with presets the host product supplies, such as web analytics' saved presets.
+// Temporary so the scene shows the Presets menu before any product passes its own.
+const DEMO_PRESETS: FilterPreset[] = [
+    { key: 'mobile', label: 'Mobile', filters: [eventPropertyIs('Device type', '$device_type', 'Mobile')] },
+    { key: 'desktop', label: 'Desktop', filters: [eventPropertyIs('Device type', '$device_type', 'Desktop')] },
+    {
+        key: 'chrome-desktop',
+        label: 'Chrome on desktop',
+        filters: [
+            eventPropertyIs('Device type', '$device_type', 'Desktop'),
+            eventPropertyIs('Browser', '$browser', 'Chrome'),
+        ],
+    },
+]
 
 export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     return (
@@ -199,7 +222,7 @@ function DashboardV2(): JSX.Element {
     }, [runsRealQueries, currentTeamId, sampleData])
     const filterKinds = useMemo(() => analyticsFilterKinds({ timezone }), [timezone])
     const filters = useMemo<FiltersController>(
-        () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue }),
+        () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue, presets: DEMO_PRESETS }),
         [filterKinds, filterValues, setFilterValue]
     )
     const dashboardActions = useCallback(

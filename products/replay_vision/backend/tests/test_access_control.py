@@ -12,7 +12,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -32,6 +31,7 @@ from products.replay_vision.backend.tests.helpers import (
     snapshot_for,
     update_experiment,
 )
+from products.session_replay.backend.models.session_recording import SessionRecording
 
 
 class _AccessControlTestCase(_VisionAPITestCase):

@@ -65,7 +65,7 @@ describe('createProcessPersonsStep', () => {
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
-        PERSON_MERGE_NOT_APPLIED_WAIT_MS: 0,
+        PERSON_MERGE_RESEND_WAIT_MS: 0,
         PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
         PERSON_PROPERTIES_UPDATE_ALL: false,
         FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '*',
@@ -451,6 +451,41 @@ describe('createProcessPersonsStep', () => {
             expect(persons).toHaveLength(1)
             expect(persons[0].last_seen_at?.toISO()).toBe(futureTimestamp.startOf('hour').toISO())
         })
+    })
+
+    it('does not update last_seen_at when the event sets $update_person_last_seen_at to false', async () => {
+        const organizationId = await createOrganization(infra.postgres)
+        const enabledTeamId = await createTeam(infra.postgres, organizationId, undefined, {
+            extra_settings: JSON.stringify({ person_last_seen_at_enabled: true }),
+        })
+        const enabledTeam = (await getTeam(infra.postgres, enabledTeamId))!
+
+        await stores.seedPerson({ teamId: enabledTeamId, distinctId: 'my_id' })
+        const before = await stores.openStore().fetchForUpdate(enabledTeamId, 'my_id', 0)
+
+        const futureTimestamp = DateTime.utc().plus({ hours: 2 }).toISO()!
+        const laterEvent: PluginEvent = {
+            ...pluginEvent,
+            team_id: enabledTeamId,
+            timestamp: futureTimestamp,
+            now: futureTimestamp,
+            uuid: new UUIDT().toString(),
+            properties: { ...pluginEvent.properties, $update_person_last_seen_at: false },
+        }
+
+        const step = createProcessPersonsStep(options, personOutputs)
+        const result = await step(
+            createInput({
+                normalizedEvent: laterEvent,
+                team: enabledTeam,
+                timestamp: DateTime.fromISO(laterEvent.timestamp!),
+            })
+        )
+
+        expect(result.type).toBe(PipelineResultType.OK)
+        await personsStore.flush()
+        const after = await stores.openStore().fetchForUpdate(enabledTeamId, 'my_id', 0)
+        expect(after!.last_seen_at?.toISO() ?? null).toEqual(before!.last_seen_at?.toISO() ?? null)
     })
 
     it('returns redirect result when merge limit is exceeded in ASYNC mode', async () => {

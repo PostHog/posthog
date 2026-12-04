@@ -30,7 +30,7 @@ metadata:
 - `scout`: the instructions that a scheduled scout run follows.
 - `internal`: any other PostHog job, or staff.
 
-The MCP `learn` command serves `customer` and `scout` skills. Two optional fields under `metadata` limit who gets a served skill:
+The MCP `learn` command serves `customer` skills. It serves no `scout` skill, because a scout run reads its skill through `skill-get`. Two optional fields under `metadata` limit who gets a served skill:
 
 - `feature_flag: <flag>`: only callers with that flag. Set it when the product's MCP tools need the flag.
 - `consumers: slack`: only the PostHog-run agents you name (`slack`, `posthog_ai`), separated by commas.
