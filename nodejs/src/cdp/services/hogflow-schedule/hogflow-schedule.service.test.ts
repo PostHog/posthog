@@ -1,5 +1,6 @@
 import { IncomingMessage, Server, ServerResponse, createServer } from 'http'
 import { AddressInfo } from 'net'
+import { register } from 'prom-client'
 
 import { HogFlowScheduleService } from './hogflow-schedule.service'
 
@@ -12,6 +13,11 @@ const answer = (body: Record<string, unknown>, delayMs = 0): DjangoAnswer => ({
 })
 
 const NOTHING_DUE = answer({ processed: [], initialized: [], failed: [] })
+
+const failedCount = async (stage: string): Promise<number> => {
+    const metric = await register.getSingleMetric('cdp_hogflow_scheduler_failed')?.get()
+    return metric?.values.find((value) => value.labels.stage === stage)?.value ?? 0
+}
 
 describe('HogFlowScheduleService', () => {
     let django: Server
@@ -88,6 +94,25 @@ describe('HogFlowScheduleService', () => {
             nextAnswer = answer({ processed: ['schedule-1'], initialized: [], failed: [] }, 300)
 
             expect(await slowPoller.pollAndDispatch()).toBe(succeeded)
+        })
+    })
+
+    describe('failure stages', () => {
+        it('counts runs that Django returned to due under the retry stage, not the process stage', async () => {
+            const [retryBefore, processBefore] = [await failedCount('retry'), await failedCount('process')]
+            nextAnswer = answer({ processed: [], initialized: [], failed: [], retrying: ['schedule-1', 'schedule-2'] })
+
+            expect(await service.pollAndDispatch()).toBe(true)
+            expect(await failedCount('retry')).toBe(retryBefore + 2)
+            expect(await failedCount('process')).toBe(processBefore)
+        })
+
+        it('counts failed runs under the process stage when Django sends no retrying list', async () => {
+            const processBefore = await failedCount('process')
+            nextAnswer = answer({ processed: [], initialized: [], failed: ['schedule-1'] })
+
+            expect(await service.pollAndDispatch()).toBe(true)
+            expect(await failedCount('process')).toBe(processBefore + 1)
         })
     })
 
