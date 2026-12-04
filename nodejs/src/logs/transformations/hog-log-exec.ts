@@ -354,8 +354,8 @@ export function resolveLogTransformationInputs(
 
     for (const [key, input] of entries) {
         if (input?.bytecode && (input.templating ?? 'hog') === 'hog') {
-            // Only text inputs compile to an array. A boolean, number or object input keeps its own shape, so it
-            // is not counted as refused input.
+            // The server keeps a boolean, number or object input in its own shape instead of compiling it to one
+            // program, so it is not counted as refused input.
             if (!Array.isArray(input.bytecode)) {
                 throw new Error(`Could not resolve input '${key}': input is not a text template`)
             }

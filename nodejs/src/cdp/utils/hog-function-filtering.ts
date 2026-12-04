@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon'
 import { Counter, Histogram } from 'prom-client'
 
-import { ExecResult } from '@posthog/hogvm'
+import { ExecResult, HogVMStateException } from '@posthog/hogvm'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -485,7 +485,8 @@ export async function filterFunctionInstrumented(options: {
         const errorClass = classifyFilterError(error, reason, filters)
         hogFunctionFilterErrors.inc({ caller, type, reason, class: errorClass })
 
-        if ((errorClass === 'bug' || errorClass === 'platform') && !(error instanceof HogInputRejectedError)) {
+        const alreadyLogged = error instanceof HogInputRejectedError || error instanceof HogVMStateException
+        if ((errorClass === 'bug' || errorClass === 'platform') && !alreadyLogged) {
             // A filter compiled by this runtime, or our own code around it, should not fail this way, so
             // the bytecode may not be ours. The message can quote the bytecode, so it stays at debug.
             logger.warn('🦔', `[${fnKind}] Filter failed in a way compiled filters do not`, {
