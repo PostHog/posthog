@@ -137,6 +137,7 @@ test('the stage follows the order postmono.toml assumes and reads the history on
         ['queue beats switch', { ...pr, headRef: 'trunk-merge/1', killSwitch: true }, 'queue', false],
         ['switch beats draft', { ...pr, killSwitch: true, draft: true }, 'unnarrowed', false],
         ['draft', { ...pr, draft: true }, 'draft', false],
+        ['queue-gate switch', { ...pr, queueGateDisabled: true }, 'recovery', false],
         ['ready after a full pass', pr, 'ready', true],
     ]
     for (const [name, input, stage, fullPass] of cases) {

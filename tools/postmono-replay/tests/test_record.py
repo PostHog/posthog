@@ -182,9 +182,22 @@ def test_selector_artifact_never_reads_as_more_trusted_than_turbo_discover_treat
         ({"event_type": "pull_request", "pr_draft": False, "skip_reason": "disabled"}, [], "unnarrowed"),
         ({"event_type": "pull_request", "pr_draft": True}, ["run-ci-backend"], "forced"),
         ({"event_type": "pull_request", "rearmed_by_queue_kick": True}, [], "recovery"),
+        ({"event_type": "pull_request", "queue_kick_state_read": False}, [], "recovery"),
+        ({"event_type": "pull_request", "queue_gated_cascades_disabled": True}, [], "recovery"),
+        ({"event_type": "pull_request"}, [], "ready"),
         ({"event_type": "schedule"}, [], "master"),
     ],
-    ids=["queue-heads-open-as-drafts", "draft-ranks-above-kill-switch", "kill-switch", "label", "rearmed", "cron"],
+    ids=[
+        "queue-heads-open-as-drafts",
+        "draft-ranks-above-kill-switch",
+        "kill-switch",
+        "label",
+        "rearmed",
+        "kick-state-unread",
+        "queue-gate-switch",
+        "predates-kick-lookup",
+        "cron",
+    ],
 )
 def test_stage_follows_the_recorded_run(telemetry: dict[str, Any], labels: list[str], stage: str) -> None:
     assert run_facts(telemetry, labels).stage() == stage

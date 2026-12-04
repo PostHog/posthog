@@ -473,6 +473,10 @@ class RunFacts:
         self.kill_switch = telemetry.get("skip_reason") == "disabled"
         self.full_pass = bool(telemetry.get("full_run_already_passed"))
         self.rearmed = bool(telemetry.get("rearmed_by_queue_kick"))
+        # A run of a turbo-discover.js that predates the queue-kick lookup reports neither key and ignores both inputs,
+        # so the defaults keep such a run on `ready`.
+        self.kick_state_read = bool(telemetry.get("queue_kick_state_read", True))
+        self.queue_gate_disabled = bool(telemetry.get("queue_gated_cascades_disabled", False))
         self.legacy_changed = self.event != "pull_request" or changes.flag("legacy")
         self.schema_changed = self.event != "pull_request" or changes.flag("schema")
         self.skip_product_tests = discover.dropped("SKIP_PRODUCT_TESTS")
@@ -500,7 +504,7 @@ class RunFacts:
             return "draft"
         if self.kill_switch:
             return "unnarrowed"
-        if self.rearmed:
+        if self.rearmed or not self.kick_state_read or self.queue_gate_disabled:
             return "recovery"
         return "ready"
 
@@ -565,6 +569,8 @@ class Reproduction:
                 "PR_DRAFT": str(facts.draft).lower() if facts.is_pull_request() else "",
                 "FULL_RUN_ALREADY_PASSED": str(facts.full_pass).lower(),
                 "QUEUE_KICK_REARMED": str(facts.rearmed).lower(),
+                "QUEUE_KICK_STATE_READ": str(facts.kick_state_read).lower(),
+                "QUEUE_GATED_CASCADES_DISABLED": str(facts.queue_gate_disabled).lower(),
                 "RUN_NEW_EVENTS_SCHEMA": str("test-new-events-schema" in facts.labels).lower(),
                 "SKIP_PRODUCT_TESTS": ",".join(facts.skip_product_tests),
             }
@@ -832,6 +838,8 @@ class Recorder:
                     "kill_switch": facts.kill_switch,
                     "history": "full pass" if facts.full_pass else "no full pass",
                     "rearmed_by_queue_kick": facts.rearmed,
+                    "queue_kick_state_read": facts.kick_state_read,
+                    "queue_gated_cascades_disabled": facts.queue_gate_disabled,
                 },
             },
             "evidence": files,

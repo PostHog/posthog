@@ -25,7 +25,8 @@
 // a full run passed, the units an operator skips, and the head it describes. It reads the history
 // only when the stage would be `ready`; a failed read gives `recovery`, which defers less.
 // Further input: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_HEAD_REF,
-//         DISABLE_BACKEND_TEST_SELECTION, SKIP_PRODUCT_TESTS, and the head .test_quarantine.json.
+//         DISABLE_BACKEND_TEST_SELECTION, DISABLE_QUEUE_GATED_PRODUCT_CASCADES, SKIP_PRODUCT_TESTS, and the head
+//         .test_quarantine.json.
 
 const { execFileSync } = require('child_process')
 
@@ -122,8 +123,10 @@ const UNITS_DIR = 'products'
 // The stage of this run, in the order postmono.toml's stages assume. The label is a person's request
 // for everything, so it outranks the queue; the kill switch outranks draft, so a draft under the switch
 // narrows nothing. `readHistory` resolves to the full-run lookup, { passed, rearmedByQueueKick }, or null
-// when the read failed. It is called only for a run that reaches `ready`.
-async function resolveStage({ event, labels, headRef, draft, killSwitch, readHistory }) {
+// when the read failed. It is called only for a run that reaches `ready`. `queueGateDisabled` is the
+// DISABLE_QUEUE_GATED_PRODUCT_CASCADES switch: `recovery` keeps every product cascade for the pull request
+// and leaves the rest of the narrowing as it is.
+async function resolveStage({ event, labels, headRef, draft, killSwitch, queueGateDisabled = false, readHistory }) {
     if (event !== 'pull_request') {
         return { stage: 'master', fullPass: false, source: event || 'unknown' }
     }
@@ -138,6 +141,9 @@ async function resolveStage({ event, labels, headRef, draft, killSwitch, readHis
     }
     if (draft) {
         return { stage: 'draft', fullPass: false, source: 'draft pull request' }
+    }
+    if (queueGateDisabled) {
+        return { stage: 'recovery', fullPass: false, source: 'DISABLE_QUEUE_GATED_PRODUCT_CASCADES' }
     }
     const history = await readHistory()
     if (history === null) {
@@ -276,6 +282,7 @@ async function writeFacts(file) {
         headRef: process.env.GITHUB_HEAD_REF ?? '',
         draft: pullRequest.draft === true,
         killSwitch: process.env.DISABLE_BACKEND_TEST_SELECTION === 'true',
+        queueGateDisabled: process.env.DISABLE_QUEUE_GATED_PRODUCT_CASCADES === 'true',
         readHistory: async () => {
             try {
                 return await readFullRunState()

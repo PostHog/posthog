@@ -204,9 +204,23 @@ later = "queue"
 unless_triggered = ["schema"]
 why = "the selector's subset runs; the queue runs the rest"
 
+[[stages.defer]]
+# A product cascade with the selector's subset runs that subset and the units the diff reached, as turbo-discover.js
+# does for a cascade the merge queue gates. A model or migration file, or a file outside products/, keeps the full
+# run, as do a lib that core imports and a schema change. A missing, failed or empty selection makes the cascade
+# `uncertain`, and a full-run request adds `selector_full`, so both keep the full run too.
+groups = ["units", "django"]
+kinds = ["unit_cascade"]
+later = "queue"
+unless_triggered = ["schema", "libs"]
+unless_models = true
+unless_outside_units = true
+why = "the queue runs the full matrices before a product cascade lands"
+
 [[stages.after_full_pass]]
-# Only the selector's full-run request is waived: a product cascade runs again after a full pass, as in
-# turbo-discover.js. A schema change blocks the waiver, and a lib that core imports keeps the product matrix whole.
+# Only the selector's full-run request is waived: a product cascade that the row above keeps runs again after a full
+# pass, as in turbo-discover.js. A schema change blocks the waiver, and a lib that core imports keeps the product
+# matrix whole.
 groups = ["units"]
 kinds = ["selector_full"]
 later = "queue"
@@ -221,7 +235,8 @@ unless_triggered = ["schema"]
 why = "a full run already passed on this PR; the queue runs everything again"
 
 [[stages]]
-# A re-armed or unreadable queue kick: ready's rows, no history rows.
+# A re-armed or unreadable queue kick, or the DISABLE_QUEUE_GATED_PRODUCT_CASCADES switch: ready's rows less the
+# product cascade row, and no history rows.
 name = "recovery"
 
 [[stages.defer]]
