@@ -33,8 +33,8 @@ class SSRFBlockedError(Exception):
     which a retry does not change.
     """
 
-    def __init__(self, reason: str, *, host_not_found: bool = False) -> None:
-        super().__init__(reason)
+    def __init__(self, *args: object, host_not_found: bool = False) -> None:
+        super().__init__(*args)
         self.host_not_found = host_not_found
 
 
