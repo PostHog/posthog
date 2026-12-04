@@ -7,7 +7,7 @@ from django.db.models import Q, QuerySet
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.cdp.backend.flag_gated_templates import hidden_gated_template_ids
+from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, hidden_gated_template_ids
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.workflows.backend.facade.contracts import (
     FunctionTemplateSchema,
@@ -134,9 +134,22 @@ def delete_template(*, template_id: UUID, team_id: int, organization_id: UUID) -
     _visible_templates(team_id, organization_id).filter(id=template_id).delete()
 
 
-def list_global_templates() -> list[dict[str, Any]]:
-    # A copy, so a caller that sorts the list cannot reorder the shared cache.
-    return list(load_global_templates())
+def list_global_templates(team: Team | None = None) -> list[dict[str, Any]]:
+    """The global templates this team can use. A template with a flag-gated step is left out
+    until the team has that step, because a workflow made from it cannot be turned on.
+
+    Without a team, for a caller that is not signed in, every template with a gated step is left out.
+    """
+    hidden_step_ids = set(FLAG_GATED_TEMPLATE_IDS) if team is None else set(hidden_gated_template_ids(team))
+    # A new list, so a caller that sorts it cannot reorder the shared cache.
+    return [
+        template
+        for template in load_global_templates()
+        if not any(
+            (action.get("config") or {}).get("template_id") in hidden_step_ids
+            for action in template.get("actions") or []
+        )
+    ]
 
 
 def get_global_template(template_id: str) -> dict[str, Any] | None:

@@ -303,7 +303,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
 
         # Load global templates from files
         try:
-            file_templates = list_global_templates()
+            file_templates = list_global_templates(self.team)
         except Exception as e:
             logger.warning("Failed to load global templates from files", error=str(e))
             file_templates = []
