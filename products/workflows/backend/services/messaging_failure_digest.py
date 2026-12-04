@@ -50,7 +50,9 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                MessagingFailureDigest.objects.filter(id__in=[digest.id for digest in digests]).update(sent_at=now)
+                MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
+                    sent_at=now
+                )
                 if _send_digest(user_id, digests):
                     sent += 1
         except Exception:
