@@ -1,11 +1,14 @@
+from urllib.parse import parse_qs, urlparse
+
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import router
 from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.models.oauth import live_oauth_access_tokens, revoke_oauth_session
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX
@@ -142,11 +145,28 @@ class TestAgenticLogin(ProvisioningTestBase):
         self.user.save(update_fields=["is_email_verified"])
         self._get_bearer_token()
 
+    def _link_record(self, **fields: object) -> dict[str, object]:
+        connection = OAuthRefreshToken.objects.get(user=self.user, application=self.partner, revoked__isnull=True)
+        return {
+            "application_id": str(self.partner.id),
+            "token_family": str(connection.token_family),
+            "user_id": self.user.id,
+            "team_id": self.team.id,
+            **fields,
+        }
+
+    def _mint_link(self, access_token: str) -> str:
+        res = self._post_with_bearer(
+            "/api/agentic/provisioning/deep_links", data={"purpose": "dashboard"}, token=access_token
+        )
+        self.client.logout()
+        return parse_qs(urlparse(res.json()["url"]).query)["token"][0]
+
     def _create_deep_link_token(self) -> str:
         token = "test_deep_link_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id},
+            self._link_record(),
             timeout=600,
         )
         return token
@@ -164,6 +184,46 @@ class TestAgenticLogin(ProvisioningTestBase):
         res = self.client.get(f"/agentic/login?token={token}")
         assert res["Location"] == "/?error=expired_or_invalid_token"
         assert "_auth_user_id" not in self.client.session
+
+    @parameterized.expand([("reconnect", False), ("refresh", True)])
+    def test_link_logs_in_only_while_the_connection_that_minted_it_lives(self, change: str, logs_in: bool) -> None:
+        tokens = self._request_bearer_token().json()
+        link_token = self._mint_link(tokens["access_token"])
+        if change == "reconnect":
+            revoke_oauth_session(
+                access_token=live_oauth_access_tokens(self.user).filter(application=self.partner).first()
+            )
+            self._get_bearer_token()
+        else:
+            refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], **self._client_auth()}
+            assert self._post_api("/api/agentic/oauth/token", refresh).status_code == 200
+
+        res = self.client.get(f"/agentic/login?token={link_token}")
+
+        assert res["Location"] == (f"/project/{self.team.id}" if logs_in else "/?error=expired_or_invalid_token")
+        assert ("_auth_user_id" in self.client.session) is logs_in
+
+    def test_connection_without_a_token_family_mints_a_working_link(self):
+        OAuthRefreshToken.objects.filter(user=self.user, application=self.partner).update(token_family=None)
+        link_token = self._mint_link(live_oauth_access_tokens(self.user).get(application=self.partner).token)
+
+        res = self.client.get(f"/agentic/login?token={link_token}")
+
+        assert res["Location"] == f"/project/{self.team.id}"
+
+    def test_connection_check_reads_the_writer_when_token_reads_go_to_a_replica(self):
+        token = self._create_deep_link_token()
+        normal_read = router.db_for_read
+
+        def read_tokens_from_replica(model: type, **hints: object) -> str:
+            if model in {OAuthAccessToken, OAuthRefreshToken}:
+                return "unavailable_replica"
+            return normal_read(model, **hints)
+
+        with patch.object(router, "db_for_read", side_effect=read_tokens_from_replica):
+            res = self.client.get(f"/agentic/login?token={token}")
+
+        assert res["Location"] == f"/project/{self.team.id}"
 
     def test_disconnect_after_the_link_checks_still_stops_the_login(self):
         token = self._create_deep_link_token()
@@ -225,7 +285,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_no_team_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": None},
+            self._link_record(team_id=None),
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -236,7 +296,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_expired_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id},
+            self._link_record(),
             timeout=0,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -247,7 +307,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_deleted_user_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.partner.id), "user_id": 999999, "team_id": self.team.id},
+            self._link_record(user_id=999999),
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -323,12 +383,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_fragment_path_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {
-                "application_id": str(self.partner.id),
-                "user_id": self.user.id,
-                "team_id": self.team.id,
-                "path": f"/project/{self.team.id}/replay#id=abc123",
-            },
+            self._link_record(path=f"/project/{self.team.id}/replay#id=abc123"),
             timeout=600,
         )
 
@@ -342,7 +397,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         target = f"/project/{self.team.id}/replay/abc123-DEF"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id, "path": target},
+            self._link_record(path=target),
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -353,12 +408,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_unsafe_path_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {
-                "application_id": str(self.partner.id),
-                "user_id": self.user.id,
-                "team_id": self.team.id,
-                "path": "//evil.com",
-            },
+            self._link_record(path="//evil.com"),
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")

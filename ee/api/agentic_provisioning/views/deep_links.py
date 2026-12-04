@@ -20,7 +20,12 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
-from posthog.models.oauth import OAuthAccessToken, has_live_oauth_connection, login_with_live_oauth_connection
+from posthog.models.oauth import (
+    OAuthAccessToken,
+    has_live_oauth_connection,
+    login_with_live_oauth_connection,
+    oauth_connection_family,
+)
 from posthog.models.oauth_provisioning import PartnerTier
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -110,6 +115,7 @@ class DeepLinksView(BearerResourceAPIView):
             {
                 "user_id": access_token.user_id,
                 "application_id": str(access_token.application_id),
+                "token_family": str(oauth_connection_family(access_token)),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,
@@ -197,7 +203,7 @@ def agentic_login(request: Any) -> HttpResponseBase:
         logger.warning("agentic_login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
 
-    if not has_live_oauth_connection(user, link_data.get("application_id")):
+    if not has_live_oauth_connection(user, link_data.get("application_id"), link_data.get("token_family")):
         capture_deep_link_event("application_disconnected", user_id=user_id)
         logger.warning("agentic_login.application_disconnected", user_id=user_id)
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
@@ -212,7 +218,9 @@ def agentic_login(request: Any) -> HttpResponseBase:
     if refusal is not None:
         return refusal
 
-    if not login_with_live_oauth_connection(request, user, link_data.get("application_id")):
+    if not login_with_live_oauth_connection(
+        request, user, link_data.get("application_id"), link_data.get("token_family")
+    ):
         capture_deep_link_event("application_disconnected", user_id=user_id)
         logger.warning("agentic_login.application_disconnected", user_id=user_id)
         return HttpResponseRedirect("/?error=expired_or_invalid_token")

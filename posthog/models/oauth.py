@@ -947,14 +947,28 @@ def live_oauth_refresh_tokens(user: "User") -> models.QuerySet[OAuthRefreshToken
     return OAuthRefreshToken.objects.filter(user=user, revoked__isnull=True)
 
 
-def has_live_oauth_connection(user: "User", application_id: object) -> bool:
+def oauth_connection_family(access_token: OAuthAccessToken) -> uuid.UUID | None:
+    """Refresh carries a connection's family forward and a disconnect deletes it, so state bound to the family
+    outlives a refresh but not a disconnect and reconnect."""
+    refresh_tokens = OAuthRefreshToken.objects.using(router.db_for_write(OAuthRefreshToken)).filter(
+        access_token=access_token, revoked__isnull=True
+    )
+    # A refresh token without a family gets one here, so every connection has a family to bind to.
+    refresh_tokens.filter(token_family__isnull=True).update(token_family=uuid.uuid4())
+    return refresh_tokens.values_list("token_family", flat=True).first()
+
+
+def has_live_oauth_connection(user: "User", application_id: object, token_family: object) -> bool:
     try:
-        return (
-            live_oauth_access_tokens(user).filter(application_id=application_id).exists()
-            or live_oauth_refresh_tokens(user).filter(application_id=application_id).exists()
-        )
-    except (ValidationError, ValueError):
+        app_uuid, family = uuid.UUID(str(application_id)), uuid.UUID(str(token_family))
+    except ValueError:
         return False
+    return (
+        live_oauth_refresh_tokens(user)
+        .using(router.db_for_write(OAuthRefreshToken))
+        .filter(application_id=app_uuid, token_family=family)
+        .exists()
+    )
 
 
 def has_live_third_party_oauth_access(user: "User") -> bool:
@@ -1010,7 +1024,9 @@ def lock_oauth_connection(*, user_id: int, application_id: uuid.UUID) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", [user_id, str(application_id)])
 
 
-def login_with_live_oauth_connection(request: HttpRequest, user: "User", application_id: object) -> bool:
+def login_with_live_oauth_connection(
+    request: HttpRequest, user: "User", application_id: object, token_family: object
+) -> bool:
     try:
         app_uuid = uuid.UUID(str(application_id))
     except ValueError:
@@ -1018,7 +1034,7 @@ def login_with_live_oauth_connection(request: HttpRequest, user: "User", applica
     with transaction.atomic():
         # A disconnect revokes the app's tokens under this lock, so the session exists before it or not at all.
         lock_oauth_connection(user_id=user.id, application_id=app_uuid)
-        if not has_live_oauth_connection(user, app_uuid):
+        if not has_live_oauth_connection(user, app_uuid, token_family):
             return False
         auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     return True

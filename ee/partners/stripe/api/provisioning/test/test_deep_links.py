@@ -7,7 +7,7 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.models.oauth import live_oauth_access_tokens, revoke_oauth_session
+from posthog.models.oauth import OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
@@ -21,11 +21,44 @@ LOGIN_URL = f"{BASE_PATH}/login"
 class TestDeepLinks(StripeProvisioningTestBase):
     def _cache_deep_link_token(self, token: str) -> None:
         self._get_bearer_token()
+        connection = OAuthRefreshToken.objects.get(user=self.user, application=self.stripe_app, revoked__isnull=True)
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"application_id": str(self.stripe_app.id), "user_id": self.user.id, "team_id": self.team.id},
+            {
+                "application_id": str(self.stripe_app.id),
+                "token_family": str(connection.token_family),
+                "user_id": self.user.id,
+                "team_id": self.team.id,
+            },
             timeout=600,
         )
+
+    @parameterized.expand([("reconnect", False), ("refresh", True)])
+    def test_link_logs_in_only_while_the_connection_that_minted_it_lives(self, change: str, logs_in: bool) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        tokens = self._request_bearer_token().json()
+        minted = self._post_signed_with_bearer(
+            DEEP_LINKS_URL, data={"purpose": "dashboard"}, token=tokens["access_token"]
+        )
+        link_token = parse_qs(urlparse(minted.json()["url"]).query)["token"][0]
+        if change == "reconnect":
+            revoke_oauth_session(
+                access_token=live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+            )
+            self._get_bearer_token()
+        else:
+            refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+            res = self._post_signed(
+                f"{BASE_PATH}/oauth/token", refresh, content_type="application/x-www-form-urlencoded"
+            )
+            assert res.status_code == 200
+        self.client.logout()
+
+        res = self.client.get(f"{LOGIN_URL}?token={link_token}")
+
+        assert res["Location"] == (f"/project/{self.team.id}" if logs_in else "/?error=expired_or_invalid_token")
+        assert ("_auth_user_id" in self.client.session) is logs_in
 
     def test_malformed_token_is_rejected_without_a_cache_read(self):
         with patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()):

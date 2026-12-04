@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import math
+import uuid
 import base64
 import hashlib
 import secrets
@@ -35,7 +36,7 @@ from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -420,6 +421,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -560,6 +562,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(
@@ -1035,6 +1038,7 @@ class DeepLinksView(StripeResourceAPIView):
             {
                 "user_id": access_token.user_id,
                 "application_id": str(access_token.application_id),
+                "token_family": str(oauth_connection_family(access_token)),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

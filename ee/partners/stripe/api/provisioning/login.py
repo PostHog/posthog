@@ -164,7 +164,7 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         logger.warning("stripe_provisioning.login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
 
-    if not has_live_oauth_connection(user, link_data.get("application_id")):
+    if not has_live_oauth_connection(user, link_data.get("application_id"), link_data.get("token_family")):
         _capture("application_disconnected", user_id=user_id)
         logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
@@ -179,7 +179,9 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     if refusal is not None:
         return refusal
 
-    if not login_with_live_oauth_connection(request, user, link_data.get("application_id")):
+    if not login_with_live_oauth_connection(
+        request, user, link_data.get("application_id"), link_data.get("token_family")
+    ):
         _capture("application_disconnected", user_id=user_id)
         logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
