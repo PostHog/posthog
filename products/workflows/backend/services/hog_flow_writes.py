@@ -275,10 +275,23 @@ def save_validated_workflow(
     hog_flow_id: UUID,
     validated_data: dict | None = None,
     validate: Callable[[WorkflowEditState], dict[str, Any] | None] | None = None,
-) -> HogFlow | None:
+) -> None:
     """Write a workflow's validated fields to the live row, with no draft routing, revision bump or
-    follow-ups. For callers outside a request: enabling a workflow and the bytecode refresh. Returns the
-    saved row, or None when `validate` declined the write."""
+    follow-ups. For callers outside a request: enabling a workflow and the bytecode refresh."""
+    save_validated_workflow_row(
+        team_id=team_id, hog_flow_id=hog_flow_id, validated_data=validated_data, validate=validate
+    )
+
+
+def save_validated_workflow_row(
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    validated_data: dict | None = None,
+    validate: Callable[[WorkflowEditState], dict[str, Any] | None] | None = None,
+) -> HogFlow | None:
+    """`save_validated_workflow` for callers inside the workflows product. Returns the saved row, or None
+    when `validate` declined the write."""
     # The save writes every column. Lock the read so that a concurrent write, such as a staff email
     # sending pause or template sync, either lands before validation or waits for this save.
     with transaction.atomic():

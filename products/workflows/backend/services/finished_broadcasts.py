@@ -33,7 +33,7 @@ from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
 from products.workflows.backend.services.hog_flow_activity import log_workflow_activity
 from products.workflows.backend.services.hog_flow_schedules import BATCH_DISPATCH_RETRY_WINDOW
-from products.workflows.backend.services.hog_flow_writes import field_values, save_validated_workflow
+from products.workflows.backend.services.hog_flow_writes import field_values, save_validated_workflow_row
 
 logger = structlog.get_logger(__name__)
 
@@ -175,7 +175,7 @@ def _archive(team: Team, hog_flow_id: UUID, batch_job_id: UUID | None) -> Broadc
         before = field_values(HogFlow.objects.get(team_id=team.id, pk=locked.id))
         return {"status": HogFlow.State.ARCHIVED, "archived_as_sent": True}
 
-    after = save_validated_workflow(team_id=team.id, hog_flow_id=hog_flow_id, validate=archive_under_lock)
+    after = save_validated_workflow_row(team_id=team.id, hog_flow_id=hog_flow_id, validate=archive_under_lock)
     if after is not None:
         log_workflow_activity(
             actor=WorkflowActor(
@@ -268,7 +268,7 @@ def restore_broadcast_archived_as_sent(*, actor: WorkflowActor, hog_flow_id: UUI
         before = field_values(row)
         return {"status": HogFlow.State.ACTIVE}
 
-    after = save_validated_workflow(team_id=actor.team_id, hog_flow_id=hog_flow_id, validate=restore_under_lock)
+    after = save_validated_workflow_row(team_id=actor.team_id, hog_flow_id=hog_flow_id, validate=restore_under_lock)
     if after is None:
         return False
     log_workflow_activity(
