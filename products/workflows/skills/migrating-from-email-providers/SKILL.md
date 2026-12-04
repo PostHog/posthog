@@ -2,7 +2,7 @@
 name: migrating-from-email-providers
 metadata:
   audience: customer
-description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes, email templates or the images they use from another provider. For Customer.io automations use migrating-from-customer-io.'
+description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun, Mailchimp or Mailtrap to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun, Mailchimp or Mailtrap to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes, email templates or the images they use from another provider. For Customer.io automations use migrating-from-customer-io.'
 ---
 
 # Moving from another email provider
@@ -11,7 +11,7 @@ PostHog copies a team's data in one background import. The team then sets up DNS
 
 Call `provider-imports-providers` first. It lists the tools this project can import from, the steps of each, and the next steps to read out at the end. If the team's tool isn't listed, the import isn't turned on for this project, so stop and say so.
 
-The sections below use Resend as the example. For Postmark, also read [Postmark](#postmark), for SendGrid, [SendGrid](#sendgrid), for Mailgun, [Mailgun](#mailgun), and for Mailchimp, [Mailchimp](#mailchimp).
+The sections below use Resend as the example. For Postmark, also read [Postmark](#postmark), for SendGrid, [SendGrid](#sendgrid), for Mailgun, [Mailgun](#mailgun), for Mailchimp, [Mailchimp](#mailchimp), and for Mailtrap, [Mailtrap](#mailtrap).
 
 ## What moves
 
@@ -150,3 +150,13 @@ Follow the same steps, with these differences.
 | Campaigns                                               | Library templates in Liquid                                                 | Fixes the notes and sends a test                 |
 
 `*|FNAME|*`, `*|LNAME|*` and `*|EMAIL|*` read the person properties `first_name`, `last_name` and `email`. Other merge tags read the person property of the same name, such as `*|COMPANY|*` reading `COMPANY`, and `contacts` copies those from the merge fields to each subscribed contact's person. The team sends them to PostHog for people who join later. Simple `*|IF:|*` conditions convert to Liquid. Any tag PostHog can't convert stays as written and is named in the template's notes. Images stay on Mailchimp's servers until step 9 copies them, so do that before the team closes the account. Hidden groups, customer journeys, classic automations, signup forms and reports stay behind.
+
+## Mailtrap
+
+**Key.** An API token from Mailtrap's API tokens page, with access to the whole account so it can read contacts, suppressions, templates and domains. The token decides which account PostHog reads. A token that can't read a step's data is refused before the run starts, or, for templates, when that step runs. PostHog deletes the token when the run ends.
+
+**Steps.** `suppressions` adds hard bounces, which block all email, and spam complaints and manual imports, which block marketing email only, while Mailtrap blocks all email to them. Addresses that unsubscribed are opted out of marketing email instead. `opt_outs` opts out contacts whose status is unsubscribed. `contacts` needs both in the same run, matches each contact to a person by email, copies the contact's custom fields to the person where PostHog has no value, and fills a cohort for all contacts and one per contact list. Unsubscribed contacts stay out of every cohort.
+
+**Templates.** Each email template is copied with its Mailtrap UUID as the key, so an app that sends by template UUID changes the least. Values, `if`, `unless`, `each` and `with` convert to Liquid, and the values the app sent as `template_variables` become `variables.<name>`. Any other tag stays as written and is named in the template's notes. Mailtrap templates have no sender, so the team picks one.
+
+**What stays behind.** `domains` only lists each sending domain with Mailtrap's DNS records and the clashes to fix, such as Mailtrap already using the `feedback` subdomain. Campaigns, automations, sandbox inboxes, webhooks, send history and stats stay in Mailtrap, because its API doesn't share them.

@@ -128,6 +128,12 @@ class ContactCollector:
             raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
         return row
 
+    def add_memberships(self, count: int) -> None:
+        """Counts list memberships that `add` didn't, for a provider whose contacts name the lists they're on."""
+        self._memberships += count
+        if self._memberships > MAX_CONTACT_MEMBERSHIPS:
+            raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
+
     @property
     def everyone(self) -> tuple[dict[str, str], ...]:
         return tuple(self._rows.values())

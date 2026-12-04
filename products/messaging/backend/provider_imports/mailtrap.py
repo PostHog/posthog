@@ -87,14 +87,21 @@ TOO_MANY_LISTS_MESSAGE = (
 # The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 CONTACT_OPT_OUT_STEPS = ("suppressions", "opt_outs")
-# What each step reads, for the token check. Mailtrap's token permissions are per resource.
-# A suppressions read counts against a limit of 10 a minute, so its probe asks for one address.
-_PROBES: Mapping[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
-    "suppressions": ("/api/suppressions", "suppressions", (("email", "probe@example.com"),)),
-    "opt_outs": ("/api/contacts", "contacts", ()),
-    "contacts": ("/api/contacts", "contacts", ()),
-    "templates": ("/api/email_templates", "templates", ()),
-    "domains": ("/api/domains", "sending domains", ()),
+# What each step reads, named when the token can't read it. Mailtrap's token permissions are per resource.
+_READS: Mapping[str, str] = {
+    "suppressions": "suppressions",
+    "opt_outs": "contacts",
+    "contacts": "contacts",
+    "templates": "templates",
+    "domains": "sending domains",
+}
+# Small reads that check access before the run starts. Templates arrive in one large response, so the templates step
+# finds out when it runs. A suppressions read counts against a limit of 10 a minute, so its probe asks for one address.
+_PROBES: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]] = {
+    "suppressions": ("/api/suppressions", (("email", "probe@example.com"),)),
+    "opt_outs": ("/api/contacts", ()),
+    "contacts": ("/api/contacts", ()),
+    "domains": ("/api/domains", ()),
 }
 _SUPPRESSION_TYPES: Mapping[str, tuple[SuppressionSource, str]] = {
     "hard bounce": (SuppressionSource.BOUNCE, "Imported from Mailtrap (hard bounce)"),
@@ -147,6 +154,7 @@ class MailtrapImportProvider(ImportProvider):
                 ("opted_out", "Unsubscribed, now opted out of marketing email"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
+                ("unknown_type", "Skipped because PostHog doesn't know why Mailtrap suppressed them"),
             ),
         ),
         ImportStepSpec(
@@ -221,9 +229,9 @@ class MailtrapImportProvider(ImportProvider):
         )
         with _translated_errors(INVALID_TOKEN_MESSAGE):
             client.rows("/api/accounts")
-        probes = dict.fromkeys(_PROBES[step] for step in steps if step in _PROBES)
-        for path, what, params in probes:
-            with _translated_errors(CANNOT_READ_MESSAGE.format(what=what)):
+        probes = dict.fromkeys((*_PROBES[step], _READS[step]) for step in steps if step in _PROBES)
+        for path, params, what in probes:
+            with _translated_errors(INVALID_TOKEN_MESSAGE, CANNOT_READ_MESSAGE.format(what=what)):
                 client.get(path, dict(params) or None)
         return ImportCredentials(api_key=api_key)
 
@@ -231,7 +239,10 @@ class MailtrapImportProvider(ImportProvider):
         if not context.api_key:
             raise ImportCredentialsMissing(EXPIRED_TOKEN_MESSAGE)
         client = MailtrapClient(context.api_key)
-        with _translated_errors(LOST_ACCESS_MESSAGE):
+        # A step the token check already read only loses access while the run goes on.
+        checked = step in _PROBES or step not in _READS
+        cannot_read = LOST_ACCESS_MESSAGE if checked else CANNOT_READ_MESSAGE.format(what=_READS[step])
+        with _translated_errors(LOST_ACCESS_MESSAGE, cannot_read):
             match step:
                 case "suppressions":
                     yield from _fetch_suppressions(client, context, checkpoint)
@@ -250,10 +261,12 @@ class MailtrapImportProvider(ImportProvider):
 
 
 @contextmanager
-def _translated_errors(rejected_message: str) -> Iterator[None]:
+def _translated_errors(rejected_message: str, denied_message: str | None = None) -> Iterator[None]:
     try:
         yield
-    except (MailtrapTokenRejected, MailtrapAccessDenied) as e:
+    except MailtrapAccessDenied as e:
+        raise ImportCredentialsInvalid(denied_message or rejected_message) from e
+    except MailtrapTokenRejected as e:
         raise ImportCredentialsInvalid(rejected_message) from e
     except MailtrapRateLimited as e:
         raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
@@ -285,6 +298,7 @@ def _save_suppressions(context: ImportContext, entries: list[dict[str, Any]]) ->
     imported: dict[str, ImportedSuppression] = {}
     unsubscribed: dict[str, list[str]] = {}
     invalid = 0
+    unknown = 0
     for entry in entries:
         kind = str(entry.get("type") or "").strip().lower()
         if kind == _UNSUBSCRIBED:
@@ -295,7 +309,10 @@ def _save_suppressions(context: ImportContext, entries: list[dict[str, Any]]) ->
             continue
         email = normalized_email(entry.get("email"))
         origin = _SUPPRESSION_TYPES.get(kind)
-        if email is None or origin is None:
+        if origin is None:
+            unknown += 1
+            continue
+        if email is None:
             invalid += 1
             continue
         source, reason = origin
@@ -320,6 +337,7 @@ def _save_suppressions(context: ImportContext, entries: list[dict[str, Any]]) ->
             "opted_out": opted_out,
             "already_present": result.already_present + len(unsubscribed) - opted_out,
             "invalid": invalid,
+            "unknown_type": unknown,
         },
     )
 
@@ -390,9 +408,15 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
             if contact.get("status") == "unsubscribed":
                 unsubscribed.add(row["email"].lower())
             list_ids = contact.get("list_ids")
-            for list_id in dict.fromkeys(map(str, list_ids if isinstance(list_ids, list) else [])):
-                if list_id in members:
-                    members[list_id].append(row)
+            on_lists = [
+                list_id
+                for list_id in dict.fromkeys(map(str, list_ids if isinstance(list_ids, list) else []))
+                if list_id in members
+            ]
+            # Each list's cohort holds its own copy of the contact, so the step's limit counts every membership.
+            contacts.add_memberships(len(on_lists))
+            for list_id in on_lists:
+                members[list_id].append(row)
     non_members = frozenset(unsubscribed)
     everyone = ContactList(
         cohort_name="Mailtrap contacts",

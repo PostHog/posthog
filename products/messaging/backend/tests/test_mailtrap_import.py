@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -13,10 +14,12 @@ from products.messaging.backend.models.message_suppression import MessageSuppres
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.provider_imports import runs
-from products.messaging.backend.provider_imports.base import ImportCredentialsInvalid, ImportProviderUnavailable
-from products.messaging.backend.provider_imports.mailtrap import MailtrapImportProvider
+from products.messaging.backend.provider_imports.base import (
+    ImportCredentialsInvalid,
+    ImportProviderUnavailable,
+    ImportTooLarge,
+)
 from products.messaging.backend.provider_imports.mailtrap_templates import convert_template
-from products.messaging.backend.services.mailtrap_client import MailtrapClient
 from products.messaging.backend.tests.fake_mailtrap import (
     DOMAIN_ONLY_TOKEN,
     FULL_TOKEN,
@@ -83,7 +86,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert "leaver@example.com" not in rows
         assert self._preferences()["leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"]) == (1202, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1202, 1, 1, 1)
+        assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
         assert last_ids[-2:] == [None, "00000000-0000-4000-8000-000000001099"]
         assert run.status == "completed"
@@ -92,6 +96,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         people = PeopleImportRecorder(self)
         # More than one page of 50, so the second page needs the token of the first.
         self.state.grow("contacts", 60)
+        self.state.failures["/api/contacts/lists"] = [429]
 
         run = self._run(CONTACT_RUN, finish=False)
 
@@ -124,6 +129,7 @@ class TestMailtrapImport(_MailtrapTestCase):
 
     def test_templates_convert_to_liquid_keyed_by_uuid_and_skip_what_exists_or_is_empty(self) -> None:
         MessageTemplate.objects.create(team=self.team, name="Mine", key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b")
+        self.state.failures["/api/email_templates"] = [500]
 
         run = self._run(["templates"])
 
@@ -148,54 +154,71 @@ class TestMailtrapImport(_MailtrapTestCase):
 
     @parameterized.expand(
         [
-            ("wrong_token", "not-a-real-token", ["templates"], "rejected this API token"),
-            ("token_without_contact_access", DOMAIN_ONLY_TOKEN, CONTACT_RUN, "can't read suppressions"),
+            ("wrong_token", "not-a-real-token", ["templates"], ImportCredentialsInvalid, "rejected this API token"),
+            (
+                "token_without_contact_access",
+                DOMAIN_ONLY_TOKEN,
+                CONTACT_RUN,
+                ImportCredentialsInvalid,
+                "can't read suppressions",
+            ),
+            ("mailtrap_down", FULL_TOKEN, ["templates"], ImportProviderUnavailable, "HTTP 503"),
         ]
     )
     def test_a_token_that_cant_read_the_steps_is_refused_before_the_run_starts(
-        self, _name: str, token: str, steps: list[str], message: str
+        self, name: str, token: str, steps: list[str], error: type[Exception], message: str
     ) -> None:
-        with self.assertRaisesMessage(ImportCredentialsInvalid, message):
+        if name == "mailtrap_down":
+            self.state.failures["/api/accounts"] = [503]
+        with self.assertRaisesMessage(error, message):
             runs.start_run(self.team.id, "mailtrap", steps, token, self.user.id)
         assert not ProviderImportRun.objects.for_team(self.team.id).exists()
 
+    def test_a_template_step_the_token_cant_read_names_templates(self) -> None:
+        run = runs.start_run(self.team.id, "mailtrap", ["templates"], DOMAIN_ONLY_TOKEN, self.user.id)
+        self.state.failures["/api/email_templates"] = [403]
+
+        with self.assertRaises(ImportCredentialsInvalid):
+            runs.run_step(self.team.id, run.id, "templates", attempt=1)
+
+        run.refresh_from_db()
+        assert "can't read templates" in run.progress["templates"]["last_error"]
+
+    def test_a_rate_limit_that_never_clears_fails_the_step_and_keeps_the_token_out(self) -> None:
+        run = runs.start_run(self.team.id, "mailtrap", ["domains"], FULL_TOKEN, self.user.id)
+        self.state.failures["/api/domains"] = [429] * 20
+
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, run.id, "domains", attempt=1)
+
+        run.refresh_from_db()
+        assert run.progress["domains"]["last_error"] == "Mailtrap kept asking PostHog to slow down. Import again later."
+        assert FULL_TOKEN not in json.dumps(run.progress)
+
+    def test_a_contact_cursor_that_never_moves_ends_the_step(self) -> None:
+        self.state.stuck_cursor = True
+
+        run = self._run(["opt_outs"])
+
+        assert run.status == "completed"
+        assert [request["query"].get("token") for request in self._requests("/api/contacts")][-2:] == [None, "stuck"]
+
+    def test_list_memberships_count_toward_the_contacts_limit(self) -> None:
+        PeopleImportRecorder(self)
+        self.state.grow("contacts", 60)
+        run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
+        for step in ("suppressions", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+
+        # 65 contacts fit, but with their 66 list memberships they don't.
+        with (
+            patch("products.messaging.backend.provider_imports.contacts.MAX_CONTACT_MEMBERSHIPS", 100),
+            self.assertRaises(ImportTooLarge),
+        ):
+            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
+
     def _requests(self, path: str) -> list[dict[str, Any]]:
         return [request for request in self.state.requests if request["path"] == path]
-
-
-class TestMailtrapClient(SimpleTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.state = FakeMailtrapState()
-        self.server = FakeMailtrapServer(self.state)
-        self.server.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-        settings_override = override_settings(MESSAGING_MAILTRAP_API_URL=self.server.url)
-        settings_override.enable()
-        self.addCleanup(settings_override.disable)
-        patcher = patch(f"{CLIENT}.time.sleep")
-        self.sleep = patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_a_rate_limit_waits_and_retries_and_one_that_lasts_names_no_token(self) -> None:
-        self.state.failures["/api/domains"] = [429, 429]
-        assert len(MailtrapClient(FULL_TOKEN).rows("/api/domains")) == 3
-
-        self.state.failures["/api/domains"] = [429] * 10
-        with self.assertRaises(Exception) as raised:
-            MailtrapClient(FULL_TOKEN, max_rate_limit_waits=2).rows("/api/domains")
-        assert FULL_TOKEN not in str(raised.exception)
-
-    def test_a_contact_cursor_that_does_not_move_ends_the_scan(self) -> None:
-        with patch(f"{CLIENT}.requests.get") as get:
-            get.return_value.status_code = 200
-            get.return_value.json.return_value = {
-                "data": [{"email": "a@example.com"}],
-                "pagination": {"next_token": "same"},
-            }
-            pages = list(MailtrapClient(FULL_TOKEN).contact_pages("same"))
-        assert len(pages) == 1 and pages[0].next_after is None
 
 
 class TestMailtrapTemplates(SimpleTestCase):
@@ -216,7 +239,7 @@ class TestMailtrapTemplates(SimpleTestCase):
         converted = convert_template({"subject": source, "body_html": "<p>x</p>"})
         assert converted.subject == expected
         assert all(any(tag in note for note in converted.notes) for tag in flagged)
-        assert bool(converted.notes) == bool(flagged)
+        assert any("can't convert" in note for note in converted.notes) == bool(flagged)
 
     def test_invalid_handlebars_stays_as_text_and_says_so(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<p>{{#each items}}never closed</p>"})
@@ -226,12 +249,3 @@ class TestMailtrapTemplates(SimpleTestCase):
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})
         assert "| raw" in converted.html
-
-
-class TestMailtrapCredentials(SimpleTestCase):
-    def test_a_server_error_after_retries_is_reported_as_unavailable(self) -> None:
-        with patch(f"{CLIENT}.requests.get") as get, patch(f"{CLIENT}.time.sleep"):
-            get.return_value.status_code = 503
-            get.return_value.ok = False
-            with self.assertRaises(ImportProviderUnavailable):
-                MailtrapImportProvider().check_credentials(1, FULL_TOKEN, {}, ["templates"])

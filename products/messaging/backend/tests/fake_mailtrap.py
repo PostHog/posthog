@@ -193,6 +193,7 @@ ACCOUNT: dict[str, Any] = {
         _suppression(5, "hard bounce", "Both@Example.com", "transactional"),
         _suppression(6, "spam complaint", "both@example.com", "bulk"),
         _suppression(7, "hard bounce", "", "transactional"),
+        _suppression(8, "greylisted", "unknown-kind@example.com"),
     ],
 }
 
@@ -203,6 +204,8 @@ class FakeMailtrapState:
         self.requests: list[dict[str, Any]] = []
         # Path -> statuses to answer with before answering normally.
         self.failures: dict[str, list[int]] = defaultdict(list)
+        # Answers every contacts page with the same next_token, as a broken cursor would.
+        self.stuck_cursor = False
         self.lock = threading.Lock()
 
     def grow(self, kind: str, count: int) -> None:
@@ -235,6 +238,7 @@ class _Handler(BaseHTTPRequestHandler):
                 state.failures.clear()
                 state.requests.clear()
                 state.account = deepcopy(ACCOUNT)
+            state.stuck_cursor = bool(body.get("stuck_cursor", state.stuck_cursor))
             for path, statuses in body.get("failures", {}).items():
                 state.failures[path] = list(statuses)
             state.account.update(body.get("account", {}))
@@ -263,7 +267,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "Incorrect API token"})
             if token == DOMAIN_ONLY_TOKEN and path.startswith(("/api/contacts", "/api/suppressions")):
                 return self._send(403, {"errors": "Access forbidden"})
-            status, body = _route(account, path, query)
+            status, body = _route(account, path, query, self.server.state.stuck_cursor)
         self._send(status, body)
 
     def _send(self, status: int, body: Any) -> None:
@@ -286,7 +290,7 @@ def _empty() -> dict[str, Any]:
     }
 
 
-def _route(account: dict[str, Any], path: str, query: dict[str, str]) -> tuple[int, Any]:
+def _route(account: dict[str, Any], path: str, query: dict[str, str], stuck_cursor: bool = False) -> tuple[int, Any]:
     if path == "/api/accounts":
         return 200, account["accounts"]
     if path == "/api/domains":
@@ -310,6 +314,8 @@ def _route(account: dict[str, Any], path: str, query: dict[str, str]) -> tuple[i
                 return 422, {"errors": {"status": ["is not included in the list"]}}
             rows = [row for row in rows if row["status"] == status]
         per_page = min(int(query.get("per_page") or 25), CONTACT_PAGE_LIMIT)
+        if stuck_cursor:
+            return 200, {"data": rows[:per_page], "pagination": {"token": "stuck", "next_token": "stuck"}}
         start = int(query.get("token") or 0)
         page = rows[start : start + per_page]
         next_token = str(start + per_page) if start + per_page < len(rows) else None
