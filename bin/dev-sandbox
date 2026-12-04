@@ -42,7 +42,7 @@ base_profile="$project/bin/dev-sandbox.sb"
 run_unsandboxed() { PATH="$inherited_path" exec /bin/bash -c "$cmd"; }
 
 refuse() { # $1 = reason
-    printf '❌ dev sandbox: %s, so it will not run.\nFix that, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$1" >&2
+    printf '❌ dev sandbox: %s, so it will not run.\nFix that, or set POSTHOG_DEV_SANDBOX=0 in .env.local (and export it in your shell for manual uv/pnpm installs) to run without the sandbox.\n' "$1" >&2
     exit 1
 }
 
@@ -70,7 +70,7 @@ _dq='"' _bs=$'\\'
 # Can this path be rendered inside an SBPL (literal "…")? One owner, so every
 # emitter agrees on the answer. Quotes and backslashes are the cases that matter,
 # for two different reasons: a double quote closes the literal early and fails the
-# whole profile to parse (loud, but the wrapper then runs unsandboxed), while a
+# whole profile to parse (loud, and the wrapper then refuses to run), while a
 # backslash is eaten as an SBPL string escape, so the deny silently binds to a
 # different path than intended and the real one stays writable. Tabs and newlines
 # are legal in filenames and render correctly, so they are not rejected. Empty means
@@ -104,7 +104,7 @@ done
 # the .git/hooks denies close off. It is not worktree-only: git honors a commondir
 # in any git dir, including a plain clone's.
 gitcfg_wdeny=()
-gitdirs=() # physical git dirs, whose folder chains render_profile pins
+gitdirs=() # physical git dirs, whose folder chains render_profile denies renaming
 for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     [[ -d "$_gd" ]] || continue
     _raw="$_gd"
@@ -128,13 +128,16 @@ emit_rule() { # emit_rule <operation> <path>...
 }
 
 # Render = base profile + ancestor read-allows ($HOME down to each repo root, so
-# the OS/node/getcwd can lstat+readdir into the repo) + the SSH-agent socket deny.
+# the OS/node/getcwd can lstat+readdir into the repo) + rename denies for the repo,
+# its git dirs, the git config targets, the SSH agent socket and every folder above
+# them + read-allows for the git config targets + the git dir config denies + the
+# SSH agent socket deny.
 # Parameter expansion (no dirname forks) since this is on the per-service path.
 # Printed to stdout and passed inline with `sandbox-exec -p`, never stored in a file:
 # writes are broadly allowed in the sandbox, so a stored profile could be rewritten
 # by one sandboxed run and loaded by the next.
 render_profile() {
-    local -a ancestors=() pinned=()
+    local -a ancestors=() rename_denied=()
     local r p _a sock_dir sock
     for r in "$project" "$mainrepo"; do
         p="${r%/*}"
@@ -149,29 +152,33 @@ render_profile() {
     # another in its place, would move the file out from under its deny. So for each
     # place the denies depend on, the path and every folder above it up to / are
     # write-denied as nodes. Entries inside those folders stay writable.
-    pin() { # $1 = path whose location must not change
+    deny_renames() { # $1 = path whose location must not change
         p="$1"
         while [[ "$p" != "/" && -n "$p" ]]; do
-            pinned+=("$p")
+            rename_denied+=("$p")
             p="${p%/*}"
         done
     }
-    pin "$project"
-    pin "$mainrepo"
-    for r in ${gitdirs[@]+"${gitdirs[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do pin "$r"; done
+    deny_renames "$project"
+    deny_renames "$mainrepo"
+    for r in ${gitdirs[@]+"${gitdirs[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do deny_renames "$r"; done
     # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
-    # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
-    # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
-    # The symlink path the variable goes through is pinned too.
+    # launchd, gpg). Seatbelt matches the socket's physical path, so resolve every
+    # symlink, the socket's own included. When the socket is missing, resolve its
+    # folder instead; failing that, use the raw path.
+    # The path the variable names, with its symlinks, also must not be renamed.
     if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
-        sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
-        sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
-        sock="${sock:-$SSH_AUTH_SOCK}"
-        pin "$sock"
-        pin "${SSH_AUTH_SOCK%/*}"
+        sock="$(/usr/bin/readlink -f "$SSH_AUTH_SOCK" 2>/dev/null || true)"
+        if [[ -z "$sock" ]]; then
+            sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
+            sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
+            sock="${sock:-$SSH_AUTH_SOCK}"
+        fi
+        deny_renames "$sock"
+        deny_renames "$SSH_AUTH_SOCK"
     fi
     # A profile missing any of these rules would grant less or deny less than intended.
-    for _a in "${ancestors[@]}" ${pinned[@]+"${pinned[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+    for _a in "${ancestors[@]}" ${rename_denied[@]+"${rename_denied[@]}"}; do
         if unrenderable_path "$_a"; then
             echo "dev sandbox: path is unrenderable: $_a" >&2
             return 1
@@ -179,7 +186,7 @@ render_profile() {
     done
     cat "$base_profile" || return 1
     emit_rule 'allow file-read*' "${ancestors[@]}"
-    emit_rule 'deny file-write*' ${pinned[@]+"${pinned[@]}"}
+    emit_rule 'deny file-write*' ${rename_denied[@]+"${rename_denied[@]}"}
     # Physical targets of symlinked git configs (resolved above): readable like
     # the configs themselves, write-denied for the same hooksPath escape reason.
     emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
