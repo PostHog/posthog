@@ -72,6 +72,23 @@ class TestFlagWindowJudgment(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [window["id"] for window in response.json()["results"]] == [str(older.id)]
 
+    def test_lists_no_flag_payloads(self) -> None:
+        window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
+        config = _config(25)
+        config["filters"]["payloads"] = {"true": "an-encrypted-payload"}
+        FlagObservationWindow.objects.for_team(self.team.pk).filter(id=window.id).update(
+            config_before=config, config_after=config
+        )
+
+        response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        (listed,) = response.json()["results"]
+        assert ("payloads" in listed["config_before"]["filters"], "payloads" in listed["config_after"]["filters"]) == (
+            False,
+            False,
+        )
+
     def test_lists_no_window_of_a_flag_the_member_is_denied(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
