@@ -1,9 +1,53 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { cardActions, checksFirstEvent, checkStep, FIRST_EVENT_CHECK_LIMIT_MS } from '@/ui-apps/apps/get-started-card'
+import {
+    cardActions,
+    checksFirstEvent,
+    checkStep,
+    FIRST_EVENT_CHECK_INTERVAL_MS,
+    FIRST_EVENT_CHECK_LIMIT_MS,
+    FirstEventWatch,
+} from '@/ui-apps/apps/get-started-card'
 
 const ISSUED_AT = '2026-12-01T12:00:00.000Z'
+
+type WatchStep = 'hide' | 'show' | 'first event arrives' | 'check again' | `wait ${number} min`
+
+async function watchCard(steps: WatchStep[]): Promise<{ checks: number; outcomes: string[] }> {
+    let hidden = false
+    let hasEvents = false
+    let checks = 0
+    const outcomes: string[] = []
+    const watch = new FirstEventWatch(
+        {
+            check: async () => {
+                checks += 1
+                return { card: { project_id: 7, has_events: hasEvents } }
+            },
+            isHidden: () => hidden,
+            onFirstEvent: (afterWaiting) => outcomes.push(`first event, after waiting: ${afterWaiting}`),
+            onStop: (reason) => outcomes.push(`stopped: ${reason}`),
+        },
+        7
+    )
+    watch.start(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, FIRST_EVENT_CHECK_INTERVAL_MS)
+    for (const step of steps) {
+        if (step === 'hide' || step === 'show') {
+            hidden = step === 'hide'
+            watch.visibilityChanged()
+        } else if (step === 'first event arrives') {
+            hasEvents = true
+        } else if (step === 'check again') {
+            watch.start(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, 0)
+        } else {
+            await vi.advanceTimersByTimeAsync(Number(step.split(' ')[1]) * 60_000)
+        }
+        await vi.advanceTimersByTimeAsync(0)
+    }
+    watch.dispose()
+    return { checks, outcomes }
+}
 
 describe('get-started card', () => {
     it.each([
@@ -94,5 +138,50 @@ describe('get-started card', () => {
         },
     ] as const)('steps on $answer', ({ input, failures, expected }) => {
         expect(checkStep(input, { failures, projectId: 7 })).toEqual(expected)
+    })
+
+    describe('watching for the first event', () => {
+        beforeEach(() => {
+            vi.useFakeTimers()
+        })
+
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        it.each<{ case: string; steps: WatchStep[]; checks: number; outcomes: string[] }>([
+            {
+                case: 'a tab hidden past the check window, shown after the first event',
+                steps: ['hide', 'wait 60 min', 'first event arrives', 'show'],
+                checks: 1,
+                outcomes: ['first event, after waiting: false'],
+            },
+            {
+                case: 'a tab hidden past the check window, shown before the first event',
+                steps: ['hide', 'wait 60 min', 'show', 'wait 2 min', 'first event arrives', 'wait 1 min'],
+                checks: 4,
+                outcomes: ['first event, after waiting: true'],
+            },
+            {
+                case: 'a visible tab past the check window, shown again after the first event',
+                steps: ['wait 30 min', 'hide', 'first event arrives', 'wait 5 min', 'show'],
+                checks: 30,
+                outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
+            },
+            {
+                case: 'a visible tab past the check window, shown again within a minute of its last check',
+                steps: ['wait 30 min', 'hide', 'wait 1 min', 'show', 'hide', 'first event arrives', 'show'],
+                checks: 30,
+                outcomes: ['stopped: time_limit'],
+            },
+            {
+                case: 'a click on Check again after the check window',
+                steps: ['wait 30 min', 'first event arrives', 'check again'],
+                checks: 30,
+                outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
+            },
+        ])('checks for $case', async ({ steps, checks, outcomes }) => {
+            expect(await watchCard(steps)).toEqual({ checks, outcomes })
+        })
     })
 })

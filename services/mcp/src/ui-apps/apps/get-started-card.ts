@@ -77,3 +77,140 @@ export function checkStep(
         ? { state: 'stopped', reason: 'errors' }
         : { state: 'checking', failures: failures + 1 }
 }
+
+export interface FirstEventWatchHost {
+    check: () => Promise<CheckAnswer>
+    isHidden: () => boolean
+    onFirstEvent: (afterWaiting: boolean) => void
+    onStop: (reason: CheckStopReason) => void
+}
+
+type WatchState =
+    | { state: 'idle' }
+    | { state: 'received' }
+    | { state: 'stopped'; reason: CheckStopReason }
+    | { state: 'checking'; failures: number; deadline: number; nextCheckAt: number; hiddenSince: number | null }
+
+// Checks one call at a time, so a slow answer never overlaps the next check.
+// People leave the tab to do the setup, and the card calls the server only while its tab is visible. So hidden time does
+// not use up the check window, and a card that used up its window checks once more each time its tab is shown again.
+export class FirstEventWatch {
+    private status: WatchState = { state: 'idle' }
+    private timer: ReturnType<typeof setTimeout> | undefined
+    private calling = false
+    private lastCallAt = -Infinity
+    private sawNoEvents = false
+    private disposed = false
+
+    constructor(
+        private readonly host: FirstEventWatchHost,
+        private readonly projectId: number
+    ) {}
+
+    start(deadline: number, firstDelayMs: number): void {
+        const now = Date.now()
+        this.status = {
+            state: 'checking',
+            failures: 0,
+            deadline,
+            nextCheckAt: now + firstDelayMs,
+            hiddenSince: this.host.isHidden() ? now : null,
+        }
+        this.schedule()
+    }
+
+    visibilityChanged(): void {
+        const now = Date.now()
+        const status = this.status
+        if (this.host.isHidden()) {
+            clearTimeout(this.timer)
+            if (status.state === 'checking' && status.hiddenSince === null) {
+                status.hiddenSince = now
+            }
+            return
+        }
+        if (status.state === 'checking') {
+            if (status.hiddenSince !== null) {
+                status.deadline += now - status.hiddenSince
+                status.hiddenSince = null
+            }
+            this.schedule()
+            return
+        }
+        // Switching tabs back and forth adds no more than one call a minute.
+        if (
+            status.state === 'stopped' &&
+            status.reason === 'time_limit' &&
+            now - this.lastCallAt >= FIRST_EVENT_CHECK_INTERVAL_MS
+        ) {
+            void this.check()
+        }
+    }
+
+    dispose(): void {
+        this.disposed = true
+        clearTimeout(this.timer)
+    }
+
+    private schedule(): void {
+        clearTimeout(this.timer)
+        const status = this.status
+        if (status.state !== 'checking' || this.calling || this.host.isHidden()) {
+            return
+        }
+        this.timer = setTimeout(() => void this.check(), Math.max(0, status.nextCheckAt - Date.now()))
+    }
+
+    private async check(): Promise<void> {
+        if (this.calling || this.disposed) {
+            return
+        }
+        if (this.status.state === 'checking' && Date.now() >= this.status.deadline) {
+            this.stop('time_limit')
+            return
+        }
+        this.calling = true
+        this.lastCallAt = Date.now()
+        let answer: CheckAnswer
+        try {
+            answer = await this.host.check()
+        } catch (error) {
+            answer = { error }
+        }
+        this.calling = false
+        if (!this.disposed) {
+            this.settle(answer)
+        }
+    }
+
+    private settle(answer: CheckAnswer): void {
+        const status = this.status
+        const failures = status.state === 'checking' ? status.failures : 0
+        const step = checkStep(answer, { failures, projectId: this.projectId })
+        if (step.state === 'received') {
+            this.status = { state: 'received' }
+            this.host.onFirstEvent(this.sawNoEvents)
+            return
+        }
+        if (step.state === 'checking' && step.failures === 0) {
+            this.sawNoEvents = true
+        }
+        // A check after the card stopped can only turn it green.
+        if (status.state !== 'checking') {
+            return
+        }
+        if (step.state === 'stopped') {
+            this.stop(step.reason)
+            return
+        }
+        status.failures = step.failures
+        status.nextCheckAt = Date.now() + FIRST_EVENT_CHECK_INTERVAL_MS
+        this.schedule()
+    }
+
+    private stop(reason: CheckStopReason): void {
+        clearTimeout(this.timer)
+        this.status = { state: 'stopped', reason }
+        this.host.onStop(reason)
+    }
+}
