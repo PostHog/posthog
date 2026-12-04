@@ -115,7 +115,7 @@ describe('errorTrackingIssueSceneLogic', () => {
             logic.actions.loadInitialEvent('2026-01-01T00:00:00Z')
         })
             .toDispatchActions(['loadInitialEventSuccess'])
-            .toMatchValues({ initialEvent: null })
+            .toMatchValues({ initialEvent: null, initialEventLoading: false })
     })
 
     it('shows the last exception of the summary without a second query', async () => {

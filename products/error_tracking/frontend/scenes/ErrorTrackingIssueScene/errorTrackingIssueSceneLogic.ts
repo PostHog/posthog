@@ -881,9 +881,6 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         initialEvent: {
             setInitialEvent: (_, { event }) => event,
         },
-        initialEventLoading: {
-            setInitialEvent: () => false,
-        },
         selectedEvent: {
             selectEvent: (_, { event }) => event,
         },
