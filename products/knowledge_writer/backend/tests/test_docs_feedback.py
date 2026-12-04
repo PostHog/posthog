@@ -162,6 +162,7 @@ def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
     "payload, expected_statuses",
     [
         ({"findings": [_finding(claim=CLAIM_THAT_CLOSES_THE_UNTRUSTED_BLOCK)]}, ["queued"]),
+        ({"findings": [_finding(page_path=f"{PAGE_PATH}.md")]}, ["queued"]),
         ({"findings": [_finding(verdict="right")]}, ["no_docs"]),
         ({"findings": [_finding(page_quote="Recordings are kept for a year.")]}, ["no_docs"]),
         ({"findings": [_finding(page_path="/handbook/retention")]}, ["invalid"]),
@@ -171,6 +172,7 @@ def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
     ],
     ids=[
         "wrong_and_quoted",
+        "markdown_page_url",
         "page_right",
         "quote_not_on_the_page",
         "page_outside_the_docs",

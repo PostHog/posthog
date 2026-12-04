@@ -203,16 +203,26 @@ def pull_request_body(requests: Sequence[DocsRequest], flags: DraftFlags) -> str
 def introduction(requests: Sequence[DocsRequest]) -> list[str]:
     requesters = dict.fromkeys(request.requested_by for request in requests if request.requested_by)
     requester = f" for {', '.join(requesters)}" if requesters else ""
+    is_from_reader_feedback = has_docs_feedback(requests)
+    hero = [] if is_from_reader_feedback else [f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">']
+    origin = (
+        "Readers reported a problem with the docs page linked below. Knowledge Writer checked the report"
+        if is_from_reader_feedback
+        else "Knowledge Writer read the merged code linked below"
+    )
     return [
-        f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">',
+        *hero,
         "## 🦔 Don't forget about me!",
-        f"Knowledge Writer read the merged code linked below and drafted this docs update{requester}. "
-        "Your mission, should you choose to accept it:",
+        f"{origin} and drafted this docs update{requester}. Your mission, should you choose to accept it:",
         "1. Check that the docs match what the code does.\n2. Fix anything it got wrong.\n3. Approve and merge.",
         "Knowledge Writer never merges its own pull requests, so nothing ships until someone merges this one, "
         f"and it closes itself after {STALE_AFTER.days} days without an approval.",
         "*Docs don't ship themselves. Well... actually.* ✨",
     ]
+
+
+def has_docs_feedback(requests: Sequence[DocsRequest]) -> bool:
+    return any(request.source == DocsRequestSource.DOCS_FEEDBACK for request in requests)
 
 
 def listed_companion_flags(flags: DraftFlags) -> tuple[str, ...]:
@@ -941,7 +951,7 @@ def publish_change(
     if change is None:
         fail_draft(draft, "no_writer_change")
         return None
-    is_docs_feedback = any(request.source == DocsRequestSource.DOCS_FEEDBACK for request in requests)
+    is_docs_feedback = has_docs_feedback(requests)
     if not change.paths and is_docs_feedback:
         capture_draft(draft, outcome="left")
         record_pull_request_failure(task_id, team_id, PAGE_LEFT_UNCHANGED)

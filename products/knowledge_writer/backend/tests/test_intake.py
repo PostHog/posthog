@@ -2962,6 +2962,24 @@ def test_a_docs_feedback_run_changes_only_its_page_and_opens_a_draft_without_an_
     assert create_pull_request.called is opens_pull_request
     if opens_pull_request:
         assert create_pull_request.call_args.kwargs["draft"] is True
+        body = create_pull_request.call_args.kwargs["body"]
+        assert body.startswith("## 🦔 Don't forget about me!\n\nReaders reported a problem with the docs page")
+        assert "merged code" not in body
+
+
+@pytest.mark.django_db
+def test_two_docs_feedback_requests_never_share_a_writer_run(team, writer_env, monkeypatch) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    first_request = _docs_feedback_verdict().request
+    assert first_request is not None
+    second_request = dataclasses.replace(first_request, dedupe_id="knowledge_writer:docs_feedback:def")
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=DocsGitHub()), patch(START_WORKFLOW):
+        launched = intake.launch_queued_requests(
+            [intake.QueuedLaunch(request=first_request), intake.QueuedLaunch(request=second_request)],
+            team_id=team.id,
+        )
+    assert launched.outcome.task_id is not None
+    assert launched.held_back_dedupe_ids == (second_request.dedupe_id,)
 
 
 @pytest.mark.django_db

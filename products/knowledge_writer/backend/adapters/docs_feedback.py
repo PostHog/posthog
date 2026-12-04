@@ -40,6 +40,7 @@ class DocsFeedbackFinding(BaseModel):
     @field_validator("page_path")
     @classmethod
     def must_be_a_docs_page(cls, page_path: str) -> str:
+        page_path = page_path.removesuffix(".md")
         if not DOCS_PAGE_PATH.fullmatch(page_path):
             raise ValueError("page_path must be a /docs/ page path")
         return page_path

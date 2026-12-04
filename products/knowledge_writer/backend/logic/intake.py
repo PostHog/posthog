@@ -339,7 +339,7 @@ def is_batchable(lead: RoutedLaunch, other: RoutedLaunch) -> bool:
         return False
     if bool(lead.routing.page_urls) != bool(other.routing.page_urls):
         return False
-    if is_docs_feedback(lead_request) != is_docs_feedback(other_request):
+    if is_docs_feedback(lead_request) or is_docs_feedback(other_request):
         return False
     lead_opt_in = author_opt_in_state(lead_request.source_author_login)
     return lead_opt_in is not None and lead_opt_in == author_opt_in_state(other_request.source_author_login)
