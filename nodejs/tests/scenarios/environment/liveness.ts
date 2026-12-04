@@ -27,6 +27,8 @@ export function watchLiveness(
     const watching = async (): Promise<void> => {
         await pause(durationMs(liveness.initialDelay), stopped.signal)
         let failedInARow = 0
+        const periodMs = durationMs(liveness.period)
+        const firstAt = performance.now()
         while (!stopped.signal.aborted) {
             const startedAt = performance.now()
             const alive = await answers(healthUrl, durationMs(liveness.timeout))
@@ -35,7 +37,8 @@ export function watchLiveness(
                 kill()
                 return
             }
-            await pause(Math.max(0, durationMs(liveness.period) - (performance.now() - startedAt)), stopped.signal)
+            const nextTickAt = firstAt + (Math.floor((startedAt - firstAt) / periodMs) + 1) * periodMs
+            await pause(Math.max(0, nextTickAt - performance.now()), stopped.signal)
         }
     }
     void watching()

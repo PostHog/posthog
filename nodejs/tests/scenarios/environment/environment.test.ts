@@ -631,7 +631,9 @@ describe('scenario environment', () => {
             expect(specs.filter(({ env }) => env.DATABASE_READONLY_URL === reader).map(({ role }) => role)).toEqual([
                 'cdp-processed-events',
             ])
-            expect(postgresServersOf(consumer, upstream)).not.toContain(reader)
+            const servers = postgresServersOf(consumer, POSTHOG)
+            expect(servers).toContain(upstream)
+            expect(servers).not.toContain(reader)
         })
 
         it('refuses to route a role to a database the edge has no proxy for', () => {
