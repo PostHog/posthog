@@ -18,6 +18,7 @@ import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
 import { categoriesFromFrames, countryValuesFromFrames, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { WORLD_MAP_SAMPLE_FRAMES } from './data/sampleFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
 import { BarLoading } from './viz/bar/BarLoading'
@@ -131,6 +132,7 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
         Component: WorldMapViz,
         Loading: WorldMapLoading,
         isEmpty: (frames) => countryValuesFromFrames(frames).size === 0,
+        sampleFrames: WORLD_MAP_SAMPLE_FRAMES,
     }),
 ]
 

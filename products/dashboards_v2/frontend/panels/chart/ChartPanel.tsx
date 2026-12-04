@@ -260,6 +260,17 @@ function ChartData({
                     modified: event.shiftKey || event.metaKey || event.ctrlKey,
                 }
             }}
+            // A key press on a focused item, such as a country on a map, has no pointer, so the menu opens by the item.
+            onKeyDownCapture={(event) => {
+                if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element) {
+                    const box = event.target.getBoundingClientRect()
+                    pointer.current = {
+                        x: box.left + box.width / 2,
+                        y: box.top + box.height / 2,
+                        modified: event.shiftKey || event.metaKey || event.ctrlKey,
+                    }
+                }
+            }}
         >
             <TargetFailures failures={result.failures} />
             <IgnoredOverrides count={ignoredOverrides} />

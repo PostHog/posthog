@@ -18,7 +18,8 @@
     vector-effect: non-scaling-stroke;
 }
 
-.WorldMapViz__country--valued:hover {
+.WorldMapViz__country--valued:hover,
+.WorldMapViz__country--valued:focus-visible {
     stroke: var(--foreground);
 }
 

@@ -156,6 +156,11 @@ describe('frameShapes', () => {
             frames: [rows(['GB', 'FR', 'GB'], [1, 2, 3])],
             expected: { GB: 4, FR: 2 },
         },
+        {
+            shape: 'a list of breakdowns, which sends each value as a JSON array',
+            frames: [country('["US"]', 5), country('["US", "Chrome"]', 2), country('[not json', 1)],
+            expected: { US: 5 },
+        },
         { shape: 'frames without a country', frames: [total], expected: {} },
     ])('values each country from $shape', ({ frames, expected }) => {
         const countries = countryValuesFromFrames(frames)

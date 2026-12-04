@@ -15,3 +15,14 @@ export const SAMPLE_FRAMES: DataFrame[] = [
     series('Pageviews', [34, 27, 41, 38, 52, 46, 61]),
     series('Sign-ups', [12, 16, 14, 22, 19, 26, 31]),
 ]
+
+const SAMPLE_COUNTRIES: Record<string, number> = { US: 412, GB: 168, DE: 121, IN: 97, BR: 74, FR: 58, JP: 43, AU: 29 }
+
+export const WORLD_MAP_SAMPLE_FRAMES: DataFrame[] = [
+    {
+        fields: [
+            { name: 'country', type: 'string', values: Object.keys(SAMPLE_COUNTRIES) },
+            { name: 'visitors', type: 'number', values: Object.values(SAMPLE_COUNTRIES) },
+        ],
+    },
+]

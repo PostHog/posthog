@@ -275,6 +275,21 @@ export function flameFromFrames(frames: DataFrame[]): FlameNode {
 
 const COUNTRY_CODE = /^[A-Z]{2}$/
 
+// A trends query with a list of breakdowns sends each value as a JSON array, such as `["US"]`.
+function countryCodeOf(label: string): string | null {
+    let text = label.trim()
+    if (text.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(text)
+            text = Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === 'string' ? parsed[0] : ''
+        } catch {
+            return null
+        }
+    }
+    const code = text.trim().toUpperCase()
+    return COUNTRY_CODE.test(code) ? code : null
+}
+
 export type CountryValue = { value: number; labels?: Record<string, string> }
 
 /**
@@ -286,8 +301,8 @@ export function countryValuesFromFrames(frames: DataFrame[]): Map<string, Countr
     const current = frames.filter((frame) => !frame.meta?.previous)
     for (const category of categoriesFromFrames(current, Infinity)) {
         const meta = category.meta as Record<string, string> | undefined
-        const code = (meta?.breakdown_value ?? category.label).trim().toUpperCase()
-        if (!COUNTRY_CODE.test(code)) {
+        const code = countryCodeOf(meta?.breakdown_value ?? category.label)
+        if (!code) {
             continue
         }
         const seen = countries.get(code)
