@@ -72,6 +72,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.experiments.backend.facade.api import experiment_flag_ids
 from products.experiments.backend.facade.testing import create_experiment, update_experiment
 from products.feature_flags.backend.api.feature_flag import (
+    APPROVED_FLAG_CHANGE_REPLAY,
     FLAG_FILTERS_VIOLATION_COUNTER,
     FLAG_FILTERS_WRITE_COUNTER,
     V2_CONDITIONS_UNAVAILABLE_REASON,
@@ -82,13 +83,20 @@ from products.feature_flags.backend.api.feature_flag import (
     flag_edit_conflict_message,
     parse_created_by_ids,
 )
-from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    TURN_ON_MODES,
+    restrict_properties,
+    turn_flag_on,
+)
 from products.feature_flags.backend.blast_radius_flag_deps import MAX_DEPENDENCY_DEPTH
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
     flag_payload_codec,
     get_decrypted_flag_payload,
 )
+from products.feature_flags.backend.facade.api import update_flag
 from products.feature_flags.backend.flag_status import FeatureFlagStatus
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
@@ -2347,6 +2355,107 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
+            (
+                "server_changed_contexts_user_renamed",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"name": "User name", "evaluation_contexts": ["production"]},
+                ["production"],
+                200,
+                "User name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_differently",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production"],
+                409,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_alike",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["Staging", "production"]},
+                ["production"],
+                200,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "server_renamed_user_changed_contexts",
+                {"name": "Updated name"},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production"],
+                200,
+                "Updated name",
+                {"production", "docs"},
+            ),
+            (
+                "original_flag_contexts_hold_non_strings",
+                {"name": "Updated name"},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production", None, 1],
+                200,
+                "Updated name",
+                {"production", "docs"},
+            ),
+        ]
+    )
+    @patch("posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key == "flag-evaluation-tags")
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_compares_evaluation_contexts_with_the_stored_contexts(
+        self,
+        _name,
+        server_change,
+        user_change,
+        original_contexts,
+        expected_status,
+        expected_name,
+        expected_contexts,
+        mock_report_user_action,
+        _mock_feature_enabled,
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-contexts", "evaluation_contexts": ["production"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**server_change, "version": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {
+                **user_change,
+                "version": 1,
+                "original_flag": {
+                    "name": "original name",
+                    "key": "stale-contexts",
+                    "evaluation_contexts": original_contexts,
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 200:
+            self.assertEqual(set(response.json()["evaluation_contexts"]), expected_contexts)
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(
+            set(flag.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True)), expected_contexts
+        )
+
+    @parameterized.expand(
+        [
             ("server_renamed_user_linked", "rename", 200),
             ("both_linked_different_dashboards", "link", 409),
         ]
@@ -2429,6 +2538,111 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(set(response.json()["tags"]), {"alpha", "gamma"})
+
+    @parameterized.expand(
+        [
+            (
+                "rename_then_disable",
+                {"name": "Renamed by another user"},
+                {"active": False},
+                {"name": "Renamed by another user", "active": False, "deleted": False},
+                "stale-whole-flag",
+            ),
+            (
+                "key_change_then_delete",
+                {"key": "renamed-by-another-user"},
+                {"deleted": True},
+                {"name": "original name", "active": True, "deleted": True},
+                "renamed-by-another-user:deleted:{flag_id}",
+            ),
+            (
+                "delete_then_disable",
+                {"deleted": True},
+                {"active": False, "deleted": False},
+                {"name": "original name", "active": False, "deleted": True},
+                "stale-whole-flag:deleted:{flag_id}",
+            ),
+            (
+                "delete_then_delete",
+                {"deleted": True},
+                {"deleted": True},
+                {"name": "original name", "active": True, "deleted": True},
+                "stale-whole-flag:deleted:{flag_id}",
+            ),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_with_the_whole_flag_as_original_merges_after_another_user_edits(
+        self, _name, other_user_change, user_change, expected_fields, expected_key, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-whole-flag"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+        create_experiment(
+            team_id=self.team.id, feature_flag_id=flag_id, created_by_id=self.user.id, name="Draft experiment"
+        )
+        original_flag = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag_id}").json()
+
+        other_user = User.objects.create_and_join(self.organization, "other_editor@posthog.com", None)
+        self.client.force_login(other_user)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**other_user_change, "version": original_flag["version"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.client.force_login(self.user)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**user_change, "version": original_flag["version"], "original_flag": original_flag},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag = FeatureFlag.objects_including_soft_deleted.get(id=flag_id)
+        self.assertEqual({field: getattr(flag, field) for field in expected_fields}, expected_fields)
+        self.assertEqual(flag.key, expected_key.format(flag_id=flag_id))
+        self.assertEqual(flag.last_modified_by, self.user)
+
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_delete_tombstones_the_key_another_writer_saved_after_the_flag_was_read(
+        self, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-delete-race"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+        create_experiment(
+            team_id=self.team.id, feature_flag_id=flag_id, created_by_id=self.user.id, name="Draft experiment"
+        )
+        original_flag = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag_id}").json()
+
+        read_flag = FeatureFlagViewSet.get_object
+
+        def read_flag_then_another_writer_renames(viewset):
+            flag = read_flag(viewset)
+            FeatureFlag.objects.filter(pk=flag_id).update(key="renamed-after-read", version=2)
+            return flag
+
+        with patch.object(FeatureFlagViewSet, "get_object", read_flag_then_another_writer_renames):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+                {"deleted": True, "version": original_flag["version"], "original_flag": original_flag},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag = FeatureFlag.objects_including_soft_deleted.get(id=flag_id)
+        self.assertTrue(flag.deleted)
+        self.assertEqual(flag.key, f"renamed-after-read:deleted:{flag_id}")
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_when_version_not_in_request(self, mock_report_user_action):
@@ -9253,6 +9467,756 @@ class TestFeatureFlagFiltersEnforcement(APIBaseTest):
         self.assertEqual(group["properties"][0]["label"], "Email")
 
 
+class TestFeatureFlagPropertyAccessControl(APIBaseTest):
+    def _create_flag(self, groups: list[dict]) -> FeatureFlag:
+        return FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="restricted-flag", name="Restricted", filters={"groups": groups}
+        )
+
+    @staticmethod
+    def _flag_condition(flag: FeatureFlag) -> dict:
+        return {"key": str(flag.id), "type": "flag", "value": True, "operator": "flag_evaluates_to"}
+
+    def _validated_patch_serializer(self, flag: FeatureFlag, data: dict) -> FeatureFlagSerializer:
+        request = ServiceRequest(self.user, method="PATCH")
+        request.data = data
+        serializer = FeatureFlagSerializer(
+            flag,
+            data=data,
+            partial=True,
+            context={"request": request, "team_id": self.team.id, "project_id": self.team.project_id},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        return serializer
+
+    @parameterized.expand(
+        [
+            ("person_property", [SALARY], False, SALARY_CONDITION, None, 400),
+            ("person_property_with_read_access", [SALARY], True, SALARY_CONDITION, None, 201),
+            (
+                "parent_of_restricted_property",
+                [("profile.tax_id", PropertyDefinition.Type.PERSON, None)],
+                False,
+                {"key": "profile", "type": "person", "value": "x", "operator": "icontains"},
+                None,
+                400,
+            ),
+            (
+                "group_property_on_restricted_group_type",
+                [("industry", PropertyDefinition.Type.GROUP, 0)],
+                False,
+                {"key": "industry", "type": "group", "value": "retail", "group_type_index": 0},
+                0,
+                400,
+            ),
+            (
+                "group_property_on_another_group_type",
+                [("industry", PropertyDefinition.Type.GROUP, 1)],
+                False,
+                {"key": "industry", "type": "group", "value": "retail", "group_type_index": 0},
+                0,
+                201,
+            ),
+            (
+                "group_property_without_index_on_restricted_flag_aggregation",
+                [("industry", PropertyDefinition.Type.GROUP, 0)],
+                False,
+                {"key": "industry", "type": "group", "value": "retail"},
+                0,
+                400,
+            ),
+            ("person_property_in_super_groups", [SALARY], False, SALARY_CONDITION, None, 400, "super_groups"),
+            (
+                "person_property_named_by_a_json_number",
+                [("2024", PropertyDefinition.Type.PERSON, None)],
+                False,
+                {"key": 2024, "type": "person", "value": "1", "operator": "gt"},
+                None,
+                400,
+            ),
+            (
+                "person_metadata_read_under_its_prefixed_name",
+                [("__posthog_person_metadata__created_at", PropertyDefinition.Type.PERSON, None)],
+                False,
+                {"key": "created_at", "type": "person_metadata", "value": "2024-01-01", "operator": "is_date_after"},
+                None,
+                400,
+            ),
+        ]
+    )
+    def test_create_rejects_properties_the_member_cannot_read(
+        self, _name, restrictions, readable, condition, aggregation, expected_status, conditions_key="groups"
+    ):
+        restrict_properties(self, restrictions, member=PropertyAccessLevel.READ if readable else None)
+        filters: dict[str, Any] = {
+            "aggregation_group_type_index": aggregation,
+            "groups": [{"properties": [], "rollout_percentage": 100}],
+            conditions_key: [{"properties": [condition], "rollout_percentage": 100}],
+        }
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/", {"key": "new-flag", "filters": filters}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+            self.assertIn(str(condition["key"]), response.json()["detail"])
+
+    def test_update_rejects_adding_a_property_the_member_cannot_read(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 100}])
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"filters": {"groups": [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "restricted_property")
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"][0]["properties"], [])
+
+    @parameterized.expand(
+        [
+            ("property", {"group_type_index": []}, {}, None),
+            ("condition", {}, {"aggregation_group_type_index": []}, None),
+            ("flag", {}, {}, {"bad": "index"}),
+        ]
+    )
+    def test_malformed_group_type_index_is_a_validation_error(self, _name, prop_extra, condition_extra, aggregation):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {
+                "key": "new-flag",
+                "filters": {
+                    "aggregation_group_type_index": aggregation,
+                    "groups": [
+                        {
+                            "properties": [{"key": "industry", "type": "group", "value": "retail", **prop_extra}],
+                            "rollout_percentage": 100,
+                            **condition_extra,
+                        }
+                    ],
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+
+    @parameterized.expand(
+        [
+            ("unchanged", "a", "a", 200),
+            ("true_to_one", True, 1, 400),
+            ("integer_to_float", [2], [2.0], 400),
+            ("display_key_inside_value", ["first", {"name": "x"}], ["first", {"name": "y"}], 400),
+        ]
+    )
+    def test_member_edits_a_value_next_to_a_restricted_condition(self, _name, stored_value, new_value, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [{"key": "plan", "type": "person", "value": stored_value}], "rollout_percentage": 100},
+            ]
+        )
+        groups = [
+            flag.filters["groups"][0],
+            {"properties": [{"key": "plan", "type": "person", "value": new_value}], "rollout_percentage": 100},
+        ]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"filters": {"groups": groups}}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+
+    @parameterized.expand(
+        [
+            ("key", "renamed-flag", 400),
+            ("bucketing_identifier", "device_id", 400),
+            ("ensure_experience_continuity", True, 400),
+            ("ensure_experience_continuity", False, 200),
+        ]
+    )
+    def test_member_changes_bucketing_of_a_flag_using_a_restricted_property(self, field, value, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [], "rollout_percentage": 50},
+            ]
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {field: value}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+
+    def test_member_cannot_switch_a_condition_from_inherited_to_person_aggregation(self):
+        restrict_properties(self, [("industry", PropertyDefinition.Type.GROUP, 0)])
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="restricted-flag",
+            filters={
+                "aggregation_group_type_index": 0,
+                "groups": [
+                    {"properties": [{"key": "industry", "type": "group", "value": "retail", "group_type_index": 0}]},
+                    {"properties": [], "rollout_percentage": 50},
+                ],
+            },
+        )
+        groups = [flag.filters["groups"][0], {**flag.filters["groups"][1], "aggregation_group_type_index": None}]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"filters": {"groups": groups}}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["code"], "restricted_property")
+
+    def test_bucketing_check_reads_the_row_locked_for_the_save(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 50}])
+        serializer = self._validated_patch_serializer(flag, {"key": "renamed-flag"})
+        FeatureFlag.objects.filter(pk=flag.pk).update(
+            filters={
+                "groups": [
+                    {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                    {"properties": [], "rollout_percentage": 50},
+                ]
+            }
+        )
+
+        with self.assertRaises(ValidationError) as caught:
+            serializer.save()
+
+        self.assertEqual(caught.exception.get_codes(), ["restricted_property"])
+        flag.refresh_from_db()
+        self.assertEqual(flag.key, "restricted-flag")
+
+    @parameterized.expand(
+        [
+            ("delete_only", SALARY, SALARY_CONDITION, False),
+            (
+                "echoing_a_numeric_property_key",
+                ("2", PropertyDefinition.Type.PERSON, None),
+                {"key": 2, "type": "person", "operator": "exact", "value": "yes"},
+                True,
+            ),
+        ]
+    )
+    def test_member_deletes_an_experiment_flag_using_a_restricted_property(
+        self, _name, restriction, condition, echo_filters
+    ):
+        restrict_properties(self, [restriction])
+        flag = self._create_flag([{"properties": [condition], "rollout_percentage": 100}])
+        create_experiment(team_id=self.team.id, feature_flag_id=flag.id, created_by_id=self.user.id)
+        body: dict = {"deleted": True, "filters": flag.filters} if echo_filters else {"deleted": True}
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", body, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag.refresh_from_db()
+        self.assertTrue(flag.deleted)
+        self.assertEqual(flag.key, f"restricted-flag:deleted:{flag.id}")
+
+    def test_stale_key_echo_does_not_count_as_a_bucketing_change(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [SALARY_CONDITION], "rollout_percentage": 100}])
+        payload = {
+            "name": "Renamed",
+            "key": "restricted-flag",
+            "version": 0,
+            "original_flag": {"name": "Restricted", "key": "restricted-flag"},
+        }
+        serializer = self._validated_patch_serializer(flag, payload)
+        FeatureFlag.objects.filter(pk=flag.pk).update(key="concurrent-key", version=1)
+
+        serializer.save()
+
+        flag.refresh_from_db()
+        self.assertEqual((flag.name, flag.key), ("Renamed", "concurrent-key"))
+
+    @parameterized.expand(
+        [
+            ("restricted_enrollment_key", "demo", "demo", 400),
+            ("key_saved_without_whitespace", " demo ", "demo", 400),
+            ("key_sent_as_a_number", 5, "5", 400),
+            ("other_key", "other", "demo", 201),
+        ]
+    )
+    def test_enrollment_gate_reads_a_person_property_named_after_the_key(
+        self, _name, key, restricted_key, expected_status
+    ):
+        restrict_properties(self, [(f"$feature_enrollment/{restricted_key}", PropertyDefinition.Type.PERSON, None)])
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {
+                "key": key,
+                "filters": {"feature_enrollment": True, "groups": [{"properties": [], "rollout_percentage": 0}]},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+
+    @parameterized.expand(
+        [
+            ("gate_suppressed_only", {"approval_apply": True}, True),
+            ("approved_change_replay", {"approval_apply": True, APPROVED_FLAG_CHANGE_REPLAY: True}, False),
+        ]
+    )
+    def test_only_an_approved_change_replay_skips_the_check(self, _name, extra_context, expect_refusal):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [], "rollout_percentage": 100},
+            ]
+        )
+        groups = [flag.filters["groups"][0], {"properties": [], "rollout_percentage": 0}]
+
+        def write() -> None:
+            update_flag(
+                flag,
+                {"filters": {"groups": groups}},
+                team=self.team,
+                user=self.user,
+                request=ServiceRequest(self.user, method="PATCH"),
+                serializer_context=extra_context,
+            )
+
+        if expect_refusal:
+            with self.assertRaises(ValidationError) as caught:
+                write()
+            self.assertIn("restricted_property", str(caught.exception.get_codes()))
+        else:
+            write()
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"][1]["rollout_percentage"], 100 if expect_refusal else 0)
+
+    @parameterized.expand([("original_key_taken", True, 400), ("original_key_free", False, 200)])
+    def test_restoring_a_flag_under_a_new_key(self, _name, key_taken, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [SALARY_CONDITION], "rollout_percentage": 20}])
+        FeatureFlag.objects.filter(pk=flag.pk).update(
+            deleted=True, active=False, key=f"restricted-flag:deleted:{flag.id}"
+        )
+        if key_taken:
+            FeatureFlag.objects.create(team=self.team, created_by=self.user, key="restricted-flag", filters={})
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"deleted": False}, format="json"
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        flag.refresh_from_db()
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+            self.assertTrue(flag.deleted)
+        else:
+            self.assertEqual((flag.deleted, flag.key), (False, "restricted-flag"))
+
+    def test_numeric_property_key_swapped_for_its_float_spelling(self):
+        restrict_properties(self, [("2.0", PropertyDefinition.Type.PERSON, None)])
+        flag = self._create_flag(
+            [
+                {
+                    "properties": [{"key": 2, "type": "person", "operator": "exact", "value": "yes"}],
+                    "rollout_percentage": 100,
+                }
+            ]
+        )
+        groups = [
+            {**flag.filters["groups"][0], "properties": [{**flag.filters["groups"][0]["properties"][0], "key": 2.0}]}
+        ]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"filters": {"groups": groups}}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["code"], "restricted_property")
+
+    @parameterized.expand(
+        [
+            ("enrollment_sent_with_the_restore", False, {"deleted": False, "filters": {"feature_enrollment": True}}),
+            ("enrollment_stored", True, {"deleted": False}),
+        ]
+    )
+    def test_restoring_an_enrollment_flag_checks_the_restored_key(self, _name, stored_enrollment, body):
+        restrict_properties(self, [("$feature_enrollment/demo", PropertyDefinition.Type.PERSON, None)])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 0}])
+        FeatureFlag.objects.filter(pk=flag.pk).update(
+            deleted=True,
+            active=True,
+            key=f"demo:deleted:{flag.id}",
+            filters={**flag.filters, "feature_enrollment": stored_enrollment},
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", body, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["code"], "restricted_property")
+
+    @parameterized.expand([("string", "False"), ("float", 0.0)])
+    def test_restore_sent_in_another_false_form_checks_the_restored_key(self, _name, sent_deleted):
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 0}])
+        FeatureFlag.objects.filter(pk=flag.pk).update(deleted=True, key=f"demo:deleted:{flag.id}")
+        restrict_properties(
+            self, [(f"$feature_enrollment/demo:deleted:{flag.id}", PropertyDefinition.Type.PERSON, None)]
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"deleted": sent_deleted, "filters": {"feature_enrollment": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+
+    def test_enrollment_check_reads_the_key_locked_for_the_save(self):
+        restrict_properties(self, [("$feature_enrollment/new", PropertyDefinition.Type.PERSON, None)])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 0}])
+        serializer = self._validated_patch_serializer(flag, {"filters": {"feature_enrollment": True}})
+        FeatureFlag.objects.filter(pk=flag.pk).update(key="new")
+
+        with self.assertRaises(ValidationError) as caught:
+            serializer.save()
+
+        self.assertIn("restricted_property", str(caught.exception.get_codes()))
+        flag.refresh_from_db()
+        self.assertNotEqual(flag.filters.get("feature_enrollment"), True)
+
+    @parameterized.expand(
+        [
+            ("patch", False, False, 400),
+            ("empty", False, False, 400),
+            ("action", False, False, 400),
+            ("restore", True, True, 400),
+            ("restore_disabled", False, True, 200),
+            ("turn_off", True, False, 200),
+        ]
+    )
+    def test_turning_on_a_flag_using_a_restricted_property(self, mode, stored_active, stored_deleted, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [SALARY_CONDITION], "rollout_percentage": 100}])
+        FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk).update(
+            active=stored_active, deleted=stored_deleted
+        )
+        url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
+
+        if mode == "turn_off":
+            response = self.client.patch(url, {"active": False}, format="json")
+        else:
+            response = turn_flag_on(self.client, url, "restore" if mode == "restore_disabled" else mode)
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+
+    @parameterized.expand(
+        [
+            ("rollout", {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}}, True, 0, 400),
+            ("key", {"key": "renamed-dependency"}, True, 0, 400),
+            ("turn_on", {"active": True}, False, 0, 400),
+            (
+                "rollout_two_hops_away",
+                {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}},
+                True,
+                1,
+                400,
+            ),
+            ("evaluation_runtime", {"evaluation_runtime": "server"}, True, 0, 400),
+            ("evaluation_contexts", {"evaluation_contexts": ["web"]}, True, 0, 400),
+            ("name", {"name": "Renamed"}, True, 0, 200),
+            ("unchanged_evaluation_contexts", {"evaluation_contexts": []}, True, 0, 200),
+        ]
+    )
+    def test_member_changes_a_flag_that_a_flag_using_a_restricted_property_depends_on(
+        self, _name, body, dependency_active, flags_between, expected_status
+    ):
+        restrict_properties(self, [SALARY])
+        dependency = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="dependency",
+            active=dependency_active,
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+        depended_on = dependency
+        for index in range(flags_between):
+            depended_on = FeatureFlag.objects.create(
+                team=self.team,
+                created_by=self.user,
+                key=f"between-{index}",
+                filters={"groups": [{"properties": [self._flag_condition(depended_on)], "rollout_percentage": 100}]},
+            )
+        self._create_flag(
+            [
+                {"properties": [self._flag_condition(depended_on)], "rollout_percentage": 100},
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+            ]
+        )
+
+        # Evaluation contexts are written only while their feature flag is on.
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{dependency.id}/", body, format="json"
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+            # The dependent flag may be hidden from the member, so the error doesn't name what it targets.
+            self.assertNotIn("salary", response.json()["detail"])
+
+    def test_member_who_can_read_every_property_skips_the_dependent_lookup(self):
+        dependency = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="dependency",
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+
+        with patch("products.feature_flags.backend.api.feature_flag._transitive_dependent_flags") as walk:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{dependency.id}/",
+                {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        walk.assert_not_called()
+
+    def test_flag_with_null_properties_does_not_break_the_dependent_lookup(self):
+        restrict_properties(self, [SALARY])
+        FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="null-properties",
+            filters={"groups": [{"properties": None, "rollout_percentage": 100}]},
+        )
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 50}])
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"filters": {"groups": [{"properties": [], "rollout_percentage": 60}]}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+
+    @parameterized.expand(
+        [
+            ("evaluation_runtime", {"evaluation_runtime": "server"}),
+            ("evaluation_contexts", {"evaluation_contexts": ["web"]}),
+        ]
+    )
+    def test_dependent_check_reads_the_dependents_at_save_time(self, _name, body):
+        restrict_properties(self, [SALARY])
+        dependency = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="dependency",
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            serializer = self._validated_patch_serializer(dependency, body)
+            self._create_flag(
+                [
+                    {"properties": [self._flag_condition(dependency)], "rollout_percentage": 100},
+                    {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                ]
+            )
+            with self.assertRaises(ValidationError) as caught:
+                serializer.save()
+
+        self.assertIn("restricted_property", str(caught.exception.get_codes()))
+
+    @parameterized.expand(
+        [
+            ("full_filters_echo", lambda groups: {"groups": groups}),
+            ("payloads_only", lambda groups: {"payloads": {"true": '{"plan": "pro"}'}}),
+        ]
+    )
+    def test_filters_write_cannot_restore_targeting_removed_meanwhile(self, _name, sent_filters):
+        restrict_properties(self, [SALARY])
+        groups = [
+            {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+            {"properties": [], "rollout_percentage": 50},
+        ]
+        flag = self._create_flag(groups)
+        serializer = self._validated_patch_serializer(flag, {"filters": sent_filters(groups)})
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters={"groups": groups[1:]})
+
+        with self.assertRaises(ValidationError) as caught:
+            serializer.save()
+
+        self.assertIn("restricted_property", str(caught.exception.get_codes()))
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"], groups[1:])
+
+    def test_unchanged_echo_after_a_concurrent_value_type_change_is_refused(self):
+        restrict_properties(self, [SALARY])
+        groups = [
+            {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+            {"properties": [{"key": "plan", "type": "person", "value": True}], "rollout_percentage": 100},
+        ]
+        flag = self._create_flag(groups)
+        serializer = self._validated_patch_serializer(flag, {"filters": {"groups": groups}})
+        changed = [
+            groups[0],
+            {"properties": [{"key": "plan", "type": "person", "value": 1}], "rollout_percentage": 100},
+        ]
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters={"groups": changed})
+
+        with self.assertRaises(ValidationError) as caught:
+            serializer.save()
+
+        self.assertIn("restricted_property", str(caught.exception.get_codes()))
+
+    @parameterized.expand([("restricted_property_added", [SALARY_CONDITION], 400), ("rollout_changed", [], 200)])
+    def test_change_by_a_user_outside_the_organization(self, _name, properties, expected_status):
+        # Only a member rule restricts salary, so the default rules alone would let the change through.
+        restrict_properties(self, [SALARY], member=PropertyAccessLevel.NONE, default=None)
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 100}])
+        outsider = User.objects.create_and_join(
+            Organization.objects.create(name="Elsewhere"), "outsider@example.com", "password"
+        )
+
+        def write() -> None:
+            update_flag(
+                flag,
+                {"filters": {"groups": [{"properties": properties, "rollout_percentage": 50}]}},
+                team=self.team,
+                user=outsider,
+                request=ServiceRequest(outsider, method="PATCH"),
+            )
+
+        if expected_status == 400:
+            with self.assertRaises(ValidationError) as caught:
+                write()
+            self.assertIn("restricted_property", str(caught.exception.get_codes()))
+        else:
+            write()
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"][0]["rollout_percentage"], 50 if expected_status == 200 else 100)
+
+    def test_system_write_changes_targeting_of_a_flag_using_a_restricted_property(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [], "rollout_percentage": 100},
+            ]
+        )
+        groups = [*flag.filters["groups"][:1], {"properties": [], "rollout_percentage": 0}]
+
+        update_flag(flag, {"filters": {"groups": groups}}, team=self.team, user=None)
+
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"][1]["rollout_percentage"], 0)
+
+    @parameterized.expand(
+        [
+            ("unchanged_targeting", lambda filters: filters, 200),
+            (
+                "editor_sort_key_added",
+                lambda filters: {**filters, "groups": [{**group, "sort_key": "abc"} for group in filters["groups"]]},
+                200,
+            ),
+            ("payload_changed", lambda filters: {**filters, "payloads": {"true": '{"plan": "pro"}'}}, 200),
+            ("every_restricted_condition_removed", lambda filters: {**filters, "groups": filters["groups"][1:]}, 200),
+            (
+                "other_condition_rollout_changed",
+                lambda filters: {
+                    **filters,
+                    "groups": [filters["groups"][0], {**filters["groups"][1], "rollout_percentage": 0}],
+                },
+                400,
+            ),
+            (
+                "condition_added_next_to_restricted_one",
+                lambda filters: {
+                    **filters,
+                    "groups": [
+                        {
+                            **filters["groups"][0],
+                            "properties": [
+                                *filters["groups"][0]["properties"],
+                                {"key": "email", "value": "a@example.com"},
+                            ],
+                        },
+                        filters["groups"][1],
+                    ],
+                },
+                400,
+            ),
+        ]
+    )
+    def test_member_edits_flag_already_using_a_property_they_cannot_read(self, _name, edit_filters, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [], "rollout_percentage": 100},
+            ]
+        )
+        read = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/").json()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"name": "Renamed", "filters": edit_filters(read["filters"])},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        flag.refresh_from_db()
+        self.assertEqual(flag.name, "Renamed" if expected_status == 200 else "Restricted")
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "restricted_property")
+
+    def test_member_renames_flag_whose_cohort_condition_stores_stale_markers(self):
+        restrict_properties(self, [SALARY])
+        cohort = Cohort.objects.create(team=self.team, name="Paying")
+        stale_cohort_condition = {
+            "key": "id",
+            "type": "cohort",
+            "value": cohort.pk,
+            "cohort_deleted": True,
+            "cohort_missing": True,
+        }
+        flag = self._create_flag(
+            [
+                {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
+                {"properties": [stale_cohort_condition], "rollout_percentage": 100},
+            ]
+        )
+        read = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/").json()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"name": "Renamed", "filters": read["filters"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.json())
+
+
 class TestCohortGenerationForFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     """
     Orchestration tests for get_cohort_actors_for_feature_flag with the Rust batch
@@ -12851,7 +13815,10 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-        from products.feature_flags.backend.models.evaluation_context import FeatureFlagEvaluationContext
+        from products.feature_flags.backend.models.evaluation_context import (
+            EvaluationContext,
+            FeatureFlagEvaluationContext,
+        )
 
         eval_contexts = FeatureFlagEvaluationContext.objects.filter(feature_flag=flag)
         self.assertEqual(eval_contexts.count(), 1)
@@ -12863,7 +13830,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
             f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
             {
                 "tags": ["app", "marketing", "docs"],
-                "evaluation_contexts": ["marketing", "docs"],
+                "evaluation_contexts": ["marketing", "   ", "docs"],
             },
             format="json",
         )
@@ -12873,6 +13840,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         self.assertEqual(eval_contexts.count(), 2)
         eval_context_names = sorted([ctx.evaluation_context.name for ctx in list(eval_contexts)])
         self.assertEqual(eval_context_names, ["docs", "marketing"])
+        self.assertFalse(EvaluationContext.objects.filter(team=self.team, name="").exists())
 
     @pytest.mark.ee
     def test_remove_all_evaluation_contexts(self):

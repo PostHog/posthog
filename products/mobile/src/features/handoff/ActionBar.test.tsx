@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 import type { ComponentProps } from 'react'
+import { View, type ViewInstance } from 'react-native'
 
 import { buildDemoFixtures } from '@/demo/fixtures'
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ActionBarState, PullRequestView, ReportActions } from '@/model/types'
 import { OverlayHost } from '@/ui/OverlayPortal'
 
@@ -44,12 +46,16 @@ const PULL_REQUESTS: PullRequestView[] = [
 
 beforeEach(() => {
     jest.useFakeTimers()
+    jest.spyOn(View.prototype as ViewInstance, 'measureInWindow').mockImplementation((callback) =>
+        callback(0, 0, 390, 800)
+    )
     useHandoffStore.setState({ reports: {} })
     jest.mocked(usePullRequestChecks).mockReturnValue({ status: 'unavailable', isRefreshing: false })
 })
 afterEach(() => {
     act(() => jest.runOnlyPendingTimers())
     jest.useRealTimers()
+    jest.restoreAllMocks()
 })
 
 function props(state: ActionBarState): ComponentProps<typeof ActionBar> {
@@ -106,6 +112,7 @@ test('keeps the PR, activity and real request together, with full question and a
     expect(screen.getByText('PostHog is working')).toBeTruthy()
     expect(screen.queryByText('Which fix should ship?')).toBeNull()
     expect(screen.queryByTestId('decision-option-guard')).toBeNull()
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('view-task-activity'))
     expect(viewProps.onTaskChat).toHaveBeenCalledTimes(1)
     expect(viewProps.onTaskChat).toHaveBeenCalledWith('pr_card')
@@ -168,12 +175,14 @@ test('selects every PR state and keeps selection by URL as activity changes', ()
     )
     expect(screen.getByTestId('pull-request-title')).toHaveTextContent('Check tooltip layout')
     expect(screen.getByTestId('pull-request-state')).toHaveTextContent('Status unavailable')
-    expect(screen.getByTestId('view-task-activity')).toBeTruthy()
+    expect(screen.getByTestId('review-pr')).toBeTruthy()
     expect(screen.queryByTestId('decision-request')).toBeNull()
     fireEvent.press(screen.getByTestId('action-chat'))
     expect(viewProps.onChat).toHaveBeenCalledTimes(1)
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('action-resolve'))
     expect(viewProps.onResolve).toHaveBeenCalledTimes(1)
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('action-dismiss'))
     expect(viewProps.onDismiss).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('action-snooze')).toBeNull()
@@ -226,4 +235,35 @@ test.each([false, true])('a task without a run can retry with local kickoff stat
     )
     await act(async () => fireEvent.press(screen.getByTestId('handoff-button')))
     expect(viewProps.actions.handOff).toHaveBeenCalledTimes(1)
+})
+
+test('promotes the PR action, opens other prompts from the menu, and defers them during a decision', () => {
+    const merge: ReportAiAction = { key: 'get_it_merged', kind: 'get_it_merged', label: 'Get it merged', text: 'Merge' }
+    const prompt: ReportAiAction = {
+        key: 'suggested_prompt:0',
+        kind: 'suggested_prompt',
+        label: 'Who is affected?',
+        text: 'Who is affected?',
+        suggestedPromptIndex: 0,
+    }
+    const onAiAction = jest.fn()
+    const viewProps = {
+        ...props({ pullRequests: [DRAFT_PR], showHandoff: false }),
+        aiActions: [merge, prompt],
+        onAiAction,
+    }
+    const { rerender } = render(<ActionBar {...viewProps} />, { wrapper: OverlayHost })
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
+    fireEvent.press(screen.getByTestId('ai-action-suggested_prompt:0'))
+    expect(onAiAction).toHaveBeenCalledWith(prompt)
+    expect(screen.getByText('Get it merged')).toBeTruthy()
+
+    rerender(
+        <ActionBar
+            {...viewProps}
+            state={{ ...viewProps.state, request: { id: 'question-1', question: 'Ship it?', options: [] } }}
+        />
+    )
+    expect(screen.queryByTestId('ai-action-get_it_merged')).toBeNull()
+    expect(screen.getByTestId('report-actions-menu-button')).toBeTruthy()
 })
