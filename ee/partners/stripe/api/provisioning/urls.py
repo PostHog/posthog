@@ -15,7 +15,7 @@ from ee.partners.stripe.api.provisioning.login import stripe_provisioning_login
 
 urlpatterns = [
     # APPEND_SLASH is off, so a link that gains a trailing slash would otherwise render the app with the token unspent.
-    re_path(r"^login/?$", stripe_provisioning_login, name="stripe_provisioning_login"),
+    re_path(r"^/*login/*$", stripe_provisioning_login, name="stripe_provisioning_login"),
     path(
         "provisioning/health",
         csrf_exempt(views.HealthView.as_view()),

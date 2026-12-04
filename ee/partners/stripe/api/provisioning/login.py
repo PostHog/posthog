@@ -18,6 +18,7 @@ from typing import Any
 
 from django.http import HttpResponseBase, HttpResponseRedirect
 from django.utils.http import urlencode
+from django.views.decorators.http import require_GET
 
 import structlog
 
@@ -107,6 +108,7 @@ def _redirect_path(team_id: int | None, path: str | None) -> str:
     return "/"
 
 
+@require_GET
 def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     token = request.GET.get("token", "")
     if not token:

@@ -103,11 +103,11 @@ _RESET_QUERY = re.compile(
     rf"{_URL_SEPARATOR}(?:reset|reset_2fa){_URL_SEPARATOR}{_UUID}{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*", re.IGNORECASE
 )
 _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
-# Provisioning deep links are server-side login routes, so the frontend mirror has no copy of this pattern.
-# The views decode percent escapes in parameter names and values, so the whole query and fragment go.
+# The provisioning login views decode percent escapes in parameter names and values, so the whole query and
+# fragment go. The frontend mirror keeps the same pattern for links that reach the app instead of the view.
 _PROVISIONING_LOGIN_QUERY = re.compile(
-    rf"({_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}partners{_URL_SEPARATOR}stripe){_URL_SEPARATOR}login"
-    rf"{_URL_SEPARATOR}?)(?:\?|%3F)[^\s<>]*",
+    rf"({_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}+partners{_URL_SEPARATOR}+stripe){_URL_SEPARATOR}+login"
+    rf"{_URL_SEPARATOR}*)(?:\?|%3F)[^\s<>]*",
     re.IGNORECASE,
 )
 

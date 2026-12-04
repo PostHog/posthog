@@ -11,6 +11,7 @@ from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
+from django.views.decorators.http import require_GET
 
 import structlog
 from rest_framework.request import Request
@@ -142,6 +143,7 @@ class DeepLinksView(BearerResourceAPIView):
         )
 
 
+@require_GET
 def agentic_login(request: Any) -> HttpResponseBase:
     """GET /agentic/login — deep link login for agentic provisioning users."""
     token = request.GET.get("token", "")

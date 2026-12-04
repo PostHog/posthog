@@ -10,6 +10,12 @@ const RESET_QUERY = new RegExp(
     'gi'
 )
 const QUERY_TOKEN = new RegExp(`((?:\\?|&|%3F|%26)token(?:=|%3D))${VALUE}`, 'gi')
+// A provisioning login link with extra slashes reaches the app instead of the login view, token included.
+// The view decodes percent escapes in parameter names and values, so the whole query and fragment go.
+const PROVISIONING_LOGIN_QUERY = new RegExp(
+    `(${SEPARATOR}(?:agentic|api${SEPARATOR}+partners${SEPARATOR}+stripe)${SEPARATOR}+login${SEPARATOR}*)(?:\\?|%3F)[^\\s"<>]*`,
+    'gi'
+)
 // Password reset, two-factor reset and email verification links carry a token after the user id.
 // The id of an invite link is itself the secret: anyone who has it can accept the invite.
 const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
@@ -18,11 +24,12 @@ const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
         '$1:token',
     ],
     [RESET_QUERY, (query) => query.replace(QUERY_TOKEN, '$1:token')],
+    [PROVISIONING_LOGIN_QUERY, '$1?:query'],
     [new RegExp(`(${SEPARATOR}signup${SEPARATOR})${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
     // Invite signup passes the invite id to social login in the query.
     [new RegExp(`((?:\\?|&|%3F|%26)invite_id(?:=|%3D))${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
 ]
-const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id/i
+const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id|login/i
 const NETWORK_PLUGIN = 'rrweb/network@1'
 // The bodies of these requests hold invite ids without a URL around them.
 const INVITE_REQUEST = new RegExp(`/api/(?:signup/${UUID}|organizations/[^/?#]+/invites)(?:[/?#]|$)`, 'i')

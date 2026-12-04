@@ -171,11 +171,20 @@ class TestAgenticLogin(ProvisioningTestBase):
         )
         return token
 
-    @parameterized.expand([("without_slash", "/agentic/login"), ("with_slash", "/agentic/login/")])
+    @parameterized.expand(
+        [("without_slash", "/agentic/login"), ("with_slash", "/agentic/login/"), ("extra_slashes", "/agentic//login//")]
+    )
     def test_valid_token_logs_in_and_redirects_to_project(self, _name: str, login_path: str) -> None:
         token = self._create_deep_link_token()
         res = self.client.get(f"{login_path}?token={token}")
         assert res.status_code == 302
+        assert res["Location"] == f"/project/{self.team.id}"
+
+    @parameterized.expand([("HEAD",), ("OPTIONS",)])
+    def test_request_that_is_not_a_get_leaves_the_link_unspent(self, method: str) -> None:
+        token = self._create_deep_link_token()
+        self.client.generic(method, f"/agentic/login/?token={token}")
+        res = self.client.get(f"/agentic/login?token={token}")
         assert res["Location"] == f"/project/{self.team.id}"
 
     def test_link_from_a_disconnected_app_is_refused(self):

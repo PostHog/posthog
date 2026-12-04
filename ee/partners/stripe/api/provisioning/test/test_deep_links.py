@@ -65,7 +65,9 @@ class TestDeepLinks(StripeProvisioningTestBase):
             res = self.client.get(f"{LOGIN_URL}?token={'a' * 129}")
         assert res["Location"] == "/?error=expired_or_invalid_token"
 
-    @parameterized.expand([("without_slash", LOGIN_URL), ("with_slash", f"{LOGIN_URL}/")])
+    @parameterized.expand(
+        [("without_slash", LOGIN_URL), ("with_slash", f"{LOGIN_URL}/"), ("extra_slashes", f"{BASE_PATH}//login//")]
+    )
     def test_login_link_spends_the_token(self, _name: str, login_url: str) -> None:
         self.user.is_email_verified = True
         self.user.save(update_fields=["is_email_verified"])
@@ -74,6 +76,15 @@ class TestDeepLinks(StripeProvisioningTestBase):
         assert res.status_code == 302
         assert res["Location"].startswith(f"/project/{self.team.id}")
         assert cache.get(f"{DEEP_LINK_CACHE_PREFIX}stripe_login_token") is None
+
+    @parameterized.expand([("HEAD",), ("OPTIONS",)])
+    def test_request_that_is_not_a_get_leaves_the_link_unspent(self, method: str) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_prefetched_token")
+        self.client.generic(method, f"{LOGIN_URL}/?token=stripe_prefetched_token")
+        res = self.client.get(f"{LOGIN_URL}?token=stripe_prefetched_token")
+        assert res["Location"] == f"/project/{self.team.id}"
 
     def test_link_from_a_disconnected_app_is_refused(self):
         self.user.is_email_verified = True
