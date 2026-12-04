@@ -177,6 +177,11 @@ BLOCKED = policy.blocked_patterns(
         "neverBuiltDependencies": "fsevents",
         "minimumReleaseAgeExclude": ["posthog-js", "@posthog/*", "kea@4.0.0-pre.6"],
         "trustPolicyExclude": ["semver@5.7.2 || 6.3.1"],
+        "permissions": {
+            "cpu-features": {"build": True},
+            "drizzle-kit": {"skills": ["guide"]},
+            "ffmpeg-static": {"build": False, "skills": []},
+        },
     },
     {"pnpm": {"ignoredBuiltDependencies": ["core-js"]}},
     '["lmdb"]',
@@ -201,6 +206,9 @@ BLOCKED = policy.blocked_patterns(
         ("semver@6.3.1", "trustPolicyExclude"),
         ("semver@6.3.1(peer@1.0.0)", "trustPolicyExclude"),
         ("semver@7.7.3", None),
+        ("cpu-features", "permissions"),
+        ("drizzle-kit@0.31.0", "permissions"),
+        ("ffmpeg-static", None),
         ("left-pad", None),
         ("esbuild-wasm", None),
     ],
@@ -221,6 +229,13 @@ def test_a_setting_that_allows_every_build_blocks_every_package() -> None:
     assert policy.blocked_reason("@scope/left-pad@1.3.1", patterns) == (
         "@scope/left-pad is named in dangerouslyAllowAllBuilds"
     )
+
+
+def test_grouped_permission_rules_block_like_flat_ones() -> None:
+    patterns = policy.blocked_patterns(
+        {"permissions": {"unused": "warn", "rules": {"esbuild": {"build": True}}}}, {}, None
+    )
+    assert policy.blocked_reason("esbuild@0.25.0", patterns) == "esbuild is named in permissions"
 
 
 @pytest.mark.parametrize(

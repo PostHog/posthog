@@ -37,14 +37,21 @@ packages:
     - rust/replay-anonymizer-node
     - rust/ai-research/replay-core-v4-node
 
+autoDedupe: true
+lockfile:
+    includeResolutionSettings: true
 blockExoticSubdeps: true
 trustPolicy: no-downgrade
+trustPolicyExcludePrune: true
 # Maintenance releases published without the provenance of an earlier release.
 trustPolicyExclude:
     - semver@5.7.2 || 6.3.1
     - undici-types@6.21.0
 # `pnpm run` must not start an install, because Docker builds install a filtered subset.
 verifyDepsBeforeRun: false
+# Agent skills come from this repository, never from dependencies.
+skills:
+    dirs: []
 # A cold install fetches every package, so retry past brief registry errors.
 fetchRetries: 3
 
@@ -73,55 +80,12 @@ overrides:
     ultimate-express>uWebSockets.js: '-'
     fast-xml-parser@^4: '>=4.5.4'
     fast-xml-parser@^5: '>=5.3.5'
-    jest-playwright-preset>playwright-core: 1.60.0
     '@smithy/node-http-handler': 4.4.9
     '@smithy/core': 3.24.6
     # 3.972.70 pulls @aws-sdk/nested-clients@3.997.40, which imports exports that the pinned
     # @smithy/core above does not have, so the web identity (STS) path cannot load or bundle.
     '@aws-sdk/credential-provider-ini@3.972.5>@aws-sdk/credential-provider-web-identity': 3.972.5
-    '@tiptap/core': 3.20.6
-    '@tiptap/extensions': 3.20.6
-    '@tiptap/html': 3.20.6
-    '@tiptap/markdown': 3.20.6
-    '@tiptap/pm': 3.20.6
-    '@tiptap/react': 3.20.6
-    '@tiptap/starter-kit': 3.20.6
-    '@tiptap/suggestion': 3.20.6
-    '@tiptap/extension-blockquote': 3.20.6
-    '@tiptap/extension-bold': 3.20.6
-    '@tiptap/extension-bubble-menu': 3.20.6
-    '@tiptap/extension-bullet-list': 3.20.6
-    '@tiptap/extension-code': 3.20.6
-    '@tiptap/extension-code-block': 3.20.6
-    '@tiptap/extension-code-block-lowlight': 3.20.6
-    '@tiptap/extension-collaboration': 3.20.6
-    '@tiptap/extension-color': 3.20.6
-    '@tiptap/extension-document': 3.20.6
-    '@tiptap/extension-drag-handle': 3.20.6
-    '@tiptap/extension-drag-handle-react': 3.20.6
-    '@tiptap/extension-dropcursor': 3.20.6
-    '@tiptap/extension-floating-menu': 3.20.6
-    '@tiptap/extension-gapcursor': 3.20.6
-    '@tiptap/extension-hard-break': 3.20.6
-    '@tiptap/extension-heading': 3.20.6
-    '@tiptap/extension-horizontal-rule': 3.20.6
-    '@tiptap/extension-image': 3.20.6
-    '@tiptap/extension-italic': 3.20.6
-    '@tiptap/extension-link': 3.20.6
-    '@tiptap/extension-list': 3.20.6
-    '@tiptap/extension-list-item': 3.20.6
-    '@tiptap/extension-list-keymap': 3.20.6
-    '@tiptap/extension-node-range': 3.20.6
-    '@tiptap/extension-ordered-list': 3.20.6
-    '@tiptap/extension-paragraph': 3.20.6
-    '@tiptap/extension-placeholder': 3.20.6
-    '@tiptap/extension-strike': 3.20.6
-    '@tiptap/extension-table': 3.20.6
-    '@tiptap/extension-table-of-contents': 3.20.6
-    '@tiptap/extension-text': 3.20.6
-    '@tiptap/extension-text-align': 3.20.6
-    '@tiptap/extension-text-style': 3.20.6
-    '@tiptap/extension-underline': 3.20.6
+    '@tiptap/*': 3.20.6
 
 packageExtensions:
     kea-forms@3.3.0:
@@ -173,10 +137,8 @@ allowBuilds:
     '@modelcontextprotocol/ext-apps': true
     '@mongodb-js/zstd': true
     '@parcel/watcher': true
-    chartjs-plugin-stacked100: true
     '@swc/core': true
     core-js: true
-    core-js-pure: true
     cpu-features: true
     esbuild: true
     lmdb: true
@@ -256,18 +218,15 @@ catalog:
 # uploaded to the browser SDK CDN from the posthog-js release workflow, so
 # dependency automation should not delay these package updates.
 minimumReleaseAge: 10080
+minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
     - posthog-js
     - posthog-js-lite
     - posthog-node
     - '@posthog/*'
-    - hog
     - kea@4.0.0-pre.6
     - kea-router@3.4.2
     - '@earendil-works/*'
-    - typebox
-    - chartjs-plugin-stacked100@1.7.1
-    - torph@0.0.5
     - oxfmt@0.57.0
     - '@oxfmt/*'
     - bloommx@1.0.3
@@ -297,5 +256,4 @@ minimumReleaseAgeExclude:
     - '@keajs/kea-typegen-win32-x64@4.1.0'
     - kea-forms@3.3.0
     - shiki
-    - shadcn
     - '@shikijs/*'

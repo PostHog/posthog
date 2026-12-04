@@ -41,8 +41,18 @@ catalog:
 # A flat node_modules, which Electron and the native rebuilds require.
 nodeLinker: hoisted
 shamefullyHoist: true
+autoDedupe: true
+lockfile:
+    includeResolutionSettings: true
+trustPolicy: no-downgrade
+trustPolicyExcludePrune: true
+# Maintenance releases published without the provenance of an earlier release.
+trustPolicyExclude:
+    - semver@5.7.2 || 6.3.1
+    - undici-types@6.21.0
 
 minimumReleaseAge: 10080
+minimumReleaseAgeExcludePrune: true
 
 minimumReleaseAgeExclude:
     - '@agentclientprotocol/sdk'
@@ -64,15 +74,12 @@ minimumReleaseAgeExclude:
     - '@pierre/theming'
     - '@posthog/quill'
     - '@posthog/quill-charts'
-    - '@posthog/quill-tokens'
     # PostHog packages are released by our own workflows, so dependency automation
     # should not delay these package updates.
     - '@posthog/*'
     - hog
     - posthog-js
     - posthog-node
-    - posthog-react-native
-    - '@tanstack/devtools-core'
     - '@tanstack/history'
     - '@tanstack/react-router'
     - '@tanstack/react-router-devtools'
@@ -132,7 +139,6 @@ overrides:
     'brace-expansion@1': 1.1.22
     'brace-expansion@2': 2.1.8
     'brace-expansion@5': 5.1.0
-    'ws@7': 7.5.14
     'undici@8': 8.13.1
     'ws@8': 8.23.0
     'path-to-regexp@8': 8.4.2
@@ -141,14 +147,12 @@ overrides:
 
 allowBuilds:
     '@parcel/watcher': true
-    '@posthog/cli': true
     better-sqlite3: true
     core-js: true
     electron: true
     electron-winstaller: true
     esbuild: true
     node-pty: true
-    tree-sitter-cli: true
     '@google/genai': false
     '@swc/core': false
     # koffi's loader uses the prebuilt @koromix/koffi-<plat>-<arch> package, never the install-script build
@@ -159,6 +163,9 @@ allowBuilds:
 
 # Keep `pnpm run` from starting an install, as the root workspace does.
 verifyDepsBeforeRun: false
+# Agent skills come from this repository, never from dependencies.
+skills:
+    dirs: []
 
 patchedDependencies:
     app-builder-lib@26.15.3: patches/app-builder-lib@26.15.3.patch

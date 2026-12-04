@@ -316,6 +316,13 @@ def blocked_patterns(
             elif not isinstance(entries, list | tuple):
                 entries = [entries]
             patterns.setdefault(key, []).extend(str(entry) for entry in entries)
+        permissions = settings.get("permissions") or {}
+        rules = permissions["rules"] if isinstance(permissions.get("rules"), Mapping) else permissions
+        patterns.setdefault("permissions", []).extend(
+            str(entry)
+            for entry, granted in rules.items()
+            if any(value and str(value).lower() != "false" for value in (granted or {}).values())
+        )
     if only_built_file is not None:
         patterns["onlyBuiltDependenciesFile"] = [str(entry) for entry in json.loads(only_built_file)]
     return patterns
