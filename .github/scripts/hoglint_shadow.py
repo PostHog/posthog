@@ -31,13 +31,17 @@ command the hook ran, so that a `hoglint explain` hint is a command the develope
 
 After the verdict, hook mode sends one `hoglint_run` event through hogli's telemetry client: the
 outcome, the rules and owners of what blocks, hashes of the blocking findings, and what the commit
-adds to the ledger and the exceptions. The event holds no path, message or branch name. A detached
-child process sends it, so the commit never waits on the network, and the child sends nothing
-when hogli's telemetry is not active (`hogli telemetry:status`). `--started-ns` is the time the
-hook started Hoglint, for the event's duration.
+adds to the ledger and the exceptions. The event holds no path, message or branch name, and its
+hashes are keyed with a secret that stays in the clone's git directory, so a reader of the
+telemetry cannot match them against known paths or branch names. A detached child process sends
+the event, so the commit never waits on the network, and the child sends nothing when hogli's
+telemetry is not active (`hogli telemetry:status`). `--started-ns` is the time the hook started
+Hoglint, for the event's duration. `--telemetry-opt-out` is the developer's own
+POSTHOG_TELEMETRY_OPT_OUT, read before the hook sets its own for the formatters.
 
     hoglint_shadow.py <stdout file> --stderr <file> --status <exit> [--base HEAD^1]
-    hoglint_shadow.py <stdout file> --stderr <file> --status <exit> --hook [--hoglint <command>] [--started-ns <ns>]
+    hoglint_shadow.py <stdout file> --stderr <file> --status <exit> --hook [--hoglint <command>]
+        [--started-ns <ns>] [--telemetry-opt-out <value>]
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import hmac
 import json
 import time
 import hashlib
@@ -154,9 +159,11 @@ CONTINUES_LINE = "hoglint did not finish this check, so the commit continues. CI
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TELEMETRY_EVENT = "hoglint_run"
 SEND_TELEMETRY_FLAG = "--send-telemetry"
-# Bounds the event size, and keeps the JSON under the pipe buffer so that the hook never waits
-# for the child to read it.
 MAX_FINGERPRINTS = 100
+# The hook writes the event to the child's stdin before the child reads it. A payload under the
+# pipe buffer (64 KiB on Linux and macOS) never makes the hook wait, so a larger one is dropped.
+MAX_PAYLOAD_BYTES = 32 * 1024
+TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
 
 # The rule that reports a coupling across products and does not block (`report = "advisory"` in
 # tools/hoglint/presets/posthog.toml). Its rows name the target after a verb: `<source> names
@@ -205,11 +212,12 @@ class Row:
         return [line.strip() for line in self.lines if line.strip().startswith(ADVICE_STARTS)]
 
     def fingerprint(self) -> str:
-        """A short hash that stays the same when the finding's line moves, so that a later run can
-        tell whether the finding is gone. Telemetry sends the hash and never the path or message."""
+        """A hash that stays the same when the finding's line moves, so that a later run can tell
+        whether the finding is gone. It only goes to the local sender, which keys it again with
+        the clone's secret before anything leaves the machine."""
         message = LINE_NUMBER.sub("", self.message)
         key = "\0".join([self.rule, self.path or self.module or "", message])
-        return hashlib.sha256(key.encode()).hexdigest()[:12]
+        return hashlib.sha256(key.encode()).hexdigest()
 
 
 @dataclass(frozen=False)
@@ -849,35 +857,48 @@ def duration_ms(started_ns: str | None) -> int | None:
     return (time.time_ns() - int(started_ns)) // 1_000_000
 
 
-def start_sender(properties: dict[str, object]) -> None:
-    """Hand the event to a detached child process. The child pays for importing hogli and for the
-    network, so the hook returns as soon as the child has its input. The child's output goes to
-    /dev/null, because a harness that reads the commit's output waits for every process that
-    holds the pipe open."""
-    env = {**os.environ, "HOGLI_GIT_HOOK": "pre-commit"}
+def sender_env(telemetry_opt_out: str) -> dict[str, str]:
+    """The hook sets POSTHOG_TELEMETRY_OPT_OUT=1 for every formatter it starts, which would also
+    stop this event. The sender gets the developer's own value back instead."""
+    env = dict(os.environ)
+    env["HOGLI_GIT_HOOK"] = "pre-commit"
+    env.pop("POSTHOG_TELEMETRY_OPT_OUT", None)
+    if telemetry_opt_out:
+        env["POSTHOG_TELEMETRY_OPT_OUT"] = telemetry_opt_out
     # The child has no terminal, so it reads the human verdict from HOGLI_ACTOR, as a nested
     # hogli command does.
     if any(os.isatty(fd) for fd in (0, 1, 2)):
         env["HOGLI_ACTOR"] = "human"
+    return env
+
+
+def start_sender(properties: dict[str, object], telemetry_opt_out: str) -> None:
+    """Hand the event to a detached child process. The child pays for importing hogli and for the
+    network, so the hook returns as soon as the child has its input. The child's output goes to
+    /dev/null, because a harness that reads the commit's output waits for every process that
+    holds the pipe open."""
+    payload = json.dumps(properties).encode()
+    if len(payload) > MAX_PAYLOAD_BYTES:
+        return
     stderr = None if os.environ.get("HOGLI_DEBUG") == "1" else subprocess.DEVNULL
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), SEND_TELEMETRY_FLAG],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=stderr,
-        env=env,
+        env=sender_env(telemetry_opt_out),
         cwd=REPO_ROOT,
         start_new_session=True,
     )
     assert child.stdin is not None
-    child.stdin.write(json.dumps(properties).encode())
+    child.stdin.write(payload)
     child.stdin.close()
 
 
-def report_run(properties: dict[str, object], started_ns: str | None) -> None:
+def report_run(properties: dict[str, object], started_ns: str | None, telemetry_opt_out: str) -> None:
     """Telemetry must never change what the hook decides, so any error here is dropped."""
     try:
-        start_sender({"surface": "hook", "duration_ms": duration_ms(started_ns), **properties})
+        start_sender({"surface": "hook", "duration_ms": duration_ms(started_ns), **properties}, telemetry_opt_out)
     except Exception:
         pass
 
@@ -894,7 +915,11 @@ def run_hook(args: argparse.Namespace) -> int:
     code, text = hook_filter.verdict()
     if text:
         print(text)
-    report_run(hook_filter.run_properties(code), args.started_ns)
+    try:
+        properties = hook_filter.run_properties(code)
+    except Exception:
+        return code
+    report_run(properties, args.started_ns, args.telemetry_opt_out)
     return code
 
 
@@ -902,11 +927,29 @@ def git_text(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
-def session_key() -> str:
+def telemetry_key() -> bytes:
+    """A random secret in the clone's common git directory, shared by its worktrees and never
+    sent. Without it, a reader of the telemetry could hash a guessed path or branch name and
+    match the result against the event."""
+    path = Path(git_text("rev-parse", "--path-format=absolute", "--git-common-dir")) / TELEMETRY_KEY_FILE
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path.read_bytes()
+    key = secrets.token_hex(32).encode()
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(key)
+    return key
+
+
+def keyed(key: bytes, text: str, length: int) -> str:
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:length]
+
+
+def session_key(key: bytes) -> str:
     """Groups the runs of one worktree and branch, because one person can run several agents in
-    parallel under one anonymous id. Only the hash leaves the machine."""
-    key = f"{git_text('rev-parse', '--show-toplevel')}\0{git_text('branch', '--show-current')}"
-    return hashlib.sha256(key.encode()).hexdigest()[:16]
+    parallel under one anonymous id."""
+    return keyed(key, f"{git_text('rev-parse', '--show-toplevel')}\0{git_text('branch', '--show-current')}", 16)
 
 
 def installed_version(package: str) -> str | None:
@@ -931,9 +974,11 @@ def send_telemetry() -> int:
             return 0
         from hogli_commands.telemetry_props import invocation_identity_properties
 
+        key = telemetry_key()
         properties.update(
+            fingerprints=[keyed(key, fingerprint, 12) for fingerprint in properties.get("fingerprints", [])],
             hoglint_version=installed_version("hoglint"),
-            session_key=session_key(),
+            session_key=session_key(key),
             os=platform.system(),
             **invocation_identity_properties(),
         )
@@ -990,6 +1035,11 @@ def main() -> int:
     parser.add_argument("--hoglint", default="hoglint", help="hook: the command that ran hoglint, for the hints")
     parser.add_argument("--base", help="CI: the pull request's base commit, to find the lines it changes")
     parser.add_argument("--started-ns", help="hook: the time the hook started hoglint, from time.time_ns()")
+    parser.add_argument(
+        "--telemetry-opt-out",
+        default="",
+        help="hook: the developer's POSTHOG_TELEMETRY_OPT_OUT, before the hook sets its own",
+    )
     parser.add_argument(SEND_TELEMETRY_FLAG, action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.send_telemetry:
@@ -1001,7 +1051,7 @@ def main() -> int:
     except Exception as error:
         # Exit 1 blocks the commit, so a failure here must not end with Python's own exit 1.
         print(f"hoglint: could not compare the findings with the staged lines ({error}).")
-        report_run({"outcome": "filter_failed", "hoglint_status": args.status}, args.started_ns)
+        report_run({"outcome": "filter_failed", "hoglint_status": args.status}, args.started_ns, args.telemetry_opt_out)
         return 2
 
 

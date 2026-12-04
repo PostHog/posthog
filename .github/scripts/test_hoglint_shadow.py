@@ -325,7 +325,7 @@ class TestHookTelemetry:
                     "outcome": "blocked",
                     "blocking_rules": {"contracts-no-django": 1},
                     "advisory_rules": {"public-surface": 1},
-                    "fingerprints": ["910b98787de0"],
+                    "fingerprints": ["910b98787de0e8940def4d89512c6b45b29f958253bbc55a640e0842a62544cd"],
                     "owners": ["team-devex"],
                 },
             ),
@@ -372,10 +372,12 @@ class TestHookTelemetry:
 
     # pytest's parametrize, because parameterized does not pass pytest fixtures.
     @pytest.mark.parametrize(
-        "grow_ledger, expected", [(False, 0), (True, 1)], ids=["clean", "new_ledger_debt_with_a_policy_change"]
+        "grow_ledger, broken, expected",
+        [(False, "start_sender", 0), (True, "start_sender", 1), (True, "run_properties", 1)],
+        ids=["clean", "new_ledger_debt_with_a_policy_change", "the_event_cannot_be_built"],
     )
-    def test_a_failing_sender_never_changes_the_hook_exit(
-        self, grow_ledger: bool, expected: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_telemetry_failure_never_changes_the_hook_exit(
+        self, grow_ledger: bool, broken: str, expected: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = tmp_path / "repo"
         repo.mkdir()
@@ -393,15 +395,28 @@ class TestHookTelemetry:
         monkeypatch.chdir(repo)
         monkeypatch.setattr(sys, "argv", ["hoglint_shadow.py", str(output), "--status", "0", "--hook"])
 
-        def broken_sender(properties: dict[str, object]) -> None:
-            raise OSError("no process slots")
+        def fail(*_args: object) -> None:
+            raise MemoryError
 
-        monkeypatch.setattr(hoglint_shadow, "start_sender", broken_sender)
+        target = hoglint_shadow if broken == "start_sender" else hoglint_shadow.HookFilter
+        monkeypatch.setattr(target, broken, fail)
         assert hoglint_shadow.main() == expected
+
+    @parameterized.expand([("developer_did_not_opt_out", "", None), ("developer_opted_out", "1", "1")])
+    def test_the_sender_keeps_the_developers_opt_out_and_drops_the_hooks(
+        self, _name: str, developer_value: str, expected: str | None
+    ) -> None:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("POSTHOG_TELEMETRY_OPT_OUT", "1")
+            assert hoglint_shadow.sender_env(developer_value).get("POSTHOG_TELEMETRY_OPT_OUT") == expected
 
 
 class TestTelemetrySender:
-    def sent_events(self, monkeypatch: pytest.MonkeyPatch, active: bool) -> list[tuple[str, dict[str, object]]]:
+    RAW_FINGERPRINT = "910b98787de0e8940def4d89512c6b45b29f958253bbc55a640e0842a62544cd"
+
+    def sent_events(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, active: bool
+    ) -> list[tuple[str, dict[str, object]]]:
         # The script tests run without hogli installed, so a stand-in for hogli's client records
         # what the child hands to it.
         sent: list[tuple[str, dict[str, object]]] = []
@@ -415,20 +430,39 @@ class TestTelemetrySender:
         monkeypatch.setitem(sys.modules, "hogli.telemetry", telemetry)
         monkeypatch.setitem(sys.modules, "hogli_commands", types.SimpleNamespace(telemetry_props=identity))
         monkeypatch.setitem(sys.modules, "hogli_commands.telemetry_props", identity)
-        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda *_: json.dumps({"outcome": "blocked"})))
+        if not (tmp_path / ".git").exists():
+            git_in(tmp_path, "init", "-q")
+        monkeypatch.chdir(tmp_path)
+        event = {"outcome": "blocked", "fingerprints": [self.RAW_FINGERPRINT]}
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda *_: json.dumps(event)))
         assert hoglint_shadow.send_telemetry() == 0
         return sent
 
-    def test_nothing_is_sent_when_hogli_telemetry_is_not_active(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        assert self.sent_events(monkeypatch, active=False) == []
+    def test_nothing_is_sent_when_hogli_telemetry_is_not_active(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        assert self.sent_events(monkeypatch, tmp_path, active=False) == []
 
-    def test_an_active_client_sends_one_run_with_who_ran_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        [(event, properties)] = self.sent_events(monkeypatch, active=True)
+    def test_an_active_client_sends_one_run_with_who_ran_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        [(event, properties)] = self.sent_events(monkeypatch, tmp_path, active=True)
         assert event == "hoglint_run"
         assert properties["outcome"] == "blocked"
         assert properties["actor"] == "agent"
         assert properties["agent"] == "codex"
         assert len(str(properties["session_key"])) == 16
+
+    def test_hashes_are_keyed_with_the_clones_secret_and_stay_stable_across_runs(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        [(_, first)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        [(_, second)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        [fingerprint] = first["fingerprints"]
+        assert len(fingerprint) == 12
+        assert not self.RAW_FINGERPRINT.startswith(fingerprint)
+        assert second["fingerprints"] == first["fingerprints"]
+        assert second["session_key"] == first["session_key"]
 
 
 class TestShadowReport:
