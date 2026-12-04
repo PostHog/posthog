@@ -1,4 +1,5 @@
 import gzip
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -10,6 +11,7 @@ from requests import HTTPError
 
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
+    RecordedRequest,
     ScriptedResponse,
     SourceDriver,
     always,
@@ -19,7 +21,6 @@ from products.warehouse_sources.sources.sdk.testing import (
 from products.warehouse_sources.sources.sendgrid._config import SendGridSourceConfig
 from products.warehouse_sources.sources.sendgrid.sendgrid import (
     SendGridExportError,
-    SendGridExportFailedError,
     SendGridResumeConfig,
     _to_date_string,
     _to_epoch_seconds,
@@ -617,17 +618,31 @@ def _export_status(status: str, **fields: Any) -> ScriptedResponse:
     return ScriptedResponse(json={"id": _EXPORT_ID, "status": status, **fields})
 
 
-def _ready(*urls: str) -> ScriptedResponse:
-    return _export_status("ready", urls=list(urls), contact_count=3)
+def _ready(*urls: str, contact_count: int | None = 3) -> ScriptedResponse:
+    return _export_status("ready", urls=list(urls), contact_count=contact_count)
+
+
+def _export_script(
+    job: ScriptedResponse, files: dict[str, bytes], created_id: str | None = _EXPORT_ID
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    table: dict[str, list[ScriptedResponse]] = {f"{_EXPORT_PATH}/{_EXPORT_ID}": [job]}
+    if created_id is not None:
+        table[_EXPORT_PATH] = [ScriptedResponse(status=202, json={"id": created_id, "_metadata": {}})]
+    table.update({path: [ScriptedResponse(body=body)] for path, body in files.items()})
+    return route(table)
 
 
 class TestContactsExport:
-    def test_exports_polls_and_streams_every_file(self) -> None:
+    @pytest.mark.parametrize("second_file_has_header", [True, False])
+    def test_exports_polls_and_streams_every_file(self, second_file_has_header: bool) -> None:
+        second_file = _contacts_csv(("c@example.com", "Cy", "c3"))
+        if not second_file_has_header:
+            second_file = second_file.split(b"\n", 1)[1]
         script = route(
             {
                 f"{_EXPORT_PATH}/{_EXPORT_ID}": [
                     _export_status("pending"),
-                    _ready(f"{_FILE_HOST}/1", f"{_FILE_HOST}/2"),
+                    _ready(f"{_FILE_HOST}/2", f"{_FILE_HOST}/1"),
                 ],
                 _EXPORT_PATH: [ScriptedResponse(status=202, json={"id": _EXPORT_ID, "_metadata": {}})],
                 "/1": [
@@ -635,22 +650,26 @@ class TestContactsExport:
                         body=gzip.compress(_contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "", "c2")))
                     )
                 ],
-                "/2": [ScriptedResponse(body=_contacts_csv(("c@example.com", "Cy", "c3")))],
+                "/2": [ScriptedResponse(body=second_file)],
             }
         )
 
         result = _run("contacts", script)
 
         assert result.raised is None
-        # Both files are read whether or not the host gzips them, and empty cells become nulls.
+        # Files are read in path order, whether or not the host gzips them or repeats the header,
+        # and empty cells become nulls.
         assert result.rows == [
             _contact("a@example.com", "Ann", "c1"),
             _contact("b@example.com", None, "c2"),
             _contact("c@example.com", "Cy", "c3"),
         ]
         create = result.requests[0]
-        assert (create.method, create.path, create.json()) == ("POST", _EXPORT_PATH, {"file_type": "csv"})
-        downloads = [request for request in result.requests if request.origin == _FILE_HOST]
+        assert (create.method, create.path) == ("POST", _EXPORT_PATH)
+        assert create.json()["file_type"] == "csv"
+        # Without this SendGrid emails the account owner on every sync.
+        assert create.json()["notifications"] == {"email": False}
+        downloads = [request for request in result.requests if request.path in ("/1", "/2")]
         assert len(downloads) == 2
         # The file sits on a pre-signed URL, so the API key must not travel to that host.
         assert all("authorization" not in request.headers for request in downloads)
@@ -659,13 +678,10 @@ class TestContactsExport:
         assert result.saved_states[-1] == SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=3)
 
     def test_resume_reads_the_saved_export_and_skips_written_rows(self) -> None:
-        script = route(
-            {
-                f"{_EXPORT_PATH}/{_EXPORT_ID}": [_ready(f"{_FILE_HOST}/1")],
-                "/1": [
-                    ScriptedResponse(body=_contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "Bo", "c2")))
-                ],
-            }
+        script = _export_script(
+            _ready(f"{_FILE_HOST}/1", contact_count=2),
+            {"/1": _contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "Bo", "c2"))},
+            created_id=None,
         )
 
         result = _run("contacts", script, SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=1))
@@ -675,39 +691,37 @@ class TestContactsExport:
         assert all(request.method == "GET" for request in result.requests)
 
     @pytest.mark.parametrize(
-        "saved_job",
+        ("job", "file_status"),
         [
-            ScriptedResponse(status=404, json={"errors": [{"message": "export not found"}]}),
-            _export_status("failure", message="export failed"),
+            (ScriptedResponse(status=404, json={"errors": [{"message": "export not found"}]}), None),
+            (_export_status("failure", message="export failed"), None),
+            (_export_status("ready", urls=[f"{_FILE_HOST}/1"], expires_at="2000-01-01T00:00:00Z"), None),
+            (_export_status("ready", urls=[]), None),
+            (_ready(f"{_FILE_HOST}/1"), 403),
+            # The file holds 2 contacts, but SendGrid counts 3.
+            (_ready(f"{_FILE_HOST}/1"), 200),
         ],
     )
-    def test_resume_starts_a_new_export_when_the_saved_one_cannot_be_read(self, saved_job: ScriptedResponse) -> None:
-        new_id = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
-        script = route(
-            {
-                f"{_EXPORT_PATH}/{_EXPORT_ID}": [saved_job],
-                f"{_EXPORT_PATH}/{new_id}": [
-                    ScriptedResponse(json={"id": new_id, "status": "ready", "urls": [f"{_FILE_HOST}/1"]})
-                ],
-                _EXPORT_PATH: [ScriptedResponse(status=202, json={"id": new_id})],
-                "/1": [ScriptedResponse(body=_contacts_csv(("a@example.com", "Ann", "c1")))],
-            }
-        )
+    def test_unusable_export_drops_the_saved_state(self, job: ScriptedResponse, file_status: int | None) -> None:
+        files = {}
+        if file_status is not None:
+            body = _contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "Bo", "c2"))
+            files["/1"] = [ScriptedResponse(status=file_status, body=body if file_status == 200 else b"expired")]
+        script = route({f"{_EXPORT_PATH}/{_EXPORT_ID}": [job], **files})
 
-        result = _run("contacts", script, SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=5))
+        result = _run("contacts", script, SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=1))
 
-        assert result.raised is None
-        # Row counts belong to the old export, so the new one is read from its first row.
-        assert result.rows == [_contact("a@example.com", "Ann", "c1")]
-        assert result.saved_states[-1] == SendGridResumeConfig(export_id=new_id, export_rows_done=1)
+        # A resumed attempt appends, so rows of a new export would sit next to rows already loaded
+        # from this one. With the state gone, the next attempt replaces the table.
+        assert isinstance(result.raised, SendGridExportError)
+        assert "next attempt starts a new export" in str(result.raised)
+        assert result.final_state is None
+        # The last batch waits for the count check, so a short export never completes the sync.
+        assert result.rows == []
+        assert all(request.method == "GET" for request in result.requests)
 
     def test_account_without_contacts_syncs_nothing(self) -> None:
-        script = route(
-            {
-                f"{_EXPORT_PATH}/{_EXPORT_ID}": [_export_status("ready", urls=[], contact_count=0)],
-                _EXPORT_PATH: [ScriptedResponse(status=202, json={"id": _EXPORT_ID})],
-            }
-        )
+        script = _export_script(_export_status("ready", urls=[], contact_count=0), {})
 
         result = _run("contacts", script)
 
@@ -715,37 +729,20 @@ class TestContactsExport:
         assert result.rows == []
 
     @pytest.mark.parametrize(
-        ("job", "file_body", "error_type", "message"),
+        ("job", "file_body", "message"),
         [
-            (_export_status("failure", message="internal error"), None, SendGridExportFailedError, "internal error"),
-            (_export_status("ready", urls=[]), None, SendGridExportError, "without download URLs"),
-            (
-                _export_status("ready", urls=["http://contacts-export.example.com/1"]),
-                None,
-                SendGridExportError,
-                "not HTTPS",
-            ),
-            (
-                _ready(f"{_FILE_HOST}/1"),
-                b"EMAIL,FIRST_NAME\na@example.com,Ann\n",
-                SendGridExportError,
-                "without a contact_id",
-            ),
+            (_export_status("ready", urls=["http://contacts-export.example.com/1"]), None, "not HTTPS"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,FIRST_NAME\na@example.com,Ann\n", "no CONTACT_ID column"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,CONTACT_ID\na@example.com,\n", "without a contact_id"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,CONTACT_ID\na@example.com,c1,extra\n", "has 3 values"),
         ],
     )
-    def test_unusable_export_fails_loudly(
-        self, job: ScriptedResponse, file_body: bytes | None, error_type: type[Exception], message: str
-    ) -> None:
-        table: dict[str, list[ScriptedResponse]] = {
-            f"{_EXPORT_PATH}/{_EXPORT_ID}": [job],
-            _EXPORT_PATH: [ScriptedResponse(status=202, json={"id": _EXPORT_ID})],
-        }
-        if file_body is not None:
-            table["/1"] = [ScriptedResponse(body=file_body)]
+    def test_unreadable_export_fails_loudly(self, job: ScriptedResponse, file_body: bytes | None, message: str) -> None:
+        script = _export_script(job, {"/1": file_body} if file_body is not None else {})
 
-        result = _run("contacts", route(table))
+        result = _run("contacts", script)
 
-        assert isinstance(result.raised, error_type)
+        assert isinstance(result.raised, SendGridExportError)
         assert message in str(result.raised)
         assert result.rows == []
 
@@ -756,6 +753,13 @@ class TestContactsExport:
         assert "403 Client Error: Forbidden for url: https://api.sendgrid.com/v3/marketing/contacts/exports" in str(
             result.raised
         )
+
+    def test_contacts_probe_lists_exports_instead_of_starting_one(self) -> None:
+        with scripted_network(always(ScriptedResponse(status=403, json={}))) as network:
+            permissions = get_endpoint_permissions("k", ["contacts"])
+
+        assert [(request.method, request.path) for request in network.requests_log] == [("GET", _EXPORT_PATH)]
+        assert permissions["contacts"] is not None
 
 
 class TestGetEndpointPermissions:
@@ -820,13 +824,6 @@ class TestGetEndpointPermissions:
 
         assert network.requests_log[0].path == "/v3/asm/groups"
         assert permissions["unsubscribe_group_suppressions"] is not None
-
-    def test_contacts_probe_lists_exports_instead_of_starting_one(self) -> None:
-        with scripted_network(always(ScriptedResponse(status=403, json={}))) as network:
-            permissions = get_endpoint_permissions("k", ["contacts"])
-
-        assert [(request.method, request.path) for request in network.requests_log] == [("GET", _EXPORT_PATH)]
-        assert permissions["contacts"] is not None
 
     def test_unknown_endpoint_is_treated_as_reachable(self) -> None:
         assert self._probe(403, ["not_an_endpoint"]) == {"not_an_endpoint": None}
