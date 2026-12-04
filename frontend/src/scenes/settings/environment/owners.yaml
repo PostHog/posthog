@@ -12,3 +12,5 @@ rules:
       owners: team-replay
     - match: '/DataDeletion/'
       owners: team-growth
+    - match: '/SessionRecordingSettings.test.tsx'
+      owners: team-replay
