@@ -219,3 +219,20 @@ def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQ
     )
 
     return run_recordings_list_query(query=query, user=user, team=team, allow_event_property_expansion=False)
+
+
+def mark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
+    # ignore_conflicts skips the recordings the user already viewed, through the unique constraint.
+    created = SessionRecordingViewed.objects.bulk_create(
+        [
+            SessionRecordingViewed(team=team, user=user, session_id=session_id, bulk_viewed=True)
+            for session_id in session_ids
+        ],
+        ignore_conflicts=True,
+    )
+    return len(created)
+
+
+def unmark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
+    deleted_count, _ = SessionRecordingViewed.objects.filter(team=team, user=user, session_id__in=session_ids).delete()
+    return deleted_count

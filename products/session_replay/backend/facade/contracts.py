@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
 from urllib import parse
 from uuid import UUID
 
@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field, JsonValue, model_validator
 from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
+
+if TYPE_CHECKING:
+    from posthog.schema import MatchedRecordingEvent, QueryTiming
 
 # Retry envelope for the Node rasterize activity (scheduled in workflow._run). Shared so the relayed
 # recording-api token's TTL (rasterize.py) is derived from the same numbers and can't silently drift.
@@ -489,3 +492,58 @@ class RateLimitedRequest(Protocol):
 
 class RateLimitedView(Protocol):
     """The DRF view serving that request; the rate limit reads the project from it."""
+
+
+class RequestThrottle(Protocol):
+    """One of the recordings rate limits, as a DRF throttle the view serving the request applies."""
+
+    def allow_request(self, request: RateLimitedRequest, view: RateLimitedView) -> bool: ...
+
+    def wait(self) -> float | None: ...
+
+
+@frozen
+class MatchedEvents:
+    # Quoted: the generated query schema is too heavy to import with the contracts.
+    events: "list[MatchedRecordingEvent]"
+    timings: "list[QueryTiming] | None"
+
+
+# Ingestion caps each console argument at 2999 characters, but a call with many arguments joins them all.
+MAX_CONSOLE_MESSAGE_LENGTH = 3000
+MAX_CONSOLE_LOGS_PAGE_SIZE = 500
+
+
+class ConsoleLogLevel(LabeledStrEnum):
+    INFO = "info", "Info"
+    WARN = "warn", "Warn"
+    ERROR = "error", "Error"
+
+
+@frozen
+class ConsoleLogEntry:
+    timestamp: datetime
+    level: str
+    message: str
+    truncated: bool
+
+
+@frozen
+class ConsoleLogsPage:
+    results: list[ConsoleLogEntry]
+    has_more: bool
+    logs_expired: bool
+
+
+@frozen
+class ReplayBlocksToken:
+    token: str
+    expires_at: datetime
+
+
+class RecordingBlockFetchError(Exception):
+    """At least one of the requested blocks could not be read from recording-api."""
+
+
+class RegexSuggestionError(Exception):
+    """No regex could be suggested; the message is safe to show to the user."""

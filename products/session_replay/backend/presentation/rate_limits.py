@@ -23,6 +23,8 @@ from posthog.models.utils import hash_key_value
 from posthog.otel_metrics import OtelInstrumentFactory
 from posthog.rate_limit import PersonalApiKeyRateThrottle, is_rate_limit_enabled, team_is_allowed_to_bypass_throttle
 
+from products.session_replay.backend.facade.contracts import RateLimitedRequest, RateLimitedView
+
 OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
 logger = structlog.get_logger(__name__)
 
@@ -39,7 +41,7 @@ def count_session_recording_throttled(location: str, auth_type: str) -> None:
     OTEL_PLAYBACK.record_counter_twin(SESSION_RECORDING_THROTTLED, 1, {"location": location, "auth_type": auth_type})
 
 
-def request_auth_type(request) -> str:
+def request_auth_type(request: RateLimitedRequest) -> str:
     authenticator = getattr(request, "successful_authenticator", None)
     if isinstance(authenticator, PersonalAPIKeyAuthentication):
         return "personal_api_key"
@@ -172,7 +174,7 @@ class ListingSustainedRateThrottle(_TierAwareReplayThrottle):
         return listing_rates()
 
 
-def get_replay_listing_throttle_error(request, view) -> str | None:
+def get_replay_listing_throttle_error(request: RateLimitedRequest, view: RateLimitedView) -> str | None:
     """Return a client-facing error when replay listing throttles would block this request."""
     auth_type = request_auth_type(request)
     for throttle_cls in (ListingBurstRateThrottle, ListingSustainedRateThrottle):

@@ -15,7 +15,9 @@ from products.authorization.backend.facade.contracts import ObjectIds, Subject
 from products.session_replay.backend import data_retention
 from products.session_replay.backend.facade.contracts import (
     BumpStuckCounterInput,
+    ConsoleLogsPage,
     ExternalReference,
+    MatchedEvents,
     Playlist,
     PlaylistFileSystemEntry,
     PlaylistListFilters,
@@ -26,6 +28,8 @@ from products.session_replay.backend.facade.contracts import (
     RateLimitedView,
     RecordingBlock,
     RecordingsSystemStatus,
+    ReplayBlocksToken,
+    RequestThrottle,
     SavedFilterViews,
 )
 from products.session_replay.backend.logic import external_references, playlists, recordings
@@ -53,26 +57,40 @@ __all__ = [
     "bump_stuck_counter",
     "collection_session_ids",
     "compute_params_fingerprint",
+    "console_logs",
     "content_location_from_s3_uri",
+    "count_rate_limited",
     "create_default_playlists",
+    "delete_recordings",
     "describe_query",
     "ensure_recording",
+    "fetch_recording_blocks",
+    "latest_session_event_properties",
     "list_recording_blocks",
+    "list_recording_blocks_uncached",
     "list_recordings_payload",
     "listing_rate_limit_error",
+    "listing_rate_limits",
+    "mark_recordings_viewed",
+    "matching_events",
     "navigation_from_export_context",
     "normalize_date_filter",
     "parse_feature_to_entitlement",
+    "parse_recordings_query",
     "rasterization_input_from_context",
+    "rate_limit_auth_type",
     "read_stuck_session_ids",
     "recording_access_ref",
     "recording_access_satisfied",
+    "recording_exists",
     "recording_status_month_to_date",
     "recording_viewer_access",
     "recordings_query_from_filters",
     "recordings_query_from_params",
     "recordings_query_has_event_filters",
     "recordings_viewed_count",
+    "replay_blocks_token",
+    "replay_proxy_token",
     "retention_period_in_days",
     "retention_violates_entitlement",
     "saved_filter_recordings_query",
@@ -80,8 +98,13 @@ __all__ = [
     "session_id_lower_bound",
     "session_ids_from_csv",
     "shared_recording_data",
+    "sharing_rate_limits",
+    "snapshot_blob_rate_limits",
+    "snapshot_rate_limits",
     "soon_to_expire_session_counts",
     "store_pinned_recording_metadata",
+    "suggest_regex",
+    "unmark_recordings_viewed",
     "validate_retention_period",
 ]
 
@@ -209,12 +232,12 @@ def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQu
     return convert_filters_to_recordings_query(filters)
 
 
-def recordings_query_from_params(params: dict[str, JsonValue]) -> RecordingsQuery:
+def recordings_query_from_params(params: Mapping[str, JsonValue]) -> RecordingsQuery:
     from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
     )
 
-    return filter_from_params_to_query(params)
+    return filter_from_params_to_query(dict(params))
 
 
 def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
@@ -356,3 +379,221 @@ def mark_playlist_viewed(
 ) -> PlaylistFileSystemEntry:
     """Record that the user opened the playlist. Returns its file system entry for the recent views log."""
     return playlists.mark_playlist_viewed(team_id=team_id, user_id=user_id, playlist=playlist, viewed_at=viewed_at)
+
+
+def mark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:
+    """Returns how many of the recordings the user had not viewed before."""
+    return recordings.mark_recordings_viewed(team, user, session_ids)
+
+
+def unmark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:
+    """Returns how many of the recordings the user had viewed."""
+    return recordings.unmark_recordings_viewed(team, user, session_ids)
+
+
+def parse_recordings_query(params: Mapping[str, JsonValue]) -> RecordingsQuery:
+    """The recordings query that query params describe, each value parsed as JSON where it parses.
+
+    Raises pydantic's ValidationError for params that describe no query.
+    """
+    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        query_as_params_to_dict,
+    )
+
+    return RecordingsQuery.model_validate(query_as_params_to_dict(dict(params)))
+
+
+def matching_events(*, team: Team, query: RecordingsQuery) -> MatchedEvents:
+    """The events in the query's one session that match its event filters.
+
+    Raises ClickHouseAtCapacity when ClickHouse fails in a way a retry can fix.
+    """
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        matching_events as matching,
+    )
+
+    return matching.matching_events(team, query)
+
+
+def latest_session_event_properties(*, team: Team, user: User | None, session_id: str) -> dict[str, JsonValue] | None:
+    """The recording-diagnostic properties of the session's latest event, or None when it has no event."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        get_latest_session_event_properties,
+    )
+
+    return get_latest_session_event_properties(session_id, team, user)
+
+
+def console_logs(
+    *,
+    team: Team,
+    user: User | None,
+    session_id: str,
+    recording_start: datetime,
+    recording_end: datetime,
+    now: datetime,
+    level: str | None,
+    after: datetime | None,
+    before: datetime | None,
+    limit: int,
+    offset: int,
+) -> ConsoleLogsPage:
+    """One page of the browser console messages logged during the recording, oldest first."""
+    from products.session_replay.backend.queries.console_logs import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        get_console_logs,
+    )
+
+    return get_console_logs(
+        team=team,
+        user=user,
+        session_id=session_id,
+        recording_start=recording_start,
+        recording_end=recording_end,
+        now=now,
+        level=level,
+        after=after,
+        before=before,
+        limit=limit,
+        offset=offset,
+    )
+
+
+def recording_exists(*, team: Team, session_id: str) -> bool:
+    """Whether ClickHouse has the recording."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    return SessionReplayEvents().exists(session_id=session_id, team=team)
+
+
+def list_recording_blocks_uncached(*, team_id: int, session_id: str) -> list[RecordingBlock]:
+    """The recording's blocks, read past the listing cache so a recording deleted a moment ago fails here.
+
+    Raises RecordingDeletedError for a deleted recording.
+    """
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_snapshots,
+    )
+
+    return recording_snapshots.list_blocks_uncached(team_id, session_id)
+
+
+async def fetch_recording_blocks(
+    *,
+    team_id: int,
+    session_id: str,
+    blocks: list[RecordingBlock],
+    min_blob_key: int,
+    max_blob_key: int,
+    decompress: bool,
+) -> list[bytes]:
+    """The contents of blocks min_blob_key to max_blob_key, in order.
+
+    Raises RecordingDeletedError for a deleted recording, and RecordingBlockFetchError when any block fails.
+    """
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_snapshots,
+    )
+
+    return await recording_snapshots.fetch_blocks(
+        team_id=team_id,
+        session_id=session_id,
+        blocks=blocks,
+        min_blob_key=min_blob_key,
+        max_blob_key=max_blob_key,
+        decompress=decompress,
+    )
+
+
+def replay_blocks_token(*, team_id: int, session_id: str, viewer: str) -> ReplayBlocksToken | None:
+    """A token for the player to read the recording's blocks from recording-api as `viewer`.
+
+    None while the team reads blocks through PostHog, or until the signing key is provisioned.
+    """
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_snapshots,
+    )
+
+    return recording_snapshots.replay_blocks_token(team_id, session_id, viewer)
+
+
+def replay_proxy_token(*, team_id: int) -> str | None:
+    """A token for the player's font and script requests to the replay asset proxy, or None without a signing key."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_snapshots,
+    )
+
+    return recording_snapshots.replay_proxy_token(team_id)
+
+
+def delete_recordings(*, team_id: int, session_ids: list[str], deleted_by: str) -> list[str]:
+    """Delete recordings for good through recording-api. Returns the session ids that failed to delete."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_deletion,
+    )
+
+    return recording_deletion.delete_recordings(team_id, session_ids, deleted_by)
+
+
+def suggest_regex(*, team_id: int, distinct_id: str, description: str) -> JsonValue:
+    """A regex for a recordings filter, from a description. Raises RegexSuggestionError."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the LLM client off the facade import path
+        ai_regex,
+    )
+
+    return ai_regex.suggest_regex(team_id=team_id, distinct_id=distinct_id, description=description)
+
+
+def listing_rate_limits() -> list[RequestThrottle]:
+    """The recordings list rate limits, tiered by the organization's plan."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    return [rate_limits.ListingBurstRateThrottle(), rate_limits.ListingSustainedRateThrottle()]
+
+
+def snapshot_rate_limits() -> list[RequestThrottle]:
+    """The snapshots rate limits, tiered by the organization's plan."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    return [rate_limits.SnapshotsBurstRateThrottle(), rate_limits.SnapshotsSustainedRateThrottle()]
+
+
+def snapshot_blob_rate_limits() -> list[RequestThrottle]:
+    """The per-user rate limits on reading blocks, for browser sessions and OAuth agents."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    return [rate_limits.SnapshotsUserBurstRateThrottle(), rate_limits.SnapshotsUserSustainedRateThrottle()]
+
+
+def sharing_rate_limits() -> list[RequestThrottle]:
+    """The per-token rate limit on requests made with a share link, in place of every other rate limit."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    return [rate_limits.SharingTokenReplayThrottle()]
+
+
+def rate_limit_auth_type(request: RateLimitedRequest) -> str:
+    """How the request authenticated, as the rate limits and their metrics label it."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    return rate_limits.request_auth_type(request)
+
+
+def count_rate_limited(*, location: str, auth_type: str) -> None:
+    """Count a request the recordings API turned away under load, in the throttled metric."""
+    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
+        rate_limits,
+    )
+
+    rate_limits.count_session_recording_throttled(location=location, auth_type=auth_type)

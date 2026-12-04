@@ -1026,7 +1026,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         produce_replay_summary(session_id=session_recording_id, team_id=self.team.pk, distinct_id="d1")
 
         with patch(
-            "products.session_replay.backend.api.session_recording_api.get_latest_session_event_properties",
+            "products.session_replay.backend.queries.session_replay_events.get_latest_session_event_properties",
             side_effect=Exception("Connection refused"),
         ):
             response = self.client.get(
@@ -1333,7 +1333,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             'events=[{"id": "$pageview", "type": "events", "order": 0, "name": "$pageview"}]',
         ]
         with patch(
-            "products.session_replay.backend.api.session_recording_api.ReplayFiltersEventsSubQuery.get_event_ids_for_session",
+            "products.session_replay.backend.logic.matching_events.ReplayFiltersEventsSubQuery.get_event_ids_for_session",
             side_effect=wrap_clickhouse_query_error(ServerException("ClickHouse failed", code=code)),
         ):
             response = self.client.get(
@@ -1634,7 +1634,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
 
         with (
             patch(
-                "products.session_replay.backend.api.session_recording_api.list_blocks", side_effect=exception
+                "products.session_replay.backend.logic.recording_snapshots.list_blocks", side_effect=exception
             ) as list_blocks,
             patch(
                 "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._gather_session_recording_sources.retry.sleep"
