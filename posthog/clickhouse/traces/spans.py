@@ -147,6 +147,19 @@ CREATE TABLE IF NOT EXISTS {database}.trace_attributes_distributed AS {database}
     )
 
 
+def TRACE_ATTRIBUTES2_DISTRIBUTED_TABLE_SQL():
+    return """
+CREATE TABLE IF NOT EXISTS {database}.trace_attributes2_distributed AS {database}.{table_name} ENGINE = {engine}
+""".format(
+        engine=Distributed(
+            data_table=TRACE_ATTRIBUTES_TABLE_NAME_V2,
+            cluster=settings.CLICKHOUSE_LOGS_CLUSTER,
+        ),
+        database=settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE,
+        table_name=TRACE_ATTRIBUTES_TABLE_NAME_V2,
+    )
+
+
 def _trace_attributes_mv(view_name: str, dest_table: str, attribute_type: str, inner_select: str):
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     return f"""
