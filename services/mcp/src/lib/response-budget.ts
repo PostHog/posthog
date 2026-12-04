@@ -372,7 +372,6 @@ function projectRecord(
         byteLength(JSON.stringify(key)) + jsonBytes(entryValue) + 2
     const linked = linkedRowsOf(value)
     const linkedKeys = new Set(linked ? [linked.references.rows, linked.references.entries] : [])
-    let linkedProjected = false
 
     for (const [key, entryValue] of entries) {
         const cost = entryBytes(key, entryValue)
@@ -382,27 +381,7 @@ function projectRecord(
         }
     }
     for (const [key, entryValue] of entries) {
-        if (kept.has(key)) {
-            continue
-        }
-        if (linkedKeys.has(key)) {
-            if (!linked || linkedProjected) {
-                continue
-            }
-            linkedProjected = true
-            const { rows: rowsKey, entries: entriesKey } = linked.references
-            const pairCost = entryBytes(rowsKey, linked.rows) + entryBytes(entriesKey, linked.entries)
-            const keyCost = byteLength(JSON.stringify(rowsKey)) + byteLength(JSON.stringify(entriesKey)) + 4
-            const pair =
-                spent + pairCost <= budget
-                    ? { rows: linked.rows, entries: linked.entries }
-                    : projectLinkedRows(linked, budget - spent - keyCost, path, cuts, depth)
-            kept.set(rowsKey, pair.rows)
-            spent += entryBytes(rowsKey, pair.rows)
-            if (Object.keys(pair.entries).length > 0) {
-                kept.set(entriesKey, pair.entries)
-                spent += entryBytes(entriesKey, pair.entries)
-            }
+        if (kept.has(key) || linkedKeys.has(key)) {
             continue
         }
         const childPath = path ? `${path}.${key}` : key
@@ -419,6 +398,20 @@ function projectRecord(
         }
         kept.set(key, projected)
         spent += keyCost + jsonBytes(projected)
+    }
+    // The rows go last so the fields that describe them, such as a column alias map, keep their room.
+    if (linked) {
+        const { rows: rowsKey, entries: entriesKey } = linked.references
+        const pairCost = entryBytes(rowsKey, linked.rows) + entryBytes(entriesKey, linked.entries)
+        const keyCost = byteLength(JSON.stringify(rowsKey)) + byteLength(JSON.stringify(entriesKey)) + 4
+        const pair =
+            spent + pairCost <= budget
+                ? { rows: linked.rows, entries: linked.entries }
+                : projectLinkedRows(linked, budget - spent - keyCost, path, cuts, depth)
+        kept.set(rowsKey, pair.rows)
+        if (Object.keys(pair.entries).length > 0) {
+            kept.set(entriesKey, pair.entries)
+        }
     }
     const droppedItems = entries.some(
         ([key, entryValue]) =>

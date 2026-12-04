@@ -878,6 +878,17 @@ describe('tool response budgets', () => {
             return expressions
         }
 
+        it('keeps the whole column alias map ahead of the rows it describes', async () => {
+            const response = createLogsQueryResponse(LOG_ROW_COUNT)
+            const expressions = addCustomColumns(response, 40)
+
+            const capped = capLogs(await shapeLogs(response, expressions), 'json', 10_000) as Record<string, any>
+
+            expect(capped.results.length).toBeGreaterThan(0)
+            expect(capped.results.length).toBeLessThan(LOG_ROW_COUNT)
+            expect(capped.columns).toEqual(response.columns)
+        })
+
         function giveRowsNewResource(
             response: Record<string, unknown>,
             labelRepeats: number,
@@ -928,6 +939,11 @@ describe('tool response budgets', () => {
             async ({ customColumnWidth, rowCount, minRows }) => {
                 const response = createLogsQueryResponse(POD_COUNT)
                 response.results = (response.results as unknown[]).slice(0, rowCount)
+                if (rowCount < LOG_ROW_COUNT) {
+                    response.hasMore = false
+                    delete response.nextCursor
+                }
+                const sentIds = (response.results as Record<string, any>[]).map((row) => row.uuid)
                 const { fingerprint } = giveRowsNewResource(response, 2_500, 2)
                 const expressions = addCustomColumns(response, customColumnWidth)
 
@@ -938,6 +954,7 @@ describe('tool response budgets', () => {
 
                 expect(capped.results.length).toBeGreaterThanOrEqual(minRows)
                 expect(first!.resource_fingerprint).toEqual(fingerprint)
+                expect(rest.map((row) => row.uuid)).toEqual(sentIds.slice(1, capped.results.length))
                 expect(capped.resources ?? {}).not.toHaveProperty(fingerprint)
                 expect(listedCuts).toContain(`resources.${fingerprint} omitted`)
                 expect(notice.split(`resources.${fingerprint} omitted`)).toHaveLength(2)
