@@ -38,6 +38,10 @@ function Inbox(): ReactElement {
     return <View testID="inbox-screen" />
 }
 
+function SignIn(): ReactElement {
+    return <View testID="sign-in-screen" />
+}
+
 function Report(): ReactElement {
     const { id } = useLocalSearchParams<{ id: string }>()
     return <Text testID="report-screen">{id}</Text>
@@ -72,5 +76,39 @@ describe('screens across an account switch', () => {
 
         expect(app.getPathname()).toBe('/inbox')
         expect(screen.queryByTestId('report-screen')).toBeNull()
+    })
+
+    test('a switch from the session-ended screen after a relaunch leaves the sign-in screen', async () => {
+        // A relaunch after the active account expired: no account is active and no earlier screen is mounted.
+        useAuthStore.setState({
+            status: 'signed_out',
+            signedIn: false,
+            host: null,
+            user: null,
+            projectId: null,
+            activeAccountKey: null,
+            expiredAccountKey: 'account-a',
+            restore: async () => undefined,
+        })
+        const app = await renderRouter(
+            { _layout: RootLayout, index: Index, inbox: Inbox, 'sign-in': SignIn },
+            { initialUrl: '/sign-in' }
+        )
+        expect(screen.getByTestId('sign-in-screen')).toBeTruthy()
+
+        act(() => {
+            useAuthStore.setState({
+                status: 'signed_in',
+                signedIn: true,
+                host: 'https://eu.posthog.com',
+                user: { uuid: 'bob', distinctId: 'bob', email: 'bob@example.com', name: 'Bob' },
+                projectId: 2,
+                activeAccountKey: 'account-b',
+                expiredAccountKey: null,
+            })
+        })
+
+        expect(app.getPathname()).toBe('/inbox')
+        expect(screen.queryByTestId('sign-in-screen')).toBeNull()
     })
 })

@@ -473,8 +473,9 @@ export async function writeAccountSlot(
             rawRead = false
         }
         const before = rawRead ? await withHeldPair(key, await slotContent(key, raw)) : null
-        heldPairs.delete(key)
         await writeItem(slotKey(key), storedSession(tokens, owner))
+        // Only after the write: a held pair is the one copy of a rotated refresh token until a slot keeps it.
+        heldPairs.delete(key)
         return {
             replaced: before?.kind === 'ok' ? before.session : null,
             undo: () =>
