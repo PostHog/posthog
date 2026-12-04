@@ -198,6 +198,41 @@ const sesDeliveryProcessingTimeMs = new Histogram({
     buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
 
+const foldMailboxDomain = (mailbox: string): string | null => {
+    const at = mailbox.lastIndexOf('@')
+    if (at <= 0 || at === mailbox.length - 1) {
+        return null
+    }
+    return `${mailbox.slice(0, at)}@${mailbox.slice(at + 1).toLowerCase()}`
+}
+
+const primaryDeliveryMailbox = (entry: string): string | null => {
+    if (entry.length > MAX_REPORTED_RECIPIENT_LENGTH) {
+        return null
+    }
+    const trimmed = entry.trimEnd()
+    if (!trimmed.endsWith('>')) {
+        return foldMailboxDomain(unquoteMailbox(entry))
+    }
+    const parsed = addressparser(entry, { flatten: true })
+    if (parsed.length !== 1) {
+        return null
+    }
+    const { address } = parsed[0]
+    if (!trimmed.endsWith(`<${address}>`) || quoteMailbox(unquoteMailbox(address)) !== address) {
+        return null
+    }
+    return foldMailboxDomain(unquoteMailbox(address))
+}
+
+const matchesPrimaryDeliveryRecipient = (rec: Extract<SesEventRecord, { eventType: 'Delivery' }>): boolean => {
+    const to = new Set((rec.mail.commonHeaders?.to ?? []).flatMap((entry) => primaryDeliveryMailbox(entry) ?? []))
+    return (rec.delivery.recipients ?? []).some((entry) => {
+        const mailbox = primaryDeliveryMailbox(entry)
+        return mailbox !== null && to.has(mailbox)
+    })
+}
+
 // SES reports one Delivery per receiving server, so a send with cc or bcc set gets several, while email_sent counts
 // the send once. Without a To address or a recipient the copies can't be told apart, so the record counts.
 const countsAsDelivered = (rec: Extract<SesEventRecord, { eventType: 'Delivery' }>): boolean => {
@@ -732,7 +767,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     if (
                         fromTrustedTopic &&
                         parsedCode?.format === 'signed' &&
-                        reportsToRecipient(rec, rec.delivery.recipients ?? []) &&
+                        matchesPrimaryDeliveryRecipient(rec) &&
                         processingTimeMillis !== undefined &&
                         processingTimeMillis >= 0
                     ) {

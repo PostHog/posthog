@@ -779,18 +779,42 @@ describe('SesWebhookHandler', () => {
         }
 
         it.each([
-            ['transactional delivery', { ...confirmedMail.tags, ph_email_status: ['true'] }, 185, 'transactional_api'],
-            ['workflow delivery', confirmedMail.tags, 420, 'workflow'],
-            ['zero-millisecond delivery', { ...confirmedMail.tags, ph_email_status: ['true'] }, 0, 'transactional_api'],
+            [
+                'transactional delivery',
+                { ...confirmedMail, tags: { ...confirmedMail.tags, ph_email_status: ['true'] } },
+                confirmedDelivery(185),
+                185,
+                'transactional_api',
+            ],
+            ['workflow delivery', confirmedMail, confirmedDelivery(420), 420, 'workflow'],
+            [
+                'zero-millisecond delivery',
+                { ...confirmedMail, tags: { ...confirmedMail.tags, ph_email_status: ['true'] } },
+                confirmedDelivery(0),
+                0,
+                'transactional_api',
+            ],
+            [
+                'primary delivery with significant leading whitespace in a quoted local part',
+                {
+                    ...confirmedMail,
+                    destination: ['" jo"@example.com', 'jo@example.com'],
+                    commonHeaders: { to: ['Jo <" jo"@example.com>'], cc: ['jo@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['" jo"@example.com'], processingTimeMillis: 95 },
+                95,
+                'transactional_api',
+            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
-            async (_desc, tags, processingTimeMillis, source) => {
+            async (_desc, mail, delivery, processingTimeMillis, source) => {
                 const before = await processingTimeMetric(source)
                 const result = await trustedHandler.handleWebhook({
                     body: snsNotification({
                         eventType: 'Delivery',
-                        mail: { ...confirmedMail, tags },
-                        delivery: confirmedDelivery(processingTimeMillis),
+                        mail,
+                        delivery,
                     }),
                     headers: {},
                     verifySignature: false,
@@ -847,6 +871,18 @@ describe('SesWebhookHandler', () => {
                     ...confirmedMail,
                     destination: ['" jo"@example.com', 'jo@example.com'],
                     commonHeaders: { to: ['Jo <" jo"@example.com>'], cc: ['jo@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['jo@example.com'], processingTimeMillis: 150 },
+            ],
+            [
+                'a cc delivery differs from the To address in local-part case',
+                trustedHandler,
+                true,
+                {
+                    ...confirmedMail,
+                    destination: ['Jo@example.com', 'jo@example.com'],
+                    commonHeaders: { to: ['Jo@example.com'], cc: ['jo@example.com'] },
                     tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
                 },
                 { timestamp: '2025-10-03T12:03:00Z', recipients: ['jo@example.com'], processingTimeMillis: 150 },
