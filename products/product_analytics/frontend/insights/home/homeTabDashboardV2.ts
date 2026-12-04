@@ -1,3 +1,5 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import type { DashboardDocument, TilePlace } from 'products/dashboards_v2/frontend/dashboard/document/dashboardTypes'
 
 import { HOME_TAB_DEFAULT_DATE_RANGE, type HomeTabMetricKey } from './homeTabDefaultLogic'
@@ -13,6 +15,13 @@ type Tile = Extract<DashboardDocument['tabs'][number], { tiles: unknown }>['tile
 
 const STAT_ROWS = 8
 const CHART_ROWS = 14
+
+// The v2 big number shows a series' latest day, so the average comes from SQL. Dividing by every day in the range,
+// rather than averaging rows, counts days with no activity as 0, as the v1 Home does.
+const AVERAGE_DAU_SQL =
+    "select sum(users) / (dateDiff('day', toStartOfDay({filters.dateRange.from}), toStartOfDay({filters.dateRange.to})) + 1) " +
+    'from (select toStartOfDay(timestamp) as day, count(distinct person_id) as users from events ' +
+    "where event in ('$pageview', '$screen') and {filters} group by day)"
 
 // The v2 number has no duration format, so the unit goes in the description.
 const STAT_DESCRIPTIONS: Partial<Record<HomeTabMetricKey, string>> = {
@@ -47,14 +56,15 @@ export function getHomeTabDashboardV2(): DashboardDocument {
     const breakdowns = getHomeTabBreakdownOptions(dateRange)
     const audience = getHomeTabAudienceOptions(dateRange)
 
-    // The full-width Daily active users chart already shows Avg. DAU, so four stats fill the row.
-    const stats = getHomeTabStatQueries(dateRange, false).filter(({ key }) => key !== 'daily_active_users')
-    const statWidth = 24 / stats.length
-    const statTiles: Tile[] = stats.map((stat, index) => {
+    // Average DAU sits beside the Daily active users chart, so the other four stats fill the top row.
+    const allStats = getHomeTabStatQueries(dateRange, false)
+    const stats = allStats.filter(({ key }) => key !== 'daily_active_users')
+    const averageDau = allStats.find(({ key }) => key === 'daily_active_users')
+    const statTile = (stat: (typeof allStats)[number], place: TilePlace): Tile => {
         const description = STAT_DESCRIPTIONS[stat.key]
         return {
             id: `stat-${stat.key}`,
-            place: { x: index * statWidth, y: 0, w: statWidth, h: STAT_ROWS },
+            place,
             panel: {
                 type: 'chart',
                 title: stat.title,
@@ -62,12 +72,17 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                 config: { query: { language: 'query', query: stat.query }, viz: { type: 'big-number' } },
             },
         }
-    })
+    }
+    const statWidth = 24 / stats.length
+    const statTiles = stats.map((stat, index) =>
+        statTile(stat, { x: index * statWidth, y: 0, w: statWidth, h: STAT_ROWS })
+    )
 
     const dauRow = STAT_ROWS
     const rankingRow = dauRow + CHART_ROWS
     const audienceRow = rankingRow + CHART_ROWS
     const h = CHART_ROWS
+    const dauWidth = averageDau ? 18 : 24
 
     return {
         version: 2,
@@ -82,7 +97,24 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                 title: 'Overview',
                 tiles: [
                     ...statTiles,
-                    chartTile(byKey(charts, 'daily_active_users'), { x: 0, y: dauRow, w: 24, h }, 'line'),
+                    chartTile(byKey(charts, 'daily_active_users'), { x: 0, y: dauRow, w: dauWidth, h }, 'line'),
+                    ...(averageDau
+                        ? [
+                              {
+                                  id: `stat-${averageDau.key}`,
+                                  place: { x: dauWidth, y: dauRow, w: 24 - dauWidth, h },
+                                  panel: {
+                                      type: 'chart',
+                                      title: averageDau.title,
+                                      description: averageDau.description,
+                                      config: {
+                                          query: { language: 'hogql', query: AVERAGE_DAU_SQL },
+                                          viz: { type: 'big-number' },
+                                      },
+                                  },
+                              } satisfies Tile,
+                          ]
+                        : []),
                     chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: rankingRow, w: 8, h }, 'bar-list'),
                     chartTile(byKey(breakdowns, 'top_screens'), { x: 8, y: rankingRow, w: 8, h }, 'bar-list'),
                     chartTile(byKey(breakdowns, 'top_events'), { x: 16, y: rankingRow, w: 8, h }, 'bar-list'),
@@ -93,4 +125,13 @@ export function getHomeTabDashboardV2(): DashboardDocument {
             },
         ],
     }
+}
+
+// The v2 query endpoint also checks `dashboard-v2` and `dashboard-v2-users`, so Home needs all three or every tile errors.
+export function homeTabDashboardV2Enabled(featureFlags: Record<string, unknown>): boolean {
+    return Boolean(
+        featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_HOME_TAB_DASHBOARD_V2] &&
+        featureFlags[FEATURE_FLAGS.DASHBOARD_V2] &&
+        featureFlags[FEATURE_FLAGS.DASHBOARD_V2_USERS]
+    )
 }

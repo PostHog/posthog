@@ -2,7 +2,6 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import type { ReactNode } from 'react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -10,6 +9,7 @@ import { newDashboardLogic } from 'scenes/dashboard/newDashboardLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { HomeTabDashboard, HomeTabPage } from './HomeTabDashboard'
+import { homeTabDashboardV2Enabled } from './homeTabDashboardV2'
 import { HomeTabDefault } from './HomeTabDefault'
 import { HomeTabDefaultV2 } from './HomeTabDefaultV2'
 
@@ -66,7 +66,7 @@ export function HomeTab({
                         <div className="font-semibold">Creating your dashboard…</div>
                         <LemonSkeleton.Row repeat={3} />
                     </div>
-                ) : featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_HOME_TAB_DASHBOARD_V2] ? (
+                ) : homeTabDashboardV2Enabled(featureFlags) ? (
                     <HomeTabDefaultV2 dashboardActions={dashboardActions} />
                 ) : (
                     <HomeTabDefault dashboardActions={dashboardActions} />
