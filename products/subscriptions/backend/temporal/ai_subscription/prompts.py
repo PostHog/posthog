@@ -56,9 +56,7 @@ Follow an explicit output template from the user's prompt. Otherwise:
 
 HOGQL_QUERYING_SKILL_LEARNINGS = """Portable query-writing learnings from the querying-posthog-data skill:
 - `properties` and `person.properties` are JSON string columns, not Maps. To enumerate keys, use
-  `JSONExtractKeys(properties)` rather than `mapKeys`, `mapValues`, or `mapContains`. The `events` table
-  rejects a function on the whole `properties` column, so enumerate event keys over a sample subquery:
-  `FROM (SELECT properties FROM events WHERE ... LIMIT 10000)`.
+  `JSONExtractKeys(properties)` rather than `mapKeys`, `mapValues`, or `mapContains`.
 - Wrap boolean properties in `toBool(...)`, preserving their namespace. Do not compare them with `1`,
   `'1'`, or `'true'`, because a mismatched stored encoding silently returns no rows.
 - Use `arrayFlatten(...)`; `flatten(...)` is not a HogQL function.
@@ -348,10 +346,10 @@ Breakdown by a person property (USE the dotted path, NOT a JOIN):
 
 Property-keys audit (which property KEYS an event actually sends, e.g. "are properties being sent
 that aren't in our spec?"). `properties` is a JSON string, so extract keys with
-`JSONExtractKeys(properties)` and expand with `arrayJoin` — never `mapKeys(properties)`. The `events` table
-rejects a function on the whole `properties` column, so read a sample of events in a subquery:
+`JSONExtractKeys(properties)` and expand with `arrayJoin` — never `mapKeys(properties)`:
   SELECT arrayJoin(JSONExtractKeys(properties)) AS key, count() AS count
-  FROM (SELECT properties FROM events WHERE event = '$pageview' AND {{date_range}} LIMIT 10000)
+  FROM events
+  WHERE event = '$pageview' AND {{date_range}}
   GROUP BY key
   ORDER BY count DESC
   LIMIT 250

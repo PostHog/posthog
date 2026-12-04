@@ -5,7 +5,7 @@ export const TOP_EVENTS_HOGQL =
   "SELECT event, count() AS c FROM events WHERE timestamp > now() - INTERVAL 30 DAY GROUP BY event ORDER BY c DESC LIMIT 300";
 
 export const TOP_EVENT_PROPERTIES_HOGQL =
-  "SELECT k, count() AS c FROM (SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM (SELECT properties FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 1000) LIMIT 20000) GROUP BY k ORDER BY c DESC LIMIT 200";
+  "SELECT k, count() AS c FROM (SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 20000) GROUP BY k ORDER BY c DESC LIMIT 200";
 
 export function useTopValues(hogql: string) {
   return useQuery({

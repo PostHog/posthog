@@ -131,29 +131,19 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
             # but use argMaxIf to only pick generation UUIDs.
             # Also filters by event count and total properties size to prevent
             # oversized traces from reaching the CPU-intensive formatting activity.
-            # The native events table rejects a function on the whole properties document, so the inner select
-            # returns the documents and the outer select measures them.
             generations_query = parse_select(
                 """
                 SELECT
-                    trace_id,
-                    argMaxIf(uuid, timestamp, is_matching_generation) as last_generation_id,
+                    properties.$ai_trace_id as trace_id,
+                    argMaxIf(uuid, timestamp, event = '$ai_generation' AND {trace_filter}) as last_generation_id,
                     min(timestamp) as trace_first_timestamp,
                     count() as event_count,
                     sum(length(properties)) as total_properties_size
-                FROM (
-                    SELECT
-                        properties.$ai_trace_id as trace_id,
-                        uuid,
-                        timestamp,
-                        event = '$ai_generation' AND {trace_filter} as is_matching_generation,
-                        properties
-                    FROM events
-                    WHERE event IN {event_types}
-                        AND timestamp >= toDateTime({start_ts}, 'UTC')
-                        AND timestamp < toDateTime({end_ts}, 'UTC')
-                        AND properties.$ai_trace_id != ''
-                )
+                FROM events
+                WHERE event IN {event_types}
+                    AND timestamp >= toDateTime({start_ts}, 'UTC')
+                    AND timestamp < toDateTime({end_ts}, 'UTC')
+                    AND properties.$ai_trace_id != ''
                 GROUP BY trace_id
                 -- argMaxIf returns the zero UUID (not NULL) with no matches; toUUIDOrZero isn't in the HogQL allowlist.
                 HAVING last_generation_id != toUUID('00000000-0000-0000-0000-000000000000')
@@ -214,26 +204,19 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
             traces_query = parse_select(
                 """
                 SELECT
-                    trace_id,
+                    properties.$ai_trace_id as trace_id,
                     min(timestamp) as first_timestamp,
                     count() as event_count,
                     sum(length(properties)) as total_properties_size
-                FROM (
-                    SELECT
-                        properties.$ai_trace_id as trace_id,
-                        timestamp,
-                        {trace_filter} as matches_trace_filter,
-                        properties
-                    FROM events
-                    WHERE event IN {event_types}
-                        AND timestamp >= toDateTime({start_ts}, 'UTC')
-                        AND timestamp < toDateTime({end_ts}, 'UTC')
-                        AND properties.$ai_trace_id != ''
-                )
+                FROM events
+                WHERE event IN {event_types}
+                    AND timestamp >= toDateTime({start_ts}, 'UTC')
+                    AND timestamp < toDateTime({end_ts}, 'UTC')
+                    AND properties.$ai_trace_id != ''
                 GROUP BY trace_id
                 HAVING event_count <= {max_events}
                     AND total_properties_size <= {max_properties_size}
-                    AND countIf(matches_trace_filter) > 0
+                    AND countIf({trace_filter}) > 0
                 ORDER BY first_timestamp DESC
                 LIMIT {limit}
                 """

@@ -557,7 +557,7 @@ type FiltersProps = BlockProps & { label?: string };
 type Scope = "event" | "person";
 
 const KEY_SOURCES: Record<Scope, string> = {
-  event: "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM (SELECT properties FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 5000) LIMIT 100000",
+  event: "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 100000",
   person: "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM persons LIMIT 50000",
 };
 
