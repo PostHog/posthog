@@ -67,3 +67,29 @@ class TestTemplateMailtrapSendEmail(BaseHogFunctionTemplateTest):
 
         with pytest.raises(Exception, match="Error from Mailtrap API \\(status 401\\)"):
             self.run_function(inputs=create_inputs())
+
+    @parameterized.expand(
+        [
+            ("html_only", {"text": ""}, {"html": "<h1>Test</h1>"}),
+            ("text_only", {"html": None}, {"text": "Test"}),
+        ]
+    )
+    def test_leaves_out_an_empty_body_part(self, _name: str, template_override: dict, expected_parts: dict):
+        inputs = create_inputs()
+        inputs["template"].update(template_override)
+
+        self.run_function(inputs=inputs)
+
+        body = self.get_mock_fetch_calls()[0][1]["body"]
+        assert {key: body[key] for key in ("text", "html") if key in body} == expected_parts
+
+    def test_parses_display_names_and_several_recipients(self):
+        inputs = create_inputs()
+        inputs["template"]["from"] = "Example Team <sender@example.com>"
+        inputs["template"]["to"] = "Recipient One <one@example.com>, two@example.com"
+
+        self.run_function(inputs=inputs)
+
+        body = self.get_mock_fetch_calls()[0][1]["body"]
+        assert body["from"] == {"email": "sender@example.com", "name": "Example Team"}
+        assert body["to"] == [{"email": "one@example.com", "name": "Recipient One"}, {"email": "two@example.com"}]

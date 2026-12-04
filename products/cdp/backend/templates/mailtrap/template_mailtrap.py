@@ -1,6 +1,6 @@
 from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
-# See https://api-docs.mailtrap.io/docs/mailtrap-api-docs/67f1d70aeb62c-send-email-including-templates
+# See https://docs.mailtrap.io/api-docs/email-sending/transactional/send-transactional-email.md
 
 
 template_mailtrap_send_email: HogFunctionTemplateDC = HogFunctionTemplateDC(
@@ -18,19 +18,41 @@ if (empty(inputs.template.to)) {
     return false
 }
 
+fun parseAddress(address) {
+    let email := extractRegex(address, '<([^>]+)>')
+    if (empty(email)) {
+        return { 'email': trim(address) }
+    }
+    let name := trim(extractRegex(address, '^([^<]*)<'))
+    if (empty(name)) {
+        return { 'email': email }
+    }
+    return { 'email': email, 'name': name }
+}
+
+let recipients := arrayFilter(address -> not empty(trim(address)), splitByString(',', inputs.template.to))
+
+let body := {
+    'from': parseAddress(inputs.template.from),
+    'to': arrayMap(address -> parseAddress(address), recipients),
+    'subject': inputs.template.subject
+}
+
+// Mailtrap rejects an empty text or html part, so send only the parts the template fills
+if (not empty(inputs.template.text)) {
+    body.text := inputs.template.text
+}
+if (not empty(inputs.template.html)) {
+    body.html := inputs.template.html
+}
+
 let res := fetch(f'https://{inputs.host}/api/send', {
     'method': 'POST',
     'headers': {
         'Authorization': f'Bearer {inputs.api_token}',
         'Content-Type': 'application/json'
     },
-    'body': {
-        'from': { 'email': inputs.template.from },
-        'to': [{ 'email': inputs.template.to }],
-        'subject': inputs.template.subject,
-        'text': inputs.template.text,
-        'html': inputs.template.html
-    }
+    'body': body
 })
 
 if (res.status >= 400) {
