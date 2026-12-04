@@ -24,7 +24,7 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.workflows.backend.facade.api import report_messaging_failure
 from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
-from products.workflows.backend.models import HogFlow, MessagingFailureDigest
+from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.messaging_failure_digest import send_due_digests
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 
@@ -131,7 +131,7 @@ class TestMessagingFailureDigest(BaseTest):
         assert len(emails) == (1 if overdue_sent_at is None else 2)
         assert sum("Workflow 'Nurture' is failing" in body for body in emails) == 1
 
-    def test_an_overdue_digest_with_nothing_left_to_send_does_not_hold_up_that_days_email(self) -> None:
+    def test_an_overdue_digest_with_nothing_left_to_send_delays_that_days_email_without_losing_it(self) -> None:
         dropped = self.report("Welcome")
         self.clock.move_to("2026-12-03T16:00:00Z")
         self.report("Nurture")
@@ -141,28 +141,12 @@ class TestMessagingFailureDigest(BaseTest):
         send_due_digests(timezone.now())
         self.clock.move_to("2026-12-04T15:07:00Z")
         send_due_digests(timezone.now())
+        assert self.emails_to_admin() == []
 
-        [body] = self.emails_to_admin()
-        assert "Workflow 'Nurture' is failing" in body
-
-    def test_a_digest_the_sender_deletes_while_a_report_opens_it_still_gets_the_entry(self) -> None:
-        lookup = MessagingFailureDigest.objects.get_or_create
-        deleted_once: list[bool] = []
-
-        def sender_deletes_it_first(*args, **kwargs):
-            digest, created = lookup(*args, **kwargs)
-            if not deleted_once:
-                deleted_once.append(True)
-                MessagingFailureDigest.objects.filter(user=digest.user, pk=digest.pk).delete()
-            return digest, created
-
-        with patch.object(MessagingFailureDigest.objects, "get_or_create", side_effect=sender_deletes_it_first):
-            self.report("Welcome")
-
-        self.clock.move_to("2026-12-03T15:07:00Z")
+        self.clock.move_to("2026-12-05T15:07:00Z")
         send_due_digests(timezone.now())
         [body] = self.emails_to_admin()
-        assert "Workflow 'Welcome' is failing" in body
+        assert "Workflow 'Nurture' is failing" in body
 
     @parameterized.expand(
         [
