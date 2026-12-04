@@ -1628,6 +1628,9 @@ class HogFunctionViewSet(
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
+        # The validated inputs already hold every stored secret the request kept. The worker lays stored
+        # `encrypted_inputs` over them, which would bring back a secret this test cleared or replaced.
+        configuration["encrypted_inputs"] = {}
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
         # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.

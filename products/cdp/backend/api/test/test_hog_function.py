@@ -787,7 +787,15 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             self.assertEqual(response.json()["attr"], "inputs")
             self.assertEqual((webhook.inputs or {})["url"]["value"], "https://hooks.example.com/alerts")
 
-    def test_generic_api_refuses_a_test_run_sending_an_alert_webhooks_saved_headers_elsewhere(self):
+    @parameterized.expand(
+        [
+            ("keeping the saved headers", {}, False),
+            ("with the headers cleared", {"secret_headers": {"value": {}}}, True),
+        ]
+    )
+    def test_generic_api_keeps_a_test_run_from_sending_an_alert_webhooks_saved_headers_elsewhere(
+        self, _name, inputs, accepted
+    ):
         webhook = self._create_alert_destination_from(
             template_webhook,
             inputs={"url": {"value": "https://hooks.example.com/alerts"}},
@@ -795,16 +803,29 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         )
         stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
         configuration = {key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")}
-        configuration["inputs"] = {**configuration["inputs"], "url": {"value": "https://other.example.com"}}
+        configuration["inputs"] = {
+            **configuration["inputs"],
+            "url": {"value": "https://other.example.com"},
+            **inputs,
+        }
 
-        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test"):
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
                 data={"configuration": configuration, "mock_async_functions": False},
             )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
-        self.assertEqual(response.json()["attr"], "configuration__inputs")
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+            # The worker lays the configuration over the stored function, so stored secrets must not ride along
+            sent = mock_invocation.call_args.kwargs["payload"]["configuration"]
+            self.assertEqual(sent["encrypted_inputs"], {})
+            self.assertEqual(sent["inputs"]["secret_headers"]["value"], {})
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "configuration__inputs")
 
     @parameterized.expand(
         [
