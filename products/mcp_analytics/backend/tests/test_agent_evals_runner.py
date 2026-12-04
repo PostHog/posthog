@@ -414,7 +414,8 @@ class TestToolAllowlist(SimpleTestCase):
     def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
         class Catalog:
             async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-                schema = {"type": "object", "properties": {"name": {"default": API_KEY, "examples": [SHORT_KEY]}}}
+                leaf = {"default": API_KEY, "examples": [SHORT_KEY], "maxLength": 64}
+                schema = {"type": "object", "properties": {"name": leaf}}
                 tool = Tool(name="exec-read", description=f"Connected with {TOKEN}", inputSchema=schema)
                 return ListToolsResult(tools=[tool])
 
@@ -436,6 +437,7 @@ class TestToolAllowlist(SimpleTestCase):
         assert [secret for secret in (API_KEY, SHORT_KEY, TOKEN, "cap-secret") if secret in carried] == []
         assert report.tool_names == ("exec-read",)
         assert '"properties": {"name": {"default": "[redacted]"' in carried
+        assert '"maxLength": 64' in carried
 
     @parameterized.expand(
         [("a_tool_name", "read", "exec-[redacted]"), ("a_nested_argument_name", "token", "api_[redacted]")]
