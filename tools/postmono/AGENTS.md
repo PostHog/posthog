@@ -1,13 +1,15 @@
 # PostMono core
 
 `tools/postmono/` is the generic test planner.
-[README.md](README.md) holds everything about it. This file only says where to read and which rules bind a change here.
+[README.md](README.md) explains it and holds the rules for a change here; [REFERENCE.md](REFERENCE.md) holds every format and rule in detail.
+This file only says where to read and which rules bind a change here.
 
 ## Where to read
 
-- Why a change ran or skipped tests: the README's [Glossary](README.md#glossary), [A worked example](README.md#a-worked-example) and [How a plan is made](README.md#how-a-plan-is-made).
-- A policy, evidence, facts or plan format: the README section of that name.
-- Whether something belongs in the core or in the repo: [Writing an adapter](README.md#writing-an-adapter).
+- Why a change ran or skipped tests: the README's [Your tests ran differently than you expected](README.md#your-tests-ran-differently-than-you-expected) and [A worked example](README.md#a-worked-example), then the reference's [How a plan is made](REFERENCE.md#how-a-plan-is-made).
+- A term: the reference's [Glossary](REFERENCE.md#glossary).
+- A policy, evidence, facts or plan format: the reference section of that name.
+- Whether something belongs in the core or in the repo: [Writing an adapter](REFERENCE.md#writing-an-adapter).
 - A change to the planner itself: [Changing PostMono](README.md#changing-postmono).
 
 ## Rules for a change here

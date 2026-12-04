@@ -46,9 +46,9 @@ Graph evidence that many cases share sits in one snapshot file per tree (`snapsh
 
 ## The safety floor
 
-Agreement with the old planner can hide a bug that both planners share, and a policy mistake moves the planner and everything that reads the policy together.
-So every plan of every case is also checked against `safety_floor.toml`, which `floor.py` reads.
-It comes from neither the old planner nor `postmono.toml`, and shares no code with the planner. Its suites, variants, stage names and admission are written into it on purpose, so a policy edit that drops a variant or renames a stage does not narrow the floor with it.
+Matching the old planner is not enough: both could be wrong the same way, and a bad policy change shifts every plan at once.
+So every plan is also checked against `safety_floor.toml`, a short hand-written list of minimum runs that reads nothing from the planner or the policy.
+`floor.py` reads it and shares no code with the planner. Its suites, variants, stage names and admission are written into it on purpose, so a policy edit that drops a variant or renames a stage does not narrow the floor with it.
 
 The floor holds rules ("a change to core Python runs every unit and every Django variant at the queue stage") and invariants that hold for every diff:
 
@@ -108,9 +108,11 @@ uv run --no-project tools/postmono-replay/simulate.py mixed --workdir ~/.cache/p
 So they build cases only from a reviewed base: a commit on the first-parent line of PostHog/posthog's master.
 For any other revision, read its diff against master first, then pass `--trust-revision` with its full SHA.
 
-## When to run it
+## Changing PostMono or this gate
+
+These rules hold for every change to the planner, the policy or the gate:
 
 - **A change to the planner, the policy, or anything else that can move a plan** runs the full gate, and its pull request states the summary numbers per tier. A change to how evidence or facts are read also runs `faults.py`.
 - **A deliberate narrowing** adds an `accepted_missing` entry with its reason to each case it affects, so the pull request shows what runs less, and why. The old answer of a case stays as it was recorded.
 - **A failing generated or recorded case** goes to the private replay corpus, never to this repo, together with its snapshot.
-- **This repo is public, and the corpus is not.** Files, commit messages and pull requests name it only as the private replay corpus or `$CORPUS`, never by its repository name.
+- **Name the corpus only as the private replay corpus or `$CORPUS`.** This repo is public and the corpus is not, so no file, commit message or pull request names its repository.

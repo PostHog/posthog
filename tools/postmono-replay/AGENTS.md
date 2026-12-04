@@ -12,7 +12,7 @@ The replay gate for PostMono.
 
 ## Rules for a change here, or to PostMono
 
-Every point in [When to run it](README.md#when-to-run-it) holds:
+Every point in [Changing PostMono or this gate](README.md#changing-postmono-or-this-gate) holds:
 
 - A change that can move a plan runs the full gate, and its pull request states the summary numbers per tier. A change to how evidence or facts are read also runs `faults.py`.
 - A deliberate narrowing is an `accepted_missing` entry with its reason. The old answer of a case stays as recorded.
