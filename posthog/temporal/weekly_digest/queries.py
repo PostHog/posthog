@@ -1,11 +1,11 @@
+import dataclasses
 from collections.abc import Collection
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from django.db.models import Count, IntegerField, OuterRef, Q, QuerySet, Subquery
-from django.db.models.functions import Coalesce
+from django.db.models import Q, QuerySet
 
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.models import Organization
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
@@ -14,10 +14,7 @@ from products.error_tracking.backend.facade.api import query_new_error_issues as
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
-from products.session_replay.backend.models.session_recording_playlist import (
-    SessionRecordingPlaylist,
-    SessionRecordingPlaylistViewed,
-)
+from products.session_replay.backend.facade import api as session_replay_api
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
@@ -105,39 +102,15 @@ def query_new_feature_flags(period_start: datetime, period_end: datetime) -> Que
     )
 
 
-def query_saved_filters(period_start: datetime, period_end: datetime) -> QuerySet:
-    # A filtered Count over the reverse relation joins every view a playlist ever had before the
-    # period filter applies. This subquery reads only the period's rows through the
-    # (playlist, viewed_at) index.
-    views_in_period = (
-        SessionRecordingPlaylistViewed.objects.filter(
-            playlist_id=OuterRef("id"), viewed_at__gt=period_start, viewed_at__lte=period_end
+def query_saved_filters(
+    period_start: datetime, period_end: datetime, *, team_id_start: int | None = None, team_id_end: int | None = None
+) -> list[dict[str, Any]]:
+    return [
+        dataclasses.asdict(row)
+        for row in session_replay_api.saved_filter_view_counts(
+            period_start, period_end, team_id_start=team_id_start, team_id_end=team_id_end
         )
-        .order_by()
-        .values("playlist_id")
-        .annotate(count=Count("id"))
-        .values("count")
-    )
-    return (
-        SessionRecordingPlaylist.objects.exclude(
-            (Q(name__isnull=True) | Q(name="Unnamed") | Q(name=""))
-            & (
-                Q(derived_name__isnull=True)
-                | Q(derived_name="(Untitled)")
-                | Q(derived_name="Unnamed")
-                | Q(derived_name="")
-            )
-        )
-        .exclude(deleted=True)
-        .exclude(name__in=DEFAULT_PLAYLIST_NAMES)
-        .exclude(type="collection")
-        .exclude(type__isnull=True)
-        .annotate(
-            view_count=Coalesce(Subquery(views_in_period, output_field=IntegerField()), 0),
-        )
-        .values("team_id", "name", "short_id", "view_count")
-        .order_by("-view_count")
-    )
+    ]
 
 
 def query_product_push_campaigns_for_organizations(

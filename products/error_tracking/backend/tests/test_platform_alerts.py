@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +12,11 @@ from pydantic import ValidationError
 from rest_framework import status
 
 from products.alerts_platform.backend.facade.contracts import AlertEventKind, AnnouncedTransition
-from products.error_tracking.backend.platform_alerts.source_config import ErrorTrackingPlatformAlertConfig
+from products.error_tracking.backend.platform_alerts.source_config import (
+    MAX_ALERT_PROPERTY_FILTERS,
+    MAX_ALERT_SOURCE_CONFIG_BYTES,
+    ErrorTrackingPlatformAlertConfig,
+)
 from products.error_tracking.backend.platform_alerts.wording import describe_transition
 
 _NEW_ISSUES = {"triggers": ["issue_created"]}
@@ -19,6 +24,47 @@ _ISSUE_GROUPING = {"mode": "by_result_labels", "keys": ["issue_id"]}
 
 
 class TestErrorTrackingAlertConfig(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("filter_count", MAX_ALERT_PROPERTY_FILTERS + 1, "production"),
+            ("config_bytes", 1, "a" * MAX_ALERT_SOURCE_CONFIG_BYTES),
+            ("config_utf8_bytes", 1, "😀" * (MAX_ALERT_SOURCE_CONFIG_BYTES // 4)),
+        ]
+    )
+    def test_oversized_filters_are_refused(self, _name: str, count: int, value: str) -> None:
+        config = {
+            "condition": _NEW_ISSUES,
+            "filters": {
+                "properties": [
+                    {"key": "environment", "type": "event", "operator": "exact", "value": value} for _ in range(count)
+                ]
+            },
+        }
+        with self.assertRaises(ValidationError):
+            ErrorTrackingPlatformAlertConfig.model_validate(config)
+
+    def test_filter_count_limit_is_inclusive(self) -> None:
+        properties = [
+            {"key": f"property_{i}", "type": "event", "operator": "exact", "value": "production"}
+            for i in range(MAX_ALERT_PROPERTY_FILTERS)
+        ]
+        config = ErrorTrackingPlatformAlertConfig.model_validate(
+            {"condition": _NEW_ISSUES, "filters": {"properties": properties}}
+        )
+        assert config.filters.properties == properties
+
+    def test_config_size_limit_is_inclusive(self) -> None:
+        properties = [{"key": "service", "type": "event", "operator": "exact", "value": ""}]
+        config = {"condition": _NEW_ISSUES, "filters": {"properties": properties}}
+        overhead = len(json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        properties[0]["value"] = "a" * (MAX_ALERT_SOURCE_CONFIG_BYTES - overhead)
+        parsed = ErrorTrackingPlatformAlertConfig.model_validate(config)
+        assert parsed.filters.properties == properties
+
+        properties[0]["value"] += "a"
+        with self.assertRaises(ValidationError):
+            ErrorTrackingPlatformAlertConfig.model_validate(config)
+
     @parameterized.expand(
         [
             ("no_trigger", {"triggers": []}),
@@ -103,6 +149,27 @@ class TestErrorTrackingAlertCreate(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "type"
+
+    def test_the_error_tracking_flag_alone_allows_configuration_and_destinations(self) -> None:
+        self.enterContext(
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_args, **_kwargs: key == "platform-alerts-source-error-tracking",
+            )
+        )
+
+        created = self._create({"condition": _NEW_ISSUES})
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        alert_id = created.json()["id"]
+        listed = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?source_kind=error_tracking")
+        assert listed.status_code == status.HTTP_200_OK, listed.json()
+        assert [alert["id"] for alert in listed.json()["results"]] == [alert_id]
+        destination = self.client.post(
+            f"/api/projects/{self.team.id}/platform_alerts/{alert_id}/destinations/",
+            {"type": "webhook", "webhook_url": "https://example.com/hooks/alerts"},
+            format="json",
+        )
+        assert destination.status_code == status.HTTP_201_CREATED, destination.json()
 
     def test_a_project_without_the_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(

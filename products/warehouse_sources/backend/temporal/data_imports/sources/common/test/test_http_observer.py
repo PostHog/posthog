@@ -8,6 +8,8 @@ from structlog.testing import capture_logs
 from temporalio.runtime import MetricBuffer, Runtime, TelemetryConfig
 from temporalio.testing import ActivityEnvironment
 
+from posthog.helpers.url_scrubbing import scrub_log_event
+
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.context import scoped_job_context
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.observer import (
     RequestRecord,
@@ -113,15 +115,15 @@ def test_log_includes_full_url_and_template(captured_logs):
     assert entry["url_template"] == "https://api.example.com/v1/users/{id}"
 
 
-def test_log_redacts_auth_query_params(captured_logs):
-    request = _make_request(url="https://api.example.com/?token=secret&page=2")
-    response = _make_response(status_code=200)
+def test_log_redacts_auth_query_params_with_the_shared_log_marker(captured_logs):
+    request = _make_request(url="https://api.example.com/?token=fake-secret&client_token=fake-client-token&page=2")
+    response = _make_response(status_code=500)
 
-    record_request(request, response, started_at_monotonic=time.monotonic())
+    record_request(request, response, started_at_monotonic=time.monotonic(), redact_values=("fake-client-token",))
 
     entry = _entries(captured_logs)[-1]
-    assert "secret" not in entry["url"]
-    assert "REDACTED" in entry["url"]
+    assert entry["url"] == "https://api.example.com/?token=[REDACTED]&client_token=[REDACTED]&page=2"
+    assert scrub_log_event(None, "warning", dict(entry)) == entry
 
 
 def test_log_redacts_credential_in_non_denylisted_query_param(captured_logs):

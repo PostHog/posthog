@@ -28,6 +28,23 @@ const collectAlwaysAvailableToolNames = (): string[] =>
         .map(([name]) => name)
 
 describe('Tool Filtering - Features', () => {
+    it.each([
+        { scopes: ['alert:read', 'error_tracking:read'], flag: true, read: true, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: true, read: true, write: true },
+        { scopes: ['alert:write', 'external_data_source:write'], flag: true, read: false, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: false, read: false, write: false },
+    ])('gates native Error tracking alerts by source access and rollout: %j', async ({ scopes, flag, read, write }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), {
+            featureFlags: { 'platform-alerts-source-error-tracking': flag, 'platform-alerts-source-warehouse': true },
+        })
+        const names = tools.map(({ name }) => name)
+        expect(names.includes('error-tracking-platform-alerts-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-destinations-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-create')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-partial-update')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-destinations-create')).toBe(write)
+    })
+
     it('email sender tools need no rollout flag', async () => {
         const tools = await getToolsFromContext(createMockContext(['integration:write']), { featureFlags: {} })
         const names = tools.map((tool) => tool.name)
@@ -1164,6 +1181,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'warehouse-migration-import',
             'mcp-feature-flag-restore-version',
             'platform-alerts-source-warehouse',
+            'platform-alerts-source-error-tracking',
             'dwh-custom-source-ai-builder',
             'data-warehouse-rename-saved-view',
             'signals-source-filters',
