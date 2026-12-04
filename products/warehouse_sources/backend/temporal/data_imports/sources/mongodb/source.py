@@ -230,8 +230,7 @@ _SRV_NO_ANSWER_MARKER = "The DNS response does not contain an answer to the ques
 # address and version numbers; this fragment stays fixed.
 _SERVER_TOO_OLD_MARKER = "version of PyMongo requires at least"
 
-# pymongo raises InvalidURI with this fragment before any network call when a host name in the
-# connection string holds a percent-encoded character. Only an edited connection string recovers.
+# pymongo's InvalidURI for a percent-encoded host name, which only an edited connection string fixes.
 _PERCENT_ENCODED_HOST_MARKER = "not in hostnames"
 
 # pymongo's OP_MSG reply parser raises ProtocolError with one of four fixed "Unsupported OP_MSG
@@ -256,8 +255,6 @@ _GSSAPI_AUTH_UNSUPPORTED_MARKER = "must be installed to use GSSAPI authenticatio
 # string choice the user must change, not a transient failure that a retry could clear.
 _MONGO_AWS_AUTH_UNSUPPORTED_MARKER = "MONGODB-AWS authentication requires pymongo-auth-aws"
 
-# The ConfigurationError markers that `validate_credentials` answers with its own message, checked in
-# this order.
 _CONFIGURATION_ERROR_MESSAGES: tuple[tuple[str, str], ...] = (
     (_SRV_DNS_NAME_NOT_FOUND_MARKER, _MONGO_HOST_UNRESOLVED_MESSAGE),
     (_SRV_NO_ANSWER_MARKER, _MONGO_SRV_RECORD_MISSING_MESSAGE),

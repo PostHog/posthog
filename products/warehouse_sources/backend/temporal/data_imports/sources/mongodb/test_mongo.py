@@ -561,7 +561,6 @@ class TestMongoDBNonRetryableErrors(SimpleTestCase):
                 "Port contains non-digit characters. Hint: username and password must be escaped "
                 "according to RFC 3986, use urllib.parse.quote_plus",
             ),
-            # pymongo's InvalidURI for a percent-encoded host name, raised before any network call.
             (
                 "percent_encoded_host",
                 "Percent-encoding is only allowed in Unix domain socket paths and IPv6 zone indexes, not in hostnames",
