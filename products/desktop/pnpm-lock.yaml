@@ -292,8 +292,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5)
       posthog-node:
-        specifier: ^6.3.0
-        version: 6.3.0(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
+        specifier: ^6.4.1
+        version: 6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -1014,8 +1014,8 @@ importers:
         specifier: ^11.17.2
         version: 11.17.2
       posthog-js:
-        specifier: 1.456.7
-        version: 1.456.7(@types/react@19.2.17)(react@19.2.6)
+        specifier: 1.457.7
+        version: 1.457.7(@types/react@19.2.17)(react@19.2.6)
       radix-themes-tw:
         specifier: 0.2.3
         version: 0.2.3
@@ -1310,8 +1310,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared
       posthog-js:
-        specifier: 1.456.7
-        version: 1.456.7(@types/react@19.2.17)(react@19.2.6)
+        specifier: 1.457.7
+        version: 1.457.7(@types/react@19.2.17)(react@19.2.6)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -4738,16 +4738,19 @@ packages:
       react:
         optional: true
 
-  '@posthog/browser-common@0.15.1':
-    resolution: {integrity: sha512-3Gkcfm6m4yHz1VHl8ypJP16kiFJ0/9fNpcrAwj4PJGTmOB71bPtbsxCBi41h9lLs9UeOCDDPn1TBc6uH2erYpQ==}
+  '@posthog/browser-common@0.15.5':
+    resolution: {integrity: sha512-Dvh6Tr4mHyGxHr7DYjvrJA1tdMx2Eg2SZplzTzAtslLWuU3+/AjE1xUs6EVCeEO19OPQtG7C7P18p2kSCgILUA==}
 
   '@posthog/cli@0.19.3':
     resolution: {integrity: sha512-jR33tYxUGbBJszHZyEGKaliQNk3XJeMqk1AnJQwakzqg0eTsbIUtblt3deGFN1lJpghqRB/l9+Q5rxsHZ6cPYA==}
     engines: {node: '>=14.14', npm: '>=6'}
     hasBin: true
 
-  '@posthog/core@1.69.9':
-    resolution: {integrity: sha512-MX4mYFHDSd7axg10IqcK3ZNrFis2U+ESdEupM+aGxhYgUhf/gNKdWzZWEbkl4oqJhx1rZBF+/rmt+exuqx/cKQ==}
+  '@posthog/core@1.70.0':
+    resolution: {integrity: sha512-WA3e+gq2+HTGkNAZIFVsk377JBUaUYXRbk/im31OJPzftRaiTCAj8LRNCml/pNBCfbssocwJ5+t+pP6HbqSb8Q==}
+
+  '@posthog/core@1.71.1':
+    resolution: {integrity: sha512-hkNuX/9jJXuGVcoYgBh5bCkhShY6UTavxtLmmABxwtNW1wV39JBF3TB0BUkNQdyDh3sg2CbqIW5+2DUPqaulsQ==}
 
   '@posthog/hedgehog-mode@0.0.63':
     resolution: {integrity: sha512-e323bc717Xk0IA8w2IFv5+q/xki7Z2rcNA0SAEAXp/uXBnYv8kq0s7f6JvTIvTDdoZRHzH5Z18Ao9WYT0ZE4Dg==}
@@ -4779,8 +4782,8 @@ packages:
     peerDependencies:
       rollup: 4.68.8
 
-  '@posthog/types@1.428.0':
-    resolution: {integrity: sha512-L/sVni5NqCy1bgXvHPQo5bQiTRY5OHMxKU2m4dN8GyrjoHn1+c/zpQXauS7kBhVjVgr4F6kHfBTx3WKSnQnfrQ==}
+  '@posthog/types@1.428.1':
+    resolution: {integrity: sha512-Aq35UVDX/fUIlsfIYtau18Rn10ZCcNy9fEwkED6GfsvCjYn+VGE1EtXj/qZN+3RmBkltBxRAzNw2XTXgxuXD7Q==}
 
   '@preact/signals-core@1.13.0':
     resolution: {integrity: sha512-slT6XeTCAbdql61GVLlGU4x7XHI7kCZV5Um5uhE4zLX4ApgiiXc0UYFvVOKq06xcovzp7p+61l68oPi563ARKg==}
@@ -10774,8 +10777,8 @@ packages:
     resolution: {integrity: sha512-RVHEU9/Pp1Fnjr/MpAJsZoADukCKhfIi15OunEYiGktIkYLkPVvC1sioWolGDS7XByMTx9m/IGbro0Js13zhnQ==}
     engines: {node: ^10 || ^12 || >=14}
 
-  posthog-js@1.456.7:
-    resolution: {integrity: sha512-8DYCMyrELfOtU2+48lBpx/SzkUzL/cGQNOKSaWAqKDqYLYcUOod7XYFFtluhcf2JD3k6kzK8lQzAWutPhwgFNQ==}
+  posthog-js@1.457.7:
+    resolution: {integrity: sha512-s3x3wVGF/vE/siRJ973ZGFsOqFkeq1i0y8sMZFkqy0UxmCiwzO0CeOAzWq4XooRcyIhpI6IPrlIwxAEheuGiLg==}
     peerDependencies:
       '@types/react': ^19.2.15
       react: 19.2.6
@@ -10785,8 +10788,8 @@ packages:
       react:
         optional: true
 
-  posthog-node@6.3.0:
-    resolution: {integrity: sha512-4Al32deH/2Z0qJmMybbwZcq762j90v1HoKiDHZEJsEyfw9iI6gf1WkoyzQ21YoooNBMxyz4V2iypRCw5GqBOEQ==}
+  posthog-node@6.4.1:
+    resolution: {integrity: sha512-WPC9BI4nfQJy4dvK8cYBibt8dggXuqUY0Khs1HIQfDfw3V0cJ33ixdOGExJTYcAHEKihu9xZQCZb5Nm+LY88OA==}
     engines: {node: ^20.20.0 || >=22.22.0}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -16139,10 +16142,10 @@ snapshots:
     optionalDependencies:
       react: 19.2.6
 
-  '@posthog/browser-common@0.15.1':
+  '@posthog/browser-common@0.15.5':
     dependencies:
-      '@posthog/core': 1.69.9
-      '@posthog/types': 1.428.0
+      '@posthog/core': 1.71.1
+      '@posthog/types': 1.428.1
       dompurify: 3.5.0
       fflate: 0.4.9
       preact: 10.29.8
@@ -16153,9 +16156,13 @@ snapshots:
     dependencies:
       detect-libc: 2.1.2
 
-  '@posthog/core@1.69.9':
+  '@posthog/core@1.70.0':
     dependencies:
-      '@posthog/types': 1.428.0
+      '@posthog/types': 1.428.1
+
+  '@posthog/core@1.71.1':
+    dependencies:
+      '@posthog/types': 1.428.1
 
   '@posthog/hedgehog-mode@0.0.63(prop-types@15.8.1)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
     dependencies:
@@ -16204,7 +16211,7 @@ snapshots:
       magic-string: 0.30.21
       rollup: 4.68.8
 
-  '@posthog/types@1.428.0': {}
+  '@posthog/types@1.428.1': {}
 
   '@preact/signals-core@1.13.0': {}
 
@@ -23200,11 +23207,11 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.2.2
 
-  posthog-js@1.456.7(@types/react@19.2.17)(react@19.2.6):
+  posthog-js@1.457.7(@types/react@19.2.17)(react@19.2.6):
     dependencies:
-      '@posthog/browser-common': 0.15.1
-      '@posthog/core': 1.69.9
-      '@posthog/types': 1.428.0
+      '@posthog/browser-common': 0.15.5
+      '@posthog/core': 1.71.1
+      '@posthog/types': 1.428.1
       core-js: 3.50.0
       dompurify: 3.5.0
       fflate: 0.4.9
@@ -23218,9 +23225,9 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-node@6.3.0(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
+  posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.69.9
+      '@posthog/core': 1.70.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       rxjs: 7.8.2

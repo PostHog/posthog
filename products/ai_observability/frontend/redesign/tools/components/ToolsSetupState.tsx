@@ -39,10 +39,10 @@ function exampleTool(
 
 function exampleTools(): ToolListItemApi[] {
     return [
-        exampleTool('search_docs', 1240, 12, 1, [180, 200, 210, 190, 230, 230]),
-        exampleTool('get_order_status', 860, 4, 2, [120, 140, 150, 130, 160, 160]),
-        exampleTool('create_ticket', 310, 9, 4, [40, 50, 55, 45, 60, 60]),
-        exampleTool('send_email', 95, 1, 7, [12, 15, 18, 14, 18, 18]),
+        exampleTool('search_files', 1240, 12, 1, [180, 200, 210, 190, 230, 230]),
+        exampleTool('restore_from_trash', 860, 4, 2, [120, 140, 150, 130, 160, 160]),
+        exampleTool('share_folder', 310, 9, 4, [40, 50, 55, 45, 60, 60]),
+        exampleTool('check_storage', 95, 1, 7, [12, 15, 18, 14, 18, 18]),
     ]
 }
 
@@ -64,7 +64,7 @@ export function ToolsSetupState({ tracesHref, 'data-attr': dataAttr }: ToolsSetu
     return (
         <SetupState
             title="See which tools your AI calls"
-            description="Tools show here once your generations call them. PostHog's SDK wrappers record the tools a model calls for you. Failures show once your app sends the tool results back to the model."
+            description="Your tools show here once your generations call them. PostHog's SDK wrappers record the tools a model calls for you. Failures show once your app sends the tool results back to the model."
             primaryAction={{
                 label: 'Read the docs',
                 to: TOOLS_DOCS_URL,

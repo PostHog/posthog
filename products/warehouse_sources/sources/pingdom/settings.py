@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
@@ -13,6 +13,15 @@ CHECK_FANOUT = DependentEndpointConfig(
     resolve_field="id",
     include_from_parent=["id"],
     parent_field_renames={"id": "checkid"},
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
+
+TRANSACTION_CHECK_FANOUT = DependentEndpointConfig(
+    parent_name="transaction_checks",
+    resolve_param="check_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "check_id"},
     child_response_actions=[{"status_code": 404, "action": "ignore"}],
 )
 
@@ -41,6 +50,8 @@ class PingdomEndpointConfig:
     # widest `from`/`to` span one request may ask for. Longer ranges are split into windows.
     lookback_seconds: Optional[int] = None
     max_window_seconds: Optional[int] = None
+    # The transaction check reports take `from`/`to` as RFC 3339 times, the other endpoints as epoch seconds.
+    time_format: Literal["epoch", "rfc3339"] = "epoch"
 
     @property
     def default_incremental_field(self) -> Optional[str]:
@@ -146,6 +157,60 @@ PINGDOM_ENDPOINTS: dict[str, PingdomEndpointConfig] = {
                 "type": IncrementalFieldType.DateTime,
                 "field": "starttime",
                 "field_type": IncrementalFieldType.Integer,
+            },
+        ],
+    ),
+    "analysis": PingdomEndpointConfig(
+        name="analysis",
+        path="/analysis/{checkid}",
+        data_key="analysis",
+        fanout=CHECK_FANOUT,
+        primary_keys=["checkid", "id"],
+        partition_key="timefirsttest",
+        # The documented default; the reference names no larger limit.
+        page_size=100,
+        incremental_fields=[
+            {
+                "label": "timefirsttest",
+                "type": IncrementalFieldType.DateTime,
+                "field": "timefirsttest",
+                "field_type": IncrementalFieldType.Integer,
+            },
+        ],
+    ),
+    # Same clipping as `outages`: the first state starts at `from` and the last one is still open,
+    # so this table is full refresh only.
+    "transaction_check_states": PingdomEndpointConfig(
+        name="transaction_check_states",
+        path="/tms/check/{check_id}/report/status",
+        data_key="report.states",
+        fanout=TRANSACTION_CHECK_FANOUT,
+        primary_keys=["check_id", "from"],
+        partition_key="from",
+        paginated=False,
+        params={"order": "asc"},
+        lookback_seconds=365 * DAY_SECONDS,
+        time_format="rfc3339",
+    ),
+    "transaction_check_performance": PingdomEndpointConfig(
+        name="transaction_check_performance",
+        path="/tms/check/{check_id}/report/performance",
+        data_key="report.intervals",
+        fanout=TRANSACTION_CHECK_FANOUT,
+        primary_keys=["check_id", "from"],
+        partition_key="from",
+        paginated=False,
+        params={"resolution": "hour", "include_uptime": "true", "order": "asc"},
+        # The hourly resolution allows at most one week and one day per request.
+        lookback_seconds=7 * DAY_SECONDS,
+        max_window_seconds=7 * DAY_SECONDS,
+        time_format="rfc3339",
+        incremental_fields=[
+            {
+                "label": "from",
+                "type": IncrementalFieldType.DateTime,
+                "field": "from",
+                "field_type": IncrementalFieldType.DateTime,
             },
         ],
     ),

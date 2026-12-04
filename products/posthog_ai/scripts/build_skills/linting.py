@@ -82,8 +82,9 @@ class SkillLinter:
         return str(path.relative_to(self.repo_root))
 
     def _check_names(self) -> None:
-        """Flag duplicate skill names and names context-mill owns."""
+        """Flag duplicate skill names, names context-mill owns, and aliases that collide with either."""
         seen: dict[str, skill_manifest.DiscoveredSkill] = {}
+        aliased: list[tuple[str, list[str], str]] = []
         for skill in self.skills:
             if skill.name in seen:
                 self.errors.append(
@@ -98,6 +99,17 @@ class SkillLinter:
                 self.errors.append(
                     reserved_names.reserved_name_message(unrendered_name, self._label(skill.source_file))
                 )
+
+            try:
+                aliases = frontmatter.parse_aliases(
+                    skill_audience.skill_metadata(skill).get("aliases"), unrendered_name
+                )
+            except ValueError as e:
+                self.errors.append(f"{self._label(skill.source_file)}: {e}")
+                aliases = []
+            aliased.append((unrendered_name, aliases, self._label(skill.source_file)))
+
+        self.errors.extend(skill_manifest.alias_collisions(aliased))
         self.skill_names = set(seen)
 
     def _collect_project_skills(self) -> None:

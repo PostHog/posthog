@@ -48,10 +48,12 @@ def call_control_plane(
     send: Callable[[], hogtower.TranslatedResponse],
     *,
     not_found: type[Exception] = WarehouseNotFoundError,
+    conflict: type[Exception] | None = None,
     expect_json: bool = True,
 ) -> dict[str, Any]:
     """Run one hogtower call and return its JSON object, or raise the matching facade error.
 
+    ``conflict`` is the error for a 409, for calls where a conflict means more than a rejected request.
     ``expect_json=False`` is for calls whose success response has no body to read.
     """
     if not hogtower.is_configured():
@@ -64,6 +66,8 @@ def call_control_plane(
         raise not_found("The control plane has no matching warehouse or query")
     if response.status_code == 503:
         raise ControlPlaneUnavailableError("The managed warehouse control plane is temporarily unavailable")
+    if response.status_code == 409 and conflict is not None:
+        raise conflict("The control plane already has a matching resource")
     if response.status_code in (400, 409, 422):
         message = _forwardable_message(response) or "The managed warehouse rejected the request"
         raise ControlPlaneRejectedError(message, status_code=400)
