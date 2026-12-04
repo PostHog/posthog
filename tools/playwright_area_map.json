@@ -297,7 +297,6 @@
         "surveys": ["products/surveys/frontend/e2e/"]
     },
     "scenes": {
-        "hog-functions": ["playwright/e2e/workflows-property-filter-category-dropdown.spec.ts"],
         "billing": ["products/billing/frontend/e2e/"],
         "surveys": ["products/surveys/frontend/e2e/"],
         "session-recordings": ["products/session_replay/frontend/e2e/"],
@@ -370,10 +369,7 @@
         ],
         "products/session_replay/frontend/**": ["products/session_replay/frontend/e2e/"],
         "products/experiments/frontend/**": ["playwright/e2e/experiments/"],
-        "products/cohorts/frontend/**": [
-            "playwright/e2e/product-analytics/retention.spec.ts",
-            "products/surveys/frontend/e2e/quickcreate.spec.ts"
-        ],
+        "products/cohorts/frontend/**": ["playwright/e2e/product-analytics/retention.spec.ts"],
         "products/notebooks/frontend/**": ["playwright/e2e/shared-notebook-unauthenticated.spec.ts"],
         "products/event_definitions/frontend/**": ["playwright/e2e/event-definitions.spec.ts"],
         "products/data_warehouse/frontend/**": ["playwright/e2e/sql-editor*.spec.ts"],
