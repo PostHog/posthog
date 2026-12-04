@@ -6,7 +6,7 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 import { analyticsSelectionLogic } from './analyticsSelectionLogic'
 import { analyticsShareLogic } from './analyticsShareLogic'
 
-/** Acts on every row picked in the Analytics list at once. Shows only while something is picked. */
+/** Acts on every row picked in the Analytics list at once. Sits in the search row, and only while something is picked. */
 export function AnalyticsBulkBar(): JSX.Element | null {
     const { selectedItems, taggableSelectedItems, selectedTags } = useValues(analyticsSelectionLogic)
     const { clearSelection, openBulkTags } = useActions(analyticsSelectionLogic)
@@ -17,13 +17,12 @@ export function AnalyticsBulkBar(): JSX.Element | null {
     const noTaggable = taggableSelectedItems.length ? undefined : 'Only dashboards and insights have tags'
     return (
         <div
-            data-quill-inverted
             role="toolbar"
             aria-label="Bulk actions"
-            className="flex flex-wrap items-center gap-2 self-center rounded-lg bg-background px-3 py-2 text-foreground"
+            className="flex flex-wrap items-center gap-2"
             data-attr="analytics-bulk-bar"
         >
-            <Text size="sm" weight="medium" className="tabular-nums">
+            <Text size="sm" weight="medium" variant="muted" className="tabular-nums">
                 {`${selectedItems.length} selected`}
             </Text>
             <Button

@@ -46,7 +46,6 @@ import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnal
 import { TodayAnalyticsNewFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsNewFolderDialog'
 import { TodayAnalyticsRenameFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsRenameFolderDialog'
 
-import { AnalyticsBulkBar } from './AnalyticsBulkBar'
 import { AnalyticsBulkTagsDialog } from './AnalyticsBulkTagsDialog'
 import { AnalyticsCreateModals } from './AnalyticsCreateModals'
 import { AnalyticsDeleteDialog } from './AnalyticsDeleteDialog'
@@ -281,7 +280,6 @@ function AnalyticsListContent(): JSX.Element {
                         />
                     </Card>
                 )}
-                <AnalyticsBulkBar />
             </div>
         )
     }
