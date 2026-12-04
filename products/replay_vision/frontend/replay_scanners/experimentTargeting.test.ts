@@ -7,6 +7,7 @@ import {
     parseExperimentScannerParams,
     prefillScannerForExperiment,
     reconcileVariantKey,
+    scannerBalancesVariants,
     scannerExperimentScope,
     scopeDraftOf,
     watchesAnExperiment,
@@ -348,5 +349,38 @@ describe('experimentTargeting', () => {
             fields && ({ scanner_type: 'monitor', scanner_config: { prompt: 'p' }, ...fields } as ReplayScanner)
 
         expect(scannerExperimentScope(scanner as ReplayScanner | null)).toBeNull()
+    })
+})
+
+describe('scannerBalancesVariants', () => {
+    const scoped = (balance?: boolean): ReplayScanner =>
+        ({
+            scanner_type: 'monitor',
+            scope: {
+                kind: 'experiment',
+                experiment_id: 7,
+                variants: ['control', 'test'],
+                ...(balance === undefined ? {} : { balance }),
+            },
+        }) as unknown as ReplayScanner
+
+    it('reports a scoped scanner that does not balance, so the counts are not called sampled', () => {
+        // The readout tells the reader whether counts follow sampling or traffic. Read off the type
+        // alone, every scoped scanner claimed balancing the backend does not do.
+        expect(scannerBalancesVariants(scoped(false))).toBe(false)
+    })
+
+    it('treats an unset balance as balancing, the way the backend does', () => {
+        expect(scannerBalancesVariants(scoped())).toBe(true)
+        expect(scannerBalancesVariants(scoped(true))).toBe(true)
+    })
+
+    it('still reads the retired type from its own config', () => {
+        const legacy = {
+            scanner_type: 'experiment',
+            scanner_config: { experiment_id: 7, balance_variants: false },
+        } as unknown as ReplayScanner
+
+        expect(scannerBalancesVariants(legacy)).toBe(false)
     })
 })

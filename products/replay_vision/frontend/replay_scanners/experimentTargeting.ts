@@ -73,6 +73,23 @@ export interface ScannerExperimentScope {
  * `scanner_config`, then an edited `scope`, then the legacy `experiment_targeting` column, then a
  * mirrored `scope`.
  */
+/**
+ * Whether the scanner samples every variant to about the same size, which makes its counts follow
+ * sampling rather than traffic.
+ *
+ * Reads whichever store holds the setting: a scope puts any answer format on an experiment, so the
+ * type alone would report balancing for a scoped scanner that does not do it.
+ */
+export function scannerBalancesVariants(scanner: ReplayScanner | null | undefined): boolean {
+    if (!scanner) {
+        return true
+    }
+    if (scanner.scanner_type === 'experiment') {
+        return scanner.scanner_config.balance_variants !== false
+    }
+    return scanner.scope?.balance !== false
+}
+
 export function scannerExperimentScope(
     scanner: ReplayScanner | null | undefined,
     scopeOwnsTargeting: boolean = false
