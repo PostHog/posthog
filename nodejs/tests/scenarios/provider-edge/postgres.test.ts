@@ -452,13 +452,26 @@ describe('the edge in front of the main read database', () => {
         expect((await edge.pgReadBytes()) - before).toBeGreaterThanOrEqual(ROW_BYTES)
     })
 
-    test('holds every answer back by the latency', async () => {
-        throttle({ bytesPerSecond: 10 ** 9, latency: '400ms' })
+    test('holds an answer back for the latency, and lets it pass once the throttle is released', async () => {
+        const held = throttle({ bytesPerSecond: 10 ** 9, latency: '60m' })
+        let answered = false
+        const query = reader.query('SELECT 1').then(() => {
+            answered = true
+        })
 
-        const startedAt = performance.now()
-        await reader.query('SELECT 1')
+        expect(await held.observed()).toBe(true)
+        expect(answered).toBe(false)
+        await held.release()
+        await query
+    })
 
-        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(400)
+    test('stops observing a throttle once it is released, though no read reached it', async () => {
+        const held = throttle({ bytesPerSecond: 10 ** 9 })
+        const observed = held.observed()
+
+        await held.release()
+
+        expect(await observed).toBe(false)
     })
 
     test('lets a client log in unthrottled, as a pooler answers a login itself', async () => {
@@ -486,17 +499,53 @@ describe('the edge in front of the main read database', () => {
         expect(await Promise.race([throttledRead, Promise.resolve('pending')])).toBe('pending')
     })
 
-    test('answers a query with the pooler wait timeout while the pool is exhausted, after a login it lets through', async () => {
+    test('keeps a connection on the pooler it first had when a later throttle names more poolers', async () => {
+        const third = await Promise.all([connected(), connected()]).then(([second, third]) => {
+            void second.end()
+            return third
+        })
+        const first = throttle({ bytesPerSecond: 10 ** 9, poolers: 2, throttled: 1 })
+        await third.query('SELECT 1')
+        await first.release()
+
+        const later = throttle({ bytesPerSecond: 10 ** 9, latency: '60m', poolers: 3, throttled: 1 })
+        void third.query('SELECT 1').catch(() => undefined)
+
+        expect(await later.observed(AbortSignal.timeout(3000))).toBe(true)
+        third.end().catch(() => undefined)
+    })
+
+    test('answers a query with the pooler wait timeout while the pool is exhausted, and closes the connection', async () => {
         const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '300ms' } }))
         const client = await connected()
+        const closedByProxy = new Promise((resolve) => client.once('end', resolve))
 
-        const startedAt = performance.now()
         const error = await client.query('SELECT 1').catch((error: unknown) => error)
 
         expect(error).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
-        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300)
+        await closedByProxy
         expect(await held.observed()).toBe(true)
+    })
+
+    test('passes a query the exhausted pool holds once the fault ends', async () => {
+        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '60m' } }))
+        const client = await connected()
+        const read = client.query('SELECT 1 AS one')
+        expect(await held.observed()).toBe(true)
+
+        await held.release()
+
+        expect((await read).rows).toEqual([{ one: 1 }])
         await client.end()
+    })
+
+    test('lets an idle client leave while the pool is exhausted, without answering it a wait timeout', async () => {
+        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '100ms' } }))
+        const client = await connected()
+
+        await client.end()
+
+        expect(await held.observed(AbortSignal.timeout(1000))).toBe(false)
     })
 
     test('leaves the Cyclotron proxy unthrottled', async () => {

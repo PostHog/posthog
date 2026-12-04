@@ -186,6 +186,15 @@ describe('statusOf', () => {
             `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.read_throttle on reader was applied`,
         ],
         [
+            'its liveness probe stopped a role cleanly while its connections were dropped',
+            {
+                timeline: [dropped(18, 22)],
+                exits: [{ ...exited(EVENTS_CONSUMER, 20), code: 0, signal: null, byLiveness: true }],
+            },
+            'failed',
+            `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.drop_connections on postgres was applied`,
+        ],
+        [
             'a second replica exited while its role was killed on replica 0',
             {
                 timeline: [killed(EMAIL_WORKER, 10, 11)],
