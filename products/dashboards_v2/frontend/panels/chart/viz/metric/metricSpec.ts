@@ -1,10 +1,12 @@
 import { z } from 'zod'
 
+import { humanFriendlyDuration } from 'lib/utils/durations'
+
 import { BREAKDOWN_FILTER_TYPE } from '../../../../filters/breakdown/breakdownFilterSpec'
 import type { VizSpec } from '../../vizTypes'
 
 export const metricOptionsSchema = z.strictObject({
-    format: z.enum(['number', 'currency', 'percentage']).optional().describe('Format'),
+    format: z.enum(['number', 'currency', 'percentage', 'duration']).optional().describe('Format'),
     lowerIsBetter: z.boolean().optional().describe('Lower is better'),
     thresholds: z
         .array(z.strictObject({ above: z.number(), color: z.enum(['green', 'yellow', 'red']) }))
@@ -18,6 +20,7 @@ export const METRIC_FORMATTERS: Record<NonNullable<MetricOptions['format']>, (va
     number: (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 }),
     currency: (value) => value.toLocaleString(undefined, { style: 'currency', currency: 'USD' }),
     percentage: (value) => `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
+    duration: (value) => humanFriendlyDuration(value),
 }
 
 /** The full value when `fits` accepts it, otherwise a compact one such as 1.02B or $81.6M. */

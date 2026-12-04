@@ -49,6 +49,9 @@ const CLOUDS = [
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
 
+const SETUP_PROMPT = 'Set up PostHog with https://posthog.com/install.sh'
+const EU_SETUP_PROMPT = `${SETUP_PROMPT}. My PostHog account is on the EU cloud.`
+
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
 const DATA_CHECK_UNAVAILABLE =
@@ -224,7 +227,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         has_events: read.receivedData === true,
         issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
-        hog_prompt: `Set up PostHog in this app.\n\n${codingAgentSteps(context, project)}`,
+        hog_prompt: setupPrompt(project),
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         conversation_id: cardConversationId(state.requestContext),
@@ -275,11 +278,19 @@ function codingAgentSteps(context: Context, project: CachedProject): string {
 }
 
 function hogSteps(project: CachedProject): string {
-    const cloud = CLOUDS.find(({ apiHost }) => apiHost === project.api_host)
+    const cloud = projectCloud(project)
     return formatPrompt(CODING_AGENT_STEPS, {
         region_note: cloud ? `${formatPrompt(REGION_NOTE, { cloud: cloud.label, region: cloud.region })} ` : '',
         project_id: String(project.id),
     })
+}
+
+function setupPrompt(project: CachedProject): string {
+    return projectCloud(project)?.region === 'eu' ? EU_SETUP_PROMPT : SETUP_PROMPT
+}
+
+function projectCloud(project: CachedProject): (typeof CLOUDS)[number] | undefined {
+    return CLOUDS.find(({ apiHost }) => apiHost === project.api_host)
 }
 
 function byHand(context: Context, project: CachedProject): string {
