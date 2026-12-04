@@ -35,6 +35,7 @@ async def create_tick_flag_windows_schedule(client: Client) -> None:
         policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=SCHEDULE_INTERVAL),
     )
     if await a_schedule_exists(client, SCHEDULE_ID):
-        await a_update_schedule(client, SCHEDULE_ID, schedule)
+        # The update replaces the whole schedule, so without `keep_paused` a deploy resumes a paused schedule.
+        await a_update_schedule(client, SCHEDULE_ID, schedule, keep_paused=True)
     else:
         await a_create_schedule(client, SCHEDULE_ID, schedule, trigger_immediately=False)
