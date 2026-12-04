@@ -269,6 +269,7 @@ def resolve_window(
 def build_messaging_overview(
     *, team_id: int, viewer_user_id: int | None, can_read_project_wide: bool, query: OverviewQuery
 ) -> MessagingOverview:
+    tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY, name="messaging_overview")
     flows = _visible_messaging_flows(team_id, viewer_user_id)
     filter_options = tuple(
         FilterOption(workflow_id=flow.workflow_id, name=flow.name, kind=flow.kind, channels=flow.channels)
@@ -505,7 +506,6 @@ class _MetricsReader:
         return "toStartOfHour(timestamp)" if self.window.interval == "hour" else "toStartOfDay(timestamp, 'UTC')"
 
     def _execute(self, sql: str, **params: object) -> list[tuple]:
-        tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY, name="messaging_overview")
         rows = sync_execute(
             sql,
             {
