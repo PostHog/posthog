@@ -1196,6 +1196,7 @@ class Resolver(CloningVisitor):
 
         columns_with_visible_alias: dict[str, bool] = {}
         for new_expr in select_nodes:
+            alias: str | None
             if isinstance(new_expr.type, ast.FieldAliasType):
                 alias = new_expr.type.alias
             elif isinstance(new_expr.type, ast.FieldType):
