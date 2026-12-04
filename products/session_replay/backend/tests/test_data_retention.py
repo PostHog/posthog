@@ -20,6 +20,7 @@ from products.session_replay.backend.data_retention import (
         ({"limit": 60, "unit": "month"}, "5y"),
         ({"limit": 12, "unit": "months"}, "1y"),
         ({"limit": 12, "unit": "month"}, "1y"),
+        ({"limit": 18, "unit": "months"}, "1y"),
         ({"limit": 3, "unit": "months"}, "90d"),
         ({"limit": 3, "unit": "month"}, "90d"),
         ({"limit": 1, "unit": "months"}, "30d"),
