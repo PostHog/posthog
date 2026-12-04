@@ -48,6 +48,7 @@ import { ScannerBudget } from './components/ScannerBudget'
 import { ScannerDraftStatus } from './components/ScannerDraftStatus'
 import { ScannerGoalFlow } from './components/ScannerGoalFlow'
 import { ScannerGoalOverview } from './components/ScannerGoalOverview'
+import { ScannerScopeField } from './components/ScannerScopeField'
 import { ScannerTriggers } from './components/ScannerTriggers'
 import { ScannerTypeConfigEditor } from './components/ScannerTypeConfigEditor'
 import { leaveScannerEditor, replayScannerLogic } from './replayScannerLogic'
@@ -361,6 +362,7 @@ function ConfigureStep(): JSX.Element {
     const { setScannerType } = useActions(replayScannerLogic({ id: scannerId }))
     const isTypeSelectable = isNew && !lockedToExperimentScanner
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
+    const scannerScope = useFeatureFlag('VISION_SCANNER_SCOPE')
     const { fieldLabel, naming } = useModelNaming()
 
     if (!scanner) {
@@ -369,6 +371,8 @@ function ConfigureStep(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
+            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
+
             {isNew && goalDraft?.rationale ? (
                 <div
                     className="flex items-start gap-2 rounded border border-[var(--color-ai)] p-3 text-sm"
@@ -379,7 +383,7 @@ function ConfigureStep(): JSX.Element {
                 </div>
             ) : null}
             {isTypeSelectable ? (
-                <LemonField name="scanner_type" label="Scanner type" className="items-start">
+                <LemonField name="scanner_type" label="Scanner output type" className="items-start">
                     <LemonSelect
                         data-attr="vision-editor-type-select"
                         value={scanner.scanner_type}
@@ -402,23 +406,25 @@ function ConfigureStep(): JSX.Element {
                             }
                             setScannerType(next)
                         }}
-                        options={scannerTypeOptions(experimentScanners || scanner.scanner_type === 'experiment').map(
-                            (opt) => ({
-                                value: opt.value,
-                                label: opt.label,
-                                labelInMenu: (
-                                    <div className="flex flex-col">
-                                        <span className="font-medium">{opt.label}</span>
-                                        <span className="text-xs text-muted">{opt.description}</span>
-                                    </div>
-                                ),
-                            })
-                        )}
+                        options={scannerTypeOptions(
+                            // Retired under the scope flag: the API refuses a new one. A scanner
+                            // already on it keeps the option so its own type still shows.
+                            (!scannerScope && experimentScanners) || scanner.scanner_type === 'experiment'
+                        ).map((opt) => ({
+                            value: opt.value,
+                            label: opt.label,
+                            labelInMenu: (
+                                <div className="flex flex-col">
+                                    <span className="font-medium">{opt.label}</span>
+                                    <span className="text-xs text-muted">{opt.description}</span>
+                                </div>
+                            ),
+                        }))}
                     />
                 </LemonField>
             ) : (
                 <div className="space-y-1">
-                    <label className="block text-sm font-medium">Scanner type</label>
+                    <label className="block text-sm font-medium">Scanner output type</label>
                     <LemonTag type="option">
                         {SCANNER_TYPE_OPTIONS.find((o) => o.value === scanner.scanner_type)?.label ??
                             scanner.scanner_type}
@@ -426,7 +432,7 @@ function ConfigureStep(): JSX.Element {
                     <div className="text-xs text-muted">
                         {isNew
                             ? 'A scanner started from an experiment is an experiment scanner.'
-                            : 'Scanner type is fixed after creation.'}
+                            : 'Scanner output type is fixed after creation.'}
                     </div>
                 </div>
             )}

@@ -772,6 +772,7 @@ describe('Hono MCP analytics contexts', () => {
                 false,
             ],
             ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
+            ['the get-started setup steps', 'get-started', {}, false],
             [
                 'a destination connect link',
                 'external-data-destinations-connect-link',

@@ -29,6 +29,7 @@ from products.feature_flags.backend.user_blast_radius import (
 from products.workflows.backend.services.batch_audience_cohorts import (
     is_static_cohort,
     reject_excluded_cohort_without_members,
+    reject_uncalculated_cohorts,
 )
 from products.workflows.backend.services.batch_audience_test_accounts import with_person_test_account_filters
 
@@ -182,7 +183,13 @@ def get_batch_audience_person_ids_snapshot(
     """
     reject_unusable_audience_conditions(team, filters)
     with unevaluable_filters_as_validation_errors():
-        cleaned_filter = replace_proxy_properties(team, with_person_test_account_filters(team, filters))
+        audience_filters = with_person_test_account_filters(team, filters)
+        # The expansion reads each cohort's state again, so one check alone misses a change made during the expansion.
+        # A cohort that finishes its first calculation during the expansion would pass a check placed only after it.
+        # A static cohort that turns dynamic during the expansion would pass a check placed only before it.
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
+        cleaned_filter = replace_proxy_properties(team, audience_filters)
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
         reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
         select_query = _build_audience_person_query(team, cleaned_filter, dedupe_key=dedupe_key, limit=limit)
 
