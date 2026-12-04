@@ -386,7 +386,9 @@ describe('sqlLineGraphAdapter', () => {
                 { total: false, valueLabel: false },
             ],
         ])('%s', (_name, settings, expected) => {
-            const [series] = buildSeries([ySeries('target', [5], settings)], ChartDisplayType.ActionsStackedBar, true)
+            const [series] = buildSeries([ySeries('target', [5], settings)], ChartDisplayType.ActionsStackedBar, {
+                showValuesOnSeries: true,
+            })
             expect(series.visibility).toEqual(expected)
         })
 
@@ -394,7 +396,7 @@ describe('sqlLineGraphAdapter', () => {
             const [bars, target] = buildSeries(
                 [ySeries('bars', [1]), ySeries('target', [5], { display: { valueLabels: 'show' } })],
                 ChartDisplayType.ActionsStackedBar,
-                false
+                { showValuesOnSeries: false }
             )
             expect(bars.visibility).toEqual({ valueLabel: false })
             expect(target.visibility).toEqual({})
@@ -434,6 +436,16 @@ describe('sqlLineGraphAdapter', () => {
             )
             expect(series.type).toBe('bar')
             expect(series.fill).toBeUndefined()
+        })
+
+        it.each<[string, ChartDisplayType, boolean, Series['stroke']]>([
+            ['dashes the last line segment', ChartDisplayType.ActionsLineGraph, true, { partial: { fromIndex: 2 } }],
+            ['dashes the last area segment', ChartDisplayType.ActionsAreaGraph, true, { partial: { fromIndex: 2 } }],
+            ['leaves bars solid', ChartDisplayType.ActionsBar, true, undefined],
+            ['leaves the line solid when the setting is off', ChartDisplayType.ActionsLineGraph, false, undefined],
+        ])('%s', (_name, displayType, showLastPointAsIncomplete, expected) => {
+            const [series] = buildSeries([ySeries('a', [1, 2, 3])], displayType, { showLastPointAsIncomplete })
+            expect(series.stroke).toEqual(expected)
         })
 
         it('keeps measures with the same breakdown value distinct, including their trend lines', () => {

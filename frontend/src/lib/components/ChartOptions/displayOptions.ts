@@ -358,6 +358,13 @@ export const DISPLAY_OPTIONS = [
             { value: 'linear', label: 'Straight' },
         ],
     },
+    {
+        name: 'lastPointAsIncomplete',
+        label: 'Show last point as incomplete',
+        info: 'Draws the line to the last point dashed, for a period that is still in progress, such as today.',
+        group: 'style',
+        control: 'checkbox',
+    },
     { name: 'smoothing', label: 'Smoothing', hideLabel: true, group: 'style', control: 'select' },
     {
         name: 'retentionSeriesColorMode',
