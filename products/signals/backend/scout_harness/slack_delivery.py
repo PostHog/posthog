@@ -58,6 +58,7 @@ from products.signals.backend.slack_formatting import (
     truncate_slack_text,
 )
 from products.signals.backend.slack_report_threads import (
+    ScoutReportSlackMessage,
     record_report_slack_thread,
     record_scout_report_slack_replies,
     scout_report_slack_message,
@@ -98,8 +99,7 @@ _BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_form
 _STALE_MESSAGE_ERROR_CODES = frozenset(
     {"message_not_found", "cant_update_message", "edit_window_closed", "channel_not_found", "is_inactive"}
 )
-# chat.postMessage answers with one of these when the thread a note replies in is gone. The note
-# then posts as a new message, as it does for a report with no stored message.
+# chat.postMessage answers with one of these when the thread a note replies in is gone.
 _STALE_THREAD_ERROR_CODES = _STALE_MESSAGE_ERROR_CODES | {"thread_not_found"}
 # Slack does not say how far over its markdown budget a rejected message went, so the resend keeps
 # half of the budget.
@@ -769,6 +769,52 @@ def _post_scout_report_lead_message(
     return _send_shortening_markdown(_post_without_rejected_charts, blocks, delivery_id=delivery_id)
 
 
+def _post_to_stored_report_message(
+    client: WebClient,
+    *,
+    report: SignalReport,
+    run: SignalScoutRun,
+    existing: ScoutReportSlackMessage,
+    delivery_id: str,
+    edit_note: str | None,
+    lead_blocks: list[dict],
+    fallback: str,
+) -> SlackResponse | None:
+    """Update the report's stored message, or reply in its thread for a note-only edit.
+
+    Returns None when Slack says that message or its thread is gone, so the caller posts a new one."""
+    try:
+        if edit_note is None:
+            return _post_scout_report_lead_message(
+                client,
+                channel_id=existing.channel,
+                delivery_id=delivery_id,
+                blocks=lead_blocks,
+                fallback=fallback,
+                update_ts=existing.thread_ts,
+            )
+        reply_blocks, reply_fallback = build_scout_report_note_slack_message(report, run, edit_note, in_thread=True)
+        return _post_scout_report_lead_message(
+            client,
+            channel_id=existing.channel,
+            delivery_id=delivery_id,
+            blocks=reply_blocks,
+            fallback=reply_fallback,
+            thread_ts=existing.thread_ts,
+        )
+    except SlackApiError as exc:
+        stale_codes = _STALE_MESSAGE_ERROR_CODES if edit_note is None else _STALE_THREAD_ERROR_CODES
+        if slack_api_error_code(exc) not in stale_codes:
+            raise
+        logger.info(
+            "signals_scout.slack_report_update_target_gone",
+            report_id=str(report.id),
+            error_code=slack_api_error_code(exc),
+            note_only=edit_note is not None,
+        )
+        return None
+
+
 def post_scout_report_to_slack(
     report: SignalReport,
     run: SignalScoutRun,
@@ -886,38 +932,17 @@ def post_scout_report_to_slack(
         _ensure_dm_recipient_eligible(slack, channel_id)
         response = None
         if existing is not None:
-            try:
-                if edit_note is None:
-                    response = _post_scout_report_lead_message(
-                        client,
-                        channel_id=existing.channel,
-                        delivery_id=delivery_id,
-                        blocks=lead_blocks,
-                        fallback=messages.fallback,
-                        update_ts=existing.thread_ts,
-                    )
-                else:
-                    reply_blocks, reply_fallback = build_scout_report_note_slack_message(
-                        report, run, edit_note, in_thread=True
-                    )
-                    response = _post_scout_report_lead_message(
-                        client,
-                        channel_id=existing.channel,
-                        delivery_id=delivery_id,
-                        blocks=reply_blocks,
-                        fallback=reply_fallback,
-                        thread_ts=existing.thread_ts,
-                    )
-            except SlackApiError as exc:
-                stale_codes = _STALE_MESSAGE_ERROR_CODES if edit_note is None else _STALE_THREAD_ERROR_CODES
-                if slack_api_error_code(exc) not in stale_codes:
-                    raise
-                logger.info(
-                    "signals_scout.slack_report_update_target_gone",
-                    report_id=str(report.id),
-                    error_code=slack_api_error_code(exc),
-                    note_only=edit_note is not None,
-                )
+            response = _post_to_stored_report_message(
+                client,
+                report=report,
+                run=run,
+                existing=existing,
+                delivery_id=delivery_id,
+                edit_note=edit_note,
+                lead_blocks=lead_blocks,
+                fallback=messages.fallback,
+            )
+            if response is None:
                 existing = None
         if response is None:
             response = _post_scout_report_lead_message(
