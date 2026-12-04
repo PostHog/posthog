@@ -53,6 +53,7 @@ class IntegrationKind(StrEnum):
     LINKEDIN_ADS = "linkedin-ads"
     META_ADS = "meta-ads"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     PARDOT = "pardot"
     PINTEREST_ADS = "pinterest-ads"
     POSTGRESQL = "postgresql"
@@ -299,6 +300,13 @@ class MotherduckKind(KindAccessor):
     any = IntegrationReader(kinds=frozenset({"motherduck"}))
 
 
+class NotionKind(KindAccessor):
+    kind = "notion"
+    token = AuthAccessor(kind="notion", auth_type=AuthType.TOKEN)
+    credentials = AuthAccessor(kind="notion", auth_type=AuthType.CREDENTIALS)  # the default
+    any = IntegrationReader(kinds=frozenset({"notion"}))
+
+
 class PardotKind(KindAccessor):
     kind = "pardot"
     oauth = OAuthAccessor(kind="pardot")  # the default
@@ -451,6 +459,7 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     linkedin_ads = LinkedinAdsKind()
     meta_ads = MetaAdsKind()
     motherduck = MotherduckKind()
+    notion = NotionKind()
     pardot = PardotKind()
     pinterest_ads = PinterestAdsKind()
     postgresql = PostgresqlKind()

@@ -1,5 +1,4 @@
 import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { FileSystemImport } from '~/queries/schema/schema-general'
@@ -33,16 +32,9 @@ function warehouseConsolePage(
     }
 }
 
-// Models moves to Definitions with the console, so the pane does not change without the flag.
-// The pane builds its rows again when the flags change, so reading the flag here keeps Models to one row.
-function isWarehouseConsoleOn(): boolean {
-    return !!featureFlagLogic.findMounted()?.values.featureFlags[FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]
-}
-
 function dataWarehouseSpecs(): TodayPaneProductSpec[] {
     return [
         { href: urls.dataOps() },
-        ...(isWarehouseConsoleOn() ? [] : [{ href: urls.models() }]),
         { href: urls.dataWarehouseManagedViewsets() },
         warehouseConsolePage('Overview', urls.warehouseOverview(), 'WarehouseOverview', 'warehouse-overview'),
         warehouseConsolePage(
@@ -67,8 +59,7 @@ function dataWarehouseSpecs(): TodayPaneProductSpec[] {
 
 function dataDefinitionSpecs(): TodayPaneProductSpec[] {
     return [
-        ...(isWarehouseConsoleOn() ? [{ href: urls.models() }] : []),
-        { href: urls.dataCatalog() },
+        { href: urls.dataCatalog(), section: urls.models() },
         { href: urls.eventDefinitions() },
         { href: urls.propertyDefinitions() },
         { href: urls.tagDefinitions() },

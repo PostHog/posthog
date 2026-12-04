@@ -15,6 +15,7 @@ from posthog.hogql.direct_sql.trino_adapter import bounded_trino_cursor
 from posthog.hogql.escape_sql import quote_hogql_identifier
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTrinoConnectionUnavailable
+from products.managed_warehouse.backend.logic.console_labels import schema_discovery_principal
 from products.managed_warehouse.backend.logic.sql_editor_trino import MANAGED_TRINO_SCHEMA_DISCOVERY_TIMEOUT_SECONDS
 from products.managed_warehouse.backend.query_execution import validate_managed_trino_query
 from products.managed_warehouse.backend.trino_connection import (
@@ -42,7 +43,8 @@ def get_managed_trino_schema(
     assert user is not None
     with connect_managed_warehouse_trino(
         str(team.organization_id),
-        principal=f"posthog:sql-editor:team:{team.pk}:user:{user.pk}",
+        # The warehouse bills and lists a query under a person's login. It does neither for this one.
+        principal=schema_discovery_principal(team.pk, user.pk),
         canary=use_trino_canary(user.distinct_id, str(team.organization_id)),
         source=TRINO_SOURCE_SQL_EDITOR,
     ) as connection:

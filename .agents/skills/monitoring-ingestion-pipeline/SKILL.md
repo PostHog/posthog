@@ -77,18 +77,23 @@ These facts change infrequently and are hard to discover dynamically.
 
 ### Deployment roles
 
-All `PLUGIN_SERVER_MODE=ingestion-v2` deployments (the "analytics ingestion" family), plus specialized modes.
+The "analytics ingestion" family, plus specialized modes.
 Each golden-chart deployment runs in its **own namespace** matching the deployment name.
+An analytics, client warnings or heatmaps lane runs two roles in its namespace: a Rust `ingestion-consumer` reads the topic and feeds a pool of Node processors.
+The Mode column gives the `PLUGIN_SERVER_MODE` of the Node role.
+`ingestion-v2` runs only the AI lanes (`ingestion-ai-main`, `ingestion-ai-overflow`).
 
 | Deployment name                         | Mode                           | Pipeline         | Lane         | Consumer group                        | Consume topic (EU example)            |
 | --------------------------------------- | ------------------------------ | ---------------- | ------------ | ------------------------------------- | ------------------------------------- |
-| `ingestion-analytics-main`              | `ingestion-v2`                 | `analytics`      | `main`       | `ingestion-analytics-main`            | `ingestion-analytics-main-512`        |
-| `ingestion-analytics-overflow`          | `ingestion-v2`                 | `analytics`      | `overflow`   | `ingestion-analytics-overflow`        | `ingestion-analytics-overflow-128`    |
-| `ingestion-analytics-historical`        | `ingestion-v2`                 | `analytics`      | `historical` | `ingestion-analytics-historical`      | `ingestion-analytics-historical-128`  |
-| `ingestion-analytics-async`             | `ingestion-v2`                 | `analytics`      | `async`      | `ingestion-analytics-async`           | `ingestion-analytics-async-8`         |
-| `ingestion-analytics-turbo`             | `ingestion-v2`                 | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
-| `ingestion-clientwarnings-main`         | `ingestion-v2`                 | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
-| `ingestion-heatmaps-main`               | `ingestion-v2`                 | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
+| `ingestion-analytics-main`              | `ingestion-api`                | `analytics`      | `main`       | `ingestion-analytics-main`            | `ingestion-analytics-main-512`        |
+| `ingestion-analytics-overflow`          | `ingestion-api`                | `analytics`      | `overflow`   | `ingestion-analytics-overflow`        | `ingestion-analytics-overflow-128`    |
+| `ingestion-analytics-historical`        | `ingestion-api`                | `analytics`      | `historical` | `ingestion-analytics-historical`      | `ingestion-analytics-historical-128`  |
+| `ingestion-analytics-async`             | `ingestion-api`                | `analytics`      | `async`      | `ingestion-analytics-async`           | `ingestion-analytics-async-8`         |
+| `ingestion-analytics-turbo`             | `ingestion-api`                | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
+| `ingestion-clientwarnings-main`         | `ingestion-api`                | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
+| `ingestion-heatmaps-main`               | `ingestion-api`                | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
+| `ingestion-ai-main`                     | `ingestion-v2`                 | `ai`             | `main`       | `ingestion-ai-main`                   | `ingestion-ai-main-32`                |
+| `ingestion-ai-overflow`                 | `ingestion-v2`                 | `ai`             | `overflow`   | `ingestion-ai-overflow`               | `ingestion-ai-overflow-8`             |
 | `ingestion-errortracking-main`          | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-main`        | `ingestion-errortracking-main-128`    |
 | `ingestion-errortracking-overflow`      | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-overflow`    | `ingestion-errortracking-overflow-32` |
 | `logs-ingestion`                        | `ingestion-logs`               | —                | —            | `logs-ingestion`                      | `ingestion-logs`                      |

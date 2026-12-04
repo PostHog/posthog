@@ -1,4 +1,7 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { parseSelectAst } from 'lib/monaco/hogqlParser'
+import type { SQLEditorPlaceholder } from 'scenes/data-warehouse/editor/sqlEditorPlaceholders'
 
 import { DataTableNode, DataVisualizationNode, HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
@@ -6,42 +9,102 @@ import { ChartDisplayType } from '~/types'
 import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 
 import { CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS } from '../../constants'
+import type { CustomPropertyDefinitionApi, CustomPropertyValueApi } from '../../generated/api.schemas'
 import { getTileRecord, getTileString, type AccountViewTileConfig } from './accountViewTileConfig'
 
 // pinned: saved tile queries reference this placeholder name.
 export const ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME = 'account_external_id'
 export const ACCOUNT_SQL_QUERY_PLACEHOLDER = `{${ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME}}`
 
+// pinned: saved tile queries reference custom properties as `{custom_<key>}`.
+export const CUSTOM_PROPERTY_PLACEHOLDER_PREFIX = 'custom_'
+const CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = /^custom_[a-z0-9_]+$/
+
+export type CustomPropertyPlaceholderValues = Record<string, CustomPropertyValueApi['value'] | null>
+
+export type AccountSqlQueryResult =
+    | { kind: 'ready'; node: DataTableNode; boundCustomPropertyValues: CustomPropertyPlaceholderValues }
+    | { kind: 'invalid'; message: string }
+    | { kind: 'needs-custom-property-values' }
+
 type ASTNode = Awaited<ReturnType<typeof parseSelectAst>>
 
-type AccountSqlQueryPlaceholderUse = 'none' | 'account' | 'unsupported'
+function getSupportedPlaceholderName(placeholder: ASTNode): string | null {
+    const name =
+        placeholder.expr?.node === 'Field' && placeholder.expr.chain.length === 1 ? placeholder.expr.chain[0] : null
+    return name === ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME ||
+        (typeof name === 'string' && CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.test(name))
+        ? name
+        : null
+}
 
-function getAccountSqlQueryPlaceholderUse(value: unknown): AccountSqlQueryPlaceholderUse {
+function collectAccountSqlQueryPlaceholderNames(value: unknown, names: Set<string>): boolean {
     if (!value || typeof value !== 'object') {
-        return 'none'
+        return true
     }
     const node = value as ASTNode
     if (node.node === 'Placeholder') {
-        return node.expr?.node === 'Field' &&
-            node.expr.chain.length === 1 &&
-            node.expr.chain[0] === ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME
-            ? 'account'
-            : 'unsupported'
+        const name = getSupportedPlaceholderName(node)
+        if (!name) {
+            return false
+        }
+        names.add(name)
+        return true
     }
     if (node.node === 'HogQLXTag' || (node.node === 'JoinExpr' && node.table_args?.length)) {
-        return 'unsupported'
+        return false
     }
-    let use: AccountSqlQueryPlaceholderUse = 'none'
-    for (const child of Object.values(value)) {
-        const childUse = getAccountSqlQueryPlaceholderUse(child)
-        if (childUse === 'unsupported') {
-            return 'unsupported'
-        }
-        if (childUse === 'account') {
-            use = 'account'
-        }
+    return Object.values(value).every((child) => collectAccountSqlQueryPlaceholderNames(child, names))
+}
+
+async function parseAccountSqlQueryPlaceholderNames(query: string): Promise<Set<string> | null> {
+    try {
+        const ast = await parseSelectAst(query)
+        const names = new Set<string>()
+        return ['SelectQuery', 'SelectSetQuery'].includes(ast.node) &&
+            collectAccountSqlQueryPlaceholderNames(ast, names) &&
+            names.has(ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME)
+            ? names
+            : null
+    } catch {
+        return null
     }
-    return use
+}
+
+function filterKeyedCustomPropertyDefinitions(
+    definitions: CustomPropertyDefinitionApi[]
+): (CustomPropertyDefinitionApi & { key: string })[] {
+    return definitions.filter((definition): definition is CustomPropertyDefinitionApi & { key: string } =>
+        Boolean(definition.key)
+    )
+}
+
+export function createCustomPropertyPlaceholderValues(
+    definitions: CustomPropertyDefinitionApi[],
+    values: CustomPropertyValueApi[]
+): CustomPropertyPlaceholderValues {
+    const valueByDefinitionId = new Map(values.map(({ definition_id, value }) => [definition_id, value]))
+    return Object.fromEntries(
+        filterKeyedCustomPropertyDefinitions(definitions).map(({ id, key }) => [
+            `${CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}${key}`,
+            valueByDefinitionId.get(id) ?? null,
+        ])
+    )
+}
+
+export function createCustomPropertyPlaceholders(
+    definitions: CustomPropertyDefinitionApi[],
+    values: CustomPropertyValueApi[]
+): SQLEditorPlaceholder[] {
+    const placeholderValues = createCustomPropertyPlaceholderValues(definitions, values)
+    return filterKeyedCustomPropertyDefinitions(definitions)
+        .map(({ key, name }) => {
+            const placeholderName = `${CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}${key}`
+            const value = placeholderValues[placeholderName]
+            // Metadata globals can't hold null, so an unset property previews as an empty string.
+            return { name: placeholderName, description: name, previewValue: value ?? '' }
+        })
+        .sort((first, second) => first.description.localeCompare(second.description))
 }
 
 export function getAccountSqlQuery(config: AccountViewTileConfig | undefined): string {
@@ -94,17 +157,6 @@ export function createAccountSqlVisualizationNode(
     }
 }
 
-async function hasAccountSqlQueryPlaceholder(query: string): Promise<boolean> {
-    try {
-        const ast = await parseSelectAst(query)
-        return (
-            ['SelectQuery', 'SelectSetQuery'].includes(ast.node) && getAccountSqlQueryPlaceholderUse(ast) === 'account'
-        )
-    } catch {
-        return false
-    }
-}
-
 export async function getAccountSqlQueryConfigError(config: AccountViewTileConfig): Promise<string | undefined> {
     const connectionError = getAccountSqlQueryConnectionError(config.connectionId)
     if (connectionError) {
@@ -114,33 +166,74 @@ export async function getAccountSqlQueryConfigError(config: AccountViewTileConfi
     if (!query.trim()) {
         return 'Enter a SQL query'
     }
-    return (await hasAccountSqlQueryPlaceholder(query))
-        ? undefined
+    const names = await parseAccountSqlQueryPlaceholderNames(query)
+    const customPropertyPlaceholdersEnabled = areCustomPropertyPlaceholdersEnabled()
+    if (names && (customPropertyPlaceholdersEnabled || names.size === 1)) {
+        return undefined
+    }
+    return customPropertyPlaceholdersEnabled
+        ? `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. You can also use custom property placeholders, such as {custom_arr}. Other placeholders, table functions, and query tags are not supported.`
         : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. Other placeholders, table functions, and query tags are not supported.`
+}
+
+export function areCustomPropertyPlaceholdersEnabled(): boolean {
+    return !!featureFlagLogic.findMounted()?.values.featureFlags[
+        FEATURE_FLAGS.CUSTOMER_ANALYTICS_SQL_CUSTOM_PROPERTY_PLACEHOLDERS
+    ]
 }
 
 export async function createAccountSqlQueryNode(
     query: string,
     externalId: string,
-    connectionId?: unknown
-): Promise<DataTableNode | null> {
-    if (!query.trim() || !externalId.trim() || getAccountSqlQueryConnectionError(connectionId)) {
-        return null
+    connectionId?: unknown,
+    customPropertyValues: CustomPropertyPlaceholderValues | null = null
+): Promise<AccountSqlQueryResult> {
+    const connectionError = getAccountSqlQueryConnectionError(connectionId)
+    if (connectionError) {
+        return { kind: 'invalid', message: connectionError }
     }
-    if (!(await hasAccountSqlQueryPlaceholder(query))) {
-        return null
+    if (!externalId.trim()) {
+        return {
+            kind: 'invalid',
+            message: "This account isn't linked to analytics data yet, so the query can't be filtered to it.",
+        }
     }
+    const names = query.trim() ? await parseAccountSqlQueryPlaceholderNames(query) : null
+    if (!names) {
+        return {
+            kind: 'invalid',
+            message: `Couldn't validate this query. Edit this tile and use ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to this account.`,
+        }
+    }
+    const customPropertyNames = [...names].filter((name) => name !== ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME)
+    if (customPropertyNames.length > 0 && !customPropertyValues) {
+        return { kind: 'needs-custom-property-values' }
+    }
+    const unknownName = customPropertyNames.find((name) => !(name in (customPropertyValues ?? {})))
+    if (unknownName) {
+        return {
+            kind: 'invalid',
+            message: `{${unknownName}} doesn't match any custom property. Edit this tile and choose a placeholder from the list.`,
+        }
+    }
+    const boundCustomPropertyValues = Object.fromEntries(
+        customPropertyNames.map((name) => [name, customPropertyValues?.[name] ?? null])
+    )
     return {
-        kind: NodeKind.DataTableNode,
-        source: {
-            kind: NodeKind.HogQLQuery,
-            query,
-            ...(typeof connectionId === 'string' ? { connectionId } : {}),
-            values: { [ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME]: externalId },
-            tags: CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS,
+        kind: 'ready',
+        boundCustomPropertyValues,
+        node: {
+            kind: NodeKind.DataTableNode,
+            source: {
+                kind: NodeKind.HogQLQuery,
+                query,
+                ...(typeof connectionId === 'string' ? { connectionId } : {}),
+                values: { [ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME]: externalId, ...boundCustomPropertyValues },
+                tags: CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS,
+            },
+            showTimings: false,
+            showOpenEditorButton: false,
+            embedded: true,
         },
-        showTimings: false,
-        showOpenEditorButton: false,
-        embedded: true,
     }
 }

@@ -27,7 +27,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
-from products.messaging.backend.models.message_category import MessageCategory
+from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.models.message_suppression import SuppressionSource
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
@@ -66,6 +66,7 @@ from products.messaging.backend.services.imported_data import (
     ImportedCategory,
     ImportedSuppression,
     carry_opt_outs,
+    existing_category_ids,
     import_categories,
     import_opt_outs,
     import_suppressions,
@@ -100,7 +101,6 @@ IMPORT_TAG = "imported-from-sendgrid"
 MAIL_FROM_DEFAULT = "feedback"
 OPT_OUT_PAGE_SIZE = 500
 MAX_SAMPLE_DATA_LENGTH = 2000
-CONTACTS_FLAG = "workflows-sendgrid-contacts-import"
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
@@ -200,7 +200,6 @@ class SendGridImportProvider(ImportProvider):
     label = ImportProviderKey.SENDGRID.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-sendgrid-import"
     image_source = EmailImageSource(
         key="sendgrid",
         label="SendGrid",
@@ -238,7 +237,11 @@ class SendGridImportProvider(ImportProvider):
             key="suppression_groups",
             label="Unsubscribe groups",
             description="Creates a marketing message category for each unsubscribe group. Needs asm.groups.read.",
-            count_labels=(("created", "New categories"), ("already_present", "Already in PostHog, left as they are")),
+            count_labels=(
+                ("created", "New categories"),
+                ("matched", "Matched an existing category"),
+                ("already_present", "Already in PostHog, left as they are"),
+            ),
         ),
         ImportStepSpec(
             key="suppressions",
@@ -352,10 +355,8 @@ class SendGridImportProvider(ImportProvider):
             requires=OPT_OUT_STEPS,
             needs=OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
-            hidden_note="Contacts don't become people, and segments stay in SendGrid.",
         ),
-        new_people_step("SendGrid", CONTACTS_FLAG),
+        new_people_step("SendGrid"),
     )
 
     def check_credentials(
@@ -543,10 +544,11 @@ def _read_groups(client: SendGridClient) -> list[dict[str, Any]]:
 
 def _save_groups(context: ImportContext, groups: list[dict[str, Any]]) -> SavedPage:
     categories = [category for category in map(_to_category, groups) if category]
-    result = import_categories(context.team_id, categories, context.created_by_id)
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
-        counts={"created": result.created, "already_present": result.already_present},
+        category_matches=result.matches,
+        counts={"created": result.created, "matched": result.matched, "already_present": result.already_present},
         warnings=tuple(
             f"{group.get('name') or group.get('id')}: this is your default group in SendGrid, which applies to sends "
             "that name no group. PostHog has no default category, so choose one when you send."
@@ -720,8 +722,10 @@ def _fetch_group_unsubscribes(
 
 def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory | None, emails: list[str]) -> SavedPage:
     # A step's selection doesn't have to include the groups step, so the category may not exist yet.
-    ids_by_key = import_categories(context.team_id, [category] if category else [], context.created_by_id).ids_by_key
-    category_id = ids_by_key.get(category.key) if category else None
+    result = import_categories(
+        context.team_id, [category] if category else [], context.created_by_id, context.category_matches
+    )
+    category_id = result.ids_by_key.get(category.key) if category else None
     valid = {address for address in map(exact_email, emails) if address}
     # A category someone deleted in PostHog has no id here, and stays deleted.
     changed = import_opt_outs(
@@ -729,7 +733,11 @@ def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory 
     )
     if category_id:
         _carry_to_every_spelling(context, valid)
-    return SavedPage(imported=changed, counts={"opted_out": changed, "invalid": len(emails) - len(valid)})
+    return SavedPage(
+        imported=changed,
+        counts={"opted_out": changed, "invalid": len(emails) - len(valid)},
+        category_matches=result.matches,
+    )
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:
@@ -927,6 +935,7 @@ def _fetch_single_sends(
     client: SendGridClient, context: ImportContext, resume: StepCheckpoint | None, fingerprint: str
 ) -> Iterator[ImportPage]:
     senders: dict[int, dict[str, Any]] | None = None
+    groups: dict[Any, ImportedCategory] | None = None
     for page in client.token_pages("/v3/marketing/singlesends", _page_token(resume), 100):
         details = []
         for summary in page.data:
@@ -942,6 +951,8 @@ def _fetch_single_sends(
             )
             if senders is None and isinstance(config.get("sender_id"), int):
                 senders = _all_verified_senders(client)
+            if groups is None and config.get("suppression_group_id") is not None:
+                groups = _group_categories(client)
             details.append((single_send, design))
         _copy_images(
             context,
@@ -952,9 +963,18 @@ def _fetch_single_sends(
         )
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_single_sends, context, details, dict(senders or {})),
+            save=partial(_save_single_sends, context, details, dict(senders or {}), dict(groups or {})),
             checkpoint=_token_checkpoint(fingerprint, page.next_position),
         )
+
+
+def _group_categories(client: SendGridClient) -> dict[Any, ImportedCategory]:
+    # A group's category may be one that already had its name, which only the group's name can find.
+    try:
+        groups = _read_groups(client)
+    except SendGridScopeMissing:
+        return {}
+    return {group["id"]: category for group in groups if (category := _to_category(group))}
 
 
 def _all_verified_senders(client: SendGridClient) -> dict[int, dict[str, Any]]:
@@ -980,10 +1000,13 @@ def _save_single_sends(
     context: ImportContext,
     details: list[tuple[dict[str, Any], dict[str, Any] | None]],
     senders: Mapping[int, dict[str, Any] | None],
+    groups: Mapping[Any, ImportedCategory],
 ) -> SavedPage:
     keys = {str(single_send["id"]): _single_send_key(single_send) for single_send, _ in details}
     taken = taken_template_keys(context.team_id, list(keys.values()))
     posthog_senders = _senders(context.team_id)
+    resolved = existing_category_ids(context.team_id, groups.values(), context.category_matches)
+    category_by_group = {group_id: resolved.get(category.key) for group_id, category in groups.items()}
     counts: Counter[str] = Counter()
     items: list[ImportItem] = []
     for single_send, design in details:
@@ -1004,7 +1027,9 @@ def _save_single_sends(
         config = single_send.get("email_config") or {}
         converted = convert_version(_single_send_content(single_send, design), contact_fields=True)
         sender, sender_notes = _single_send_sender(config, senders, posthog_senders)
-        category_id, group_notes = _single_send_category(context.team_id, config)
+        category_id, group_notes = _single_send_category(
+            context.team_id, config, category_by_group, context.category_matches
+        )
         notes = (
             *_single_send_notes(single_send),
             *converted.notes,
@@ -1095,7 +1120,12 @@ def _single_send_reply_to(config: dict[str, Any], senders: Mapping[int, dict[str
     return literal_liquid(str((sender or {}).get("reply_to") or ""))
 
 
-def _single_send_category(team_id: int, config: dict[str, Any]) -> tuple[str | None, tuple[str, ...]]:
+def _single_send_category(
+    team_id: int,
+    config: dict[str, Any],
+    category_by_group: Mapping[Any, str | None],
+    saved_matches: Mapping[str, str],
+) -> tuple[str | None, tuple[str, ...]]:
     group_id = config.get("suppression_group_id")
     custom_url = config.get("custom_unsubscribe_url")
     notes = (
@@ -1105,10 +1135,18 @@ def _single_send_category(team_id: int, config: dict[str, Any]) -> tuple[str | N
     )
     if group_id is None:
         return None, notes
-    row = MessageCategory.objects.filter(team_id=team_id, key=_group_key(group_id), deleted=False).first()
-    if row is None:
+    if group_id in category_by_group:
+        category_id = category_by_group[group_id]
+    else:
+        live = MessageCategory.objects.filter(team_id=team_id, deleted=False)
+        saved_id = saved_matches.get(_group_key(group_id))
+        row = (
+            live.filter(id=saved_id, category_type=MessageCategoryType.MARKETING).first() if saved_id else None
+        ) or live.filter(key=_group_key(group_id)).first()
+        category_id = str(row.id) if row else None
+    if category_id is None:
         return None, (*notes, "Import unsubscribe groups, then choose this email's category on the template.")
-    return str(row.id), notes
+    return category_id, notes
 
 
 def _senders(team_id: int) -> dict[str, IntegrationRecord]:

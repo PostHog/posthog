@@ -628,7 +628,7 @@ describe('hog-charts canvas-renderer', () => {
                 dimensions.plotTop + dimensions.plotHeight
             )
             expect(gradient.addColorStop).toHaveBeenCalledWith(0, '#22d3ee')
-            expect(gradient.addColorStop).toHaveBeenCalledWith(1, 'transparent')
+            expect(gradient.addColorStop).toHaveBeenCalledWith(1, 'rgba(34, 211, 238, 0)')
             expect(recordedFillStyles).toContain(gradient)
         })
 
