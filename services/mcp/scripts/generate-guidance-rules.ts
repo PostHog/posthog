@@ -1,7 +1,3 @@
-/**
- * Writes src/tools/generated/guidance-rules.ts, which registers every products/<name>/mcp/guidance/*.ts file,
- * so a product adds a guidance rule file without editing core.
- */
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
