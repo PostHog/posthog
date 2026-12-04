@@ -7,6 +7,7 @@ import {
     EmailBlockStyle,
     EmailPageStyle,
     EmailPhoneStyle,
+    CSS_SAFE_URL,
     EmailSides,
     EmailTextAlign,
     EmailVisibility,
@@ -735,9 +736,8 @@ function renderVideo(node: JSONContent, ctx: RenderContext): string {
         const cellCss = css({
             height: `${height}px`,
             'background-color': '#000000',
-            // Only a plain address goes into the CSS: a recipient's Liquid value could close the url() and add styles.
-            // Other thumbnails still reach email apps through the cell's background attribute and Outlook's fill.
-            'background-image': /^https?:\/\/[^\s"'()<>\\]+$/i.test(thumbnail) ? `url('${source}')` : undefined,
+            // A Liquid thumbnail still reaches email apps through the cell's background attribute and Outlook's fill.
+            'background-image': CSS_SAFE_URL.test(thumbnail) ? `url('${source}')` : undefined,
             'background-size': 'cover',
             'background-position': 'center center',
             'background-repeat': 'no-repeat',

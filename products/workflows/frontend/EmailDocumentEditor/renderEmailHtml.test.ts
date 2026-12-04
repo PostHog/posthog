@@ -131,6 +131,17 @@ describe('renderEmailHtml', () => {
         )
         // A recipient's value could close a CSS url(), so a Liquid thumbnail only goes into attributes.
         expect(liquid).not.toContain('background-image')
+        const inPath = renderEmailHtml(
+            doc({
+                type: 'emailVideo',
+                attrs: {
+                    url: 'https://vimeo.com/76979871',
+                    thumbnail: 'https://img.example.com/{{person.properties.name}}.png',
+                },
+            })
+        )
+        expect(inPath).not.toContain('background-image')
+        expect(inPath).toContain('background="https://img.example.com/{{person.properties.name}}.png"')
         expect(liquid).toContain(`background="{{ person.properties.thumb | default: 'https://example.com/a.png' }}"`)
     })
 

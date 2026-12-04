@@ -256,6 +256,8 @@ export interface EmailDocument {
 }
 
 const BACKGROUND_POSITION = /^[a-z0-9 .%-]+$/i
+/** A plain address that can sit inside a CSS url(). Liquid is refused: a recipient's value could close the url(). */
+export const CSS_SAFE_URL = /^https?:\/\/[^\s"'()<>\\{}]+$/i
 
 /** A background image someone else may have written, with only what the email can safely use. */
 export function safeBackgroundImage(value: unknown): EmailBackgroundImage | null {
@@ -264,7 +266,7 @@ export function safeBackgroundImage(value: unknown): EmailBackgroundImage | null
     }
     const raw = value as Record<string, unknown>
     const url = typeof raw.url === 'string' ? raw.url.trim() : ''
-    if (!/^https?:\/\/[^\s"'()<>\\]+$/i.test(url)) {
+    if (!CSS_SAFE_URL.test(url)) {
         return null
     }
     return {
