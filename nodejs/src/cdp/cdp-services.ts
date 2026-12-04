@@ -36,6 +36,7 @@ import { HogInputsService } from './services/hog-inputs.service'
 import { HogFlowDuplicateObserverService } from './services/hogflows/hogflow-duplicate-observer.service'
 import { HogFlowExecutorService } from './services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
+import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
@@ -127,6 +128,7 @@ export interface CdpCoreServices {
     /** Point lookups for realtime/behavioral cohort membership (behavioral cohorts DB). */
     cohortMembershipRepository: CohortMembershipRepository
     hogFlowExecutor: HogFlowExecutorService
+    hogFlowInvocationRunner: HogFlowInvocationRunner
     hogFunctionMonitoringService: HogFunctionMonitoringService
     workflowsActivationReporter: WorkflowsActivationReporter
     cdpUsageReporter: CdpUsageReporterService
@@ -744,6 +746,7 @@ export function createCdpCoreServices(
         conversionWatchersService,
         emailStatusService
     )
+    const hogFlowInvocationRunner = new HogFlowInvocationRunner(recipientPreferencesService)
 
     const emailTrackingService = new EmailTrackingService(
         hogFunctionManager,
@@ -780,6 +783,7 @@ export function createCdpCoreServices(
         teamWorkflowsConfigService,
         cohortMembershipRepository,
         hogFlowExecutor,
+        hogFlowInvocationRunner,
         hogFunctionMonitoringService,
         workflowsActivationReporter,
         cdpUsageReporter,

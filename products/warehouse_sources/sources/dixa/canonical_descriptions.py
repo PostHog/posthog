@@ -59,6 +59,28 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "timestamps": "Times at which the rating was created, scheduled, offered and last modified.",
         },
     },
+    "conversation_notes": {
+        "description": "A note that an agent adds to a conversation in Dixa. Each sync reads the full conversation history and requests notes for each conversation.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/conversations/getconversationsconversationidnotes",
+        "columns": {
+            "id": "Unique identifier for the note.",
+            "conversation_id": "Identifier of the conversation in the conversations table.",
+            "csid": "Conversation number that Dixa returns with the note.",
+            "authorId": "Identifier of the agent who wrote the note.",
+            "createdAt": "Time at which the note was created.",
+            "message": "Text of the note.",
+        },
+    },
+    "conversation_flows": {
+        "description": "A flow that routes conversations for a channel in Dixa.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/conversations/getconversationsflows",
+        "columns": {
+            "id": "Unique identifier for the flow.",
+            "name": "Name of the flow.",
+            "channel": "Channel that uses the flow, such as email or phone.",
+            "contactEndpointId": "Identifier of the contact endpoint for the flow.",
+        },
+    },
     "conversation_activity_log": {
         "description": "A state change on a conversation — assignment, status change, transfer, tagging — across the whole organization.",
         "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/tag/Conversations/",
@@ -129,6 +151,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "id": "Unique identifier for the tag.",
             "name": "Name of the tag.",
             "state": "State of the tag (e.g. active, deactivated).",
+        },
+    },
+    "custom_attributes": {
+        "description": "A custom attribute definition for a contact or conversation in Dixa.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/custom-attributes/getcustom-attributes",
+        "columns": {
+            "id": "Unique identifier for the definition.",
+            "entityType": "Type of record that uses the attribute, either Contact or Conversation.",
+            "identifier": "Name that the API uses to identify the attribute.",
+            "label": "Name that Dixa displays for the attribute.",
+            "inputDefinition": "Definition of the input, including its type and options.",
+            "description": "Description that the organization sets for the attribute.",
+            "createdAt": "Time at which the definition was created.",
+            "updatedAt": "Time at which the definition last changed.",
+            "isRequired": "Whether the attribute requires a value.",
+            "isArchived": "Whether the organization archived the attribute.",
+            "isDeactivated": "Whether the organization deactivated the attribute.",
         },
     },
 }

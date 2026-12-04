@@ -97,24 +97,6 @@ export class PersonHogPersonWriteRepository {
         )
     }
 
-    /** Primary-backed expansion via identity — the merge pre-checks read their own writes. */
-    getDistinctIdsForPersons(
-        teamId: number,
-        personIntIds: string[],
-        limitPerPerson?: number,
-        callerTag?: string
-    ): Promise<Record<string, string[]>> {
-        const method = 'getDistinctIdsForPersons'
-        return withRetry(
-            () =>
-                timedGrpc(this.clientLabel, method, () =>
-                    this.identity.getDistinctIdsForPersons(teamId, personIntIds, limitPerPerson, callerTag)
-                ),
-            this.clientLabel,
-            method
-        )
-    }
-
     /**
      * Resolution and creation in one idempotent verb; the uuid derives deterministically server-side.
      * A failed batch call moves this key's retries to the singular path.
