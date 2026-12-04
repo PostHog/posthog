@@ -510,10 +510,21 @@ def _resolved_type(scanner_type: str | None) -> ScannerType:
     return ScannerType(scanner_type) if scanner_type in ScannerType.values else ScannerType.MONITOR
 
 
-def render_template_body(key: ScoutTemplateKey, scanner_id: str, scanner_type: str | None) -> str | None:
+def _template_keys(resolved: ScannerType, watches_experiment: bool) -> list[ScoutTemplateKey]:
+    """The template keys for this type, with variant analysis when a scope puts it on an experiment."""
+    keys = _TEMPLATE_KEYS_BY_TYPE[resolved]
+    if not watches_experiment or ScoutTemplateKey.VARIANT_ANALYSIS in keys:
+        return keys
+    # Leads, the order the experiment type already uses.
+    return [ScoutTemplateKey.VARIANT_ANALYSIS, *keys]
+
+
+def render_template_body(
+    key: ScoutTemplateKey, scanner_id: str, scanner_type: str | None, *, watches_experiment: bool = False
+) -> str | None:
     """The template's text for this scanner, or None when its type doesn't offer the template."""
     resolved = _resolved_type(scanner_type)
-    if key not in _TEMPLATE_KEYS_BY_TYPE[resolved]:
+    if key not in _template_keys(resolved, watches_experiment):
         return None
     match key:
         case ScoutTemplateKey.DAILY_DIGEST:
@@ -556,12 +567,18 @@ _WEEKLY_TEMPLATES = frozenset(
 )
 
 
-def scout_templates_for(scanner_id: str, scanner_type: str | None, scanner_name: str) -> list[ScoutTemplate]:
-    """The templates a scanner offers, in card order."""
+def scout_templates_for(
+    scanner_id: str, scanner_type: str | None, scanner_name: str, *, watches_experiment: bool = False
+) -> list[ScoutTemplate]:
+    """The templates a scanner offers, in card order.
+
+    `watches_experiment` adds variant analysis to an answer format that carries its experiment in a
+    scope. The type alone would refuse it, and the card would open a modal with nothing in it.
+    """
     resolved = _resolved_type(scanner_type)
     templates = []
-    for key in _TEMPLATE_KEYS_BY_TYPE[resolved]:
-        body = render_template_body(key, scanner_id, resolved)
+    for key in _template_keys(resolved, watches_experiment):
+        body = render_template_body(key, scanner_id, resolved, watches_experiment=watches_experiment)
         assert body is not None
         templates.append(
             ScoutTemplate(

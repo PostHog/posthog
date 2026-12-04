@@ -8,6 +8,7 @@ from products.replay_vision.backend.scout_templates import (
     SCOUT_DISPLAY_NAME_MAX_LENGTH,
     ScoutTemplate,
     ScoutTemplateKey,
+    render_template_body,
     scout_templates_for,
     template_key_from_skill_name,
 )
@@ -49,6 +50,16 @@ class TestScoutTemplates(SimpleTestCase):
     )
     def test_offers_only_the_templates_that_fit_the_scanner_type(self, scanner_type: str | None, keys: list) -> None:
         assert [t.key for t in scout_templates_for(SCANNER_ID, scanner_type, "Rage clicks")] == keys
+
+    def test_a_scoped_scanner_is_offered_variant_analysis_whatever_its_answer_format(self) -> None:
+        # The card opens a modal built from this list. Offered without it, the modal has nothing in it.
+        keys = [t.key for t in scout_templates_for(SCANNER_ID, "monitor", "Rage clicks", watches_experiment=True)]
+        assert keys[0] == "variant-analysis"
+        assert render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor") is None
+        assert (
+            render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor", watches_experiment=True)
+            is not None
+        )
 
     @parameterized.expand(
         [

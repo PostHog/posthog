@@ -104,13 +104,33 @@ class TestScannerScoutCreate(_VisionAPITestCase):
             response = self.client.get(f"{url}templates/")
         assert response.status_code == 404, response.json()
 
-    def test_variant_analysis_needs_an_experiment_scanner(self) -> None:
+    def test_variant_analysis_needs_a_scanner_that_watches_an_experiment(self) -> None:
         response = self.client.post(
             self._scouts_url(str(self.scanner.id)), data=self._payload(variant_analysis=True), format="json"
         )
         assert response.status_code == 400, response.json()
         with team_scope(self.team.id):
             assert not SignalScoutConfig.objects.filter(source_id=str(self.scanner.id)).exists()
+
+    def test_a_scoped_scanner_can_set_up_variant_analysis(self) -> None:
+        # The tab offers this card on any answer format carrying a scope. Refused here, the card
+        # would open a modal that cannot be saved.
+        experiment = create_experiment(self.team, "scoped-flag", launched=True, variants=["control", "test"])
+        scoped = self._create_scanner(
+            name="scoped-monitor",
+            scanner_type=ScannerType.MONITOR,
+            scope={"kind": "experiment", "experiment_id": experiment.id, "variants": ["control", "test"]},
+        )
+        url = self._scouts_url(str(scoped.id))
+
+        templates = self.client.get(f"{url}templates/")
+        assert templates.status_code == 200, templates.json()
+        assert next(t["key"] for t in templates.json()) == "variant-analysis"
+
+        created = self.client.post(
+            url, data=self._payload(name="signals-scout-variant-analysis", variant_analysis=True), format="json"
+        )
+        assert created.status_code == 201, created.json()
 
     def test_templates_are_rendered_for_the_scanner_in_the_url(self) -> None:
         response = self.client.get(f"{self._scouts_url(str(self.scanner.id))}templates/")
@@ -371,8 +391,8 @@ class TestScoutTemplateSync(_VisionAPITestCase):
         self._refresh(*names)
         assert {name: self._skill(name).version for name in names} == dict.fromkeys(names, 1)
 
-        def edited_template(*args: Any) -> str | None:
-            body = render_template_body(*args)
+        def edited_template(*args: Any, **kwargs: Any) -> str | None:
+            body = render_template_body(*args, **kwargs)
             return None if body is None else body + "\nA new template step."
 
         with patch("products.replay_vision.backend.scout_template_sync.render_template_body", edited_template):
