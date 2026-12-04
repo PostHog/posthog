@@ -2,9 +2,11 @@ import { dayjs, dayjsUtcToTimezone } from 'lib/dayjs'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import type { IncrementalConfigDraft } from 'scenes/data-warehouse/editor/IncrementalConfigFields'
+import { EMPTY_INCREMENTAL_DRAFT, IncrementalConfigDraft } from 'scenes/data-warehouse/editor/IncrementalConfigFields'
 
-import { DataModelingJob, DataWarehouseSavedQueryIncremental, LogEntryLevel } from '~/types'
+import { DataModelingJob, DataWarehouseSavedQuery, LogEntryLevel } from '~/types'
+
+import type { MaterializationChangeApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 const LOGS_FILTER_FORMAT = 'YYYY-MM-DD HH:mm:ss'
 
@@ -145,22 +147,42 @@ export function getMaterializationStatusMessage(
     }
 }
 
-export function refreshModeChange(
-    savedIncremental: DataWarehouseSavedQueryIncremental | null | undefined,
-    incrementalDraft: IncrementalConfigDraft
-): { structuralChange: boolean; refreshModeChanged: boolean } {
-    // Key or unique-key edits change what the stored rows mean, so the next run rebuilds (via the
-    // definition fingerprint). A lookback-only change is operational and does not.
-    const structuralChange = savedIncremental?.enabled
-        ? !incrementalDraft.enabled ||
-          incrementalDraft.incrementalKey !== savedIncremental.incremental_key ||
-          [...incrementalDraft.uniqueKey].sort().join(',') !== [...savedIncremental.unique_key].sort().join(',')
-        : incrementalDraft.enabled
-    const lookbackChanged =
-        !!savedIncremental?.enabled &&
-        incrementalDraft.enabled &&
-        incrementalDraft.lookbackSeconds !== (savedIncremental.lookback_seconds ?? 0)
-    return { structuralChange, refreshModeChanged: structuralChange || lookbackChanged }
+/** The draft that reflects what a saved query has configured, or null when it rebuilds in full. */
+export function draftFromSavedQuery(savedQuery: DataWarehouseSavedQuery): IncrementalConfigDraft | null {
+    if (savedQuery.snapshot) {
+        return { ...EMPTY_INCREMENTAL_DRAFT, snapshot: true, uniqueKey: savedQuery.snapshot.unique_key }
+    }
+    const saved = savedQuery.incremental
+    if (!saved?.enabled) {
+        return null
+    }
+    return {
+        enabled: true,
+        incrementalKey: saved.incremental_key,
+        uniqueKey: saved.unique_key,
+        lookbackSeconds: saved.lookback_seconds ?? 0,
+    }
+}
+
+/** The refresh-mode fields of a saved-query update. Both blocks go together, so one request switches modes. */
+export function refreshModePayload(
+    draft: IncrementalConfigDraft
+): Required<Pick<DataWarehouseSavedQuery, 'incremental' | 'snapshot'>> {
+    if (draft.snapshot) {
+        return { incremental: null, snapshot: { strategy: 'check', unique_key: draft.uniqueKey } }
+    }
+    return {
+        incremental:
+            draft.enabled && draft.incrementalKey
+                ? {
+                      enabled: true,
+                      incremental_key: draft.incrementalKey,
+                      unique_key: draft.uniqueKey,
+                      lookback_seconds: draft.lookbackSeconds,
+                  }
+                : null,
+        snapshot: null,
+    }
 }
 
 export const MATERIALIZATION_RUNNING_REASON = 'Materialization is currently running'
@@ -192,4 +214,30 @@ export function materializedSettingsReasons({
         refreshModeReason: running ? MATERIALIZATION_RUNNING_REASON : frequencyReason,
         cadenceNote: running && hasCadenceDraft ? CADENCE_CHANGE_DURING_RUN_NOTE : undefined,
     }
+}
+
+export const HISTORY_RESET_TITLE = "Delete this model's history?"
+export const HISTORY_RESET_CONFIRM = 'Delete history'
+const HISTORY_LOSS = "The history so far will be deleted and can't be recovered."
+
+export function historyResetDescription(reason: string | null): string {
+    return reason ? `${reason} ${HISTORY_LOSS}` : HISTORY_LOSS
+}
+
+/** The line under the refresh-mode choice saying what saving does to the stored table, or null for nothing. */
+export function materializationChangeNotice(
+    refreshModeChanged: boolean,
+    change: MaterializationChangeApi | null,
+    draft: IncrementalConfigDraft
+): string | null {
+    if (!refreshModeChanged || !change) {
+        return null
+    }
+    if (change.history_reset_required) {
+        return `Saving deletes this model's history. ${change.history_reset_reason ?? ''}`.trim()
+    }
+    if (change.rebuilds) {
+        return 'The next run rebuilds the table.'
+    }
+    return draft.enabled ? 'The new lookback applies from the next run.' : null
 }

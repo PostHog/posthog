@@ -215,6 +215,13 @@ HIDDEN_COLUMNS: frozenset[str] = frozenset({"_dlt_id", "_dlt_load_id", "_ph_debu
 HISTORY_HIDDEN_COLUMNS: frozenset[str] = frozenset(
     {"_ph_cdc_op", "_ph_cdc_seq", "_ph_cdc_timestamp", "_ph_deleted_at", "_ph_history_partition"}
 )
+# The bookkeeping a data modeling snapshot writes into its `<name>_history` table. The names mirror
+# `snapshot_write.py` in data_modeling, which this module cannot import.
+MODEL_HISTORY_HIDDEN_COLUMNS: frozenset[str] = frozenset({"_ph_run_sequence", "_ph_version_id"})
+# Derived at query time rather than stored: closing a version rewrites only `_ph_valid_to`, so a
+# stored flag could disagree with it.
+PH_IS_CURRENT_COLUMN = "_ph_is_current"
+PH_VALID_TO_COLUMN = "_ph_valid_to"
 # Set in `options` when the sync registers a table as a schema's history table. Column names cannot
 # tell the two apart, because a source table can have its own `valid_from` and `valid_to` columns.
 HISTORY_TABLE_OPTION = "history_table"
@@ -680,7 +687,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
     def hidden_columns(self) -> frozenset[str]:
         """The plumbing columns to keep out of the catalog for this table."""
         if self.is_history_table:
-            return HIDDEN_COLUMNS | HISTORY_HIDDEN_COLUMNS
+            return HIDDEN_COLUMNS | HISTORY_HIDDEN_COLUMNS | MODEL_HISTORY_HIDDEN_COLUMNS
         return HIDDEN_COLUMNS
 
     def get_user_facing_columns(self) -> list[dict[str, Any]]:
@@ -1420,9 +1427,15 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 fields = {**fields, **default_fields}
             # Hidden rather than removed, so a saved query that names one of these still resolves.
             if self.is_history_table:
-                for name in HISTORY_HIDDEN_COLUMNS:
+                for name in HISTORY_HIDDEN_COLUMNS | MODEL_HISTORY_HIDDEN_COLUMNS:
                     if (field := fields.get(name)) is not None:
                         fields[name] = field.model_copy(update={"hidden": True})
+            if self.has_ph_history_naming and PH_VALID_TO_COLUMN in fields and PH_IS_CURRENT_COLUMN not in fields:
+                fields[PH_IS_CURRENT_COLUMN] = ast.ExpressionField(
+                    name=PH_IS_CURRENT_COLUMN,
+                    isolate_scope=True,
+                    expr=ast.Call(name="isNull", args=[ast.Field(chain=[PH_VALID_TO_COLUMN])]),
+                )
 
         table_def = HogQLDataWarehouseTable(
             name=self.name,

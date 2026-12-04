@@ -31,6 +31,7 @@ import { MaterializationRunError } from 'products/data_warehouse/frontend/shared
 
 import { IncrementalConfigOptions } from '../editor/IncrementalConfigFields'
 import { dataWarehouseViewsLogic } from './dataWarehouseViewsLogic'
+import { MaterializationChangeNotice } from './MaterializationChangeNotice'
 import { DEFAULT_JOBS_PAGE_SIZE, materializationJobsLogic } from './materializationJobsLogic'
 import {
     MATERIALIZATION_LOG_LEVELS,
@@ -38,7 +39,6 @@ import {
     formatWatermark,
     getMaterializationStatusMessage,
     jobLogsWindow,
-    refreshModeChange,
 } from './materializationJobUtils'
 import {
     SyncFrequencySelect,
@@ -133,6 +133,7 @@ export function MaterializationStatusPanel({
     const { updatingDataWarehouseSavedQuery, materializationActionLoading } = useValues(dataWarehouseViewsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const managedWarehouseEnabled = !!featureFlags[FEATURE_FLAGS.MANAGED_TRINO_QUERY]
+    const snapshotAvailable = !!featureFlags[FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION]
 
     const { timezone } = useValues(teamLogic)
     const { user } = useValues(userLogic)
@@ -156,7 +157,6 @@ export function MaterializationStatusPanel({
     const supportsIncremental = kind !== 'endpoint'
     const showIncremental = supportsIncremental && !!savedQuery.incremental?.enabled
     const lastRunMode = savedQuery.incremental_state?.last_run_mode
-    const { structuralChange, refreshModeChanged } = refreshModeChange(savedQuery.incremental, incrementalDraft)
     const startingFrequency = defaultCadenceWithin(savedQuery.sync_frequency_bounds, initialSyncFrequency)
     const cadenceOwnedElsewhere = modeDisabledReason(savedQuery.sync_frequency_bounds)
     const isPaused = !cadenceOwnedElsewhere && (!savedQuery.sync_frequency || savedQuery.sync_frequency === 'never')
@@ -287,16 +287,11 @@ export function MaterializationStatusPanel({
                                             check={incrementalCheck}
                                             draft={incrementalDraft}
                                             onChange={setIncrementalDraft}
+                                            snapshotAvailable={snapshotAvailable}
                                         />
-                                        {refreshModeChanged && incrementalDraft.enabled && (
-                                            <div className="mt-2">
-                                                <div className="text-xs text-secondary mt-1">
-                                                    {structuralChange
-                                                        ? 'Changing these settings rebuilds the whole table on the next run. After that, runs update only new rows.'
-                                                        : 'The new lookback applies from the next run.'}
-                                                </div>
-                                            </div>
-                                        )}
+                                        <div className="mt-2">
+                                            <MaterializationChangeNotice viewId={viewId} />
+                                        </div>
                                     </fieldset>
                                 )}
                             </div>
@@ -456,15 +451,17 @@ export function MaterializationStatusPanel({
                         {
                             title: 'Refresh mode',
                             dataIndex: 'run_mode',
-                            isHidden: !supportsIncremental || !savedQuery.has_incremental_history,
+                            isHidden:
+                                !supportsIncremental || !(savedQuery.has_incremental_history || savedQuery.snapshot),
                             render: (_, { run_mode, full_refresh_reason }: DataModelingJobApi) => {
                                 if (run_mode === 'incremental') {
                                     return 'Incremental'
                                 }
-                                if (run_mode === 'full_refresh') {
+                                if (run_mode === 'full_refresh' || run_mode === 'snapshot') {
+                                    const label = run_mode === 'snapshot' ? 'Snapshot' : 'Full refresh'
                                     return full_refresh_reason ? (
                                         <div className="max-w-28 @min-[48rem]/materialization:max-w-60">
-                                            <div>Full refresh</div>
+                                            <div>{label}</div>
                                             <Tooltip title={capitalizeFirstLetter(full_refresh_reason)}>
                                                 <span
                                                     className="block truncate text-xs text-secondary"
@@ -475,7 +472,7 @@ export function MaterializationStatusPanel({
                                             </Tooltip>
                                         </div>
                                     ) : (
-                                        'Full refresh'
+                                        label
                                     )
                                 }
                                 return '-'

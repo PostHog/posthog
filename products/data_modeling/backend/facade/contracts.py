@@ -83,6 +83,15 @@ class Dependent:
 
 
 @frozen
+class MaterializationChange:
+    """What saving new materialization settings does to a model's stored table."""
+
+    rebuilds: bool
+    # Set when the change deletes the model's recorded history, which needs the user's confirmation.
+    history_reset_reason: str | None
+
+
+@frozen
 class ModelRenameRewrite:
     """A model whose query reads the renamed model, with its query before and after the rename."""
 
@@ -247,6 +256,14 @@ class ManagedWarehouseUnavailableError(MaterializationForbiddenError):
 
 class MaterializationAlreadyRunningError(Exception):
     pass
+
+
+class SnapshotRunConflictError(Exception):
+    """Another run of the same snapshot model holds its lock."""
+
+
+class SnapshotDisabledError(Exception):
+    """The model is configured as a snapshot, but snapshots are not turned on for its team."""
 
 
 @dataclass(frozen=True)

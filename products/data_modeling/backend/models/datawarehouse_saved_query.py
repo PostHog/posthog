@@ -210,6 +210,29 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
         help_text="Incremental materialization progress: watermark, definition_fingerprint, "
         "last_full_refresh_at, last_run_mode. System-written, not user-editable.",
     )
+    snapshot_config = models.JSONField(
+        default=None,
+        null=True,
+        blank=True,
+        help_text="Snapshot materialization settings: strategy, unique_key. Null means the view keeps no history.",
+    )
+    # Kept apart from incremental_state: the incremental path saves that field from the copy it
+    # loaded at the start of the run, which would undo a lock taken here mid-run.
+    snapshot_state = models.JSONField(
+        default=None,
+        null=True,
+        blank=True,
+        help_text="Snapshot progress: run sequence, the run holding the lock, and where the history table "
+        "lives. System-written, not user-editable.",
+    )
+
+    @property
+    def materialization(self) -> str:
+        if self.snapshot_config:
+            return "snapshot"
+        if isinstance(self.incremental_config, dict) and self.incremental_config.get("enabled"):
+            return "incremental"
+        return "table"
 
     def _validate_models_namespace(self) -> None:
         if self.name == "models":

@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { Button, FieldLegend, FieldSet, Skeleton, Text } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { QuillIncrementalConfigOptions } from 'scenes/data-warehouse/editor/QuillIncrementalConfigOptions'
@@ -10,8 +11,8 @@ import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/ma
 import {
     formatWatermark,
     materializedSettingsReasons,
-    refreshModeChange,
 } from 'scenes/data-warehouse/saved_queries/materializationJobUtils'
+import { QuillMaterializationChangeNotice } from 'scenes/data-warehouse/saved_queries/QuillMaterializationChangeNotice'
 import { QuillSyncFrequencySelect } from 'scenes/data-warehouse/saved_queries/QuillSyncFrequencySelect'
 import { SyncFrequencyValue, defaultCadenceWithin } from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
 
@@ -29,7 +30,7 @@ function RefreshModeSettings({
     const jobsLogic = materializationJobsLogic({ viewId: savedQuery.id, kind: 'view' })
     const { incrementalCheck, incrementalDraft } = useValues(jobsLogic)
     const { setIncrementalDraft } = useActions(jobsLogic)
-    const { structuralChange, refreshModeChanged } = refreshModeChange(savedQuery.incremental, incrementalDraft)
+    const snapshotAvailable = useFeatureFlag('DATA_MODELING_SNAPSHOT_MATERIALIZATION')
 
     if (savedQuery.managed_viewset_kind || !incrementalCheck) {
         return null
@@ -41,14 +42,9 @@ function RefreshModeSettings({
                 check={incrementalCheck}
                 draft={incrementalDraft}
                 onChange={setIncrementalDraft}
+                snapshotAvailable={snapshotAvailable}
             />
-            {refreshModeChanged && incrementalDraft.enabled && (
-                <Text size="xs" variant="muted" className="m-0">
-                    {structuralChange
-                        ? 'Changing these settings rebuilds the whole table on the next run. After that, runs update only new rows.'
-                        : 'The new lookback applies from the next run.'}
-                </Text>
-            )}
+            <QuillMaterializationChangeNotice viewId={savedQuery.id} />
         </FieldSet>
     )
 }

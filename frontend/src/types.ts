@@ -6171,6 +6171,8 @@ export interface DataWarehouseSavedQuery {
     incremental_state?: DataWarehouseSavedQueryIncrementalState | null
     /** Whether incremental settings participated in any materialization run. */
     has_incremental_history?: boolean
+    /** Set when the model keeps a history of its rows. Never set together with an enabled incremental config */
+    snapshot?: DataWarehouseSavedQueryApi['snapshot']
 }
 
 export interface DataWarehouseSavedQueryIncremental {
@@ -6383,8 +6385,8 @@ export interface DataModelingJob {
     id: string
     saved_query_id: string
     status: DataModelingJobStatus
-    /** full_refresh: rows_materialized is the whole table. incremental: only the rows synced. Null: unknown (old run) */
-    run_mode?: 'full_refresh' | 'incremental' | null
+    /** full_refresh and snapshot: rows_materialized is the whole table. incremental: only the rows synced. Null: unknown (old run) */
+    run_mode?: 'full_refresh' | 'incremental' | 'snapshot' | null
     rows_materialized: number
     rows_expected: number | null
     error: string | null

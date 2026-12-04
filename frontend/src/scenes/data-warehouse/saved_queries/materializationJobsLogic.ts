@@ -33,10 +33,15 @@ import {
     DataModelingNodesRetrieveLookup,
     type NodeFrequencyBoundsApi,
 } from 'products/data_modeling/frontend/generated/api.schemas'
-import { dataModelingJobsList, warehouseSavedQueriesResumeCreate } from 'products/data_warehouse/frontend/generated/api'
+import {
+    dataModelingJobsList,
+    warehouseSavedQueriesCheckMaterializationChangeCreate,
+    warehouseSavedQueriesResumeCreate,
+} from 'products/data_warehouse/frontend/generated/api'
 import { DataModelingJobsListEngine } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type {
     DataModelingJobApi,
+    MaterializationChangeApi,
     PaginatedDataModelingJobListApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 
@@ -46,7 +51,7 @@ import {
     IncrementalConfigDraft,
 } from '../editor/IncrementalConfigFields'
 import { DEFAULT_MATERIALIZE_SYNC_FREQUENCY, dataWarehouseViewsLogic } from './dataWarehouseViewsLogic'
-import { latestSuccessfulSyncAt } from './materializationJobUtils'
+import { draftFromSavedQuery, latestSuccessfulSyncAt, refreshModePayload } from './materializationJobUtils'
 import { CadencePin, needsPin, SyncFrequencyValue } from './SyncFrequencySelect'
 
 const ACTIVE_REFRESH_INTERVAL_MS = 5000
@@ -69,6 +74,14 @@ export interface NodeFrequency {
 
 function apiErrorDetail(error: unknown): string {
     return error instanceof ApiError && error.detail ? error.detail : 'Try again.'
+}
+
+function checkMaterializationChange(viewId: string, draft: IncrementalConfigDraft): Promise<MaterializationChangeApi> {
+    return warehouseSavedQueriesCheckMaterializationChangeCreate(
+        String(ApiConfig.getCurrentTeamId()),
+        viewId,
+        refreshModePayload(draft)
+    )
 }
 
 function runHistoryEngineParams(engine: DataModelingJobsListEngine): {
@@ -96,6 +109,8 @@ export interface materializationJobsLogicValues {
     dataModelingJobsLoading: boolean
     deletingView: boolean
     hasMaterializationChanges: boolean
+    historyResetConfirmOpen: boolean
+    historyResetReason: string | null
     incrementalCheck: DataWarehouseSavedQueryIncrementalCheck | null
     incrementalCheckLoading: boolean
     incrementalDraft: IncrementalConfigDraft
@@ -107,6 +122,8 @@ export interface materializationJobsLogicValues {
     lastSuccessfulSyncAt: string | null
     latestCompletedJob: PaginatedDataModelingJobListApi | null
     latestCompletedJobLoading: boolean
+    materializationChange: MaterializationChangeApi | null
+    materializationChangeLoading: boolean
     materializationRefreshPending: boolean
     nodeFrequency: NodeFrequency | null
     nodeFrequencyLoading: boolean
@@ -173,6 +190,12 @@ export interface materializationJobsLogicActions {
     clearSyncFrequencyDraft: () => {
         value: true
     }
+    closeHistoryResetConfirm: () => {
+        value: true
+    }
+    confirmHistoryReset: () => {
+        value: true
+    }
     deleteView: () => {
         value: true
     }
@@ -228,6 +251,21 @@ export interface materializationJobsLogicActions {
         payload?: void
     ) => {
         latestCompletedJob: PaginatedDataModelingJobListApi
+        payload?: void
+    }
+    loadMaterializationChange: (_: void) => void
+    loadMaterializationChangeFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadMaterializationChangeSuccess: (
+        materializationChange: MaterializationChangeApi | null,
+        payload?: void
+    ) => {
+        materializationChange: MaterializationChangeApi | null
         payload?: void
     }
     loadNodeFrequency: (_: void) => void
@@ -297,6 +335,9 @@ export interface materializationJobsLogicActions {
     ) => {
         savedQuery: DataWarehouseSavedQuery | null
         payload?: void
+    }
+    openHistoryResetConfirm: (reason: string | null) => {
+        reason: string | null
     }
     refreshMaterialization: () => {
         value: true
@@ -433,7 +474,10 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
         setPinDraft: (pinned: boolean | null) => ({ pinned }),
         discardMaterializationChanges: true,
         saveMaterializationChanges: true,
+        confirmHistoryReset: true,
         finishSavingMaterialization: true,
+        openHistoryResetConfirm: (reason: string | null) => ({ reason }),
+        closeHistoryResetConfirm: true,
         setResumingMaterialization: (resuming: boolean) => ({ resuming }),
         setInitialSyncFrequency: (syncFrequency: DataModelingSyncInterval) => ({ syncFrequency }),
         setIncrementalDraft: (draft: Partial<IncrementalConfigDraft>) => ({ draft }),
@@ -500,6 +544,29 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
                         if (!(e instanceof ApiError && e.status && e.status >= 400 && e.status < 500)) {
                             posthog.captureException(e)
                             cache.incrementalCheckRequested = false
+                        }
+                        return null
+                    }
+                },
+            },
+        ],
+        materializationChange: [
+            null as MaterializationChangeApi | null,
+            {
+                loadMaterializationChange: async (_: void, breakpoint) => {
+                    await breakpoint(300)
+                    if (!values.savedQuery || !values.refreshModeChanged) {
+                        return null
+                    }
+                    // Only drives a notice: the save asks again before it writes, so a failure here
+                    // shows nothing rather than an error.
+                    try {
+                        const change = await checkMaterializationChange(props.viewId, values.incrementalDraft)
+                        breakpoint()
+                        return change
+                    } catch (e) {
+                        if (!(e instanceof ApiError)) {
+                            throw e
                         }
                         return null
                     }
@@ -626,7 +693,28 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             false,
             {
                 saveMaterializationChanges: () => true,
+                confirmHistoryReset: () => true,
                 finishSavingMaterialization: () => false,
+            },
+        ],
+        materializationChange: {
+            discardMaterializationChanges: () => null,
+            seedIncrementalDraft: () => null,
+        },
+        historyResetReason: [
+            null as string | null,
+            {
+                openHistoryResetConfirm: (_, { reason }) => reason,
+            },
+        ],
+        historyResetConfirmOpen: [
+            false,
+            {
+                openHistoryResetConfirm: () => true,
+                closeHistoryResetConfirm: () => false,
+                saveMaterializationChanges: () => false,
+                confirmHistoryReset: () => false,
+                discardMaterializationChanges: () => false,
             },
         ],
         // What the not-yet-materialized panel will ask for. Kept here rather than in component state
@@ -695,10 +783,15 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             (s) => [s.savedQuery, s.incrementalDraft, s.incrementalDraftTouched],
             (savedQuery: DataWarehouseSavedQuery | null, draft: IncrementalConfigDraft, touched: boolean): boolean => {
                 const saved = savedQuery?.incremental
+                const savedSnapshot = savedQuery?.snapshot
                 return (
                     touched &&
                     !!savedQuery &&
-                    (draft.enabled !== !!saved?.enabled ||
+                    (!!draft.snapshot !== !!savedSnapshot ||
+                        (!!draft.snapshot &&
+                            !!savedSnapshot &&
+                            [...draft.uniqueKey].sort().join(',') !== [...savedSnapshot.unique_key].sort().join(',')) ||
+                        draft.enabled !== !!saved?.enabled ||
                         (!!saved?.enabled &&
                             draft.enabled &&
                             (draft.incrementalKey !== saved.incremental_key ||
@@ -856,124 +949,23 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             actions.loadSavedQuery()
         }
     }),
-    listeners(({ actions, cache, props, values }) => ({
-        setJobsPage: () => {
-            if (values.jobsPage === 1 && values.selectedRunHistoryEngine === DataModelingJobsListEngine.Clickhouse) {
-                actions.loadDataModelingJobs()
-            } else if (values.jobsPage === 1) {
-                actions.loadRunHistoryJobs()
-            } else {
-                actions.loadOlderJobsPage()
-            }
-        },
-        setSelectedRunHistoryEngine: () => {
-            if (values.selectedRunHistoryEngine === DataModelingJobsListEngine.Clickhouse) {
-                actions.loadDataModelingJobs()
-            } else {
-                actions.loadRunHistoryJobs()
-            }
-        },
-        deleteView: () => actions.deleteDataWarehouseSavedQuery(props.viewId),
-        deleteDataWarehouseSavedQuerySuccess: ({ payload }) => {
-            if (payload === props.viewId && values.deletingView) {
-                actions.finishDeletingView()
-            }
-        },
-        deleteDataWarehouseSavedQueryFailure: () => actions.finishDeletingView(),
-        materializationChanged: ({ viewId }) => {
-            if (viewId === props.viewId) {
-                actions.refreshMaterialization()
-            }
-        },
-        runDataWarehouseSavedQuerySuccess: ({ viewId }) => {
-            if (viewId === props.viewId) {
-                actions.refreshMaterialization()
-            }
-        },
-        refreshMaterialization: () => {
-            actions.loadSavedQuery()
-            actions.loadDataModelingJobs()
-            if (
-                values.jobsPage === 1 &&
-                values.selectedRunHistoryEngine === DataModelingJobsListEngine.ManagedWarehouse
-            ) {
-                actions.loadRunHistoryJobs()
-            }
-        },
-        loadDataModelingJobs: () => {
-            cache.disposables.dispose('dataModelingJobsRefreshTimeout')
-        },
-        scheduleJobsRefresh: ({ delay }) => {
-            cache.disposables.add(() => {
-                const timeoutId = setTimeout(() => {
-                    actions.loadDataModelingJobs()
-                    if (
-                        values.jobsPage === 1 &&
-                        values.selectedRunHistoryEngine === DataModelingJobsListEngine.ManagedWarehouse
-                    ) {
-                        actions.loadRunHistoryJobs()
-                    }
-                }, delay)
-                return () => clearTimeout(timeoutId)
-            }, 'dataModelingJobsRefreshTimeout')
-        },
-        setStartingMaterialization: ({ starting }) => {
-            if (!starting) {
-                cache.disposables.dispose('startingMaterializationTimeout')
-                return
-            }
-            cache.newestJobIdBeforeStart = values.dataModelingJobs?.results[0]?.id ?? null
-            cache.disposables.add(
-                () => {
-                    const timeoutId = setTimeout(() => actions.setStartingMaterialization(false), STARTING_TIMEOUT_MS)
-                    return () => clearTimeout(timeoutId)
-                },
-                'startingMaterializationTimeout',
-                { pauseOnPageHidden: false }
-            )
-        },
-        runDataWarehouseSavedQueryFailure: ({ viewId }) => {
-            if (viewId === props.viewId) {
-                cache.disposables.dispose('startingMaterializationTimeout')
-            }
-        },
-        loadDataModelingJobsFailure: () => {
-            actions.scheduleJobsRefresh(IDLE_REFRESH_INTERVAL_MS)
-        },
-        setSyncFrequencyDraft: ({ frequency }) => {
-            // A cadence slower than a downstream view needs is only valid pinned, so the pick carries the pin.
-            if (values.cadencePin && needsPin(values.cadencePin.unpinnedBy, frequency)) {
-                actions.setPinDraft(true)
-            } else if (values.pinDraft) {
-                actions.setPinDraft(null)
-            }
-            // The cadence bar reports a change on every click, including the segment that is already
-            // selected, so a draft can hold the cadence that is already saved. Such a draft is invisible
-            // because it is not a change, until something else moves the saved cadence. Pausing sets the
-            // saved cadence to 'never', which makes the stale draft look like an edit, and saving it
-            // resumes the schedule the user just paused.
-            if (frequency === (values.savedQuery?.sync_frequency || 'never')) {
-                actions.clearSyncFrequencyDraft()
-            }
-        },
-        discardMaterializationChanges: () => {
-            const saved = values.savedQuery?.incremental
-            actions.seedIncrementalDraft(
-                saved?.enabled
-                    ? {
-                          enabled: true,
-                          incrementalKey: saved.incremental_key,
-                          uniqueKey: saved.unique_key,
-                          lookbackSeconds: saved.lookback_seconds ?? 0,
-                      }
-                    : { ...EMPTY_INCREMENTAL_DRAFT, incrementalKey: values.incrementalCheck?.key_candidates[0] ?? null }
-            )
-        },
-        saveMaterializationChanges: async () => {
+    listeners(({ actions, cache, props, values }) => {
+        // Confirmation is its own action, so a click handler's event can never count as one.
+        const saveMaterializationChanges = async (confirmHistoryReset: boolean): Promise<void> => {
             const draft = values.incrementalDraft
             if (!values.savedQuery || !values.hasMaterializationChanges) {
                 actions.finishSavingMaterialization()
                 return
+            }
+            if (values.refreshModeChanged && values.savedQuery.snapshot && !confirmHistoryReset) {
+                // Asked fresh rather than read from the notice's result, which may predate the last edit.
+                // If the check fails the save goes ahead, and the server still refuses an unconfirmed reset.
+                const change = await checkMaterializationChange(props.viewId, draft).catch(() => null)
+                if (change?.history_reset_required) {
+                    actions.openHistoryResetConfirm(change.history_reset_reason)
+                    actions.finishSavingMaterialization()
+                    return
+                }
             }
             let cadenceWritten = false
             if (values.pinChanged && values.nodeFrequency) {
@@ -1022,108 +1014,214 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
                 ...(values.syncFrequencyDraft !== null && !cadenceWritten
                     ? { sync_frequency: values.syncFrequencyDraft }
                     : {}),
-                ...(values.refreshModeChanged
-                    ? {
-                          incremental:
-                              draft.enabled && draft.incrementalKey
-                                  ? {
-                                        enabled: true,
-                                        incremental_key: draft.incrementalKey,
-                                        unique_key: draft.uniqueKey,
-                                        lookback_seconds: draft.lookbackSeconds,
-                                    }
-                                  : null,
-                      }
-                    : {}),
+                ...(values.refreshModeChanged ? refreshModePayload(draft) : {}),
+                ...(confirmHistoryReset ? { confirm_history_reset: true } : {}),
                 types: [[]],
                 lifecycle: 'update',
             })
-        },
-        updateDataWarehouseSavedQueryFailed: ({ viewId }) => {
-            if (viewId === props.viewId) {
-                actions.finishSavingMaterialization()
-            }
-        },
-        resumeMaterialization: async () => {
-            try {
-                await warehouseSavedQueriesResumeCreate(String(ApiConfig.getCurrentTeamId()), props.viewId)
-                lemonToast.success('Materialization resumed. The next scheduled run will include this view.')
+        }
+
+        return {
+            setJobsPage: () => {
+                if (
+                    values.jobsPage === 1 &&
+                    values.selectedRunHistoryEngine === DataModelingJobsListEngine.Clickhouse
+                ) {
+                    actions.loadDataModelingJobs()
+                } else if (values.jobsPage === 1) {
+                    actions.loadRunHistoryJobs()
+                } else {
+                    actions.loadOlderJobsPage()
+                }
+            },
+            setSelectedRunHistoryEngine: () => {
+                if (values.selectedRunHistoryEngine === DataModelingJobsListEngine.Clickhouse) {
+                    actions.loadDataModelingJobs()
+                } else {
+                    actions.loadRunHistoryJobs()
+                }
+            },
+            deleteView: () => actions.deleteDataWarehouseSavedQuery(props.viewId),
+            deleteDataWarehouseSavedQuerySuccess: ({ payload }) => {
+                if (payload === props.viewId && values.deletingView) {
+                    actions.finishDeletingView()
+                }
+            },
+            deleteDataWarehouseSavedQueryFailure: () => actions.finishDeletingView(),
+            materializationChanged: ({ viewId }) => {
+                if (viewId === props.viewId) {
+                    actions.refreshMaterialization()
+                }
+            },
+            runDataWarehouseSavedQuerySuccess: ({ viewId }) => {
+                if (viewId === props.viewId) {
+                    actions.refreshMaterialization()
+                }
+            },
+            refreshMaterialization: () => {
                 actions.loadSavedQuery()
                 actions.loadDataModelingJobs()
-                // The SQL editor sidebar reads suspension from the view list, not from this view's record.
-                actions.loadDataWarehouseSavedQueries()
-            } catch {
-                lemonToast.error(
-                    "Couldn't resume materialization. Try again, and contact support if it keeps happening."
-                )
-            } finally {
-                actions.setResumingMaterialization(false)
-            }
-        },
-        loadSavedQuerySuccess: ({ savedQuery }) => {
-            if (!savedQuery || props.kind === 'endpoint') {
-                return
-            }
-            if (savedQuery.is_materialized && !cache.nodeFrequencyRequested) {
-                cache.nodeFrequencyRequested = true
-                actions.loadNodeFrequency()
-            }
-            // Reflect the saved config so a materialized view's editor starts from what is
-            // actually configured, not from the empty draft.
-            if (!values.incrementalDraftTouched && savedQuery.incremental?.enabled) {
-                actions.seedIncrementalDraft({
-                    enabled: true,
-                    incrementalKey: savedQuery.incremental.incremental_key,
-                    uniqueKey: savedQuery.incremental.unique_key,
-                    lookbackSeconds: savedQuery.incremental.lookback_seconds ?? 0,
-                })
-            }
-            // One eligibility check per mount: savedQuery reloads on every jobs poll, and the
-            // query text can't change while this panel is open.
-            if (cache.incrementalCheckRequested) {
-                return
-            }
-            cache.incrementalCheckRequested = true
-            actions.loadIncrementalCheck()
-        },
-        updateDataWarehouseSavedQuerySuccess: ({ payload }) => {
-            // The sync frequency dropdown mutates this saved query through dataWarehouseViewsLogic, which
-            // doesn't own our `savedQuery`. Reload it so the displayed frequency reflects the new value
-            // immediately instead of reverting until the next poll.
-            if (payload?.id === props.viewId) {
-                // Pausing a view clears its pin on the server, so the pin held here may be out of date.
-                if (values.nodeFrequency) {
-                    actions.loadNodeFrequency()
+                if (
+                    values.jobsPage === 1 &&
+                    values.selectedRunHistoryEngine === DataModelingJobsListEngine.ManagedWarehouse
+                ) {
+                    actions.loadRunHistoryJobs()
                 }
-                if (values.savingMaterialization && values.savedQuery) {
-                    actions.loadSavedQuerySuccess({ ...values.savedQuery, ...payload } as DataWarehouseSavedQuery)
-                    actions.discardMaterializationChanges()
+            },
+            loadDataModelingJobs: () => {
+                cache.disposables.dispose('dataModelingJobsRefreshTimeout')
+            },
+            scheduleJobsRefresh: ({ delay }) => {
+                cache.disposables.add(() => {
+                    const timeoutId = setTimeout(() => {
+                        actions.loadDataModelingJobs()
+                        if (
+                            values.jobsPage === 1 &&
+                            values.selectedRunHistoryEngine === DataModelingJobsListEngine.ManagedWarehouse
+                        ) {
+                            actions.loadRunHistoryJobs()
+                        }
+                    }, delay)
+                    return () => clearTimeout(timeoutId)
+                }, 'dataModelingJobsRefreshTimeout')
+            },
+            setStartingMaterialization: ({ starting }) => {
+                if (!starting) {
+                    cache.disposables.dispose('startingMaterializationTimeout')
+                    return
+                }
+                cache.newestJobIdBeforeStart = values.dataModelingJobs?.results[0]?.id ?? null
+                cache.disposables.add(
+                    () => {
+                        const timeoutId = setTimeout(
+                            () => actions.setStartingMaterialization(false),
+                            STARTING_TIMEOUT_MS
+                        )
+                        return () => clearTimeout(timeoutId)
+                    },
+                    'startingMaterializationTimeout',
+                    { pauseOnPageHidden: false }
+                )
+            },
+            runDataWarehouseSavedQueryFailure: ({ viewId }) => {
+                if (viewId === props.viewId) {
+                    cache.disposables.dispose('startingMaterializationTimeout')
+                }
+            },
+            loadDataModelingJobsFailure: () => {
+                actions.scheduleJobsRefresh(IDLE_REFRESH_INTERVAL_MS)
+            },
+            setSyncFrequencyDraft: ({ frequency }) => {
+                // A cadence slower than a downstream view needs is only valid pinned, so the pick carries the pin.
+                if (values.cadencePin && needsPin(values.cadencePin.unpinnedBy, frequency)) {
+                    actions.setPinDraft(true)
+                } else if (values.pinDraft) {
+                    actions.setPinDraft(null)
+                }
+                // The cadence bar reports a change on every click, including the segment that is already
+                // selected, so a draft can hold the cadence that is already saved. Such a draft is invisible
+                // because it is not a change, until something else moves the saved cadence. Pausing sets the
+                // saved cadence to 'never', which makes the stale draft look like an edit, and saving it
+                // resumes the schedule the user just paused.
+                if (frequency === (values.savedQuery?.sync_frequency || 'never')) {
+                    actions.clearSyncFrequencyDraft()
+                }
+            },
+            discardMaterializationChanges: () => {
+                actions.seedIncrementalDraft(
+                    (values.savedQuery && draftFromSavedQuery(values.savedQuery)) ?? {
+                        ...EMPTY_INCREMENTAL_DRAFT,
+                        incrementalKey: values.incrementalCheck?.key_candidates[0] ?? null,
+                    }
+                )
+            },
+            setIncrementalDraft: () => {
+                actions.loadMaterializationChange()
+            },
+            saveMaterializationChanges: () => saveMaterializationChanges(false),
+            confirmHistoryReset: () => saveMaterializationChanges(true),
+            updateDataWarehouseSavedQueryFailed: ({ viewId }) => {
+                if (viewId === props.viewId) {
                     actions.finishSavingMaterialization()
                 }
+            },
+            resumeMaterialization: async () => {
+                try {
+                    await warehouseSavedQueriesResumeCreate(String(ApiConfig.getCurrentTeamId()), props.viewId)
+                    lemonToast.success('Materialization resumed. The next scheduled run will include this view.')
+                    actions.loadSavedQuery()
+                    actions.loadDataModelingJobs()
+                    // The SQL editor sidebar reads suspension from the view list, not from this view's record.
+                    actions.loadDataWarehouseSavedQueries()
+                } catch {
+                    lemonToast.error(
+                        "Couldn't resume materialization. Try again, and contact support if it keeps happening."
+                    )
+                } finally {
+                    actions.setResumingMaterialization(false)
+                }
+            },
+            loadSavedQuerySuccess: ({ savedQuery }) => {
+                if (!savedQuery || props.kind === 'endpoint') {
+                    return
+                }
+                if (savedQuery.is_materialized && !cache.nodeFrequencyRequested) {
+                    cache.nodeFrequencyRequested = true
+                    actions.loadNodeFrequency()
+                }
+                // Reflect the saved config so a materialized view's editor starts from what is
+                // actually configured, not from the empty draft.
+                const savedDraft = draftFromSavedQuery(savedQuery)
+                if (!values.incrementalDraftTouched && savedDraft) {
+                    actions.seedIncrementalDraft(savedDraft)
+                }
+                // One eligibility check per mount: savedQuery reloads on every jobs poll, and the
+                // query text can't change while this panel is open.
+                if (cache.incrementalCheckRequested) {
+                    return
+                }
+                cache.incrementalCheckRequested = true
+                actions.loadIncrementalCheck()
+            },
+            updateDataWarehouseSavedQuerySuccess: ({ payload }) => {
+                // The sync frequency dropdown mutates this saved query through dataWarehouseViewsLogic, which
+                // doesn't own our `savedQuery`. Reload it so the displayed frequency reflects the new value
+                // immediately instead of reverting until the next poll.
+                if (payload?.id === props.viewId) {
+                    // Pausing a view clears its pin on the server, so the pin held here may be out of date.
+                    if (values.nodeFrequency) {
+                        actions.loadNodeFrequency()
+                    }
+                    if (values.savingMaterialization && values.savedQuery) {
+                        actions.loadSavedQuerySuccess({ ...values.savedQuery, ...payload } as DataWarehouseSavedQuery)
+                        actions.discardMaterializationChanges()
+                        actions.finishSavingMaterialization()
+                    }
+                    actions.loadSavedQuery()
+                }
+            },
+            loadDataModelingJobsSuccess: ({ dataModelingJobs }) => {
+                // Refresh saved query alongside jobs so latest_error / status / sync_frequency stay in sync.
                 actions.loadSavedQuery()
-            }
-        },
-        loadDataModelingJobsSuccess: ({ dataModelingJobs }) => {
-            // Refresh saved query alongside jobs so latest_error / status / sync_frequency stay in sync.
-            actions.loadSavedQuery()
-            if (!dataModelingJobs.results.some((job) => job.status === 'Completed')) {
-                actions.loadLatestCompletedJob()
-            }
-            // The SQL editor sidebar reads run status from the view list, so reload it once when a run ends.
-            // Compare the newest run's id and status, because a run can start and end between idle polls.
-            const newestJob = dataModelingJobs.results[0]
-            const running = newestJob?.status === 'Running'
-            const newestJobState = newestJob ? `${newestJob.id}:${newestJob.status}` : null
-            if (cache.newestJobState !== undefined && cache.newestJobState !== newestJobState && !running) {
-                actions.loadDataWarehouseSavedQueries()
-            }
-            cache.newestJobState = newestJobState
-            // Until the new run's job row exists, the newest job is the run before the click.
-            if (values.startingMaterialization && isNewRunVisible(newestJob, cache.newestJobIdBeforeStart)) {
-                actions.setStartingMaterialization(false)
-            }
-            const active = values.startingMaterialization || running
-            actions.scheduleJobsRefresh(active ? ACTIVE_REFRESH_INTERVAL_MS : IDLE_REFRESH_INTERVAL_MS)
-        },
-    })),
+                if (!dataModelingJobs.results.some((job) => job.status === 'Completed')) {
+                    actions.loadLatestCompletedJob()
+                }
+                // The SQL editor sidebar reads run status from the view list, so reload it once when a run ends.
+                // Compare the newest run's id and status, because a run can start and end between idle polls.
+                const newestJob = dataModelingJobs.results[0]
+                const running = newestJob?.status === 'Running'
+                const newestJobState = newestJob ? `${newestJob.id}:${newestJob.status}` : null
+                if (cache.newestJobState !== undefined && cache.newestJobState !== newestJobState && !running) {
+                    actions.loadDataWarehouseSavedQueries()
+                }
+                cache.newestJobState = newestJobState
+                // Until the new run's job row exists, the newest job is the run before the click.
+                if (values.startingMaterialization && isNewRunVisible(newestJob, cache.newestJobIdBeforeStart)) {
+                    actions.setStartingMaterialization(false)
+                }
+                const active = values.startingMaterialization || running
+                actions.scheduleJobsRefresh(active ? ACTIVE_REFRESH_INTERVAL_MS : IDLE_REFRESH_INTERVAL_MS)
+            },
+        }
+    }),
 ])

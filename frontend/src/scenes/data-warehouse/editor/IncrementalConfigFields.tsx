@@ -28,23 +28,30 @@ export const REFRESH_MODE_OPTIONS: LemonRadioOption<RefreshMode>[] = [
     {
         value: 'full_refresh',
         label: 'Full refresh',
-        description: 'Each run rebuilds the whole table from scratch.',
+        description: 'Each run rebuilds the table.',
     },
     {
         value: 'incremental',
         label: 'Incremental',
-        description: 'Each run adds or updates only rows that are new since the last run.',
+        description: 'Each run adds new rows and updates changed ones.',
     },
 ]
 
+export const SNAPSHOT_REFRESH_MODE_OPTION = {
+    value: 'snapshot',
+    label: 'Keep a history of changes',
+    description: 'Keeps the current rows, plus a history table with every version.',
+} as const
+
 export const INCREMENTAL_KEY_LABEL = 'Incremental column'
 export const INCREMENTAL_KEY_HELP =
-    "The column that tracks which rows are new: its value grows as rows arrive, like a timestamp or a sequential ID. Each run reads only rows at or after the last run's highest value."
+    'A column that grows as rows arrive, like a timestamp. Each run reads from where the last one stopped.'
 export const UNIQUE_KEY_LABEL = 'Unique key'
 export const UNIQUE_KEY_HELP =
-    'The columns that together identify a row, like a primary key. Rows that match on them are updated in place. Include every column the query groups by. Values here can never be empty.'
-export const LOOKBACK_HELP =
-    'Include this much previously processed data in each run to catch late arrivals and updates.'
+    "Columns that identify a row, like a primary key. Include every column you group by. They can't be empty."
+export const SNAPSHOT_UNIQUE_KEY_HELP =
+    "Columns that identify a row. Each key can appear only once, and can't be empty."
+export const LOOKBACK_HELP = 'Also re-read this much older data, to catch late rows.'
 
 /** Save-as-view form fields, keyed by the `blocked_keys` names the API reports for a refused config. */
 const BLOCKED_KEY_FORM_FIELDS: Record<string, string> = {
@@ -75,6 +82,8 @@ export interface IncrementalConfigDraft {
     incrementalKey: string | null
     uniqueKey: string[]
     lookbackSeconds: number
+    /** Keep a history of the rows instead, identified by `uniqueKey`. Never set together with `enabled`. */
+    snapshot?: boolean
 }
 
 export const EMPTY_INCREMENTAL_DRAFT: IncrementalConfigDraft = {
@@ -84,12 +93,17 @@ export const EMPTY_INCREMENTAL_DRAFT: IncrementalConfigDraft = {
     lookbackSeconds: 0,
 }
 
-function IneligibleBanner({ check }: { check: DataWarehouseSavedQueryIncrementalCheck }): JSX.Element {
+function IneligibleBanner({
+    check,
+    lead = 'This query is always refreshed in full.',
+}: {
+    check: DataWarehouseSavedQueryIncrementalCheck
+    lead?: string
+}): JSX.Element {
     return (
         <LemonBanner type="info" className="mt-2">
             <span className="text-xs">
-                This query is always refreshed in full.{' '}
-                {check.blockers[0] ?? 'It has no column that can track which rows are new.'}
+                {lead} {check.blockers[0] ?? 'It has no column that can track which rows are new.'}
             </span>
         </LemonBanner>
     )
@@ -215,6 +229,16 @@ interface IncrementalConfigOptionsProps {
     check: DataWarehouseSavedQueryIncrementalCheck | null
     draft: IncrementalConfigDraft
     onChange: (draft: Partial<IncrementalConfigDraft>) => void
+    /** Offer keeping a history of the rows as a third mode. */
+    snapshotAvailable?: boolean
+}
+
+type OptionsRefreshMode = RefreshMode | typeof SNAPSHOT_REFRESH_MODE_OPTION.value
+
+const SNAPSHOT_RADIO_OPTION: LemonRadioOption<OptionsRefreshMode> = {
+    value: SNAPSHOT_REFRESH_MODE_OPTION.value,
+    label: SNAPSHOT_REFRESH_MODE_OPTION.label,
+    description: SNAPSHOT_REFRESH_MODE_OPTION.description,
 }
 
 export const INCREMENTAL_CHECK_LOADING: DataWarehouseSavedQueryIncrementalCheck = {
@@ -232,6 +256,7 @@ export function IncrementalConfigOptions({
     check,
     draft,
     onChange,
+    snapshotAvailable = false,
 }: IncrementalConfigOptionsProps): JSX.Element | null {
     if (check === INCREMENTAL_CHECK_LOADING) {
         return (
@@ -245,17 +270,44 @@ export function IncrementalConfigOptions({
         return null
     }
 
-    if (!check.eligible || check.key_candidates.length === 0) {
+    const incrementalAvailable = check.eligible && check.key_candidates.length > 0
+    // A saved history stays selectable even when the flag is off, so the form shows what is configured.
+    const showSnapshot = snapshotAvailable || !!draft.snapshot
+    if (!incrementalAvailable && !showSnapshot) {
         return <IneligibleBanner check={check} />
     }
 
+    const options: LemonRadioOption<OptionsRefreshMode>[] = [
+        ...REFRESH_MODE_OPTIONS.filter((option) => incrementalAvailable || option.value !== 'incremental'),
+        ...(showSnapshot ? [SNAPSHOT_RADIO_OPTION] : []),
+    ]
+
     return (
         <div className="mt-4 deprecated-space-y-4">
-            <RefreshModeRadio
-                incremental={draft.enabled}
-                onChange={(enabled) => onChange({ enabled })}
-                dataAttr="materialization-refresh-mode"
+            <LemonRadio
+                value={draft.snapshot ? 'snapshot' : draft.enabled ? 'incremental' : 'full_refresh'}
+                onChange={(mode: OptionsRefreshMode) =>
+                    onChange({ enabled: mode === 'incremental', snapshot: mode === 'snapshot' })
+                }
+                options={options.map((option) => ({
+                    ...option,
+                    'data-attr': `materialization-refresh-mode-${option.value}`,
+                }))}
+                radioPosition="top"
             />
+            {!incrementalAvailable && <IneligibleBanner check={check} lead="This query can't update only new rows." />}
+            {draft.snapshot && (
+                <div className="mt-4 ml-6 max-w-120">
+                    <LemonField.Pure label={UNIQUE_KEY_LABEL} info={SNAPSHOT_UNIQUE_KEY_HELP}>
+                        <UniqueKeyInput
+                            check={check}
+                            value={draft.uniqueKey}
+                            onChange={(uniqueKey) => onChange({ uniqueKey })}
+                            dataAttr="materialization-snapshot-unique-key"
+                        />
+                    </LemonField.Pure>
+                </div>
+            )}
             {draft.enabled && (
                 <div className="@container/incremental mt-4 ml-6 max-w-120 space-y-3">
                     <LemonField.Pure

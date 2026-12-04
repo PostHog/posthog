@@ -111,19 +111,20 @@ function RefreshMode({ job }: { job: DataModelingJobApi }): JSX.Element {
     if (job.run_mode === 'incremental') {
         return <span>Incremental</span>
     }
-    if (job.run_mode !== 'full_refresh') {
+    if (job.run_mode !== 'full_refresh' && job.run_mode !== 'snapshot') {
         return <span>-</span>
     }
+    const label = job.run_mode === 'snapshot' ? 'Snapshot' : 'Full refresh'
     if (!job.full_refresh_reason) {
-        return <span>Full refresh</span>
+        return <span>{label}</span>
     }
-    const explanation = `Full refresh. Reason: ${job.full_refresh_reason}.`
+    const explanation = `${label}. Reason: ${job.full_refresh_reason}.`
     return (
         <Tooltip>
             <TooltipTrigger
                 render={<span tabIndex={0} aria-label={explanation} className="cursor-help border-b border-dotted" />}
             >
-                Full refresh
+                {label}
             </TooltipTrigger>
             <TooltipContent>{explanation}</TooltipContent>
         </Tooltip>
