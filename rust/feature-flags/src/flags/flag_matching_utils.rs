@@ -42,6 +42,7 @@ use crate::{
         FLAG_PERSON_PROCESSING_TIME, FLAG_PERSON_QUERY_TIME,
     },
     properties::property_models::{OperatorType, PropertyFilter},
+    utils::token_log::{redact_secret_keys, redact_secret_keys_each},
 };
 
 use super::{flag_group_type_mapping::GroupTypeIndex, flag_matching::FlagEvaluationState};
@@ -286,7 +287,7 @@ async fn fetch_person_and_cohorts(
     if person_query_duration.as_millis() > 500 {
         warn!(
             duration_ms = person_query_duration.as_millis(),
-            distinct_id = distinct_id,
+            distinct_id = %redact_secret_keys(distinct_id),
             team_id = team_id,
             sql_summary =
                 "SELECT person_id, properties with INNER JOIN from persondistinctid to person",
@@ -295,7 +296,7 @@ async fn fetch_person_and_cohorts(
     } else {
         debug!(
             duration_ms = person_query_duration.as_millis(),
-            distinct_id = distinct_id,
+            distinct_id = %redact_secret_keys(distinct_id),
             team_id = team_id,
             "Person query completed"
         );
@@ -565,7 +566,7 @@ fn apply_person_cohort_to_state(state: &mut FlagEvaluationState, result: PersonC
 /// parallel via `tokio::try_join!`, each acquiring its own connection from the same pool.
 #[instrument(skip_all, fields(
     team_id = %team_id,
-    distinct_id = %distinct_id,
+    distinct_id = %redact_secret_keys(&distinct_id),
     cohort_ids = ?static_cohort_ids,
     group_type_to_key = ?group_type_to_key
 ))]
@@ -975,7 +976,7 @@ pub async fn get_feature_flag_hash_key_overrides(
         |e| {
             tracing::warn!(
                 team_id = %team_id,
-                distinct_ids = ?distinct_id_and_hash_key_override,
+                distinct_ids = ?redact_secret_keys_each(&distinct_id_and_hash_key_override),
                 error = ?e,
                 "Hash key override query failed, will retry"
             );
@@ -1243,7 +1244,7 @@ pub async fn set_feature_flag_hash_key_overrides(
             if flag_error_is_foreign_key_constraint(e) {
                 tracing::info!(
                     team_id = %team_id,
-                    distinct_ids = ?distinct_ids,
+                    distinct_ids = ?redact_secret_keys_each(&distinct_ids),
                     error = ?e,
                     "Hash key override setting failed due to a person deletion race condition, will retry"
                 );
@@ -1570,7 +1571,7 @@ async fn try_should_write_hash_key_override(
         if pr_utilization > 0.8 || npr_utilization > 0.8 {
             warn!(
                 team_id = %team_id,
-                distinct_ids = ?distinct_ids,
+                distinct_ids = ?redact_secret_keys_each(distinct_ids),
                 persons_reader_pool_size = pr_stats.size,
                 persons_reader_idle = pr_stats.num_idle,
                 persons_reader_utilization_pct = pr_utilization * 100.0,

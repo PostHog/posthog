@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -61,6 +62,7 @@ from products.ai_observability.backend.models.review_queues import ReviewQueue, 
 from products.ai_observability.backend.models.score_definitions import ScoreDefinition
 from products.ai_observability.backend.models.trace_reviews import TraceReview, TraceReviewScore
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.alerts.backend.models.investigation import InsightAlertInvestigation
 from products.alerts_platform.backend.facade import testing as alerts_platform_testing
 from products.annotations.backend.facade import testing as annotations_testing
 from products.autoresearch.backend.facade import testing as autoresearch_testing
@@ -93,6 +95,7 @@ from products.customer_analytics.backend.facade.testing import (
     create_feature_request_product_area_link,
     create_meeting,
 )
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
@@ -131,8 +134,7 @@ from products.messaging.backend.facade.testing import (
 )
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
-from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.models import (
     SignalReport,
     SignalReportAction,
@@ -151,6 +153,7 @@ from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.surveys.backend.models import Survey, SurveyResponseArchive
 from products.tasks.backend.facade import testing as tasks_testing
 from products.tasks.backend.models import Channel, SandboxEnvironment, Task, TaskRun
+from products.warehouse_sources.backend.facade.api import effective_source_status
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable as DataWarehouseTableModel,
     ExternalDataJob,
@@ -181,6 +184,7 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alert_instances.team_id",
         "system___platform_insight_alerts.team_id",
     ),
+    "alert_investigations": ("inv.team_id", "c.team_id", "n.team_id"),
     "logs_alerts": (
         "system___logs_alert_rows.team_id",
         "c.team_id",
@@ -198,6 +202,9 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alerts.team_id",
     ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
+    # Usage rows read from ClickHouse's app_metrics2, which carries the guard
+    "event_definition_usage": "app_metrics2.team_id",
+    "property_definition_usage": "app_metrics2.team_id",
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
     "_account_resource_notebooks": "system__accounts.team_id",
@@ -283,12 +290,17 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_insight_alert_rows",
             "_platform_insight_alerts",
             "_platform_insight_alert_instances",
+            "_insight_alert_investigation_rows",
+            "_alert_investigation_notebooks",
             "_logs_alert_rows",
             "_platform_logs_alerts",
             "_platform_logs_alert_instances",
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed usage rows of the definitions; covered by test_definition_usage.py.
+            "event_definition_usage",
+            "property_definition_usage",
         }
 
         untested = all_tables - tested_tables - excluded_tables
@@ -426,6 +438,16 @@ def _create_native_insight_alert(team: Team, label: str) -> uuid.UUID:
         ).id
 
 
+def _create_alert_investigation(team: Team, label: str) -> InsightAlertInvestigation:
+    return InsightAlertInvestigation.objects.for_team(team.pk).create(
+        team=team,
+        configuration_id=_create_native_insight_alert(team, label),
+        evaluation_key=f"slot:{label}",
+        kind=InsightAlertInvestigation.Kind.AGENT,
+        status="pending",
+    )
+
+
 def _create_native_logs_alert(team: Team, label: str) -> uuid.UUID:
     with team_scope(team.pk):
         return alerts_platform_testing.create_configuration(
@@ -538,6 +560,17 @@ def _create_cohort_calculation_history(team: Team, label: str) -> CohortCalculat
 
 def _create_dashboard(team: Team, label: str) -> Dashboard:
     return Dashboard.objects.create(team=team, name=f"dashboard_{label}")
+
+
+def _create_dashboard_v2_board(team: Team, label: str) -> str:
+    user = User.objects.create(email=f"board_{label}@example.com")
+    spec: dict[str, Any] = {
+        "version": 2,
+        "title": f"board_{label}",
+        "tabs": [{"id": "main", "title": "Main", "tiles": []}],
+    }
+    with team_scope(team.pk):
+        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
@@ -813,14 +846,8 @@ def _create_logs_alert(team: Team, label: str) -> LogsAlertConfiguration:
     )
 
 
-def _create_replay_scanner(team: Team, label: str) -> ReplayScanner:
-    return ReplayScanner.objects.create(
-        team=team,
-        name=f"replay_scanner_{label}",
-        scanner_type=ScannerType.MONITOR,
-        scanner_config={"prompt": "p"},
-        model=ScannerModel.GEMINI_3_8_FLASH,
-    )
+def _create_replay_scanner(team: Team, label: str) -> uuid.UUID:
+    return replay_vision_testing.create_scanner(team=team, name=f"replay_scanner_{label}")
 
 
 def _create_evaluation_directory(team: Team, label: str) -> EvaluationDirectory:
@@ -926,13 +953,13 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from posthog.models import SessionRecording
+    from products.session_replay.backend.models import SessionRecording
 
     return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from posthog.models import SessionRecordingPlaylist
+    from products.session_replay.backend.models import SessionRecordingPlaylist
 
     return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
 
@@ -1256,6 +1283,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("actions", _create_action),
     ("alerts", _create_alert),
     ("alerts", _create_native_insight_alert),
+    ("alert_investigations", _create_alert_investigation),
     ("annotations", _create_annotation),
     ("autoresearch_iterations", _create_autoresearch_iteration),
     ("autoresearch_models", _create_autoresearch_model),
@@ -1359,6 +1387,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("survey_response_archives", _create_survey_response_archive),
     ("surveys", _create_survey),
     ("_task_public_channels", _create_public_task_channel),
+    ("_dashboard_v2_boards", _create_dashboard_v2_board),
     ("_task_public_slack_tasks", _create_public_slack_task),
     ("tags", _create_tag),
     ("task_artifacts", _create_task_artifact),
@@ -1425,6 +1454,52 @@ class TestSystemTablesTeamIsolation(NonAtomicBaseTest):
 
     @parameterized.expand(
         [
+            ("no_schemas", []),
+            ("never_ran", [(None, True)]),
+            ("all_completed", [("Completed", True)]),
+            ("one_failed", [("Completed", True), ("Failed", True)]),
+            ("failed_but_disabled", [("Completed", True), ("Failed", False)]),
+            ("running_but_disabled", [("Completed", True), ("Running", False)]),
+            ("billing_limit", [("Completed", True), ("BillingLimitReached", True)]),
+            ("all_disabled", [("Completed", False)]),
+            ("failed_but_deleted", [("Completed", True), ("Failed", True, True)]),
+        ]
+    )
+    def test_data_warehouse_sources_status_matches_the_source_api(self, _name, schema_states):
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="status", connection_id="status", status="Running", source_type="Stripe"
+        )
+        schemas = [
+            ExternalDataSchema.objects.create(
+                team=self.team,
+                source=source,
+                name=f"schema_{index}",
+                should_sync=state[1],
+                status=state[0],
+                deleted=state[2] if len(state) > 2 else False,
+            )
+            for index, state in enumerate(schema_states)
+        ]
+        # A second source keeps its own rollup: the join must not mix schemas across sources.
+        other = ExternalDataSource.objects.create(
+            team=self.team, source_id="other", connection_id="other", status="Running", source_type="Stripe"
+        )
+        ExternalDataSchema.objects.create(team=self.team, source=other, name="other", should_sync=True, status="Failed")
+        live = [schema for schema in schemas if not schema.deleted]
+
+        response = execute_hogql_query(
+            "SELECT id, status FROM system.data_warehouse_sources", team=self.team, user=self.user
+        )
+
+        assert {str(source_id): status for source_id, status in response.results} == {
+            str(source.id): effective_source_status(
+                [schema for schema in live if schema.should_sync], has_schemas=bool(live), fallback=source.status
+            ),
+            str(other.id): "Failed",
+        }
+
+    @parameterized.expand(
+        [
             ("never_ran", None, None, None),
             # Rows whose last run predates the column only have the sync stamp.
             ("synced_only", datetime(2026, 11, 1, tzinfo=UTC), None, datetime(2026, 11, 1, tzinfo=UTC)),
@@ -1481,6 +1556,7 @@ class TestSystemAlertTablesAccess(BaseTest):
         [
             ("alerts", "alert:read", {"alert", "insight"}),
             ("alert_checks", "alert:read", {"alert", "insight"}),
+            ("alert_investigations", "alert:read", {"alert", "insight"}),
             ("_platform_insight_alert_events", "alert:read", {"alert", "insight"}),
             ("logs_alerts", "logs:read", {"logs"}),
         ]
@@ -1529,7 +1605,12 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
     def test_alerts_shows_each_insight_alert_once_with_platform_settings_and_state(self):
         insight = Insight.objects.create(team=self.team, name="watched")
         own = AlertConfiguration.objects.create(
-            team=self.team, insight=insight, name="row alert", calculation_interval="daily"
+            team=self.team,
+            insight=insight,
+            name="row alert",
+            calculation_interval="daily",
+            detector_config={"type": "zscore"},
+            investigation_agent_enabled=True,
         )
         moved = AlertConfiguration.objects.create(
             team=self.team, insight=insight, name="stale row name", calculation_interval="daily", owner="platform"
@@ -1539,15 +1620,27 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             "source_config": {"insight_id": insight.id, "config": {"series_index": 0}},
         }
         copy = self._copy(moved.id, name="copy name", check_interval_minutes=60, owner="platform", **source)
+        first_group_fired_at = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
         with team_scope(self.team.pk):
-            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=timezone.now())
+            alerts_platform_testing.start_firing(
+                copy, team_id=self.team.pk, at=datetime(2026, 11, 3, 9, 0, tzinfo=UTC), grouping_key="b"
+            )
+            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=first_group_fired_at, grouping_key="a")
         self._copy(own.id, name="shadow copy", check_interval_minutes=60, owner="source", **source)
         native = self._platform_alert(
             name="native alert",
             check_interval_minutes=10080,
             owner="platform",
             snooze_until=timezone.now() + timedelta(days=1),
-            **source,
+            check_status="errored",
+            consecutive_failures=3,
+            source_kind="insight",
+            source_config={
+                "insight_id": insight.id,
+                "config": {"series_index": 0},
+                "condition": {"detector": {"type": "llm"}},
+                "investigation_agent_enabled": True,
+            },
         )
 
         hidden = Insight.objects.create(team=self.team, name="denied")
@@ -1574,13 +1667,25 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         )
 
         rows = self._rows(
-            "SELECT id, name, insight_id, state, calculation_interval, config.series_index FROM system.alerts"
+            "SELECT id, name, insight_id, state, calculation_interval, config.series_index, firing_started_at, "
+            "check_status, consecutive_failures, detector_type, investigation_agent_enabled FROM system.alerts"
         )
 
         assert rows == {
-            str(own.id): ("row alert", insight.id, "Not firing", "daily", None),
-            str(moved.id): ("copy name", insight.id, "Firing", "hourly", "0"),
-            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0"),
+            str(own.id): ("row alert", insight.id, "Not firing", "daily", None, None, None, None, "zscore", True),
+            str(moved.id): (
+                "copy name",
+                insight.id,
+                "Firing",
+                "hourly",
+                "0",
+                first_group_fired_at,
+                "ok",
+                0,
+                "threshold",
+                False,
+            ),
+            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0", None, "errored", 3, "llm", True),
         }
 
     def test_alerts_read_instances_only_for_runtime_columns_and_only_their_source(self):
@@ -1606,11 +1711,74 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             query, _ = prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
             return query, [value for value in context.values.values() if isinstance(value, tuple)]
 
-        metadata_query, _ = printed("SELECT id, name FROM system.alerts")
+        metadata_query, _ = printed(
+            "SELECT id, name, check_status, consecutive_failures, detector_type, investigation_agent_enabled "
+            "FROM system.alerts"
+        )
+        firing_query, _ = printed("SELECT id, firing_started_at FROM system.alerts")
         _, pushed_down = printed("SELECT id, state FROM system.alerts")
 
         assert "system___platform_insight_alert_instances" not in metadata_query
+        assert "system___platform_insight_alert_instances" in firing_query
         assert pushed_down == [(str(insight_alert),)]
+
+    def test_alert_investigations_join_to_alerts_and_hide_those_of_denied_insights(self):
+        insight = Insight.objects.create(team=self.team, name="watched")
+        hidden = Insight.objects.create(team=self.team, name="denied")
+        moved = AlertConfiguration.objects.create(
+            team=self.team, insight=insight, name="moved alert", calculation_interval="daily", owner="platform"
+        )
+        source = {"owner": "platform", "source_kind": "insight", "check_interval_minutes": 60}
+        copy = self._copy(moved.id, name="moved alert", source_config={"insight_id": insight.id}, **source)
+        native = self._platform_alert(name="native alert", source_config={"insight_id": insight.id}, **source)
+        denied = self._platform_alert(name="denied alert", source_config={"insight_id": hidden.id}, **source)
+        notebook = Notebook.objects.create(team=self.team, title="investigation")
+
+        def investigation(configuration_id: uuid.UUID, evaluation_key: str, **fields) -> str:
+            return str(
+                InsightAlertInvestigation.objects.for_team(self.team.pk)
+                .create(
+                    team=self.team,
+                    configuration_id=configuration_id,
+                    evaluation_key=evaluation_key,
+                    kind=InsightAlertInvestigation.Kind.AGENT,
+                    **fields,
+                )
+                .id
+            )
+
+        on_moved = investigation(
+            copy, "slot:1", status="done", verdict="false_positive", summary="seasonal dip", notebook=notebook
+        )
+        on_native = investigation(native, "slot:2", status="pending")
+        investigation(denied, "slot:3", status="done", verdict="true_positive", summary="denied insight's data")
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="insight",
+            resource_id=str(hidden.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        rows = self._rows(
+            """
+            SELECT inv.id, a.name, inv.evaluation_key, inv.status, inv.verdict, inv.summary, inv.notebook_short_id
+            FROM system.alert_investigations AS inv
+            LEFT JOIN system.alerts AS a ON a.id = inv.alert_id
+            """
+        )
+
+        assert rows == {
+            on_moved: ("moved alert", "slot:1", "done", "false_positive", "seasonal dip", notebook.short_id),
+            on_native: ("native alert", "slot:2", "pending", None, None, None),
+        }
 
     def test_logs_alerts_shows_each_logs_alert_once_with_platform_settings_and_state(self):
         own = LogsAlertConfiguration.objects.create(team=self.team, name="row alert", threshold_count=10)
@@ -1883,21 +2051,13 @@ class TestSystemTablesReplayScannersInlineExclusion(NonAtomicBaseTest):
 
     def test_inline_scanners_excluded(self):
         configured = _create_replay_scanner(self.team, "configured")
-        inline = ReplayScanner.objects.create(
-            team=self.team,
-            name="inline",
-            scanner_type=ScannerType.MONITOR,
-            scanner_config={"prompt": "p"},
-            model=ScannerModel.GEMINI_3_8_FLASH,
-            origin=ScannerOrigin.INLINE,
-            inline_key="inline-key",
-        )
+        inline = replay_vision_testing.create_scanner(team=self.team, name="inline", inline_key="inline-key")
 
         response = execute_hogql_query("SELECT id FROM system.replay_scanners", team=self.team, user=self.user)
         ids = {str(row[0]) for row in response.results}
 
-        assert str(configured.pk) in ids
-        assert str(inline.pk) not in ids
+        assert str(configured) in ids
+        assert str(inline) not in ids
 
 
 class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
@@ -1912,13 +2072,17 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
         self.other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
 
-    def _scanner_with_sweep_state(self, team: Team, label: str, estimate: int, swept_at: datetime) -> ReplayScanner:
-        scanner = _create_replay_scanner(team, label)
+    def _scanner_with_sweep_state(
+        self, team: Team, label: str, estimate: int, swept_at: datetime, created_by_id: int | None = None
+    ) -> uuid.UUID:
         # Written past the scanner row, so a column read from the scanner table would not return these values.
-        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            estimated_monthly_observations=estimate, last_swept_at=swept_at
+        return replay_vision_testing.create_scanner(
+            team=team,
+            name=f"replay_scanner_{label}",
+            created_by_id=created_by_id,
+            estimated_monthly_observations=estimate,
+            last_swept_at=swept_at,
         )
-        return scanner
 
     @parameterized.expand(
         [
@@ -1934,14 +2098,14 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
         self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
-        assert ReplayScannerSweepState.objects.unscoped().get(pk=child.pk).team_id == self.team.pk
+        assert replay_vision_testing.sweep_state_stored_under_team(child, team_id=self.team.pk)
 
         def rows(team: Team) -> list[tuple]:
             response = execute_hogql_query(query, team=team, user=self.user)
             return [tuple(row[position] for position in positions) for row in response.results]
 
-        assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
-        assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
+        assert rows(self.team) == [(main, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
+        assert rows(self.child_team) == [(child, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
 
     @parameterized.expand([("denied", False), ("denied_but_created_by_the_user", True)])
     def test_a_denied_scanner_shows_its_sweep_columns_only_to_its_creator(self, _name, created_by_user):
@@ -1953,11 +2117,11 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         swept_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-        scanner = self._scanner_with_sweep_state(self.team, "denied", 11, swept_at)
-        if created_by_user:
-            ReplayScanner.objects.filter(pk=scanner.pk).update(created_by=self.user)
+        scanner = self._scanner_with_sweep_state(
+            self.team, "denied", 11, swept_at, created_by_id=self.user.pk if created_by_user else None
+        )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+            team=self.team, resource="replay_scanner", resource_id=str(scanner), access_level="none"
         )
 
         joined = execute_hogql_query(
@@ -1971,8 +2135,8 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
-        assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+        assert joined.results == ([(scanner, 11, swept_at)] if created_by_user else [])
+        assert direct.results == ([(scanner, 11)] if created_by_user else [])
 
     @parameterized.expand([("main_environment", False), ("child_environment", True)])
     def test_the_sweep_state_read_is_bounded_to_the_project_in_postgres(self, _name, from_child):
@@ -2000,7 +2164,7 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert response.results == [(main.pk, 11)]
+        assert response.results == [(main, 11)]
 
 
 class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):
@@ -2824,7 +2988,7 @@ class TestSystemExperimentAndFlagColumns(NonAtomicBaseTest):
         ]
         assert row[7] == 0
 
-    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1), ("legacy_null", None, 0)])
+    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1)])
     def test_experiment_deleted(self, _name, deleted, expected):
         flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
         create_experiment(team_id=self.team.id, feature_flag_id=flag.id, deleted=deleted)

@@ -162,6 +162,7 @@ class TestResolveScopes(SimpleTestCase):
             ("scanner_grant", "signals_scout", "replay_scanner:write", "alert:write"),
             # A note grant must not carry the rest of the account surface with it.
             ("account_note_grant", "signals_scout_reports", "account_note:write", "account:write"),
+            ("feature_request_grant", "signals_scout_reports", "feature_request:write", "customer_analytics:write"),
         ]
     )
     def test_scout_posture_adds_only_the_granted_write_scopes(

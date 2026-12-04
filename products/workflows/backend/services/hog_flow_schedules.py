@@ -1,7 +1,7 @@
 import json
 from collections.abc import Collection, Mapping
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, NoReturn
 from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -31,6 +31,8 @@ WRITABLE_SCHEDULE_FIELDS = frozenset({"rrule", "starts_at", "timezone", "variabl
 SCHEDULED_RUNS_PER_DISPATCH = 100
 SCHEDULED_RUN_BYTES_PER_DISPATCH = 4 * 1024 * 1024
 REFUSED_BEFORE_QUEUEING = frozenset({400, 401, 404, 503})
+# Long enough to ride out a CDP API restart or deploy.
+BATCH_DISPATCH_RETRY_WINDOW = timedelta(hours=1)
 
 
 @frozen
@@ -211,6 +213,20 @@ def _never_reached_the_cdp_api(error: requests.ConnectionError) -> bool:
     return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
 
 
+def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
+    # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
+    if isinstance(error, requests.HTTPError):
+        queued_nothing = error.response is not None and error.response.status_code < 500
+    else:
+        queued_nothing = isinstance(error, requests.ConnectTimeout)
+    within_window = claim.claimed_run_at and timezone.now() - claim.claimed_run_at < BATCH_DISPATCH_RETRY_WINDOW
+    if queued_nothing and within_window:
+        _return_to_due([claim])
+    elif queued_nothing:
+        logger.error("Gave up on a scheduled batch run after its retry window", schedule_id=claim.schedule_id)
+    raise error
+
+
 def _return_to_due(chunk: list[ScheduledRun]) -> None:
     for run in chunk:
         returned = HogFlowSchedule.objects.filter(
@@ -228,9 +244,12 @@ def _return_to_due(chunk: list[ScheduledRun]) -> None:
             )
 
 
-def _scheduled_run(schedule: HogFlowSchedule, hog_flow: HogFlow, claimed_run_at: datetime | None) -> ScheduledRun:
+def _require_scheduled_runs_key() -> None:
     if not WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.enabled():
         raise ImproperlyConfigured("Set WORKFLOWS_CANCEL_JWT_SECRET on the web tier to send scheduled runs")
+
+
+def _scheduled_run(schedule: HogFlowSchedule, hog_flow: HogFlow, claimed_run_at: datetime | None) -> ScheduledRun:
     return ScheduledRun(
         schedule_id=str(schedule.id),
         team_id=schedule.team_id,
@@ -293,16 +312,18 @@ def process_due_schedules() -> ProcessedSchedules:
 
                 claimed_run_at = schedule.next_run_at
                 _advance_next_run(schedule, after=claimed_run_at)
+                claim = _scheduled_run(schedule, hog_flow, claimed_run_at)
 
                 if trigger_type == "batch":
                     batch_job_params = {
                         "team_id": schedule.team_id,
                         "hog_flow": hog_flow,
-                        "variables": _resolve_variables(hog_flow, schedule),
+                        "variables": claim.variables,
                         "filters": (hog_flow.trigger or {}).get("filters", {}),
                     }
                 else:
-                    scheduled_run = _scheduled_run(schedule, hog_flow, claimed_run_at)
+                    _require_scheduled_runs_key()
+                    scheduled_run = claim
 
             if scheduled_run:
                 dispatch.add(scheduled_run)
@@ -326,7 +347,7 @@ def process_due_schedules() -> ProcessedSchedules:
                             # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
-                    raise dispatch_error
+                    _fail_batch_dispatch(dispatch_error, claim)
                 if still_active:
                     processed.append(str(schedule_id))
         except Exception:

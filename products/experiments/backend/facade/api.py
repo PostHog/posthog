@@ -247,7 +247,7 @@ def get_stored_primary_result(*, team_id: int, experiment_id: int, user_id: int 
     None for an experiment that reports absolute differences: the calculation key leaves out the difference type,
     so the stored interval can be in either unit. None for a warehouse-native experiment whose connection the reader
     cannot read, because the stored totals came from that connection."""
-    experiment = ExperimentModel.objects.for_team(team_id).deleted_is_false().filter(pk=experiment_id).first()
+    experiment = ExperimentModel.objects.for_team(team_id).not_deleted().filter(pk=experiment_id).first()
     config = next(iter(build_primary_calculation_configs(experiment)), None) if experiment else None
     if experiment is None or config is None or config.settings.stats.difference_type == DifferenceType.ABSOLUTE:
         return None
@@ -429,11 +429,10 @@ async def aget_experiment_assistant_context(
     team_id: int, *, experiment_id: int | None = None, feature_flag_key: str | None = None
 ) -> ExperimentAssistantContext | None:
     """The experiment with `experiment_id`, or else the experiment on the flag with `feature_flag_key`. None when
-    neither is given, or when no experiment of the team matches. Only rows whose `deleted` is false match, so a row
-    whose `deleted` is NULL does not."""
+    neither is given, or when no experiment of the team matches. A deleted experiment does not match."""
     # The result's `team_id` must be `team_id`, because an object access check of the caller's team requires it. So
     # this reads the exact team, and `for_team` would resolve an environment to the project's root team.
-    experiments = ExperimentModel.objects.on_exact_team(team_id).deleted_is_false().select_related("feature_flag")
+    experiments = ExperimentModel.objects.on_exact_team(team_id).not_deleted().select_related("feature_flag")
     try:
         if experiment_id is not None:
             experiment = await experiments.aget(id=experiment_id)
@@ -479,7 +478,7 @@ def experiment_flag_ids(team_ids: Collection[int], *, include_deleted: bool) -> 
     """Ids of the flags that the teams' experiments use, archived experiments included."""
     experiments = ExperimentModel.objects.on_exact_teams(team_ids)
     if not include_deleted:
-        experiments = experiments.deleted_is_false()
+        experiments = experiments.not_deleted()
     return set(experiments.values_list("feature_flag_id", flat=True))
 
 
@@ -830,7 +829,7 @@ def live_experiments_by_flag(feature_flag_ids: Collection[int]) -> dict[int, tup
     experiments: defaultdict[int, list[LinkedExperiment]] = defaultdict(list)
     for experiment in (
         ExperimentModel.objects.for_feature_flags(feature_flag_ids)
-        .deleted_is_false()
+        .not_deleted()
         .only("id", "name", "feature_flag_id", "feature_flag_rule_id", "start_date", "end_date")
     ):
         experiments[experiment.feature_flag_id].append(

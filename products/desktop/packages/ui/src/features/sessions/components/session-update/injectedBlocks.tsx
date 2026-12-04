@@ -83,6 +83,16 @@ export const INJECTED_BLOCK_PRESENTATION: Record<
     label: () => "Slack thread",
     chip: false,
   },
+  "slack-channel-instructions": {
+    icon: SlackLogo,
+    label: () => "Slack channel instructions",
+    chip: true,
+    tab: {
+      intro: () =>
+        "Sent with this task's prompt from the settings of the Slack channel where the task started.",
+      format: "raw",
+    },
+  },
 };
 
 export function visibleInjectedBlocks(

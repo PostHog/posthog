@@ -13,6 +13,7 @@ from posthog.temporal.common.utils import close_db_connections
 
 from ..logic.intake import drain_legacy_held_requests, relaunch_run_without_base
 from ..logic.pull_requests import PublishedPullRequest, open_pull_request_for_run, settle_publication
+from .docs_queue_workflow import enqueue_reruns_of_refused_stack, signal_run_ended
 from .pull_request_workflow import PullRequestInputs, start_pull_request_workflow
 
 PUBLISH_ATTEMPTS = 3
@@ -74,6 +75,10 @@ async def settle_publication_activity(inputs: SettleInputs) -> None:
     await database_sync_to_async(settle_publication, thread_sensitive=False)(
         UUID(inputs.task_run_id), team_id=inputs.team_id, has_failed=inputs.has_failed, failure=inputs.failure
     )
+    await database_sync_to_async(enqueue_reruns_of_refused_stack, thread_sensitive=False)(
+        UUID(inputs.task_run_id), team_id=inputs.team_id
+    )
+    await signal_run_ended(UUID(inputs.task_run_id), team_id=inputs.team_id)
 
 
 # Legacy activity replays executions started before held requests were removed; delete once none remain open.

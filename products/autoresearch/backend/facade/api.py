@@ -89,6 +89,7 @@ from ..training.agent_model import (
     resolve_agent_run_config,
     validate_agent_settings,
 )
+from ..training.evidence import SUMMARY_KEY as RESEARCH_EVIDENCE_SUMMARY_KEY
 from ..training.explanation import (
     MAX_TOP_FEATURES as _MAX_TOP_FEATURES,
     FeatureDirection as _FeatureDirection,
@@ -129,6 +130,7 @@ from .contracts import (
     PredictionSegmentThresholds,
     ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     ResolvedTemplate,
     Run,
     StoredArtifact,
@@ -547,6 +549,25 @@ def _iteration_trail_entry(row: AutoresearchIteration) -> IterationTrailEntry:
     )
 
 
+def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | None:
+    """The evidence completion stored in the run summary. None for an open run, a run completed
+    before the evidence existed, and a run whose evidence could not be computed."""
+    stored = (summary or {}).get(RESEARCH_EVIDENCE_SUMMARY_KEY)
+    if not isinstance(stored, dict):
+        return None
+    try:
+        first_outcome_due = stored.get("first_outcome_due")
+        return ResearchEvidence(
+            research_runs_since_gain=stored["research_runs_since_gain"],
+            champion_validated_dates=stored["champion_validated_dates"],
+            first_outcome_due=date.fromisoformat(first_outcome_due) if first_outcome_due else None,
+            consecutive_failed_runs=stored["consecutive_failed_runs"],
+        )
+    except (KeyError, TypeError, ValueError):
+        logger.warning("autoresearch_research_evidence_unreadable")
+        return None
+
+
 def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
     return TrainingRun(
         id=row.id,
@@ -570,6 +591,7 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         verdict=row.verdict,
         verdict_reason=row.verdict_reason,
         verdict_next_run_in_days=row.verdict_next_run_in_days,
+        research_evidence=_research_evidence(row.summary),
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,

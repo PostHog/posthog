@@ -236,8 +236,14 @@ def classify_testcase(testcase: Any) -> tuple[str, int]:
     conftest's `posthog-junit-timings` plugin surfaces the retry count as a
     `posthog.reruns` testcase property. `<rerunFailure>`/`<rerunError>`
     children from other junit producers are honored too. Walk children once.
+
+    Engineering analytics reads `xfailed` as a quarantined test that still
+    fails, so only an xfail with the quarantine adapter's `posthog.quarantined`
+    property gets it. A deliberate xfail failed as designed and stays `skipped`.
     """
     rerun_count = 0
+    quarantined = False
+    is_xfail = False
     final_outcome: str | None = None
     for child in testcase:
         tag = child.tag
@@ -248,17 +254,17 @@ def classify_testcase(testcase: Any) -> tuple[str, int]:
                         rerun_count += max(0, int(prop.get("value", "0")))
                     except ValueError:
                         pass
+                elif prop.get("name") == "posthog.quarantined":
+                    quarantined = True
         elif is_retry_attempt(tag):
             rerun_count += 1
         elif tag in ("failure", "error", "skipped") and final_outcome is None:
-            if tag == "skipped" and child.get("type") == "pytest.xfail":
-                # Quarantined-but-still-failing tests (xfail strict=False) must stay
-                # distinguishable from plain skips in the analytics data.
-                final_outcome = "xfailed"
-            else:
-                final_outcome = "failed" if tag == "failure" else tag
+            final_outcome = "failed" if tag == "failure" else tag
+            is_xfail = child.get("type") == "pytest.xfail"
     if final_outcome is None:
         final_outcome = "rerun_passed" if rerun_count else "passed"
+    elif is_xfail and quarantined:
+        final_outcome = "xfailed"
     return final_outcome, 1 + rerun_count
 
 

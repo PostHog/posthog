@@ -73,8 +73,11 @@ def _ends_explore(run: ScheduleRun) -> bool:
     return run.status == AutoresearchTrainingRun.Status.COMPLETED and run.champion_promoted is False
 
 
-def _consecutive_failed_runs(runs: list[ScheduleRun]) -> int:
-    """The failed research runs at the end of the history, with no completed run of any kind after them."""
+def trailing_failed_research_runs(runs: Iterable[ScheduleRun]) -> int:
+    """The failed research runs at the end of the run history, with no completed run of any kind after them.
+
+    Rescue runs do not count, as elsewhere in the schedule.
+    """
     failed = 0
     for run in sorted(runs, key=lambda run: run.created_at, reverse=True):
         if run.status == AutoresearchTrainingRun.Status.COMPLETED:
@@ -108,7 +111,7 @@ def research_schedule(
     # elapsed-time comparison would push each run one sweep later than the interval.
     base_days = 1 if exploring else research_interval_days
     gap_days = base_days
-    failed = _consecutive_failed_runs(runs)
+    failed = trailing_failed_research_runs(runs)
     if failed >= 2:
         gap_days = max(base_days, min(base_days * 2 ** (failed - 1), FAILED_RUN_BACKOFF_MAX_DAYS))
     return ResearchSchedule(

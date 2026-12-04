@@ -10,11 +10,17 @@ import { Query } from '~/queries/Query/Query'
 import { DataVisualizationNode, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
-import { ACCOUNT_SQL_QUERY_PLACEHOLDER, createAccountSqlVisualizationNode, getAccountSqlQuery } from './accountSqlQuery'
+import {
+    ACCOUNT_SQL_QUERY_PLACEHOLDER,
+    createAccountSqlVisualizationNode,
+    getAccountSqlQuery,
+    getAccountSqlQueryConnectionError,
+} from './accountSqlQuery'
 import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 import type { AccountViewTileConfig } from './accountViewTileConfig'
 
 interface AccountSqlQueryTileProps {
+    projectId: number
     accountId: string
     externalId: string
     instanceId?: string
@@ -24,6 +30,7 @@ interface AccountSqlQueryTileProps {
 }
 
 export function AccountSqlQueryTile({
+    projectId,
     accountId,
     externalId,
     instanceId,
@@ -33,9 +40,14 @@ export function AccountSqlQueryTile({
 }: AccountSqlQueryTileProps): JSX.Element {
     const [resultLoading, setResultLoading] = useState(true)
     const query = getAccountSqlQuery(initialConfig)
-    const { queryNode: node, queryNodeLoading } = useValues(
-        accountSqlQueryLogic({ accountId, externalId, instanceId, query })
-    )
+    const connectionId = initialConfig?.connectionId
+    const connectionError = getAccountSqlQueryConnectionError(connectionId)
+    const {
+        queryNode: node,
+        queryNodeLoading,
+        queryErrorMessage,
+        queryKey,
+    } = useValues(accountSqlQueryLogic({ projectId, accountId, externalId, instanceId, query, connectionId }))
     const visualization = useMemo(
         () =>
             node && node.source.kind === NodeKind.HogQLQuery && (initialConfig?.visualization || onVisualizationChange)
@@ -49,6 +61,9 @@ export function AccountSqlQueryTile({
         onLoadingChange?.(queryNodeLoading || (!!node && resultLoading))
     }, [onLoadingChange, queryNodeLoading, node, resultLoading])
     useEffect(() => () => onLoadingChange?.(false), [onLoadingChange])
+    if (connectionError) {
+        return <LemonBanner type="error">{connectionError}</LemonBanner>
+    }
     if (!query.trim()) {
         return (
             <p className="m-0 pb-2 text-sm text-secondary">
@@ -63,9 +78,7 @@ export function AccountSqlQueryTile({
     if (!node) {
         return (
             <LemonBanner type="warning" className="mb-2">
-                {externalId.trim()
-                    ? `Couldn't validate this query. Edit this tile and use ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to this account.`
-                    : "This account isn't linked to analytics data yet, so the query can't be filtered to it."}
+                {queryErrorMessage}
             </LemonBanner>
         )
     }
@@ -77,7 +90,8 @@ export function AccountSqlQueryTile({
             })}
         >
             <Query
-                uniqueKey={`SQLEditor-account-sql-${accountId}-${externalId}-${instanceId ?? 'tile'}`}
+                key={queryKey}
+                uniqueKey={`SQLEditor-account-sql-${queryKey}`}
                 query={visualization ?? node}
                 setQuery={
                     onVisualizationChange
@@ -94,7 +108,7 @@ export function AccountSqlQueryTile({
                     dataTableCaptureQueryTelemetry: false,
                     dataTableRenderPlainText: true,
                     insightProps: {
-                        dashboardItemId: `new-SQLEditor-account-sql-query-${accountId}-${instanceId ?? 'tile'}-${externalId}`,
+                        dashboardItemId: `new-SQLEditor-account-sql-query-${queryKey}`,
                     },
                 }}
                 readOnly={!onVisualizationChange}

@@ -26,6 +26,7 @@ from posthog.models.event_filter_config import EventFilterConfig, EventFilterMod
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
+from posthog.taxonomy.definition_metadata_view import with_metadata
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.event_definitions.backend.facade.api import get_definition_metadata, update_definition_metadata
@@ -35,11 +36,10 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.exports.backend.models.exported_asset import ExportedAsset
 
 from ee.api.ee_event_definition import METADATA_FIELDS
-from ee.models.event_definition import EnterpriseEventDefinition
 from ee.models.license import License, LicenseManager
 
 
-def _define(**fields: Any) -> EnterpriseEventDefinition:
+def _define(**fields: Any) -> Any:
     """An event definition with its metadata written as the app writes it, read back as the API reads it."""
     metadata: dict[str, object] = {}
     for name in [name for name in fields if name in METADATA_FIELDS]:
@@ -60,12 +60,10 @@ def _set_verified(verified: bool, _current: Any) -> DefinitionMetadataChange:
     return DefinitionMetadataChange(metadata={"verified": verified})
 
 
-def _reload(definition: EventDefinition) -> EnterpriseEventDefinition:
-    """The definition and its metadata as they are stored now."""
+def _reload(definition: EventDefinition) -> Any:
+    """The definition and its metadata as they are stored now, which the serializers read as attributes."""
     stored = EventDefinition.objects.get(pk=definition.pk)
-    return EnterpriseEventDefinition.from_metadata(
-        stored, get_definition_metadata("event", [stored.pk]).get(str(stored.pk))
-    )
+    return with_metadata("event", stored, get_definition_metadata("event", [stored.pk]).get(str(stored.pk)))
 
 
 @time_machine.travel("2020-01-02", tick=False)
@@ -90,19 +88,17 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         cls.demo_team = create_team(organization=cls.organization)
         cls.user = create_user("user", "pass", cls.organization)
 
-        # The list reads the metadata copy, which a save of an ee row writes only once the save commits
-        with cls.captureOnCommitCallbacks(execute=True):
-            for event_definition in cls.EXPECTED_EVENT_DEFINITIONS:
-                _define(name=event_definition["name"], team_id=cls.demo_team.pk)
-                capture_event(
-                    event=EventFixture(
-                        event=event_definition["name"],
-                        team_id=cls.demo_team.pk,
-                        distinct_id="abc",
-                        timestamp=datetime(2020, 1, 1),
-                        properties={},
-                    )
+        for event_definition in cls.EXPECTED_EVENT_DEFINITIONS:
+            _define(name=event_definition["name"], team_id=cls.demo_team.pk)
+            capture_event(
+                event=EventFixture(
+                    event=event_definition["name"],
+                    team_id=cls.demo_team.pk,
+                    distinct_id="abc",
+                    timestamp=datetime(2020, 1, 1),
+                    properties={},
                 )
+            )
 
     def test_list_event_definitions(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
@@ -123,18 +119,17 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             ],
         )
 
-        with self.captureOnCommitCallbacks(execute=True):
-            for event_definition in self.EXPECTED_EVENT_DEFINITIONS:
-                definition = EventDefinition.objects.filter(name=event_definition["name"], team=self.demo_team).first()
-                if definition is None:
-                    raise AssertionError(f"Event definition {event_definition['name']} not found")
-                verified = event_definition["verified"] or False
-                update_definition_metadata(
-                    "event",
-                    [definition.pk],
-                    partial(_set_verified, verified),
-                    updated_by_id=None,
-                )
+        for event_definition in self.EXPECTED_EVENT_DEFINITIONS:
+            definition = EventDefinition.objects.filter(name=event_definition["name"], team=self.demo_team).first()
+            if definition is None:
+                raise AssertionError(f"Event definition {event_definition['name']} not found")
+            verified = event_definition["verified"] or False
+            update_definition_metadata(
+                "event",
+                [definition.pk],
+                partial(_set_verified, verified),
+                updated_by_id=None,
+            )
 
         response = self.client.get("/api/projects/@current/event_definitions/")
 
@@ -150,18 +145,17 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
         metadata_user = create_user("metadata_user", "pass", self.organization)
-        with self.captureOnCommitCallbacks(execute=True):
-            event = _define(
-                team=self.demo_team,
-                name="signup_completed",
-                description="enterprise description",
-                owner=self.user,
-                updated_by=self.user,
-                verified=True,
-                verified_at=timezone.now(),
-                verified_by=self.user,
-                default_columns=["enterprise_column"],
-            )
+        event = _define(
+            team=self.demo_team,
+            name="signup_completed",
+            description="enterprise description",
+            owner=self.user,
+            updated_by=self.user,
+            verified=True,
+            verified_at=timezone.now(),
+            verified_by=self.user,
+            default_columns=["enterprise_column"],
+        )
         EventDefinitionMetadata.all_teams.filter(pk=event.pk).update(
             description="metadata description",
             owner=metadata_user,
@@ -234,16 +228,14 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             "",
             False,
         )
-        assert not EnterpriseEventDefinition.objects.filter(id=event.id).exists()
         assert not EventDefinitionMetadata.all_teams.filter(pk=event.id).exists()
 
     def test_search_event_definition(self):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
-        with self.captureOnCommitCallbacks(execute=True):
-            enterprise_property = _define(team=self.demo_team, name="enterprise event", owner=self.user)
-            regular_event = _define(team=self.demo_team, name="regular event", owner=self.user)
+        enterprise_property = _define(team=self.demo_team, name="enterprise event", owner=self.user)
+        regular_event = _define(team=self.demo_team, name="regular event", owner=self.user)
         tag = Tag.objects.create(name="deprecated", team_id=self.demo_team.id)
         enterprise_property.tagged_items.create(tag_id=tag.id)
         regular_event.tagged_items.create(tag_id=tag.id)
@@ -449,7 +441,6 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["updated"] == [{"id": str(base.id), "verified": True}]
-        assert not EnterpriseEventDefinition.objects.filter(id=base.id).exists()
         promoted = _reload(base)
         assert promoted.verified is True
         assert promoted.verified_by_id == self.user.id
@@ -623,7 +614,7 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         )
         start = {"verified": True} if hidden else {"hidden": True, "scheduled_deletion_at": timezone.now()}
 
-        def set_hidden(count: int) -> tuple[int, list[EnterpriseEventDefinition]]:
+        def set_hidden(count: int) -> tuple[int, list[EventDefinition]]:
             events = [_define(team=self.demo_team, name=f"bulk_hide_batch_{count}_{i}", **start) for i in range(count)]
             with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(
@@ -830,9 +821,8 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
-        with self.captureOnCommitCallbacks(execute=True):
-            for name in ("visible_event", "hidden_event1", "hidden_event2"):
-                _define(team=self.demo_team, project=self.demo_team.project, name=name)
+        for name in ("visible_event", "hidden_event1", "hidden_event2"):
+            _define(team=self.demo_team, project=self.demo_team.project, name=name)
         EventDefinitionMetadata.all_teams.filter(
             team=self.demo_team, event_definition__name__in=["hidden_event1", "hidden_event2"]
         ).update(hidden=True)
@@ -897,7 +887,7 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         assert response.json()["created_at"] is None
         assert response.json()["last_seen_at"] is None
 
-        # Verify it's an EnterpriseEventDefinition in the database
+        # Verify the metadata in the database
         event_def = _reload(EventDefinition.objects.get(name="conversion_event", team=self.demo_team))
         assert event_def.description == "User completed a conversion action"
         assert event_def.owner == self.user
@@ -909,6 +899,44 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             scope="EventDefinition", activity="created", item_id=str(event_def.id)
         ).first()
         assert activity_log is not None
+
+    @parameterized.expand(
+        [
+            ("session", "signed_up", False, True, None),
+            ("personal api key", "$custom_pageview", True, False, "personal_api_key"),
+        ]
+    )
+    @patch("posthoganalytics.capture")
+    def test_create_sends_event_definition_created(
+        self,
+        _name: str,
+        event_name: str,
+        use_api_key: bool,
+        is_custom_event: bool,
+        access_method: str | None,
+        mock_capture: Mock,
+    ):
+        License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
+        if use_api_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Test", user=self.user, secure_value=hash_key_value(token), scopes=["event_definition:write"]
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post("/api/projects/@current/event_definitions/", {"name": event_name})
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        created_captures = [
+            c.kwargs["properties"]
+            for c in mock_capture.call_args_list
+            if c.kwargs["event"] == "event definition created"
+        ]
+        assert len(created_captures) == 1
+        assert created_captures[0]["name"] == event_name
+        assert created_captures[0]["is_custom_event"] is is_custom_event
+        assert created_captures[0]["access_method"] == access_method
 
     def test_create_event_definition_with_verified(self):
         """Test creating a verified event definition"""
@@ -948,8 +976,7 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
     def test_list_filters_stay_unambiguous_when_both_tables_have_the_columns(self):
         License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
-        with self.captureOnCommitCallbacks(execute=True):
-            _define(team=self.demo_team, name="checkout_completed", verified=True)
+        _define(team=self.demo_team, name="checkout_completed", verified=True)
         with connection.cursor() as cursor:
             # Run the deferred FK checks of the inserts above, or Postgres refuses the ALTER TABLE.
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")

@@ -153,6 +153,14 @@ class QueryBatchEngine(LabeledStrEnum):
     NEW = "new", "New"
 
 
+class QueryBatchPropertyType(LabeledStrEnum):
+    """Which kind of property a query batch property filter reads."""
+
+    EVENT = "event", "Event"
+    PERSON = "person", "Person"
+    COHORT = "cohort", "Cohort"
+
+
 class CachedTileStatus(LabeledStrEnum):
     """What the batched cached-tiles read found for one requested tile."""
 

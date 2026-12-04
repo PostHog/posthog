@@ -160,7 +160,9 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
+                              |TodaySeasonalProgress
                               |UserInterfaceFragment
                               |Dashboard
                               |DashboardTemplate
@@ -201,8 +203,6 @@ rules:
                               |EvaluationContext
                               |Edge
                               |Endpoint
-                              |EnterpriseEventDefinition
-                              |EnterprisePropertyDefinition
                               |EventDefinitionMetadata
                               |EventFilterConfig
                               |EventFilterPipelineOverride
@@ -249,6 +249,7 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -506,6 +507,8 @@ rules:
                               |PlatformAlertDeliveryHold
                               |PlatformAlertDeliveryPath
                               |PlatformAlertThread
+                              |PlatformOccurrence
+                              |PlatformOccurrenceCursor
                               |AlertDestination
                               |AlertReceiver
                               |AlertRoute
@@ -545,6 +548,7 @@ rules:
                               |SigningSecret
                               |Ticket
                               |TicketView
+                              |TicketExternalReference
                               |TicketMacro
                               |TicketViewFavorite
                               |ZendeskImportJob
@@ -734,7 +738,9 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
+                        |TodaySeasonalProgress
                         |UserInterfaceFragment
                         |Dashboard
                         |DashboardTemplate
@@ -775,8 +781,6 @@ rules:
                         |EvaluationContext
                         |Edge
                         |Endpoint
-                        |EnterpriseEventDefinition
-                        |EnterprisePropertyDefinition
                         |EventDefinitionMetadata
                         |EventFilterConfig
                         |EventFilterPipelineOverride
@@ -819,6 +823,7 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence
@@ -1067,6 +1072,8 @@ rules:
                         |PlatformAlertDeliveryHold
                         |PlatformAlertDeliveryPath
                         |PlatformAlertThread
+                        |PlatformOccurrence
+                        |PlatformOccurrenceCursor
                         |AlertDestination
                         |AlertReceiver
                         |AlertRoute
@@ -1105,6 +1112,7 @@ rules:
                         |SigningSecret
                         |Ticket
                         |TicketView
+                        |TicketExternalReference
                         |TicketMacro
                         |TicketViewFavorite
                         |ZendeskImportJob
@@ -1554,6 +1562,7 @@ rules:
                               |Plugin
                               |Project
                               |ProxyRecord
+                              |ReplayVisionAdmissionBudget
                               |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
@@ -1644,6 +1653,7 @@ rules:
                         |Plugin
                         |Project
                         |ProxyRecord
+                        |ReplayVisionAdmissionBudget
                         |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
@@ -1741,8 +1751,6 @@ rules:
                       regex: |
                           (?x)(
                               AccountAuditCredential
-                              |AdventCalendarAnswer
-                              |AdventCalendarDoorOpen
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
@@ -1801,8 +1809,6 @@ rules:
                 regex: |
                     (?x)(
                         AccountAuditCredential
-                        |AdventCalendarAnswer
-                        |AdventCalendarDoorOpen
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification

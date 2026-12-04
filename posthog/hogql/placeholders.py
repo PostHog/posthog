@@ -28,6 +28,17 @@ class FindBlockingCalls(TraversingVisitor):
         super().visit_call(node)
 
 
+# Reserved binding key in {filters(...)} that receives the date range instead of a property filter.
+BOUND_TIMESTAMP_KEY = "timestamp"
+
+_DATE_BOUND_CHAINS = (
+    ["filters", "dateRange", "from"],
+    ["filters", "dateRange", "to"],
+    ["filters", "previous", "dateRange", "from"],
+    ["filters", "previous", "dateRange", "to"],
+)
+
+
 def is_filters_placeholder(node: ast.Placeholder) -> bool:
     if node.chain:
         return node.chain[0] == "filters"
@@ -57,6 +68,41 @@ def is_filters_predicate_placeholder(node: ast.Placeholder) -> bool:
     )
 
 
+def _is_compare_date(node: ast.Placeholder) -> bool:
+    return (
+        isinstance(node.expr, ast.ExprCall)
+        and isinstance(node.expr.expr, ast.Field)
+        and node.expr.expr.chain == ["filters", "compareDate"]
+    )
+
+
+def _is_null(expr: ast.Expr) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is None
+
+
+def _binds_a_timestamp(args: list[ast.Expr]) -> bool:
+    return any(
+        isinstance(arg, ast.Alias) and arg.alias == BOUND_TIMESTAMP_KEY and not _is_null(arg.expr) for arg in args
+    )
+
+
+def _skips_dates(node: ast.Placeholder) -> bool:
+    """Whether a filters predicate placeholder opts out of the date range.
+
+    ``{filters(null AS timestamp)}``, ``{filters.native(null)}`` and a bound form with no timestamp
+    binding resolve to no date condition.
+    """
+    expr = node.expr
+    if isinstance(expr, ast.Call):
+        return not _binds_a_timestamp(expr.args)
+    if isinstance(expr, ast.ExprCall) and isinstance(expr.expr, ast.Field):
+        if expr.expr.chain in (["filters", "native"], ["filters", "previous", "native"]):
+            return len(expr.args) != 1 or _is_null(expr.args[0])
+        if expr.expr.chain == ["filters", "previous"]:
+            return not _binds_a_timestamp(expr.args)
+    return False
+
+
 class FindPlaceholders(TraversingVisitor):
     def __init__(self):
         super().__init__()
@@ -64,6 +110,10 @@ class FindPlaceholders(TraversingVisitor):
         self.has_predicate_filters = False
         # Predicates and date bounds can constrain the query's range; interval and breakdown values cannot.
         self.has_date_filters = False
+        # Whether a date range passed in filters changes the resolved query. False for the forms that
+        # opt out of it, such as {filters(null AS timestamp)}. True for {filters.compareDate(...)},
+        # which bounds nothing but shifts dates by the distance between the two windows.
+        self.applies_date_range = False
         self.placeholder_fields: list[list[str | int]] = []  # Did we find simple fields
         self.placeholder_expressions: list[ast.Expr] = []  # Did we find complex expressions
 
@@ -78,15 +128,16 @@ class FindPlaceholders(TraversingVisitor):
                 self.placeholder_expressions.append(node.expr)
             return
         self.has_filters = True
-        if is_filters_predicate_placeholder(node):
+        if _is_compare_date(node):
+            self.applies_date_range = True
+            return
+        is_predicate = is_filters_predicate_placeholder(node)
+        if is_predicate:
             self.has_predicate_filters = True
-        if is_filters_predicate_placeholder(node) or node.chain in (
-            ["filters", "dateRange", "from"],
-            ["filters", "dateRange", "to"],
-            ["filters", "previous", "dateRange", "from"],
-            ["filters", "previous", "dateRange", "to"],
-        ):
+        if is_predicate or node.chain in _DATE_BOUND_CHAINS:
             self.has_date_filters = True
+            if not (is_predicate and _skips_dates(node)):
+                self.applies_date_range = True
 
     @property
     def has_variables(self) -> bool:
@@ -107,7 +158,7 @@ class ReplacePlaceholders(CloningVisitor):
         self._deadline: Optional[float] = None
         self._remaining_memory = MAX_MEMORY
 
-    def visit_placeholder(self, node):
+    def visit_placeholder(self, node: ast.Placeholder) -> ast.Expr:
         # avoid circular imports
         from posthog.hogql.compiler.bytecode import create_bytecode
 
@@ -151,7 +202,10 @@ class ReplacePlaceholders(CloningVisitor):
         self._remaining_memory -= response.max_memory_used
 
         if isinstance(response.result, dict) and ("__hx_ast" in response.result or "__hx_tag" in response.result):
-            response.result = deserialize_hx_ast(response.result)
+            try:
+                response.result = deserialize_hx_ast(response.result)
+            except ValueError as err:
+                raise QueryError(str(err)) from err
 
         if time.monotonic() >= self._deadline:
             raise QueryError("Expanding this query's placeholders took too long. Simplify it and try again.")
@@ -172,6 +226,16 @@ class ReplacePlaceholders(CloningVisitor):
             f"Placeholder returned an unexpected type: {type(response.result).__name__}. "
             "Expected an AST node or a simple value."
         )
+
+    def visit_sample_expr(self, node: ast.SampleExpr) -> ast.SampleExpr:
+        sample = super().visit_sample_expr(node)
+        # The parser puts a placeholder straight into `sample_value` and `offset_value`. Later passes read `left`
+        # and `right` from these two fields without checking the node class, so the node that replaced the
+        # placeholder must be a ratio.
+        for ratio in (sample.sample_value, sample.offset_value):
+            if ratio is not None and not isinstance(ratio, ast.RatioExpr):
+                raise QueryError(ast.SAMPLE_RATIO_ERROR)
+        return sample
 
 
 def replace_placeholders(node: ast.Expr, placeholders: Optional[dict[str, ast.Expr]]) -> ast.Expr:

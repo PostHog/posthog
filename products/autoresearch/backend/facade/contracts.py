@@ -305,6 +305,16 @@ class TrainingRunSummary:
 
 
 @dataclass(frozen=True)
+class ResearchEvidence:
+    """Facts the backend computed about the pipeline's research when the run completed."""
+
+    research_runs_since_gain: int
+    champion_validated_dates: int
+    first_outcome_due: date | None
+    consecutive_failed_runs: int
+
+
+@dataclass(frozen=True)
 class TrainingRun:
     """One bounded training session backed by a Task/TaskRun sandbox."""
 
@@ -329,6 +339,7 @@ class TrainingRun:
     verdict: str | None
     verdict_reason: str | None
     verdict_next_run_in_days: int | None
+    research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None

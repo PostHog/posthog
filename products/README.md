@@ -148,6 +148,8 @@ See [monorepo-layout.md](/docs/internal/monorepo-layout.md) → "What a product 
 
 ## Adding a new product
 
+To move shared code out of an existing product into a new one, read [Shared code as its own product](architecture.md#shared-code-as-its-own-product) first.
+
 The easiest way is to use hogli:
 
 ```bash
@@ -184,19 +186,17 @@ Hoglint derives the watched files from the tree; `hoglint watched --level isolat
 ### New products must be isolated
 
 `hoglint.ledger` records each product that passes the Isolated level as a `level:isolated <product>` line.
-`products/isolation_baseline.txt` lists every backend product without that line, and `hogli product:lint --all` fails when the ledger and that file disagree in either direction.
-A new product not on the list must pass the level; a product that starts to pass it drops off the list.
-Adding a line exempts the product from isolation and keeps the full Django backend suite running on every change it makes, which is why DevEx owns the file in `.github/CODEOWNERS`.
-Regenerate it after the ledger gains or loses a product's line:
-
-```bash
-bin/hogli product:lint --regenerate-baseline
-```
+A product fails the level when it has a tracked Python file under `backend/` and the ledger has no such line for it.
+`hogli product:lint --all` compares those failing products with the base commit and fails when a product fails that did not fail there.
+That covers a new product, a product that stops passing, and a product that a split or a rename creates.
+A product that passes the level needs no edit, and nothing exempts a product from the check.
+A product whose backend disappears must be removed entirely: deleting the backend while `products/<name>/` keeps other files fails the check.
+CI passes the pull request's base with `--base`; a local run compares with the merge base of origin/master.
 
 `hogli product:bootstrap` scaffolds a product that is already isolated: real facade and contracts.
 The scaffold passes Hoglint's Isolated level from its first commit, so bootstrap ends with `hoglint check --write-ledger`, which adds the product's `level:isolated` line.
 Commit `hoglint.ledger` in a commit of its own, after the product, so that a reviewer sees the ledger change apart from the code. `hoglint compare` fails a pull request that lacks the line.
-A change that makes a product stop passing the level needs a person: the product is then not isolated, and the full Django backend suite runs on every change it makes.
+A change that makes a product stop passing the level fails `hogli product:lint --all`.
 
 ### Manual setup
 
@@ -315,18 +315,21 @@ Breaker state lives in Redis, so one worker tripping the breaker is seen by all 
 
 There is **no fail-open redirect to `default`** — product tables don't exist there, so a redirect would only produce a different error. The isolation win is _fast, contained failure_, not silent degradation. Tune via `PRODUCT_DB_CIRCUIT_BREAKER_*` env vars; disabled in tests by default.
 
-## Running tests with Turbo
+## Running product tests
 
-Products use Turborepo for selective testing. Only tests affected by your changes run.
+CI runs each product as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
+`products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, `signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`.
+
+`hogli test` runs the same command for a product folder, then the product's other tests, such as Jest and Go, with their own runners.
+Extra arguments go to pytest only, and a folder without Python tests skips pytest:
 
 ```bash
-# Run all product tests
-pnpm turbo run backend:test
+hogli test products/visual_review
+```
 
-# Run specific product tests
-pnpm turbo run backend:test --filter=@posthog/products-visual_review
+Turbo still decides which products CI runs. Its dry run lists the products that have a `backend:test` script, and its affected query decides which of them a change reaches:
 
-# Dry-run to see what would execute
+```bash
 pnpm turbo run backend:test --dry-run=json
 ```
 

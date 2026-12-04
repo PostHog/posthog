@@ -5,7 +5,6 @@ import type {
     ExperimentWarning,
     ExperimentWarningKey,
 } from 'scenes/experiments/experimentLogic'
-import { isLegacyExperiment } from 'scenes/experiments/utils'
 
 import type {
     ExperimentExposureCriteria,
@@ -14,6 +13,8 @@ import type {
     ExperimentExposureQueryResponse,
 } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
+
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from '../constants'
 import { getExperimentStatus } from '../experimentStatus'
@@ -57,9 +58,11 @@ export type ExperimentHealthFindingCode =
     | 'early_significance'
     | 'metrics_not_matured'
     | 'result_ready'
+    | 'secondary_significance'
     | 'flag_shared'
     | 'stale_experiment'
     | 'exposure_rows_left_out'
+    | 'pre_exposure_difference'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
@@ -87,6 +90,10 @@ export type ExperimentHealthFindingActionKind =
     | 'end_experiment'
     | 'freeze_exposure'
     | 'move_start_date'
+    | 'show_setup_code'
+
+// pinned: `rating` property values, for the same reason as the codes above.
+export type ExperimentHealthFindingRating = 'up' | 'down'
 
 const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentHealthFindingCode> = {
     running_but_flag_disabled: 'flag_off_while_running',
@@ -101,7 +108,7 @@ const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new S
 )
 
 // pinned: `opened_from` property values of `experiment health checks opened`.
-export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab'
+export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab' | 'exposures_card'
 
 // pinned: `health_ui` property values. Insights compare the server's findings with the separate warnings on them.
 // 'panel' means the page shows the server's findings: in the health tab, with a count of the issues in the chip
@@ -226,6 +233,34 @@ export function captureExperimentHealthFindingActedOn(
         action_kind: actionKind,
         // A click starts the action. The save that completes it happens in a modal or on another page.
         action_step: 'started',
+    })
+}
+
+export function captureExperimentHealthFindingRated(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    rating: ExperimentHealthFindingRating
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding rated', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        rating,
+    })
+}
+
+/** The note a reader adds to a thumbs down. The `rated` event already counts the rating, so this one adds only the why. */
+export function captureExperimentHealthFindingNoteSent(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    note: string
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding note sent', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        // The reader's own words. It is the only free text on the finding events, and the reader chose to send it.
+        note,
     })
 }
 

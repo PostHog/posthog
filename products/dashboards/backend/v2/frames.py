@@ -13,11 +13,12 @@ import json
 import hashlib
 import datetime as dt
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import orjson
+from dateutil.relativedelta import relativedelta
 from pydantic import ValidationError
 from rest_framework.utils.encoders import JSONEncoder
 
@@ -138,7 +139,7 @@ def _frames(
     if kind == "FunnelsQuery":
         return funnels_frames(source, result, timezone)
     if kind == "RetentionQuery":
-        return retention_frames(result)
+        return retention_frames(source, result, timezone)
     return table_frames(str(kind), result)
 
 
@@ -243,6 +244,11 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
     )
     action_names = {int(key): name for key, name in (result.get("action_names") or {}).items() if str(key).isdigit()}
     breakdown = query.breakdownFilter.breakdown if query.breakdownFilter else None
+    breakdown_type = (
+        query.breakdownFilter.breakdown_type.value
+        if query.breakdownFilter and query.breakdownFilter.breakdown_type
+        else None
+    )
     frames: list[Frame] = []
     for index, series in enumerate(rows):
         is_previous = series.get("compare_label") == "previous"
@@ -250,7 +256,7 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=trends_series_labels(series, index, breakdown),
+                labels=trends_series_labels(series, index, breakdown, breakdown_type),
                 fields=[
                     FrameField(name="time", type="time", values=_wall_clock_ms(series["days"], timezone)),
                     FrameField(name="value", type="number", values=list(series["data"])),
@@ -295,7 +301,9 @@ def _label_breakdown(series: Mapping[str, Any], label: str, query: TrendsQuery, 
     return _breakdown_label(series["breakdown_value"])
 
 
-def trends_series_labels(series: Mapping[str, Any], index: int, breakdown: Any = None) -> dict[str, str]:
+def trends_series_labels(
+    series: Mapping[str, Any], index: int, breakdown: Any = None, breakdown_type: str | None = None
+) -> dict[str, str]:
     # Enough to find the series again: its position in the query and its breakdown value.
     labels = {"series_index": str(series.get("order", index))}
     breakdown_value = series.get("breakdown_value")
@@ -303,6 +311,8 @@ def trends_series_labels(series: Mapping[str, Any], index: int, breakdown: Any =
         labels["breakdown_value"] = breakdown_value if isinstance(breakdown_value, str) else json.dumps(breakdown_value)
         if isinstance(breakdown, str) and breakdown:
             labels["breakdown"] = breakdown
+            if breakdown_type:
+                labels["breakdown_type"] = breakdown_type
     return labels
 
 
@@ -325,6 +335,11 @@ def trends_aggregated_frames(query: TrendsQuery, result: Mapping[str, Any]) -> l
     )
     action_names = {int(key): name for key, name in (result.get("action_names") or {}).items() if str(key).isdigit()}
     breakdown = query.breakdownFilter.breakdown if query.breakdownFilter else None
+    breakdown_type = (
+        query.breakdownFilter.breakdown_type.value
+        if query.breakdownFilter and query.breakdownFilter.breakdown_type
+        else None
+    )
     current = _meta(result.get("resolved_date_range"), None, previous=False)
     previous = _meta(result.get("resolved_compare_date_range"), None, previous=True)
     frames: list[Frame] = []
@@ -334,7 +349,7 @@ def trends_aggregated_frames(query: TrendsQuery, result: Mapping[str, Any]) -> l
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=trends_series_labels(series, index, breakdown),
+                labels=trends_series_labels(series, index, breakdown, breakdown_type),
                 fields=[FrameField(name="value", type="number", values=[series.get("aggregated_value")])],
                 meta=previous if is_previous else current,
             )
@@ -533,11 +548,30 @@ def _funnel_time_to_convert_frames(histogram: Mapping[str, Any]) -> Optional[lis
     ]
 
 
-def retention_frames(result: Mapping[str, Any]) -> Optional[list[Frame]]:
-    """The retention table: one row per cohort, its start time and one count per period. One frame per breakdown value."""
+_RETENTION_STEPS: dict[str, Callable[[int], relativedelta]] = {
+    "hour": lambda count: relativedelta(hours=count),
+    "day": lambda count: relativedelta(days=count),
+    "week": lambda count: relativedelta(weeks=count),
+    "month": lambda count: relativedelta(months=count),
+}
+
+
+def retention_frames(
+    source: Mapping[str, Any], result: Mapping[str, Any], timezone_name: Optional[str] = None
+) -> Optional[list[Frame]]:
+    """The retention table: one row per cohort, its start time and one count per period. One frame per breakdown value.
+
+    The runner fills every period with a count, so a period that has not started yet is null here, not zero.
+    """
     rows = result.get("results")
     if not isinstance(rows, list):
         return None
+    retention_filter = source.get("retentionFilter")
+    period = str((retention_filter if isinstance(retention_filter, Mapping) else {}).get("period") or "Day").lower()
+    if period not in _RETENTION_STEPS:
+        period = "day"
+    timezone = ZoneInfo(timezone_name or "UTC")
+    now = dt.datetime.now(timezone)
     # Grouped by the raw value: a literal "Other" and the overflow bucket share a display label but are different cohorts.
     groups: dict[str, tuple[Any, list[Mapping[str, Any]]]] = {}
     for row in rows:
@@ -558,17 +592,32 @@ def retention_frames(result: Mapping[str, Any]) -> Optional[list[Frame]]:
                     FrameField(name="cohort", type="time", values=[_time_ms(cohort.get("date")) for cohort in cohorts]),
                     *(
                         FrameField(
-                            name=period_names[period],
+                            name=period_names[index],
                             type="number",
-                            values=[_period_count(cohort, period) for cohort in cohorts],
+                            values=[
+                                None
+                                if _period_starts_after(cohort, index, period, timezone, now)
+                                else _period_count(cohort, index)
+                                for cohort in cohorts
+                            ],
                         )
-                        for period in range(periods)
+                        for index in range(periods)
                     ),
                 ],
-                meta=FrameMeta(),
+                meta=FrameMeta(interval=period),
             )
         )
     return frames
+
+
+def _period_starts_after(
+    cohort: Mapping[str, Any], index: int, period: str, timezone: ZoneInfo, now: dt.datetime
+) -> bool:
+    # Steps are taken on the project's calendar, as the insight's own table does, so a month is a calendar month.
+    start = _as_datetime(cohort.get("date"))
+    if start is None:
+        return False
+    return start.astimezone(timezone) + _RETENTION_STEPS[period](index) > now
 
 
 def _period_count(cohort: Mapping[str, Any], period: int) -> Optional[float]:
@@ -967,17 +1016,23 @@ def _tag_href(value: Any) -> Optional[str]:
 
 
 def _time_ms(value: Any) -> Any:
+    parsed = _as_datetime(value)
+    return value if parsed is None else _epoch_ms(parsed)
+
+
+def _as_datetime(value: Any) -> Optional[dt.datetime]:
+    """A datetime, date or ISO string as an aware datetime, read as UTC when it names no offset. None for anything else."""
     if isinstance(value, dt.datetime):
-        return _epoch_ms(value if value.tzinfo else value.replace(tzinfo=dt.UTC))
+        return value if value.tzinfo else value.replace(tzinfo=dt.UTC)
     if isinstance(value, dt.date):
-        return _epoch_ms(dt.datetime(value.year, value.month, value.day, tzinfo=dt.UTC))
+        return dt.datetime(value.year, value.month, value.day, tzinfo=dt.UTC)
     if isinstance(value, str):
         try:
             parsed = dt.datetime.fromisoformat(value)
         except ValueError:
-            return value
-        return _epoch_ms(parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC))
-    return value
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)
+    return None
 
 
 def _meta(date_range: Optional[Mapping[str, Any]], interval: Optional[str], *, previous: bool) -> FrameMeta:

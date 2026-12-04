@@ -1,7 +1,6 @@
 import re
 import json
-from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache, cached_property
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -18,6 +17,12 @@ from posthog.hogql.visitor import TraversingVisitor
 
 from products.customer_analytics.backend.facade.enums import AccountViewVisibility
 from products.customer_analytics.backend.models.account_view import AccountView
+from products.customer_analytics.backend.models.custom_property_definition import (
+    DATA_TYPE_BY_DISPLAY_TYPE,
+    CustomPropertyDefinition,
+    DataType,
+    DisplayType,
+)
 from products.notebooks.backend.facade import content as notebook_content
 from products.notebooks.backend.facade.contracts import NotebookMarkdownContentInvalid
 
@@ -49,7 +54,6 @@ ACCOUNT_VIEW_ALLOWED_PROPS = {"config", "nodeId", "span", "title"}
 ACCOUNT_VIEW_COMPONENT_TITLE_MAX_LENGTH = 400
 ACCOUNT_VIEW_CONFIG_MAX_BYTES = 16_384
 ACCOUNT_VIEW_MAX_COMPONENTS = 50
-ACCOUNT_VIEW_COMPONENT_LIMITS = {"SqlQuery": 10}
 ACCOUNT_VIEW_SQL_VALIDATION_SECONDS = 5
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_RULES = 20
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_BYTECODE = 256
@@ -251,9 +255,69 @@ def get_account_sql_formatting_bytecodes() -> dict[str, str]:
     }
 
 
+def validate_sql_query_connection_config(config: Mapping[str, object]) -> list[str]:
+    if "connectionId" not in config:
+        return []
+    connection_id = config["connectionId"]
+    if isinstance(connection_id, str):
+        try:
+            if str(UUID(connection_id)) == connection_id.lower():
+                return []
+        except ValueError:
+            pass
+    return ["SQL connectionId must be a UUID string. Choose a connection again."]
+
+
+ACCOUNT_SQL_QUERY_PLACEHOLDER = "account_external_id"
+# pinned: saved tile queries reference custom properties as `{custom_<key>}`.
+CUSTOM_PROPERTY_PLACEHOLDER_PREFIX = "custom_"
+CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = re.compile(r"^custom_[a-z0-9_]+$")
+
+
+def _is_sql_query_widget_placeholder(field: list[str | int]) -> bool:
+    return field == [ACCOUNT_SQL_QUERY_PLACEHOLDER] or (
+        len(field) == 1 and isinstance(field[0], str) and bool(CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.match(field[0]))
+    )
+
+
+# Save-time stand-ins match the type each value has when the widget runs, because the printer folds constant
+# comparisons and `'' > 0` fails to print.
+_SQL_QUERY_WIDGET_VALIDATION_VALUES: dict[DataType, str | int | bool] = {
+    DataType.STRING: "",
+    DataType.NUMERIC: 0,
+    DataType.BOOLEAN: False,
+    DataType.DATETIME: "",
+}
+
+
+def _get_sql_query_widget_placeholder_globals(team_id: int, query: str) -> dict[str, str | int | bool]:
+    from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
+
+    names = {
+        field[0] for field in find_placeholders(parse_select(query)).placeholder_fields if isinstance(field[0], str)
+    }
+    keys = {name.removeprefix(CUSTOM_PROPERTY_PLACEHOLDER_PREFIX) for name in names - {ACCOUNT_SQL_QUERY_PLACEHOLDER}}
+    display_types = dict(
+        CustomPropertyDefinition.objects.for_team(team_id).filter(key__in=keys).values_list("key", "display_type")
+    )
+    return {
+        ACCOUNT_SQL_QUERY_PLACEHOLDER: "",
+        **{
+            f"{CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}{key}": _SQL_QUERY_WIDGET_VALIDATION_VALUES[
+                DATA_TYPE_BY_DISPLAY_TYPE[DisplayType(display_types[key])] if key in display_types else DataType.STRING
+            ]
+            for key in keys
+        },
+    }
+
+
 def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
-    if not set(config) <= {"query", "visualization"}:
-        return ["SQL query config must contain only a query and optional visualization settings."]
+    if not set(config) <= {"query", "visualization", "connectionId"}:
+        return [
+            "SQL query config must contain only a query, an optional connection, and optional visualization settings."
+        ]
+    if connection_errors := validate_sql_query_connection_config(config):
+        return connection_errors
     query = config.get("query")
     if not isinstance(query, str) or not query.strip():
         return ["SQL query config needs a query."]
@@ -269,10 +333,12 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
     if (
         placeholders.has_filters
         or placeholders.placeholder_expressions
-        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+        or not all(_is_sql_query_widget_placeholder(field) for field in placeholders.placeholder_fields)
     ):
-        return ["SQL account widgets only support the {account_external_id} placeholder."]
-    if not placeholders.placeholder_fields:
+        return [
+            "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}."
+        ]
+    if [ACCOUNT_SQL_QUERY_PLACEHOLDER] not in placeholders.placeholder_fields:
         return ["SQL query must use {account_external_id} to filter results to the current account."]
     unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
     unsupported_sources.visit(select)
@@ -323,12 +389,14 @@ class AccountViewQueryAccess:
         self.user = user
         self.can_query = can_query
         self.deadline = monotonic() + ACCOUNT_VIEW_SQL_VALIDATION_SECONDS
-        self.authorized_queries: set[str] = set()
+        self.authorized_queries: set[tuple[str | None, str]] = set()
+        self.connection_databases: dict[str, Database] = {}
 
     @cached_property
     def database(self) -> "Database":
         from posthog.hogql.database.database import Database  # noqa: PLC0415 -- load the catalog only for SQL writes
 
+        self.check_deadline()
         database = Database.create_for(team=self.team, user=self.user, trigger="metadata")
         self.check_deadline()
         return database
@@ -337,12 +405,48 @@ class AccountViewQueryAccess:
         if monotonic() >= self.deadline:
             raise InvalidAccountViewContent(["SQL validation took too long. Try fewer or simpler SQL widgets."])
 
-    def authorize_query(self, query: str) -> None:
+    def get_connection_database(self, connection_id: str) -> "Database":
+        from posthog.hogql.database.database import Database  # noqa: PLC0415 -- load the catalog only for SQL writes
+
+        self.check_deadline()
+        connection_id = str(UUID(connection_id))
+        if connection_id not in self.connection_databases:
+            database = Database.create_for(
+                team=self.team,
+                user=self.user,
+                connection_id=connection_id,
+                use_cached_sources=False,
+                trigger="metadata",
+            )
+            self.check_deadline()
+            self.connection_databases[connection_id] = database
+        return self.connection_databases[connection_id]
+
+    def authorize_query(self, query: str, connection_id: str | None = None) -> None:
         if not self.can_query:
             raise AccountViewPermissionDenied("Saving SQL widgets requires the query:read API scope.")
-        if query in self.authorized_queries:
-            return
         self.check_deadline()
+        query_key = (connection_id, query)
+        if query_key in self.authorized_queries:
+            return
+
+        if connection_id is not None:
+            from posthog.hogql.direct_connection import (  # noqa: PLC0415 -- keep direct-query imports off startup
+                get_direct_connection_source_none_or_raise,
+            )
+            from posthog.hogql.direct_sql.capability import (  # noqa: PLC0415 -- keep drivers off startup
+                direct_supports_hogql,
+            )
+
+            source = get_direct_connection_source_none_or_raise(
+                self.team, connection_id, user=self.user, error_factory=AccountViewPermissionDenied
+            )
+            self.check_deadline()
+            if source is None or not direct_supports_hogql(source):
+                raise AccountViewPermissionDenied(
+                    "SQL account widgets require a connection with HogQL support. Choose another connection."
+                )
+            self.check_deadline()
 
         from posthog.schema import HogLanguage, HogQLMetadata  # noqa: PLC0415 -- load query schemas only for SQL writes
 
@@ -350,25 +454,28 @@ class AccountViewQueryAccess:
             get_hogql_metadata,  # noqa: PLC0415 -- load the query engine only for SQL writes
         )
 
+        database = self.get_connection_database(connection_id) if connection_id else self.database
+        self.check_deadline()
         metadata = get_hogql_metadata(
             HogQLMetadata(
                 language=HogLanguage.HOG_QL,
                 query=query,
-                globals={"account_external_id": ""},
+                globals=_get_sql_query_widget_placeholder_globals(self.team.id, query),
                 freshSources=True,
+                connectionId=connection_id,
             ),
             team=self.team,
             user=self.user,
-            database=self.database,
+            database=database,
         )
         self.check_deadline()
         if not metadata.isValid:
             raise AccountViewPermissionDenied("The SQL query must be valid and accessible to the person saving it.")
-        self.authorized_queries.add(query)
+        self.authorized_queries.add(query_key)
 
 
 def authorize_sql_query_widget_config(config: dict[str, Any], access: AccountViewQueryAccess) -> None:
-    access.authorize_query(config["query"])
+    access.authorize_query(config["query"], config.get("connectionId"))
 
 
 ACCOUNT_VIEW_CONFIG_AUTHORIZERS: dict[str, Callable[[dict[str, Any], AccountViewQueryAccess], None]] = {
@@ -395,12 +502,6 @@ def validate_account_view_content(content: dict[str, Any]) -> tuple[dict[str, An
         raise InvalidAccountViewContent(["Add at least one component."])
     if len(components) > ACCOUNT_VIEW_MAX_COMPONENTS:
         raise InvalidAccountViewContent([f"Account views support up to {ACCOUNT_VIEW_MAX_COMPONENTS} components."])
-    component_counts = Counter(component.tag_name for component in components)
-    for tag_name, limit in ACCOUNT_VIEW_COMPONENT_LIMITS.items():
-        if component_counts[tag_name] > limit:
-            raise InvalidAccountViewContent(
-                [f"Account views support up to {limit} {ACCOUNT_VIEW_COMPONENT_LABELS[tag_name]} components."]
-            )
 
     errors: list[str] = []
     node_ids: set[str] = set()

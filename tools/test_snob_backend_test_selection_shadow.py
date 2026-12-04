@@ -387,6 +387,7 @@ class TestSnobBackendTestSelectionShadow(unittest.TestCase):
             ("personhog_stubs", "packages/personhog-proto/personhog/types/v1/person_pb2.py"),
             ("db_routing", "products/db_routing.yaml"),
             ("llms_txt_template", "posthog/templates/llms_txt.md"),
+            ("log_scrubbing_fixture", "common/log-scrubbing/cases.json"),
         ]
     )
     def test_non_python_legacy_inputs_signal_full_run(self, _name: str, path: str) -> None:

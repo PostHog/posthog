@@ -19,7 +19,8 @@ on:
             timeout-minutes:
                 description: 'Per-image build timeout'
                 type: number
-                default: 30
+                # Fits both build attempts, the debug symbol export and upload, and job setup.
+                default: 70
             event-name:
                 description: 'PostHog event name for failure reporting'
                 type: string
@@ -67,7 +68,7 @@ jobs:
             matrix: ${{ steps.set.outputs.matrix }}
         steps:
             - name: Check out rust-images.yml
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/rust-images.yml
                   sparse-checkout-cone-mode: false
@@ -113,7 +114,7 @@ jobs:
             - name: Check Out Repo
               # Use sparse checkout to only select files in rust directory
               # Turning off cone mode ensures that files in the project root are not included during checkout
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ inputs.checkout-ref || '' }}
                   sparse-checkout: |
@@ -126,10 +127,10 @@ jobs:
               run: cp -r proto rust/proto
 
             - name: Set up Depot CLI
-              uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Login to ghcr.io
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -147,7 +148,7 @@ jobs:
             - name: Configure AWS credentials for the shared-services ECR
               id: ecr-credentials
               if: ${{ inputs.push && env.ECR_PUBLISH_ROLE != '' }}
-              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
               with:
                   role-to-assume: ${{ env.ECR_PUBLISH_ROLE }}
                   aws-region: us-east-1
@@ -155,11 +156,11 @@ jobs:
             - name: Login to the shared-services ECR
               id: ecr
               if: ${{ steps.ecr-credentials.outcome == 'success' }}
-              uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
             - name: Docker meta
               id: meta
-              uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+              uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
               # Kargo reads org.opencontainers.image.revision from the image index to match an
               # image to its source commit, so the annotations must land on the index, not only
               # on the per-platform manifests.
@@ -209,10 +210,15 @@ jobs:
                       echo "Native symbol upload disabled for this build"
                   fi
 
+            # A build that fails on a network error, such as an unreachable package mirror,
+            # usually passes on a second attempt. The step timeouts make a hung attempt fail,
+            # because a job timeout cancels the job and skips the retry and the alert.
             - name: Build and push image
               id: docker_build
-              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
-              with:
+              continue-on-error: true
+              timeout-minutes: 25
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+              with: &rust-image-build
                   project: ${{ matrix.project }}
                   context: ./rust/
                   file: ${{ matrix.dockerfile }}
@@ -235,6 +241,13 @@ jobs:
                       SCCACHE_WEBDAV_ENDPOINT=${{ steps.sccache.outputs.endpoint }}
                       SCCACHE_WEBDAV_TOKEN=${{ steps.sccache.outputs.token }}
 
+            - name: Build and push image (retry)
+              id: docker_build_retry
+              if: steps.docker_build.outcome == 'failure'
+              timeout-minutes: 25
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+              with: *rust-image-build
+
             # The symbols stage of rust/Dockerfile: the binary and the workspace sources its
             # debug info names. The same arguments as the image build, so the builder stage
             # comes from the layer cache and only the collect step runs. Symbols must never
@@ -246,7 +259,7 @@ jobs:
               # continue-on-error does not cover the job's own timeout-minutes, which would cancel
               # the job after the image push and skip the deploy, so both steps stay well inside it.
               timeout-minutes: 10
-              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
               with:
                   project: ${{ matrix.project }}
                   context: ./rust/
@@ -355,9 +368,11 @@ jobs:
                   fi
                   echo "json=${props}}" >> "$GITHUB_OUTPUT"
 
+            # The missed-deploy Slack alert reads this copy of the event, and only a build that
+            # pushes can deploy.
             - name: Report failure
-              if: failure() && github.event_name != 'pull_request'
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              if: failure() && github.event_name != 'pull_request' && inputs.push
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
                   event: ${{ inputs.event-name }}
@@ -365,7 +380,7 @@ jobs:
             - name: Report failure to DevEx PostHog
               if: failure() && github.event_name != 'pull_request'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: ${{ inputs.event-name }}
@@ -375,7 +390,7 @@ jobs:
             - name: Container image digest
               if: inputs.push
               env:
-                  DIGEST: ${{ steps.docker_build.outputs.digest }}
+                  DIGEST: ${{ steps.docker_build_retry.outputs.digest || steps.docker_build.outputs.digest }}
               run: echo "$DIGEST" > /tmp/digest-${{ matrix.image }}.txt
 
             - name: Upload digest

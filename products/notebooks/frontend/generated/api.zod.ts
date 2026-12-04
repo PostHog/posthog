@@ -1731,6 +1731,306 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
 /**
  * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
  */
+export const notebooksAppComputeCreateBodyRevisionMin = 0
+
+export const notebooksAppComputeCreateBodyVariablesItemNameMax = 200
+
+export const notebooksAppComputeCreateBodyNodeIdMax = 200
+
+export const NotebooksAppComputeCreateBody = /* @__PURE__ */ zod.object({
+    revision: zod.number().min(notebooksAppComputeCreateBodyRevisionMin),
+    variables: zod.array(
+        zod
+            .object({
+                name: zod
+                    .string()
+                    .max(notebooksAppComputeCreateBodyVariablesItemNameMax)
+                    .describe('Identifier the cell reads: `{name}` in a SQL cell, a plain global in a Python cell.'),
+                type: zod
+                    .string()
+                    .describe(
+                        "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
+                    ),
+                value: zod
+                    .unknown()
+                    .optional()
+                    .describe(
+                        "The variable's current value. A 'date' is an absolute date or datetime in ISO 8601 form ('2025-01-31', '2025-01-31T09:00:00Z'); relative expressions such as '-7d' are rejected."
+                    ),
+            })
+            .describe("One notebook-level variable. Shared by the notebook's own `variables` field and a run body.")
+    ),
+    node_id: zod.string().max(notebooksAppComputeCreateBodyNodeIdMax),
+})
+
+/**
+ * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
+ */
+export const notebooksAppDraftComputeCreateBodyRevisionMin = 0
+
+export const notebooksAppDraftComputeCreateBodyVariablesItemNameMax = 200
+
+export const notebooksAppDraftComputeCreateBodyNodeIdMax = 200
+
+export const notebooksAppDraftComputeCreateBodyLayoutTitleDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutTitleMax = 256
+
+export const notebooksAppDraftComputeCreateBodyLayoutDescriptionDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutDescriptionMax = 2000
+
+export const notebooksAppDraftComputeCreateBodyLayoutFullWidthDefault = false
+export const notebooksAppDraftComputeCreateBodyLayoutTabsItemIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutTabsItemTitleMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTabIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTitleDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTitleMax = 256
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthDefault = 12
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthMax = 12
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMin = 120
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMax = 1600
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax = 160
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextMax = 20000
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault = `auto`
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax = 9
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnMax = 256
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax = 1000
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax = 100
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneColumnMax = 256
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneVariableMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionMax = 1200
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemMinDefault = 0
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemMaxDefault = 100
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemStepDefault = 1
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemStepMin = 0.000001
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemDisplayDefault = `output`
+
+export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
+    revision: zod.number().min(notebooksAppDraftComputeCreateBodyRevisionMin),
+    variables: zod.array(
+        zod
+            .object({
+                name: zod
+                    .string()
+                    .max(notebooksAppDraftComputeCreateBodyVariablesItemNameMax)
+                    .describe('Identifier the cell reads: `{name}` in a SQL cell, a plain global in a Python cell.'),
+                type: zod
+                    .string()
+                    .describe(
+                        "Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'."
+                    ),
+                value: zod
+                    .unknown()
+                    .optional()
+                    .describe(
+                        "The variable's current value. A 'date' is an absolute date or datetime in ISO 8601 form ('2025-01-31', '2025-01-31T09:00:00Z'); relative expressions such as '-7d' are rejected."
+                    ),
+            })
+            .describe("One notebook-level variable. Shared by the notebook's own `variables` field and a run body.")
+    ),
+    node_id: zod.string().max(notebooksAppDraftComputeCreateBodyNodeIdMax),
+    layout: zod.object({
+        title: zod
+            .string()
+            .max(notebooksAppDraftComputeCreateBodyLayoutTitleMax)
+            .default(notebooksAppDraftComputeCreateBodyLayoutTitleDefault)
+            .describe('App title, falling back to the notebook title.'),
+        description: zod
+            .string()
+            .max(notebooksAppDraftComputeCreateBodyLayoutDescriptionMax)
+            .default(notebooksAppDraftComputeCreateBodyLayoutDescriptionDefault)
+            .describe('Description displayed below the app title.'),
+        full_width: zod
+            .boolean()
+            .default(notebooksAppDraftComputeCreateBodyLayoutFullWidthDefault)
+            .describe('Use all available width instead of a centered page.'),
+        tabs: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutTabsItemIdMax)
+                        .describe('Stable tab identifier.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutTabsItemTitleMax)
+                        .describe('Tab label.'),
+                })
+            )
+            .describe('Ordered app tabs.'),
+        blocks: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemIdMax)
+                        .describe('Stable component identifier within the app.'),
+                    kind: zod
+                        .enum(['cell', 'text', 'input', 'divider'])
+                        .describe(
+                            '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                        )
+                        .describe(
+                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                        ),
+                    tab_id: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTabIdMax)
+                        .describe('Tab containing this component.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTitleMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTitleDefault)
+                        .describe('Optional component title.'),
+                    width: zod
+                        .number()
+                        .min(1)
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthDefault)
+                        .describe('Width in a twelve-column grid.'),
+                    height: zod
+                        .number()
+                        .min(notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMin)
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMax)
+                        .optional()
+                        .describe('Card height in pixels. Omit for automatic height.'),
+                    node_id: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault)
+                        .describe('Source notebook cell ID.'),
+                    text: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextDefault)
+                        .describe('Markdown for a text component.'),
+                    variable: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault)
+                        .describe('Notebook variable controlled by an input.'),
+                    end_variable: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableDefault)
+                        .describe('End date variable for a date range.'),
+                    input_kind: zod
+                        .enum(['auto', 'select', 'query_select', 'date_range', 'slider', 'table'])
+                        .describe(
+                            '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `query_select` - Query dropdown\n\* `date_range` - Date range\n\* `slider` - Slider\n\* `table` - Editable table'
+                        )
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault)
+                        .describe(
+                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `query_select` - Query dropdown\n\* `date_range` - Date range\n\* `slider` - Slider\n\* `table` - Editable table'
+                        ),
+                    table_columns: zod
+                        .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax))
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax)
+                        .optional()
+                        .describe('Additional list variables displayed alongside the first column of a table input.'),
+                    option_column: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnDefault)
+                        .describe('Column supplying choices for a query dropdown.'),
+                    options: zod
+                        .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax))
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax)
+                        .optional()
+                        .describe('Allowed values for a dropdown.'),
+                    selection: zod
+                        .union([
+                            zod.object({
+                                column: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneColumnMax)
+                                    .describe('Result column whose selected value sets the input.'),
+                                variable: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneVariableMax)
+                                    .describe('Published input to update.'),
+                                tab_id: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdMax)
+                                    .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdDefault)
+                                    .describe('Tab to open after selection.'),
+                                condition: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionMax)
+                                    .default(
+                                        notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionDefault
+                                    )
+                                    .describe('Optional Hog condition over row, value, and inputs.'),
+                                condition_bytecode: zod
+                                    .array(zod.unknown())
+                                    .optional()
+                                    .describe('Hog bytecode compiled by the server for this selection.'),
+                            }),
+                            zod.null(),
+                        ])
+                        .optional()
+                        .describe('Action when a viewer selects a result.'),
+                    min: zod
+                        .number()
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemMinDefault)
+                        .describe('Slider minimum.'),
+                    max: zod
+                        .number()
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemMaxDefault)
+                        .describe('Slider maximum.'),
+                    step: zod
+                        .number()
+                        .min(notebooksAppDraftComputeCreateBodyLayoutBlocksItemStepMin)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemStepDefault)
+                        .describe('Slider increment.'),
+                    display: zod
+                        .enum(['output', 'source', 'both'])
+                        .describe('\* `output` - Output\n\* `source` - Source\n\* `both` - Source and output')
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemDisplayDefault)
+                        .describe(
+                            'Whether to display cell source, output, or both.\n\n\* `output` - Output\n\* `source` - Source\n\* `both` - Source and output'
+                        ),
+                })
+            )
+            .describe('Ordered components, arranged in rows within each tab.'),
+    }),
+})
+
+/**
+ * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
+ */
 export const notebooksAppDraftQueriesCreateBodyRevisionMin = 0
 
 export const notebooksAppDraftQueriesCreateBodyVariablesItemNameMax = 200

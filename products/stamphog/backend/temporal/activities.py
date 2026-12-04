@@ -92,6 +92,7 @@ from products.stamphog.backend.logic.engine_pregate import (
     run_engine_pregate,
 )
 from products.stamphog.backend.logic.familiarity_facts import ReviewHistory, fetch_review_history
+from products.stamphog.backend.logic.follow_up import REQUEST_TRIGGERS, deny_categories, only_a_human_can_approve
 from products.stamphog.backend.logic.gateway_tokens import (
     GatewayTokenError,
     active_user,
@@ -140,6 +141,7 @@ from products.stamphog.backend.temporal.constants import (
     SANDBOX_PHASE_RESERVE_SECONDS,
     SANDBOX_START_TIMEOUT,
     STAMPHOG_BOT_EYES_MAX_AGE_SECONDS,
+    STAMPHOG_GITATTRIBUTES_PATH,
     STAMPHOG_OPTIONAL_POLICY_PATHS,
     STAMPHOG_POLICY_ENTRYPOINT,
     STAMPHOG_POLICY_PATHS,
@@ -544,6 +546,10 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             path: submit(f"policy:{path}", client.get_default_branch_file, repo, path)
             for path in (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS)
         }
+        # A blob read like the issuer manifests, so a symlink reads as its link text, which marks no file generated.
+        gitattributes_future = submit(
+            "gitattributes", client.get_default_branch_blob_text, repo, STAMPHOG_GITATTRIBUTES_PATH
+        )
 
         pr = pr_future.result()
         files = files_future.result()
@@ -579,6 +585,8 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             content = future.result()
             if content is not None:
                 policy_files[path] = content
+        if (gitattributes := gitattributes_future.result()) is not None:
+            policy_files[STAMPHOG_GITATTRIBUTES_PATH] = gitattributes
         # The policy names these manifests, so they can only be read once the policy is in. Like the
         # policy, each comes from the default branch, and an absent one leaves its entry unusable.
         # Each is read as the blob at its path, so a symlink reads as its link text and the entry
@@ -2071,6 +2079,8 @@ def post_verdict(input: StamphogReviewInput) -> dict:
     strips_label = is_refusal and run.may_publish(parsed.verdict) and label_requests_review
 
     relabel_label = repo_config.trigger_label if strips_label else None
+    # In label mode a push after a refused request gets a silent follow-up review (logic/follow_up.py).
+    quiet_follow_up = repo_config.review_mode == ReviewMode.LABEL and trigger in REQUEST_TRIGGERS
 
     if parsed.gate_blocked:
         # The deterministic gates denied auto-review — a terminal, non-approval
@@ -2121,7 +2131,13 @@ def post_verdict(input: StamphogReviewInput) -> dict:
     # One post for every non-approval, keyed off the verdict the run just stored, so the review text
     # and the recorded verdict cannot disagree. The approve branch above posted its own APPROVE.
     if run.verdict != ReviewVerdict.APPROVED and published:
-        _post_non_approval_review(client, repo, run, pull_request, _verdict_body(parsed, run.verdict, relabel_label))
+        _post_non_approval_review(
+            client,
+            repo,
+            run,
+            pull_request,
+            _verdict_body(parsed, run.verdict, relabel_label, quiet_follow_up=quiet_follow_up),
+        )
 
     # Keyed off parsed.verdict, not run.verdict: the gate-blocked branch overrides run.verdict to WAIT,
     # but both the label-strip and the ReviewHog handoff below treat a gate-blocked refusal the same
@@ -2588,7 +2604,10 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     file (a repo with no steering.md) must not leave the PR head's planted copy behind for the engine
     to load, any more than a missing policy.yml would. The issuer manifests the policy names are wiped
     the same way, so a manifest the default branch lacks leaves its attestation entry unusable rather
-    than read from the PR head.
+    than read from the PR head. So is every .gitattributes in the checkout, nested ones included, so
+    the size gate never reads the PR head's linguist-generated marks, and a PR head's `-diff` mark
+    cannot make git report a text file as binary, which would hide its lines from the size count and
+    its content from the reviewer.
 
     The engine and owners directories are wiped whole: the PR head's checkout may carry
     attacker-controlled files beside our engine (e.g. tools/pr-approval-agent/yaml.py), which Python
@@ -2600,13 +2619,14 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     a parent path, so the trusted files would land wherever the PR points, beside files the PR chose.
     """
     repo_dir = shlex.quote(STAMPHOG_SANDBOX_REPO_DIR)
-    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, *issuer_paths)
+    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, STAMPHOG_GITATTRIBUTES_PATH, *issuer_paths)
     policy_paths = " ".join(shlex.quote(path) for path in wiped)
     destinations = (*wiped, _ENGINE_RELATIVE_DIR, _OWNERS_RELATIVE_DIR)
     parent_dirs = sorted({parent.as_posix() for path in destinations for parent in PurePosixPath(path).parents} - {"."})
     no_symlinked_parents = " && ".join(f"test ! -L {shlex.quote(parent)}" for parent in parent_dirs)
     return (
         f"cd {repo_dir} && {no_symlinked_parents} && rm -f {policy_paths} && "
+        "find . -path ./.git -prune -o -name .gitattributes \\( -type f -o -type l \\) -exec rm -f {} + && "
         f"rm -rf {shlex.quote(_ENGINE_RELATIVE_DIR)} {shlex.quote(_OWNERS_RELATIVE_DIR)} && "
         f"tar -xzf {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)} --no-same-owner && "
         f"rm -f {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)}"
@@ -2761,31 +2781,14 @@ _VERDICT_HEADLINES: dict[str, str] = {
 }
 
 
-_PATH_DENY_GATES = frozenset({"deny-list", "tier"})
-
-
-def _only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
-    """True when the changed paths alone refused the PR, so a re-review of the same files refuses again.
-
-    A deny on migrations alone is excluded: a rerun of the `Migration risk` check at the same head can lift it.
-    A WAIT is excluded too: it waits on a pending check that can lift the deny, and re-reviews once that check reports.
-    """
-    if parsed.verdict not in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE):
-        return False
-    gates = [g for g in parsed.gate_result.get("gates") or [] if isinstance(g, dict)]
-    failed = {g.get("gate") for g in gates if not g.get("passed", True)}
-    return bool(failed) and failed <= _PATH_DENY_GATES and _deny_categories(parsed) != ["migrations"]
-
-
-def _deny_categories(parsed: ReviewerVerdict) -> list:
-    return (parsed.gate_result.get("classification") or {}).get("deny_categories") or []
-
-
-def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | None) -> str:
+def _verdict_body(
+    parsed: ReviewerVerdict, verdict: str, relabel_label: str | None, *, quiet_follow_up: bool = False
+) -> str:
     """The review body: the outcome in words, what to do next, then whatever the engine rendered.
 
     ``relabel_label`` is the caller's own label-removal decision rather than a re-derivation of it, so
     the review asks the author to request another review only when this run ended the request.
+    ``quiet_follow_up`` says a push after this refusal gets a silent follow-up review.
 
     The engine's ``review_body`` is the rich version (reasoning plus the gate table) and the
     ``reasoning``/``showstoppers`` pair is the fallback when it rendered nothing. The headline is
@@ -2798,17 +2801,23 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     if gate_refused:
         verdict = ReviewVerdict.REFUSED
     headline = _VERDICT_HEADLINES.get(verdict, f"**Review: {verdict}**")
-    if _only_a_human_can_approve(parsed):
+    if only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:
             headline += (
                 "\n\nAsking again through the PostHog MCP or with `@posthog stamp` gives the same result "
                 "unless the changed files change."
             )
-    elif relabel_label and gate_refused and _deny_categories(parsed) == ["migrations"]:
+    elif relabel_label and gate_refused and deny_categories(parsed) == ["migrations"]:
         headline += (
             "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
             "once the `Migration risk` check passes."
+        )
+    elif relabel_label and parsed.verdict == ReviewVerdict.REFUSED and not gate_refused:
+        quiet = " That review only shows up here if it approves." if quiet_follow_up else ""
+        headline += (
+            f"\n\nPush a fix to get another review.{quiet} To have this commit reviewed again after you answer "
+            "the findings, ask through the PostHog MCP or comment `@posthog stamp`."
         )
     elif relabel_label:
         headline += (
