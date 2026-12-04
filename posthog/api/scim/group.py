@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterable, Iterator
 from typing import Union, cast
 from uuid import UUID
 
@@ -45,8 +46,14 @@ class PostHogSCIMGroup(SCIMGroup):
         return self.obj.name
 
     @staticmethod
-    def _readable_memberships() -> QuerySet[RoleMembership]:
-        return RoleMembership.objects.valid_for_authorization().filter(user__in=User.objects.humans())
+    def _readable_memberships(role_ids: Iterable[UUID]) -> Iterator[tuple[UUID, int, str]]:
+        memberships = (
+            RoleMembership.objects.filter(role_id__in=role_ids)
+            .valid_for_authorization()
+            .filter(user__in=User.objects.humans())
+            .values_list("role_id", "user_id", "user__email")
+        )
+        return memberships.iterator()
 
     @staticmethod
     def _member_dict(user_id: int, email: str, config: IdentityProviderConfig) -> dict:
@@ -57,13 +64,7 @@ class PostHogSCIMGroup(SCIMGroup):
     def serialize_page(cls, queryset: QuerySet[Role], config: IdentityProviderConfig) -> list[dict]:
         roles = list(queryset)
         members_by_role: dict[UUID, list[dict]] = {role.id: [] for role in roles}
-        memberships = (
-            cls._readable_memberships()
-            .filter(role_id__in=members_by_role)
-            .values_list("role_id", "user_id", "user__email")
-            .iterator()
-        )
-        for role_id, user_id, email in memberships:
+        for role_id, user_id, email in cls._readable_memberships(members_by_role):
             members_by_role[role_id].append(cls._member_dict(user_id, email, config))
         return [cls(role, config).to_dict(members=members_by_role[role.id]) for role in roles]
 
@@ -72,8 +73,10 @@ class PostHogSCIMGroup(SCIMGroup):
         """
         Return list of group members in SCIM format.
         """
-        memberships = self._readable_memberships().filter(role=self.obj).values_list("user_id", "user__email")
-        return [self._member_dict(user_id, email, self._config) for user_id, email in memberships]
+        return [
+            self._member_dict(user_id, email, self._config)
+            for _, user_id, email in self._readable_memberships([self.obj.id])
+        ]
 
     def __init__(self, obj: Role, config: IdentityProviderConfig):
         super().__init__(obj)
