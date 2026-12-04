@@ -49,9 +49,22 @@ const REACT_NATIVE_LOG_CAPTURE: SdkSupport = {
     note: (
         <>
             <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=React+Native">
-                Console log recording is supported on Android only
+                Console log recording is supported on React Native
             </Link>{' '}
             and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+        </>
+    ),
+}
+
+const REACT_NATIVE_LOG_CAPTURE_IOS: SdkSupport = {
+    version: '3.9.0',
+    note: (
+        <>
+            <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=React+Native">
+                Console log recording is supported on React Native
+            </Link>{' '}
+            and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher. On iOS it
+            requires <code>posthog-react-native-session-replay</code> 1.4.0 or later.
         </>
     ),
 }
@@ -121,7 +134,7 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     and can be controlled remotely using this toggle when running SDK version 3.41.0 or higher.
                 </>
             ),
-            hybridSdks: { reactNative: false, flutter: false },
+            hybridSdks: { reactNative: REACT_NATIVE_LOG_CAPTURE_IOS, flutter: false },
         },
         android: {
             version: '3.4.0',
