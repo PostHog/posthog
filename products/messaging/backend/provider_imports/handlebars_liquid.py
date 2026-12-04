@@ -55,11 +55,13 @@ _ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);", re.IGNORECASE)
 _LOOP_DATA = {"@index": "forloop.index0", "@first": "forloop.first", "@last": "forloop.last"}
 # Each provider adds its own helpers to Handlebars:
 # https://www.twilio.com/docs/sendgrid/for-developers/sending-email/using-handlebars and
-# https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-templates.
-Dialect = Literal["sendgrid", "mailgun"]
+# https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-templates. Mailtrap adds none:
+# https://docs.mailtrap.io/general/email-templates/handlebars.
+Dialect = Literal["sendgrid", "mailgun", "mailtrap"]
 _COMPARISONS: dict[Dialect, dict[str, str]] = {
     "sendgrid": {"equals": "==", "notEquals": "!=", "greaterThan": ">", "lessThan": "<"},
     "mailgun": {"equal": "=="},
+    "mailtrap": {},
 }
 # SendGrid's formatDate takes Moment-style tokens. Each maps to the strftime code Liquid's `date` filter takes.
 _DATE_TOKENS = {

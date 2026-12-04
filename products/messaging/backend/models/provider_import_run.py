@@ -14,6 +14,7 @@ class ImportProviderKey(models.TextChoices):
     SENDGRID = "sendgrid", "SendGrid"
     MAILGUN = "mailgun", "Mailgun"
     MAILCHIMP = "mailchimp", "Mailchimp"
+    MAILTRAP = "mailtrap", "Mailtrap"
 
 
 def import_provider_choices() -> list[tuple[str, str | Promise]]:
