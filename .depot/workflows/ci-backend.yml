@@ -5403,6 +5403,9 @@ jobs:
                   gh api "repos/$REPO/check-runs" --method POST -f name="$GATE_CHECK" \
                       -f head_sha="$SHA" -f status=completed -f conclusion="$CONCLUSION" -f details_url="$DEPOT_JOB_URL" \
                       -f external_id="backend-matrix=$MATRIX_SCOPE" --silent
+    # The runtime test map and the verdict below score a shadow selector and decide nothing. A selector that decides
+    # which backend tests run is PostMono's selector evidence (tools/postmono/REFERENCE.md), proven by its replay
+    # gate, so this selector reaches CI only as a producer of that evidence.
     runtime-test-map:
         name: Merge runtime test map
         needs: [django, turbo-tests]
