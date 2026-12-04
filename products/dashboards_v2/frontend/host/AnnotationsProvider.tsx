@@ -97,7 +97,12 @@ export function AnnotationsProvider({ timezone, children }: { timezone: string; 
         }
     }, [byId, timezone, openModalToCreateAnnotation, openModalToEditAnnotation, deleteAnnotation])
     const value = useMemo(
-        (): ChartAnnotations => ({ ...annotationActions, annotations, settings: {}, projectId: currentTeamId ?? undefined }),
+        (): ChartAnnotations => ({
+            ...annotationActions,
+            annotations,
+            settings: {},
+            projectId: currentTeamId ?? undefined,
+        }),
         [annotationActions, annotations, currentTeamId]
     )
     return (

@@ -134,9 +134,10 @@ function ChartData({
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
     const annotations = useAnnotationsContext()
     const ownAnnotations = panel.config.annotations
-    const readsOtherProject = [panel.config.project, ...(panel.config.targets ?? []).map((target) => target.project)].some(
-        (project) => project !== undefined && project !== annotations?.projectId
-    )
+    const readsOtherProject = [
+        panel.config.project,
+        ...(panel.config.targets ?? []).map((target) => target.project),
+    ].some((project) => project !== undefined && project !== annotations?.projectId)
     const chartAnnotations = useMemo(
         () =>
             annotations && viz.drawsAnnotations && !readsOtherProject
