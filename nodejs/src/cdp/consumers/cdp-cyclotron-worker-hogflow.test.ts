@@ -752,6 +752,17 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now()),
                 () => new CdpCyclotronWorkerEmailSandbox(hub, createCdpConsumerDeps(hub), jobQueue),
             ],
+            [
+                'finishes its workflow',
+                (invocation: CyclotronJobInvocation) => {
+                    const exitAction = hogFlows[0].actions.find((action) => action.type === 'exit')!
+                    invocation.state.currentAction = {
+                        ...invocation.state.currentAction,
+                        id: exitAction.id,
+                    }
+                },
+                () => processor,
+            ],
         ])(
             'releases the place in the frequency cap line of a held send whose run %s',
             async (_label, leave, worker) => {
@@ -766,7 +777,12 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 })
                 leave(invocation)
 
-                await worker().processInvocations([invocation])
+                const results = await worker().processInvocations([invocation])
+                if (_label === 'finishes its workflow') {
+                    expect(results).toHaveLength(1)
+                    expect(results[0].finished).toBe(true)
+                    expect(results[0].canceled).toBeFalsy()
+                }
 
                 expect(
                     await valkey.useClient({ name: 'test' }, (client) => client.zscore(line.key, line.member))
