@@ -1975,9 +1975,13 @@ class MessageTemplatesViewSet(
     )
     def make_transactional(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         template = self.get_object()
-        self._require_send_scope(
-            PUSH_MAKE_TRANSACTIONAL_SCOPE if template.type == "push" else TRANSACTIONAL_EMAIL_SEND_SCOPE
-        )
+        try:
+            self._require_send_scope(
+                PUSH_MAKE_TRANSACTIONAL_SCOPE if template.type == "push" else TRANSACTIONAL_EMAIL_SEND_SCOPE
+            )
+        except exceptions.PermissionDenied:
+            # Answered like a missing template, so a key for one type can't learn which IDs are templates of the other.
+            raise exceptions.NotFound() from None
         expected_type = request.validated_data.get("expected_type")
         if expected_type and template.type != expected_type:
             names = {"email": "an email", "push": "a push"}
