@@ -54,19 +54,14 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
 
 const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(value) && value.length === 0)
 
-export function droppedSlackSettings(
-    step: SlackStep,
-    mode: SlackRecipientMode,
-    inputsSchema: CyclotronJobInputSchemaType[]
-): string[] {
+export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
     const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
-    const kept = switchSlackStep(step, mode).config.inputs ?? {}
     return inputsSchema
         .filter(({ key, default: defaultValue }) => {
             const value = inputs[key]?.value
-            return !(key in kept) && isSet(value) && !objectsEqual(value, defaultValue)
+            return !SHARED_INPUT_KEYS.includes(key) && isSet(value) && !objectsEqual(value, defaultValue)
         })
-        .map(({ key, label }) => label || key)
+        .map(({ label }) => label)
 }
 
 export function savesOutput(outputVariable: unknown): boolean {

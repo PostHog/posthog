@@ -8,7 +8,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { workflowLogic } from '../../../workflowLogic'
-import { SlackRecipientMode, TEMPLATE_ID_BY_MODE, savesOutput, slackRecipientMode } from '../slackRecipientMode'
+import { SlackRecipientMode, TEMPLATE_ID_BY_MODE, savesOutput } from '../slackRecipientMode'
 
 export function SlackRecipientModeConfiguration({
     actionId,
@@ -43,7 +43,7 @@ export function SlackRecipientModeConfiguration({
         ? undefined
         : hogFunctionTemplateLoading(missingTemplateId)
           ? 'Loading…'
-          : `${slackRecipientMode(missingTemplateId) === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
+          : `${missingTemplateId === TEMPLATE_ID_BY_MODE.channel ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
 
     const switchable =
         !disabledReason && !savesOutput(workflow.actions.find((action) => action.id === actionId)?.output_variable)
