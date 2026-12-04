@@ -6,7 +6,7 @@ import { ExplainChartInputSchema } from '@/schema/tool-inputs'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
 import { queryToolArgs, queryToolFor } from '@/tools/query-tools'
 import { applyProjectTestAccountDefault } from '@/tools/query-wrapper-factory'
-import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase } from '@/tools/types'
+import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase, type ZodObjectAny } from '@/tools/types'
 
 import type {
     ExplainChartData,
@@ -71,26 +71,28 @@ const NOT_OVER_TIME =
 const NOT_FUNNEL_STEPS =
     'This tool explains a funnel that shows steps, and this one shows conversion over time or time to convert. Write the explanation in the chat instead.'
 
-// The saved explanation marks evidence the insight page can redraw with the query tool for its kind. A tool's schema is
-// narrower than the query's, so evidence the tool would refuse keeps its link and no chart.
-const REDRAW_TOOLS = new Map(
-    (
-        [
-            ['TrendsQuery', 'query-trends'],
-            ['FunnelsQuery', 'query-funnel'],
-            ['RetentionQuery', 'query-retention'],
-            ['StickinessQuery', 'query-stickiness'],
-            ['PathsQuery', 'query-paths'],
-            ['LifecycleQuery', 'query-lifecycle'],
-        ] as const
-    ).map(([kind, tool]) => [kind as string, { tool, schema: GENERATED_TOOLS[tool]!().schema }])
-)
+// The kinds the insight page can redraw as an insight. A kind's wrapper schema is narrower than the query's, so evidence
+// the wrapper would refuse keeps its link and no chart.
+const REDRAWABLE_KINDS = new Set([
+    'TrendsQuery',
+    'FunnelsQuery',
+    'RetentionQuery',
+    'StickinessQuery',
+    'PathsQuery',
+    'LifecycleQuery',
+])
 
-function redrawToolFor(query: Record<string, unknown> | undefined): string | null {
-    // A trends query may leave out `kind`, which the trends tool fills in.
+let queryWrappers: ToolBase<ZodObjectAny>[] | undefined
+
+function redrawable(query: Record<string, unknown> | undefined): boolean {
+    // A trends query may leave out `kind`, which the trends wrapper fills in.
     const kind = query?.kind ?? 'TrendsQuery'
-    const redraw = query && typeof kind === 'string' ? REDRAW_TOOLS.get(kind) : undefined
-    return redraw && redraw.schema.safeParse(query).success ? redraw.tool : null
+    if (!query || typeof kind !== 'string' || !REDRAWABLE_KINDS.has(kind)) {
+        return false
+    }
+    queryWrappers ??= Object.values(GENERATED_TOOLS).map((wrapper) => wrapper())
+    const wrapper = queryToolFor(queryWrappers, kind)
+    return !!wrapper && wrapper.schema.safeParse(queryToolArgs(wrapper, kind, query)).success
 }
 
 // The MCP app redraws through whichever tool in the caller's roster runs the kind, because a roster can rename or
@@ -384,7 +386,7 @@ export async function buildExplanation(context: Context, params: Params): Promis
             confidence: chapter.confidence ?? null,
             confidenceReason: chapter.confidence_reason ?? null,
             evidence: (chapter.evidence ?? []).map((item) => {
-                const queryTool = redrawToolFor(item.query)
+                const canRedraw = redrawable(item.query)
                 const sql = isSqlQuery(item.query) ? sqlEvidence.get(JSON.stringify(item.query)) : undefined
                 return {
                     text: item.text,
@@ -395,8 +397,8 @@ export async function buildExplanation(context: Context, params: Params): Promis
                           : (item.url ?? null),
                     query: item.query ?? null,
                     insightShortId: item.insightShortId ?? null,
-                    queryTool,
-                    redraw: queryTool && item.query ? redrawFor(context, item.query) : null,
+                    redrawable: canRedraw,
+                    redraw: canRedraw && item.query ? redrawFor(context, item.query) : null,
                     chart: sql && 'chart' in sql ? sql.chart : null,
                 }
             }),

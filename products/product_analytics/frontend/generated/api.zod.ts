@@ -443,25 +443,11 @@ export const InsightsExplanationsCreateBody = /* @__PURE__ */ zod.object({
                                         .describe(
                                             'A link to the GitHub pull request or commit behind the fact. No other links are accepted.'
                                         ),
-                                    queryTool: zod
-                                        .union([
-                                            zod
-                                                .enum([
-                                                    'query-trends',
-                                                    'query-funnel',
-                                                    'query-retention',
-                                                    'query-stickiness',
-                                                    'query-paths',
-                                                    'query-lifecycle',
-                                                ])
-                                                .describe(
-                                                    '\* `query-trends` - Trends\n\* `query-funnel` - Funnel\n\* `query-retention` - Retention\n\* `query-stickiness` - Stickiness\n\* `query-paths` - Paths\n\* `query-lifecycle` - Lifecycle'
-                                                ),
-                                            zod.null(),
-                                        ])
+                                    redrawable: zod
+                                        .boolean()
                                         .optional()
                                         .describe(
-                                            'The MCP query tool that can redraw `query`. The page redraws the query only when this is set.\n\n\* `query-trends` - Trends\n\* `query-funnel` - Funnel\n\* `query-retention` - Retention\n\* `query-stickiness` - Stickiness\n\* `query-paths` - Paths\n\* `query-lifecycle` - Lifecycle'
+                                            'Whether the page can redraw `query` as an insight. The page redraws the query only when this is true.'
                                         ),
                                     chart: zod
                                         .union([
@@ -724,25 +710,11 @@ export const InsightsExplanationsUpdateBody = /* @__PURE__ */ zod.object({
                                         .describe(
                                             'A link to the GitHub pull request or commit behind the fact. No other links are accepted.'
                                         ),
-                                    queryTool: zod
-                                        .union([
-                                            zod
-                                                .enum([
-                                                    'query-trends',
-                                                    'query-funnel',
-                                                    'query-retention',
-                                                    'query-stickiness',
-                                                    'query-paths',
-                                                    'query-lifecycle',
-                                                ])
-                                                .describe(
-                                                    '\* `query-trends` - Trends\n\* `query-funnel` - Funnel\n\* `query-retention` - Retention\n\* `query-stickiness` - Stickiness\n\* `query-paths` - Paths\n\* `query-lifecycle` - Lifecycle'
-                                                ),
-                                            zod.null(),
-                                        ])
+                                    redrawable: zod
+                                        .boolean()
                                         .optional()
                                         .describe(
-                                            'The MCP query tool that can redraw `query`. The page redraws the query only when this is set.\n\n\* `query-trends` - Trends\n\* `query-funnel` - Funnel\n\* `query-retention` - Retention\n\* `query-stickiness` - Stickiness\n\* `query-paths` - Paths\n\* `query-lifecycle` - Lifecycle'
+                                            'Whether the page can redraw `query` as an insight. The page redraws the query only when this is true.'
                                         ),
                                     chart: zod
                                         .union([

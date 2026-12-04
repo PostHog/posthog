@@ -14,7 +14,10 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.product_analytics.backend.models import Insight
-from products.product_analytics.backend.presentation.insight_explanation import InsightExplanationCreateSerializer
+from products.product_analytics.backend.presentation.insight_explanation import (
+    InsightExplanationCreateSerializer,
+    StoryEvidenceSerializer,
+)
 
 EXPLANATION: dict[str, Any] = {
     "query": {"interval": "day", "series": [{"kind": "EventsNode", "event": "$pageview"}], "compareFilter": None},
@@ -78,7 +81,11 @@ class TestInsightExplanationCreateSerializer(SimpleTestCase):
             ("evidence_link_off_github", _with_evidence(url="https://hackmycomputer.example/pull/1")),
             ("evidence_link_to_a_github_file", _with_evidence(url="https://github.com/example/app/raw/main/setup.exe")),
             ("evidence_insight_id_with_a_path", _with_evidence(insightShortId="../admin")),
-            ("redraw_tool_for_another_kind", _with_evidence(query={"kind": "HogQLQuery"}, queryTool="query-trends")),
+            ("redrawable_query_of_another_kind", _with_evidence(query={"kind": "HogQLQuery"}, redrawable=True)),
+            (
+                "legacy_redraw_tool_for_another_kind",
+                _with_evidence(query={"kind": "HogQLQuery"}, queryTool="query-trends"),
+            ),
             ("too_large", _explanation(query={"filter": "x" * 300_000})),
         ]
     )
@@ -86,6 +93,18 @@ class TestInsightExplanationCreateSerializer(SimpleTestCase):
         serializer = InsightExplanationCreateSerializer(data={"data": data})
         assert not serializer.is_valid()
         assert "data" in serializer.errors
+
+    def test_saves_a_legacy_query_tool_as_redrawable(self) -> None:
+        data = _with_evidence(query={"kind": "RetentionQuery"}, queryTool="query-retention")
+        serializer = InsightExplanationCreateSerializer(data={"data": data})
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["data"]["chapters"][0]["evidence"] == [
+            {"text": "Most views came from one referrer.", "query": {"kind": "RetentionQuery"}, "redrawable": True}
+        ]
+
+    def test_reads_a_saved_query_tool_as_redrawable(self) -> None:
+        saved = {"text": "Most views came from one referrer.", "query": {}, "queryTool": "query-trends"}
+        assert StoryEvidenceSerializer(instance=saved).data["redrawable"] is True
 
     def test_keeps_a_funnel_explanation_without_trends_fields(self) -> None:
         serializer = InsightExplanationCreateSerializer(data={"data": _funnel_explanation()})

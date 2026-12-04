@@ -29915,26 +29915,6 @@ export namespace Schemas {
     } as const;
 
     /**
-     * * `query-trends` - Trends
-     * * `query-funnel` - Funnel
-     * * `query-retention` - Retention
-     * * `query-stickiness` - Stickiness
-     * * `query-paths` - Paths
-     * * `query-lifecycle` - Lifecycle
-     */
-    export type StoryEvidenceQueryToolEnum = typeof StoryEvidenceQueryToolEnum[keyof typeof StoryEvidenceQueryToolEnum];
-
-
-    export const StoryEvidenceQueryToolEnum = {
-      QueryTrends: 'query-trends',
-      QueryFunnel: 'query-funnel',
-      QueryRetention: 'query-retention',
-      QueryStickiness: 'query-stickiness',
-      QueryPaths: 'query-paths',
-      QueryLifecycle: 'query-lifecycle',
-    } as const;
-
-    /**
      * * `line` - Line
      * * `bar` - Bar
      */
@@ -30010,15 +29990,8 @@ export namespace Schemas {
          * @nullable
          */
       url?: string | null;
-      /** The MCP query tool that can redraw `query`. The page redraws the query only when this is set.
-       *
-       * * `query-trends` - Trends
-       * * `query-funnel` - Funnel
-       * * `query-retention` - Retention
-       * * `query-stickiness` - Stickiness
-       * * `query-paths` - Paths
-       * * `query-lifecycle` - Lifecycle */
-      queryTool?: StoryEvidenceQueryToolEnum | null;
+      /** Whether the page can redraw `query` as an insight. The page redraws the query only when this is true. */
+      redrawable?: boolean;
       /** The fact drawn as a chart, from its SQL. */
       chart?: StoryEvidenceChart | null;
     }

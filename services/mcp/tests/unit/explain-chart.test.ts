@@ -444,11 +444,11 @@ describe('explain-chart', () => {
             ],
         })
 
-        expect(result.chapters[0]!.evidence.map((item) => [item.queryTool, item.chart, item.url !== null])).toEqual([
-            ['query-trends', null, true],
-            [null, null, true],
+        expect(result.chapters[0]!.evidence.map((item) => [item.redrawable, item.chart, item.url !== null])).toEqual([
+            [true, null, true],
+            [false, null, true],
             [
-                null,
+                false,
                 {
                     type: 'line',
                     labels: ['Oct 2 23:00', 'Oct 3 00:00'],
@@ -462,7 +462,7 @@ describe('explain-chart', () => {
                 true,
             ],
             [
-                null,
+                false,
                 {
                     type: 'bar',
                     labels: ['Safari'],
@@ -472,11 +472,11 @@ describe('explain-chart', () => {
                 },
                 true,
             ],
-            [null, null, true],
-            [null, null, true],
-            ['query-trends', null, true],
-            [null, null, true],
-            [null, null, true],
+            [false, null, true],
+            [false, null, true],
+            [true, null, true],
+            [false, null, true],
+            [false, null, true],
         ])
         expect(context.api.query({ projectId: '1' }).runQuery).toHaveBeenCalledWith({
             query: sql('by_hour'),
