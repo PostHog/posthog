@@ -2,7 +2,7 @@ import logging
 from typing import Union, cast
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Prefetch, QuerySet
 
 from django_scim import constants
 from django_scim.adapters import SCIMGroup
@@ -43,21 +43,33 @@ class PostHogSCIMGroup(SCIMGroup):
     def display_name(self) -> str:
         return self.obj.name
 
+    @staticmethod
+    def _readable_memberships() -> QuerySet[RoleMembership]:
+        return (
+            RoleMembership.objects.valid_for_authorization()
+            .filter(user__in=User.objects.humans())
+            .select_related("user")
+            .only("role_id", "user_id", "user__email")
+        )
+
+    @classmethod
+    def with_members(cls, queryset: QuerySet[Role]) -> QuerySet[Role]:
+        return queryset.prefetch_related(
+            Prefetch("roles", queryset=cls._readable_memberships(), to_attr="_scim_role_memberships")
+        )
+
     @property
     def members(self) -> list[dict]:
         """
         Return list of group members in SCIM format.
         """
-        role_memberships = (
-            RoleMembership.objects.filter(role=self.obj)
-            .valid_for_authorization()
-            .filter(user__in=User.objects.humans())
-            .select_related("user")
-        )
+        role_memberships = getattr(self.obj, "_scim_role_memberships", None)
+        if role_memberships is None:
+            role_memberships = self._readable_memberships().filter(role=self.obj)
         return [
             {
-                "value": str(rm.user.id),
-                "$ref": f"/scim/v2/{self._config.scim_slug}/Users/{rm.user.id}",
+                "value": str(rm.user_id),
+                "$ref": f"/scim/v2/{self._config.scim_slug}/Users/{rm.user_id}",
                 "display": rm.user.email,
             }
             for rm in role_memberships

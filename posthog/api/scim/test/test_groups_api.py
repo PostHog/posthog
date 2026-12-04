@@ -1,5 +1,8 @@
 import uuid
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -12,6 +15,7 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import UserType
+from posthog.models.utils import hash_key_value
 
 from products.access_control.backend.models.role import Role, RoleMembership
 
@@ -848,17 +852,45 @@ class TestSCIMGroupsAPI(APILicensedTest):
     def _create_groups(self, count: int) -> list[Role]:
         return [Role.objects.create(name=f"PagGroup{i}", organization=self.organization) for i in range(count)]
 
-    def test_groups_list_pagination_with_count(self):
-        self._create_groups(5)
+    def test_groups_list_pagination_with_count(self) -> None:
+        first_role, second_role, *_ = sorted(self._create_groups(5), key=lambda role: role.id)
+        RoleMembership.objects.create(role=first_role, user=self.user)
 
-        response = self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups", {"count": "2"})
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@example.com", None, type=UserType.SERVICE_ACCOUNT
+        )
+        RoleMembership.objects.create(role=second_role, user=service_account)
+
+        other_org = Organization.objects.create(name="Other Org")
+        other_user = User.objects.create_and_join(other_org, "member@example.org", None)
+        RoleMembership.objects.create(
+            role=second_role,
+            user=other_user,
+            organization_member=OrganizationMembership.objects.get(user=other_user, organization=other_org),
+        )
+
+        self.config.scim_token_digest = hash_key_value(self.plain_token)
+        self.config.save(update_fields=["scim_token_digest"])
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get("/scim/v2/Groups", {"count": "2"})
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["totalResults"] == 5
         assert data["itemsPerPage"] == 2
         assert data["startIndex"] == 1
-        assert len(data["Resources"]) == 2
+        assert [group["id"] for group in data["Resources"]] == [str(first_role.id), str(second_role.id)]
+        assert [group["members"] for group in data["Resources"]] == [
+            [
+                {
+                    "value": str(self.user.id),
+                    "$ref": f"/scim/v2/{self.config.scim_slug}/Users/{self.user.id}",
+                    "display": self.user.email,
+                }
+            ],
+            [],
+        ]
+        assert sum(f'FROM "{RoleMembership._meta.db_table}"' in query["sql"] for query in queries) == 1
 
     def test_groups_list_pagination_with_start_index(self):
         self._create_groups(5)

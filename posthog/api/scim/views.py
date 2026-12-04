@@ -518,7 +518,12 @@ class SCIMGroupsView(SCIMBaseView):
             queryset = PostHogSCIMGroup.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMGroup, config=config)
+            _build_scim_list_response(
+                PostHogSCIMGroup.with_members(queryset),
+                pagination=pagination,
+                adapter_cls=PostHogSCIMGroup,
+                config=config,
+            )
         )
 
     def post(self, request: Request, scim_slug: str | None = None) -> Response:
