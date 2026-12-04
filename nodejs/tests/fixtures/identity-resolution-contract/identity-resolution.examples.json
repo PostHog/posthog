@@ -5,6 +5,7 @@
     "case": "Process the `given` events in order, then the `when` events in order, in one project that starts with no persons. Then compare the project with `then`.",
     "event": "A wire event: `event`, `distinct_id`, optional `properties`, optional ISO 8601 `timestamp`. An event with no `timestamp` takes the time it is processed.",
     "mirrors": "Optional. The SDK acceptance scenario whose event stream this case replays. The `when` events are the events that scenario expects the SDK to send; the `given` events are a starting state chosen for the case.",
+    "intended": "Optional, on a case with `mirrors`. The outcome the SDK scenario most likely means to produce, in the same shape as `then`, when that differs from what ingestion does. `then` stays the contract. A difference between the two is a gap in the SDK scenario, to close by changing the events it sends.",
     "config": "Optional deployment settings the case needs. `merge_distinct_id_limit` is the merge limit.",
     "then.persons": "Every person that owns a distinct ID named in the case. `distinct_ids` is the full set the person owns, in any order. A distinct ID named in the case and listed for no person has no person. `properties`, when present, lists values the person must have; the person may have others. `created_at`, when present, is the exact value.",
     "then.warnings": "The ingestion warning types that the `when` events emit, in any order. An empty list means none.",
@@ -1360,6 +1361,10 @@
           "invalid_event_when_process_person_profile_is_false"
         ],
         "when_events": "dropped"
+      },
+      "intended": {
+        "persons": [],
+        "warnings": []
       }
     },
     {
@@ -1542,6 +1547,21 @@
           }
         ],
         "warnings": []
+      },
+      "intended": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "known user"
+            }
+          }
+        ],
+        "warnings": []
       }
     },
     {
@@ -1593,6 +1613,19 @@
         "warnings": [
           "cannot_merge_already_identified"
         ]
+      },
+      "intended": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000",
+              "anon-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
       }
     },
     {

@@ -59,6 +59,9 @@ interface ContractCase {
     given: ContractEvent[]
     when: ContractEvent[]
     then: ContractOutcome
+    mirrors?: { feature: string; scenario: string }
+    /** What the mirrored SDK scenario means to produce, present only where ingestion does something else. */
+    intended?: ContractOutcome
 }
 
 interface ValueTable {
@@ -231,6 +234,19 @@ describe('identity-resolution contract (PostHog/sdk-specs)', () => {
                 await replay(context, contractCase.given)
                 const whenUuids = await replay(context, contractCase.when)
                 await expectOutcome(context, clickhouse, whenUuids, contractCase.then)
+            }
+        )
+    }
+
+    // These fail until the SDK scenario sends events that produce the outcome it intends, and the case drops `intended`.
+    for (const contractCase of examples.cases.filter((candidate) => candidate.intended)) {
+        testWithTeamIngester(
+            `${contractCase.id}: produces what the SDK scenario intends (${contractCase.mirrors?.scenario})`,
+            { pluginServerConfig: serverConfig(contractCase.config) },
+            async (context) => {
+                await replay(context, contractCase.given)
+                const whenUuids = await replay(context, contractCase.when)
+                await expectOutcome(context, clickhouse, whenUuids, contractCase.intended!)
             }
         )
     }
