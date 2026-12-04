@@ -146,11 +146,13 @@ export class HogFlowScheduleService {
                 })
             }
 
-            if (data.failed.length > 0) {
-                schedulerFailedCounter.inc({ stage: 'process' }, data.failed.length)
+            const retrying = new Set(data.retrying)
+            const lost = data.failed.filter((scheduleId) => !retrying.has(scheduleId))
+            if (lost.length > 0) {
+                schedulerFailedCounter.inc({ stage: 'process' }, lost.length)
                 logger.error('HogFlowScheduleService: schedules failed to process', {
-                    count: data.failed.length,
-                    scheduleIds: data.failed,
+                    count: lost.length,
+                    scheduleIds: lost,
                 })
             }
 
