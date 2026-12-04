@@ -4,10 +4,26 @@ import { LemonBanner, LemonButton, LemonSkeleton, LemonTable } from '@posthog/le
 
 import { teamLogic } from 'scenes/teamLogic'
 
-import { UsageBucket, usageOverviewLogic } from '../../logics/usageOverviewLogic'
+import {
+    CUSTOM_AGENT_USAGE_BUCKET,
+    IMPLEMENTATION_USAGE_BUCKET,
+    UsageBucket,
+    usageOverviewLogic,
+} from '../../logics/usageOverviewLogic'
 import { SignalSourceProduct } from '../../types'
 import { getSourceProductMeta } from '../badges/sourceProductIcons'
 import { RecordedSpend } from './RecordedSpend'
+
+const TASK_BUCKETS: Record<string, { label: string; description: string }> = {
+    [IMPLEMENTATION_USAGE_BUCKET]: {
+        label: 'Implementation',
+        description: 'Usage for implementation tasks started in the last 30 days.',
+    },
+    [CUSTOM_AGENT_USAGE_BUCKET]: {
+        label: 'Custom agents',
+        description: 'Usage for custom agent tasks started in the last 30 days.',
+    },
+}
 
 export function UsageOverview(): JSX.Element {
     const { currentTeamId } = useValues(teamLogic)
@@ -38,7 +54,9 @@ export function UsageOverview(): JSX.Element {
                         render: (_, { sourceProduct }) =>
                             sourceProduct === SignalSourceProduct.SignalsScout
                                 ? 'Scouts'
-                                : (getSourceProductMeta(sourceProduct)?.label ?? sourceProduct),
+                                : (TASK_BUCKETS[sourceProduct]?.label ??
+                                  getSourceProductMeta(sourceProduct)?.label ??
+                                  sourceProduct),
                     },
                     {
                         title: 'Usage',
@@ -50,7 +68,8 @@ export function UsageOverview(): JSX.Element {
                                 description={
                                     sourceProduct === SignalSourceProduct.SignalsScout
                                         ? 'Usage for scout runs started and scout signals received in the last 30 days, including later research.'
-                                        : 'Accumulated processing usage for signals received in the last 30 days, including later research.'
+                                        : (TASK_BUCKETS[sourceProduct]?.description ??
+                                          'Accumulated processing usage for signals received in the last 30 days, including later research.')
                                 }
                             />
                         ),

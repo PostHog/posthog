@@ -7166,6 +7166,50 @@ class TestScoutSpendOverview(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
+    def test_spend_overview_totals_implementation_and_custom_agent_tasks(self) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        for team, kind, amount, finalized, age_days in [
+            (self.team, "reviewer_triggered_implementation", 300.5, True, 0),
+            (self.team, "scout_triggered_implementation", 100.25, False, 0),
+            (self.team, "custom_agent", 40, True, 0),
+            (self.team, "research", 999, True, 0),
+            (self.team, "reviewer_triggered_implementation", 999, True, 40),
+            (self.team, "custom_agent", 999, True, 40),
+            (other_team, "reviewer_triggered_implementation", 999, True, 0),
+            (other_team, "custom_agent", 999, True, 0),
+        ]:
+            owner: dict[str, object] = (
+                {"report": SignalReport.objects.create(team=team)}
+                if kind.endswith("_implementation")
+                else {"signal_id": uuid.uuid4()}
+                if kind == "research"
+                else {}
+            )
+            spend = SignalSpend.objects.for_team(team.id).create(
+                team_id=team.id,
+                kind=kind,
+                task_run_id=uuid.uuid4(),
+                spend=amount,
+                finalized_at=timezone.now() if finalized else None,
+                **owner,
+            )
+            SignalSpend.objects.for_team(team.id).filter(id=spend.id).update(
+                created_at=timezone.now() - timedelta(days=age_days)
+            )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/spend/")
+
+        assert response.status_code == 200, response.content
+        assert response.json()["implementation_spend"] == {"total_spend": 400.75, "incomplete": True}
+        assert response.json()["custom_agent_spend"] == {"total_spend": 40, "incomplete": False}
+
+    def test_spend_overview_task_totals_are_zero_without_receipts(self) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/spend/")
+
+        assert response.status_code == 200, response.content
+        assert response.json()["implementation_spend"] == {"total_spend": 0, "incomplete": False}
+        assert response.json()["custom_agent_spend"] == {"total_spend": 0, "incomplete": False}
+
     @parameterized.expand([("empty", False, 0), ("untracked", True, None)])
     def test_total_without_receipts(self, _name: str, has_run: bool, expected: float | None) -> None:
         if has_run:

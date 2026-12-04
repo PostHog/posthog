@@ -130211,6 +130211,10 @@ export namespace Schemas {
       scouts: ScoutSpend[];
       /** Total scout run usage in the period. */
       scout_spend: SpendAmount;
+      /** Total usage for implementation tasks started in the period, triggered by reviewers or scouts. */
+      implementation_spend: SpendAmount;
+      /** Total usage for custom agent tasks started in the period. */
+      custom_agent_spend: SpendAmount;
     }
 
     /**
