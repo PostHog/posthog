@@ -36,6 +36,7 @@ from .docs_pages import (
     ancestor_directories,
     changed_file_entry,
     changed_file_status,
+    changed_page_keys,
     companion_check,
     decoded_text,
     docs_folder_page_key,
@@ -157,6 +158,7 @@ STACKED_PULL_REQUEST_CLOSED = "stacked_pull_request_closed"
 STACKED_PULL_REQUEST_MOVED = "stacked_pull_request_moved"
 STACK_REFUSALS = (STACKED_PULL_REQUEST_CLOSED, STACKED_PULL_REQUEST_MOVED)
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+TITLE_PAGE_STATUSES = frozenset({"added", "modified", "removed"})
 DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed"]
 STALE_AFTER = timedelta(days=7)
 CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale", "closed_to_rerun"]
@@ -977,12 +979,13 @@ def publish_change(
     if github_app_login() is None:
         fail_draft(draft, "no_github_app_slug")
         return None
+    title = change_title(requests, sorted(changed_page_keys(changed_files, docs_folders, statuses=TITLE_PAGE_STATUSES)))
     commit = build_commit(
         github,
         writer.docs_repository,
         change,
         base_sha,
-        message=change_title(requests),
+        message=title,
     )
     joined = stored_joined_pull_request(task_id, team_id)
     if joined is not None:
@@ -996,7 +999,7 @@ def publish_change(
     if not publish_ref(github, writer.docs_repository, head_branch, commit):
         refuse_draft(draft, "branch_moved")
         return None
-    pull_request = open_pull_request(github, writer.docs_repository, requests, head_branch, flags, stacked)
+    pull_request = open_pull_request(github, writer.docs_repository, requests, title, head_branch, flags, stacked)
     if isinstance(pull_request, GitHubStepFailed):
         raise reported_step_failure(pull_request, team_id, task_run_id)
     store_pull_request(task_id, team_id, replace(pull_request, is_review_pending=True))
@@ -1501,13 +1504,14 @@ def open_pull_request(
     github: GitHubIntegration,
     docs_repository: str,
     requests: Sequence[DocsRequest],
+    title: str,
     head_branch: str,
     flags: DraftFlags,
     stacked: StackedPullRequest | None,
 ) -> WriterPullRequest | GitHubStepFailed:
     created = github.create_pull_request(
         docs_repository.split("/", 1)[1],
-        title=change_title(requests),
+        title=title,
         body=pull_request_body(requests, flags),
         head_branch=head_branch,
         base_branch=stacked.head_branch if stacked is not None else None,
