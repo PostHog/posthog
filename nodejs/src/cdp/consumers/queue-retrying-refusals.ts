@@ -36,29 +36,44 @@ export async function queueRetryingRefusals(
 ): Promise<EnqueueFailure | null> {
     const clock = options.clock ?? realClock
     const deadline = clock.now() + options.budgetMs
-    const chunks = chunk(invocations, options.chunkSize).map((runs) => ({ runs, mayHaveWritten: false }))
+    const chunks = chunk(invocations, options.chunkSize).map((runs) => ({
+        runs,
+        attempted: false,
+        mayHaveWritten: false,
+    }))
     let failure: EnqueueFailure | null = null
     let settleFailure: (failure: EnqueueFailure) => void = () => {}
     const failed = new Promise<EnqueueFailure>((resolve) => {
         settleFailure = resolve
     })
 
+    let failedOutside = false
     const fail = (error: unknown): void => {
         if (failure) {
             return
         }
-        failure = { error, mayBeQueued: chunks.flatMap((c) => (c.mayHaveWritten ? c.runs : [])) }
+        failure = {
+            error,
+            mayBeQueued: chunks.flatMap((c) => (c.mayHaveWritten || (failedOutside && !c.attempted) ? c.runs : [])),
+        }
         options.onFailure(error)
         settleFailure(failure)
     }
-    const failOnFence = (): void => fail(options.fence.reason)
+    const failOnFence = (): void => {
+        failedOutside = failure === null
+        fail(options.fence.reason)
+    }
     options.fence.addEventListener('abort', failOnFence, { once: true })
 
     const retriesStopped = (): boolean => failure !== null || options.fence.aborted || options.consumerEnding()
     const timeLeft = (): number => deadline - clock.now()
 
     const queueChunk = async (c: (typeof chunks)[number]): Promise<void> => {
-        for (let delayMs = FIRST_RETRY_DELAY_MS; !failure; delayMs = Math.min(delayMs * 2, MAX_RETRY_DELAY_MS)) {
+        if (failure && !failedOutside) {
+            return
+        }
+        c.attempted = true
+        for (let delayMs = FIRST_RETRY_DELAY_MS; ; delayMs = Math.min(delayMs * 2, MAX_RETRY_DELAY_MS)) {
             c.mayHaveWritten = true
             try {
                 await options.queue(c.runs)
@@ -85,9 +100,6 @@ export async function queueRetryingRefusals(
             return
         }
         for (const c of chunks) {
-            if (failure) {
-                return
-            }
             await queueChunk(c)
         }
     }
