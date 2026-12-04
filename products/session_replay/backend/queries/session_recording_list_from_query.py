@@ -195,6 +195,8 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         project_exposure_variant: bool = False,
         # For callers that read a short page as "no more matches", so a timeout must raise, not truncate.
         throw_on_timeout: bool = False,
+        # AND'd onto the query whatever its operand, as the test-account filters are.
+        required_properties: list[AnyPropertyFilter] | None = None,
         group_key_resolution_seconds: int = GROUP_KEY_RESOLUTION_MAX_SECONDS,
         # For callers that print the query rather than run it and need the same SQL on every build,
         # such as the rendered skill examples. Every "now"-relative bound then uses this instant.
@@ -225,6 +227,8 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         self._test_account_filters: list[AnyPropertyFilter] = []
         if expanded_query.filter_test_accounts:
             self._test_account_filters = expand_test_account_filters(team)
+        self._required_properties = list(required_properties or [])
+        self._test_account_filters = [*self._test_account_filters, *self._required_properties]
 
         # Route recording-type and $lib event filters from the user's property group to HAVING.
         # Recording metrics (duration, click_count, etc.) are aggregated columns that only exist
@@ -534,7 +538,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
             # the experiment's analysis counts. The query copy is cleared too, so everything
             # derived from it (scoped exclusion queries, blocklist probes) agrees with the
             # main query.
-            self._test_account_filters = []
+            self._test_account_filters = list(self._required_properties)
             self._query.filter_test_accounts = False
 
     def _join_experiment_exposure(self, parsed_query: ast.SelectQuery) -> None:
