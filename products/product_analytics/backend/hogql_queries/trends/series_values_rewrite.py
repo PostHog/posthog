@@ -230,6 +230,16 @@ class _StoredHours:
 
 
 @frozen
+class _Bucket:
+    start: datetime
+    end: datetime
+
+    @property
+    def key(self) -> datetime:
+        return self.start.replace(tzinfo=None)
+
+
+@frozen
 class _CountQuery:
     """The count query that Trends generates for one series, reduced to what the rewrite needs."""
 
@@ -687,14 +697,15 @@ def precomputed_series_values(
     )
 
 
-def _bucket_spans(runner: TrendsQueryRunner) -> list[tuple[datetime, datetime]]:
-    buckets = runner.query_date_range.all_values()
-    return list(zip(buckets, [*buckets[1:], runner.query_date_range.date_to() + timedelta(microseconds=1)]))
+def _buckets(runner: TrendsQueryRunner) -> list[_Bucket]:
+    starts = runner.query_date_range.all_values()
+    ends = [*starts[1:], runner.query_date_range.date_to() + timedelta(microseconds=1)]
+    return [_Bucket(start=start, end=end) for start, end in zip(starts, ends)]
 
 
 def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set[datetime]:
     stored_until = min(settled_until, _hour_start(runner.query_date_range.date_to().astimezone(UTC)))
-    return {bucket.replace(tzinfo=None) for bucket, end in _bucket_spans(runner) if end <= stored_until}
+    return {bucket.key for bucket in _buckets(runner) if bucket.end <= stored_until}
 
 
 def _as_served(
@@ -703,11 +714,11 @@ def _as_served(
     until = as_served_until[0] if as_served_until else None
     if until is None:
         return SeriesValuesAsServed(settled_hours=settled_hours)
-    spans = _bucket_spans(runner)
+    buckets = _buckets(runner)
     return SeriesValuesAsServed(
         settled_hours=settled_hours,
-        stored_buckets=frozenset(bucket.replace(tzinfo=None) for bucket, end in spans if end <= until),
-        split_bucket=next((bucket.replace(tzinfo=None) for bucket, end in spans if bucket < until < end), None),
+        stored_buckets=frozenset(bucket.key for bucket in buckets if bucket.end <= until),
+        split_bucket=next((bucket.key for bucket in buckets if bucket.start < until < bucket.end), None),
     )
 
 
