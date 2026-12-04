@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { type AnnotationSettings, annotationSettingsSchema } from '../../annotations/annotationSettings'
 import { BREAKDOWN_FILTER_TYPE } from '../../filters/breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../../filters/filtersContext'
 import { type FilterSpec, findFilterKind } from '../../filters/filterSpec'
@@ -55,6 +56,7 @@ export type ChartConfig = {
     click?: string
     /** The property a clicked item's label is a value of, such as `$device_type`, for a query that doesn't say, like SQL. */
     clickProperty?: string
+    annotations?: AnnotationSettings
 }
 
 export type ChartFilterOverrides = {
@@ -156,6 +158,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                 ignoredFilterTypes: z.array(z.string().min(1)).optional(),
                 click: z.string().min(1).max(100).optional(),
                 clickProperty: z.string().min(1).max(400).optional(),
+                annotations: annotationSettingsSchema.optional(),
                 filterOverrides: z
                     .strictObject({
                         replace: z.boolean().optional(),

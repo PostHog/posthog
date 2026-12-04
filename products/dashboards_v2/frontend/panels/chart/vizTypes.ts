@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { z } from 'zod'
 
 import type { ChartDisplayIcon } from 'lib/components/ChartFilter/chartDisplayOptions'
@@ -30,6 +30,7 @@ export type VizSpec<Options = unknown> = {
     ignoredFilterTypes?: string[]
     /** Whether it draws a compared query's previous period. Other kinds of chart run their query without a compare. */
     drawsPrevious?: boolean
+    drawsAnnotations?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
 }
@@ -54,6 +55,8 @@ export type VizProps<Options> = {
     options: Options
     /** Set when a click on an item can do something. A kind of chart that has clickable items calls it with what was clicked. */
     onItemClick?: (click: ChartClick) => void
+    /** Drawn inside the chart, such as annotation markers. A kind of chart that sets `drawsAnnotations` renders it. */
+    overlay?: ReactNode
 }
 
 export type OptionEditorProps<Value> = {

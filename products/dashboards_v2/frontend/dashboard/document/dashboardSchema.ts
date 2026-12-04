@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { AccessControlLevel } from '~/types'
 
+import { annotationSettingsSchema } from '../../annotations/annotationSettings'
 import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
     colorThemeIdSchema,
@@ -139,6 +140,7 @@ export const dashboardSchema = z.object({
     filters: z.array(dashboardFilterSchema).optional(),
     /** The saved color theme every chart draws with, unless its tile or section picks its own. */
     colorTheme: colorThemeIdSchema.optional(),
+    annotations: annotationSettingsSchema.optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 

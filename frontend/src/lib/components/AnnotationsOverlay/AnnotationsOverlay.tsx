@@ -78,6 +78,11 @@ function getInterpolatedDataPointX(dataIndex: number, getDataPointX: (index: num
     return xNext !== null ? xFloor + fraction * (xNext - xFloor) : xFloor
 }
 
+/** PostHog's own incident annotations, which carry these ids. */
+export function isSystemAnnotation(annotation: Pick<AnnotationType, 'id'>): boolean {
+    return annotation.id === -1 || annotation.id === -2
+}
+
 export interface AnnotationsOverlayProps {
     insightNumericId: AnnotationsOverlayLogicProps['insightNumericId']
     dates: string[]
@@ -431,10 +436,7 @@ function AnnotationsPopover({
 
     // Capture event when popup is shown with a system annotation
     useEffect(() => {
-        if (
-            isPopoverShown &&
-            popoverAnnotations.some((annotation: AnnotationType) => annotation.id === -1 || annotation.id === -2)
-        ) {
+        if (isPopoverShown && popoverAnnotations.some(isSystemAnnotation)) {
             posthog.capture('person_property_incident_annotation_viewed', {
                 annotation_count: popoverAnnotations.length,
                 has_system_annotation: true,
@@ -531,7 +533,7 @@ function AnnotationCard({ annotation }: { annotation: AnnotationType }): JSX.Ele
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { user: currentUser } = useValues(userLogic)
 
-    const isSystemAnnotation = annotation.id === -1 || annotation.id === -2
+    const isSystem = isSystemAnnotation(annotation)
     const heading = `${annotation.date_marker?.format('MMM DD, YYYY h:mm A')} (${shortTimeZone(timezone)}) – ${
         annotationScopeToName[annotation.scope]
     }-level`
@@ -542,7 +544,7 @@ function AnnotationCard({ annotation }: { annotation: AnnotationType }): JSX.Ele
     const authorLabel =
         authorEmail && currentUser?.email === authorEmail ? 'you' : authorName || authorEmail || 'an unknown user'
     const createdAt = humanFriendlyDetailedTime(annotation.created_at, 'MMMM DD, YYYY', 'h:mm A')
-    const editable = !isSystemAnnotation && !readOnly
+    const editable = !isSystem && !readOnly
     const handleEdit = (): void => openModalToEditAnnotation(annotation, insightId, annotationsOverlayProps.dashboardId)
     const handleDelete = (): void => deleteAnnotation(annotation)
 
@@ -552,7 +554,7 @@ function AnnotationCard({ annotation }: { annotation: AnnotationType }): JSX.Ele
                 heading={heading}
                 emoji={annotation.emoji}
                 content={annotation.content ?? ''}
-                isSystemAnnotation={isSystemAnnotation}
+                isSystemAnnotation={isSystem}
                 author={{ name: authorName, email: authorEmail, label: authorLabel }}
                 createdAt={createdAt}
                 onEdit={editable ? handleEdit : undefined}
@@ -564,7 +566,7 @@ function AnnotationCard({ annotation }: { annotation: AnnotationType }): JSX.Ele
     return (
         <li
             className={`AnnotationCard flex flex-col w-full p-3 rounded border list-none ${
-                isSystemAnnotation ? 'border-primary/30 bg-primary/5' : ''
+                isSystem ? 'border-primary/30 bg-primary/5' : ''
             }`}
         >
             <div className="flex items-center gap-2">
@@ -590,12 +592,10 @@ function AnnotationCard({ annotation }: { annotation: AnnotationType }): JSX.Ele
                 )}
             </div>
             <div className="mt-1 flex items-center gap-3">
-                {isSystemAnnotation && (
-                    <LemonBadge status="primary" size="small" className="flex-shrink-0" content="PostHog" />
-                )}
+                {isSystem && <LemonBadge status="primary" size="small" className="flex-shrink-0" content="PostHog" />}
                 <LazyTextContent text={annotation.content ?? ''} data-attr="annotation-overlay-rendered-content" />
             </div>
-            {!isSystemAnnotation && (
+            {!isSystem && (
                 <div className="leading-6 mt-2 flex flex-row items-center justify-between">
                     <div>
                         <ProfilePicture

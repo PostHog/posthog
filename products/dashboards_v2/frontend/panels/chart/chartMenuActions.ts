@@ -2,6 +2,8 @@ import { createElement } from 'react'
 
 import { ChartDisplayIcon } from 'lib/components/ChartFilter/ChartDisplayIcon'
 
+import { annotationMenuAction } from '../../annotations/annotationMenuAction'
+import { changeAnnotationSettings } from '../../annotations/annotationSettings'
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
@@ -118,6 +120,24 @@ export function chartMenuActions(
     ]
     if (current?.clickable && clickActions.length > 0) {
         actions.push(clickChoiceAction(clickActions, defaultClick, context))
+    }
+    // Horizontal bars have no time axis to mark.
+    const horizontal = (panel.config.viz.options as { orientation?: string } | undefined)?.orientation === 'horizontal'
+    if (current?.drawsAnnotations && !horizontal && context.annotationDefaults) {
+        actions.push(
+            annotationMenuAction({
+                dataAttr: 'dashboard-v2-chart-annotations',
+                settings: panel.config.annotations,
+                defaultLabel: 'Default',
+                inherited: context.annotationDefaults,
+                disabledReason,
+                onChange: (change) => {
+                    const { annotations: _, ...rest } = panel.config
+                    const annotations = changeAnnotationSettings(panel.config.annotations, change)
+                    setConfig(annotations ? { ...rest, annotations } : rest)
+                },
+            })
+        )
     }
     const options = current ? optionActions(current, context) : []
     if (options.length > 0) {
