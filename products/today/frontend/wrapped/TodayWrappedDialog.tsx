@@ -35,7 +35,12 @@ export function TodayWrappedDialog(): JSX.Element {
 
     return (
         <Dialog open={isOpen} onOpenChange={(open: boolean) => !open && closeWrapped(progress.current)}>
-            <DialogContent className="sm:max-w-120" data-attr="today-wrapped-dialog">
+            {/* The player carries its own close button over the picture, so the dialog hides its own while it plays. */}
+            <DialogContent
+                className="sm:max-w-120"
+                showCloseButton={stage !== 'ready'}
+                data-attr="today-wrapped-dialog"
+            >
                 <DialogHeader>
                     <DialogTitle>Your {year} Wrapped</DialogTitle>
                     <DialogDescription>A walk through this project's year with Max.</DialogDescription>
@@ -46,6 +51,7 @@ export function TodayWrappedDialog(): JSX.Element {
                         loadClip={loadClip}
                         onProgress={(value) => (progress.current = value)}
                         onCompleted={reportCompleted}
+                        onClose={() => closeWrapped(progress.current)}
                     />
                 ) : (
                     <Empty>

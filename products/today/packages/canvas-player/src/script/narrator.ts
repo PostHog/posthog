@@ -174,11 +174,60 @@ const BLINK_EVERY_MS = 3700
 const BLINK_MS = 260
 
 /** The narrator and its speech bubble: one character for the whole piece, posed from the plan alone. */
-/** `drawn` is the vector hedgehog with an outlined bubble. `poster` is an illustration the host supplies, with a soft bubble. */
+/** `drawn` is the outlined hedgehog with an outlined bubble. `poster` is the hedgehog doctor, with a soft bubble. */
 export type NarratorStyle = 'drawn' | 'poster'
 
-/** The key under which the host hands the poster guide's illustration to the renderer. */
-export const GUIDE_IMAGE = 'guide'
+// The poster guide: a hedgehog doctor in the brand illustration's colours, drawn as separate parts so that
+// its arms, legs and head can move the way the drawn narrator's do.
+const INK = '#320601'
+const PELT = '#a26045'
+const FACE = '#f7b985'
+const SCRUBS = '#5d90bc'
+const WHITE = '#ffffff'
+
+/** The mound of quills on the guide's back: a tall rounded hump with a flat base. */
+const MOUND: PathCommand[] = [
+    ['M', 50, -6],
+    ['L', -128, -6],
+    ['C', -206, -6, -220, -120, -196, -224],
+    ['C', -170, -330, -62, -372, 24, -356],
+    ['C', 78, -344, 84, -280, 72, -200],
+    ['Z'],
+]
+
+/** Quills as short dashes laid along arcs, the way the brand hedgehogs wear them. */
+const MOUND_QUILLS: PathCommand[] = (() => {
+    const commands: PathCommand[] = []
+    for (let ring = 0; ring < 5; ring++) {
+        const reach = 0.5 + ring * 0.105
+        const count = 7 + ring * 2
+        for (let i = 0; i < count; i++) {
+            const angle = ((-96 - (118 * (i + (ring % 2) * 0.5)) / count) * Math.PI) / 180
+            const cx = -44 + 158 * reach * Math.cos(angle)
+            const cy = -150 + 200 * reach * Math.sin(angle)
+            // Each dash lies along its arc, not across it.
+            const dx = -Math.sin(angle) * 8
+            const dy = Math.cos(angle) * 8 * 1.2
+            commands.push(['M', cx - dx, cy - dy], ['L', cx + dx, cy + dy])
+        }
+    }
+    return commands
+})()
+
+const TUBE: PathCommand[] = [
+    ['M', -34, -182],
+    ['C', -36, -120, -8, -112, 0, -112],
+    ['C', 8, -112, 36, -120, 34, -182],
+]
+const MUZZLE: PathCommand[] = [['M', -54, -178], ['C', -56, -252, 56, -252, 54, -178], ['Z']]
+const DOC_NOSE: PathCommand[] = [['M', -12, -234], ['L', 12, -234], ['L', 0, -220], ['Z']]
+const DOC_MOUTH: PathCommand[] = [
+    ['M', 0, -220],
+    ['L', 0, -210],
+    ['M', -16, -208],
+    ['Q', -8, -198, 0, -208],
+    ['Q', 8, -198, 16, -208],
+]
 
 export function narratorPose(plan: Plan, timeMs: number, style: NarratorStyle = 'drawn'): Shapes {
     const location = locate(plan, timeMs)
@@ -217,8 +266,8 @@ export function narratorPose(plan: Plan, timeMs: number, style: NarratorStyle = 
     const bubble = bubbleAt(plan.cues, timeMs)
     const cameraLeft = x - STAND_X
     const left = cameraLeft + Math.max(30, Math.min(200, WIDTH - 30 - bubble.width))
-    // The illustrated guide stands taller than the drawn one, so its bubble sits higher.
-    const bottom = style === 'poster' ? 1408 : BUBBLE_BOTTOM
+    // The doctor stands taller than the drawn hedgehog, so its bubble sits higher.
+    const bottom = style === 'poster' ? 1420 : BUBBLE_BOTTOM
     const top = bottom - bubble.height
     const lines = bubble.cue?.text.split('\n') ?? []
     const centre = left + bubble.width / 2
@@ -239,26 +288,82 @@ export function narratorPose(plan: Plan, timeMs: number, style: NarratorStyle = 
     const tailX = x + 38
 
     if (style === 'poster') {
+        const coat = { ...at, stroke: INK, strokeWidth: 6 }
+        const arm = (side: -1 | 1, rotation: number): Shapes => {
+            const shoulder = { translateX: x + side * 62, translateY: y - 158, originX: 0, originY: 0, rotation }
+            const name = side < 0 ? 'back' : 'front'
+            return {
+                [`doc-sleeve-${name}`]: rect(85 + (side > 0 ? 0.5 : 0), -16, -4, 32, 62, WHITE, 1, {
+                    ...shoulder,
+                    stroke: INK,
+                    strokeWidth: 6,
+                    radius: 15,
+                }),
+                [`doc-paw-${name}`]: circle(85.2 + (side > 0 ? 0.5 : 0), 0, 64, 15, PELT, 1, {
+                    ...shoulder,
+                    stroke: INK,
+                    strokeWidth: 6,
+                }),
+            }
+        }
+        const leg = (side: -1 | 1, lift: number): Shapes => {
+            const stepping = { translateX: x + side * 30, translateY: y - 12 * lift * walking }
+            const name = side < 0 ? 'back' : 'front'
+            return {
+                [`doc-leg-${name}`]: rect(82, -18, -44, 36, 30, SCRUBS, 1, {
+                    ...stepping,
+                    stroke: INK,
+                    strokeWidth: 6,
+                }),
+                [`doc-foot-${name}`]: rect(82.5, -22, -20, 46, 20, PELT, 1, {
+                    ...stepping,
+                    stroke: INK,
+                    strokeWidth: 6,
+                    radius: 9,
+                }),
+            }
+        }
         return {
-            'guide-shadow': path(80, SHADOW, 'rgba(0, 0, 0, 0.2)', 1, { translateX: x, translateY: STAND_Y }),
-            guide: {
-                type: 'image',
-                layer: 84,
-                props: {
-                    src: GUIDE_IMAGE,
-                    x: -228,
-                    y: -408,
-                    width: 424,
-                    height: 424,
-                    opacity: 1,
-                    translateX: x,
-                    // The illustration cannot move its limbs, so it sways on the walk and lifts a little as it talks.
-                    translateY: y - 5 * talk,
-                    rotation: 2.5 * stride * walking,
-                    originX: 0,
-                    originY: 0,
-                },
-            },
+            'doc-shadow': path(80, SHADOW, 'rgba(0, 0, 0, 0.2)', 1, { translateX: x, translateY: STAND_Y }),
+            'doc-mound': path(81, MOUND, PELT, 1, coat),
+            'doc-quills': path(81.5, MOUND_QUILLS, undefined, 1, { ...at, stroke: INK, strokeWidth: 5 }),
+            ...leg(-1, Math.max(0, stride)),
+            ...leg(1, Math.max(0, -stride)),
+            'doc-scrubs': rect(83, -62, -176, 124, 140, SCRUBS, 1, { ...coat, radius: 40 }),
+            'doc-coat-back': rect(83.5, -80, -180, 66, 156, WHITE, 1, { ...coat, radius: 22 }),
+            'doc-coat-front': rect(83.6, 14, -180, 66, 156, WHITE, 1, { ...coat, radius: 22 }),
+            'doc-badge': rect(83.7, -66, -138, 34, 24, '#a9d5f5', 1, { ...at, stroke: INK, strokeWidth: 4, radius: 4 }),
+            'doc-pocket': rect(83.8, 28, -92, 38, 36, WHITE, 1, { ...at, stroke: INK, strokeWidth: 5, radius: 8 }),
+            'doc-pen': rect(83.75, 44, -106, 8, 22, '#f0a23c', 1, { ...at, stroke: INK, strokeWidth: 3 }),
+            // The stethoscope hangs round the neck: a dark tube under a red one, so the red keeps the art's outline.
+            'doc-tube-edge': path(84, TUBE, undefined, 1, { ...at, stroke: INK, strokeWidth: 15 }),
+            'doc-tube': path(84.1, TUBE, undefined, 1, { ...at, stroke: '#c43625', strokeWidth: 7 }),
+            'doc-chestpiece': circle(84.2, 0, -104, 13, '#7fb0d8', 1, { ...at, stroke: INK, strokeWidth: 6 }),
+            ...arm(-1, 14 + swing + 46 * open + 6 * point),
+            ...arm(1, -14 - swing - 46 * open - 68 * point),
+            'doc-ear-back': circle(86, -62, -292, 22, FACE, 1, { ...head, stroke: INK, strokeWidth: 6 }),
+            'doc-ear-back-inner': circle(86.2, -62, -292, 10, '#c43625', 1, head),
+            'doc-ear-front': circle(86.4, 62, -292, 22, FACE, 1, { ...head, stroke: INK, strokeWidth: 6 }),
+            'doc-ear-front-inner': circle(86.6, 62, -292, 10, '#c43625', 1, head),
+            'doc-head': rect(87, -80, -306, 160, 136, FACE, 1, { ...head, stroke: INK, strokeWidth: 6, radius: 62 }),
+            'doc-muzzle': path(88, MUZZLE, '#c9956a', 1, { ...face, stroke: INK, strokeWidth: 6 }),
+            'doc-brow-back': rect(88.2, -52, -262, 36, 13, PELT, 1, {
+                ...face,
+                stroke: INK,
+                strokeWidth: 4,
+                radius: 4,
+            }),
+            'doc-brow-front': rect(88.3, 16, -262, 36, 13, PELT, 1, {
+                ...face,
+                stroke: INK,
+                strokeWidth: 4,
+                radius: 4,
+            }),
+            'doc-eye-back': rect(88.4, -42, -240 - eye, 15, eye * 2.2, INK, 1, { ...face, radius: Math.min(7.5, eye) }),
+            'doc-eye-front': rect(88.5, 27, -240 - eye, 15, eye * 2.2, INK, 1, { ...face, radius: Math.min(7.5, eye) }),
+            'doc-nose': path(88.7, DOC_NOSE, PELT, 1, { ...face, stroke: INK, strokeWidth: 4 }),
+            'doc-mouth': path(88.8, DOC_MOUTH, undefined, 1, { ...face, stroke: INK, strokeWidth: 5 }),
+            'doc-voice': circle(88.9, 0, -196, 1 + 5 * talk, INK, speaking, face),
             'bubble-shadow': rect(89, left, top + 10, bubble.width, bubble.height, 'rgba(0, 0, 0, 0.16)', bubble.open, {
                 radius: 34,
             }),

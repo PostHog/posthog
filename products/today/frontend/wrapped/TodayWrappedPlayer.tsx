@@ -2,12 +2,10 @@ import './TodayWrappedPlayer.scss'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { src as guideSrc } from '@posthog/brand/hoggies/png/doctor-1'
-import { IconFastForward, IconPauseFilled, IconPlayFilled, IconRewind } from '@posthog/icons'
+import { IconFastForward, IconPauseFilled, IconPlayFilled, IconRewind, IconX } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import {
-    GUIDE_IMAGE,
     Player,
     type Script,
     type ThemeName,
@@ -20,11 +18,13 @@ import { WrappedVoiceover } from './wrappedVoiceover'
 
 interface TodayWrappedPlayerProps {
     script: Script
-    /** `nature` is the drawn landscapes. `poster` is flat brand grounds with an illustrated guide. */
+    /** `nature` is the drawn landscapes. `poster` is flat brand grounds with the hedgehog doctor as guide. */
     theme?: ThemeName
     loadClip: (line: string) => Promise<Blob>
     onProgress: (progress: number) => void
     onCompleted: () => void
+    /** Shows a close button over the picture when given. */
+    onClose?: () => void
 }
 
 export function TodayWrappedPlayer({
@@ -33,11 +33,13 @@ export function TodayWrappedPlayer({
     loadClip,
     onProgress,
     onCompleted,
+    onClose,
 }: TodayWrappedPlayerProps): JSX.Element {
     const compiled = useMemo(() => compileScript(script, { theme }), [script, theme])
     const timeline = useMemo(() => buildTimeline(compiled.reel), [compiled])
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const barRef = useRef<HTMLInputElement>(null)
+    const fillRefs = useRef<(HTMLSpanElement | null)[]>([])
     const playerRef = useRef<Player | null>(null)
     const voiceRef = useRef<WrappedVoiceover | null>(null)
     const callbacks = useRef({ onProgress, onCompleted })
@@ -54,21 +56,13 @@ export function TodayWrappedPlayer({
             return
         }
         const voice = new WrappedVoiceover(compiled.cues, loadClip)
-        // The poster's guide is an illustration. Until it has loaded the walk plays without it, then it is drawn in.
-        const images: Record<string, CanvasImageSource> = {}
-        const guide = new Image()
-        guide.onload = () => {
-            images[GUIDE_IMAGE] = guide
-            playerRef.current?.redraw()
-        }
-        guide.src = guideSrc
         const player = new Player({
             timeline,
             draw: (timeMs) => {
                 // The backing store follows the element's size, so the picture stays sharp on dense displays.
                 const scale = canvas.width / timeline.width
                 context.setTransform(scale, 0, 0, scale, 0, 0)
-                renderFrame(context, timeline, timeMs, { images })
+                renderFrame(context, timeline, timeMs)
             },
         })
         const resize = new ResizeObserver(() => {
@@ -89,6 +83,14 @@ export function TodayWrappedPlayer({
             if (barRef.current) {
                 barRef.current.value = String(progress)
             }
+            // Each line fills over its own section: full for the sections behind, empty for the ones ahead.
+            timeline.scenes.forEach((scene, index) => {
+                const fill = fillRefs.current[index]
+                if (fill) {
+                    const done = (state.timeMs - scene.startMs) / Math.max(1, scene.endMs - scene.startMs)
+                    fill.style.width = `${Math.min(1, Math.max(0, done)) * 100}%`
+                }
+            })
             if (state.ended && !completed) {
                 completed = true
                 callbacks.current.onCompleted()
@@ -99,7 +101,6 @@ export function TodayWrappedPlayer({
         player.play()
 
         return () => {
-            guide.onload = null
             unsubscribe()
             resize.disconnect()
             player.destroy()
@@ -120,7 +121,55 @@ export function TodayWrappedPlayer({
 
     return (
         <div className="TodayWrappedPlayer" data-attr="today-wrapped-player">
-            <canvas ref={canvasRef} className="TodayWrappedPlayer__canvas" aria-label={`Your ${script.year} Wrapped`} />
+            <div className="TodayWrappedPlayer__stage">
+                <canvas
+                    ref={canvasRef}
+                    className="TodayWrappedPlayer__canvas"
+                    aria-label={`Your ${script.year} Wrapped`}
+                />
+                <div className="TodayWrappedPlayer__sections">
+                    {timeline.scenes.map((scene, index) => (
+                        <button
+                            key={scene.id}
+                            type="button"
+                            className="TodayWrappedPlayer__section"
+                            aria-label={`Go to part ${index + 1} of ${timeline.scenes.length}`}
+                            aria-current={index === sceneIndex ? 'step' : undefined}
+                            onClick={() => playerRef.current?.seekToScene(index)}
+                            data-attr="today-wrapped-section"
+                        >
+                            <span
+                                ref={(element) => {
+                                    fillRefs.current[index] = element
+                                }}
+                                className="TodayWrappedPlayer__section-fill"
+                            />
+                        </button>
+                    ))}
+                </div>
+                <div className="TodayWrappedPlayer__actions">
+                    <button
+                        type="button"
+                        className="TodayWrappedPlayer__action"
+                        aria-label={playing ? 'Pause' : 'Play'}
+                        onClick={() => (playing ? playerRef.current?.pause() : playerRef.current?.play())}
+                        data-attr="today-wrapped-play-pause"
+                    >
+                        {playing ? <IconPauseFilled /> : <IconPlayFilled />}
+                    </button>
+                    {onClose ? (
+                        <button
+                            type="button"
+                            className="TodayWrappedPlayer__action"
+                            aria-label="Close"
+                            onClick={onClose}
+                            data-attr="today-wrapped-close"
+                        >
+                            <IconX />
+                        </button>
+                    ) : null}
+                </div>
+            </div>
             <input
                 ref={barRef}
                 type="range"
@@ -137,7 +186,7 @@ export function TodayWrappedPlayer({
                 <Button
                     variant="outline"
                     size="icon-sm"
-                    aria-label="Previous scene"
+                    aria-label="Previous part"
                     disabled={sceneIndex === 0}
                     onClick={() => playerRef.current?.seekToScene(sceneIndex - 1)}
                     data-attr="today-wrapped-previous"
@@ -147,16 +196,7 @@ export function TodayWrappedPlayer({
                 <Button
                     variant="outline"
                     size="icon-sm"
-                    aria-label={playing ? 'Pause' : 'Play'}
-                    onClick={() => (playing ? playerRef.current?.pause() : playerRef.current?.play())}
-                    data-attr="today-wrapped-play-pause"
-                >
-                    {playing ? <IconPauseFilled /> : <IconPlayFilled />}
-                </Button>
-                <Button
-                    variant="outline"
-                    size="icon-sm"
-                    aria-label="Next scene"
+                    aria-label="Next part"
                     disabled={sceneIndex >= timeline.scenes.length - 1}
                     onClick={() => playerRef.current?.seekToScene(sceneIndex + 1)}
                     data-attr="today-wrapped-next"

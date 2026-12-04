@@ -62,6 +62,7 @@ function WrappedPlayground({ theme }: { theme: ThemeName }): JSX.Element {
                     loadClip={noClips}
                     onProgress={() => {}}
                     onCompleted={() => {}}
+                    onClose={() => {}}
                 />
             </div>
         </main>
