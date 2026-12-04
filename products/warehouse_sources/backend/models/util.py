@@ -24,7 +24,7 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 
-from posthog.security.url_validation import is_url_allowed
+from posthog.security.url_validation import has_ambiguous_authority, is_url_allowed
 
 if TYPE_CHECKING:
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
@@ -906,6 +906,12 @@ def validate_warehouse_table_url_pattern(url_pattern: str | None) -> tuple[bool,
 
     if not parsed.hostname:
         return False, "URL pattern must include a valid hostname."
+
+    if "@" in parsed.netloc or has_ambiguous_authority(url_pattern):
+        return (
+            False,
+            "URL pattern must not contain user information or ambiguous host syntax. Enter a storage URL without credentials.",
+        )
 
     normalized_hostname = parsed.hostname.lower().strip().rstrip(".")
 
