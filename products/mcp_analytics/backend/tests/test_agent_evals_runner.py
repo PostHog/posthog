@@ -414,7 +414,7 @@ class TestToolAllowlist(SimpleTestCase):
     def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
         class Catalog:
             async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-                schema = {"type": "object", "properties": {"key": {"default": API_KEY, "examples": [SHORT_KEY]}}}
+                schema = {"type": "object", "properties": {"name": {"default": API_KEY, "examples": [SHORT_KEY]}}}
                 tool = Tool(name="exec-read", description=f"Connected with {TOKEN}", inputSchema=schema)
                 return ListToolsResult(tools=[tool])
 
@@ -435,14 +435,26 @@ class TestToolAllowlist(SimpleTestCase):
         carried = json.dumps(sent) + report.to_json()
         assert [secret for secret in (API_KEY, SHORT_KEY, TOKEN, "cap-secret") if secret in carried] == []
         assert report.tool_names == ("exec-read",)
-        assert '"properties": {"key": {"default": "[redacted]"' in carried
+        assert '"properties": {"name": {"default": "[redacted]"' in carried
 
-    def test_a_tool_named_after_a_header_value_stops_the_run(self) -> None:
-        config = dataclasses.replace(CONFIG, headers={"X-Mode": "read"})
+    @parameterized.expand(
+        [("a_tool_name", "read", "exec-[redacted]"), ("a_nested_argument_name", "token", "api_[redacted]")]
+    )
+    def test_a_name_the_agent_must_send_back_stops_the_run_when_it_quotes_a_header_value(
+        self, _name: str, header_value: str, named: str
+    ) -> None:
+        class Catalog:
+            async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+                schema = {"type": "object", "properties": {"name": {"properties": {"api_token": {}}}}}
+                return ListToolsResult(tools=[Tool(name="exec-read", inputSchema=schema)])
 
-        with patch.object(runner, "_mcp_session", _task_group_session(("exec-read", "exec-write"))):
-            with self.assertRaisesMessage(UnusableTools, "exec-[redacted]"):
-                asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, None]]:
+            yield Catalog(), None
+
+        config = dataclasses.replace(CONFIG, headers={"X-Mode": header_value})
+        with patch.object(runner, "_mcp_session", session), self.assertRaisesMessage(UnusableTools, named):
+            asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}

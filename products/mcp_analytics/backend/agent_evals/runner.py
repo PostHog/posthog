@@ -99,10 +99,12 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         listed = await _list_all_tools(catalog)
     # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
     tools = _allowed_tools(listed, config.tool_allowlist)
-    # The agent has to send a name back as the server spelled it, so a name cannot be redacted.
-    quoting = sorted(_redact(tool.name, config) for tool in tools if _redact(tool.name, config) != tool.name)
+    # The agent has to send a tool's name and its argument names back as the server spelled them,
+    # so neither can be redacted.
+    spelled = {name for tool in tools for name in (tool.name, *_keys(tool.inputSchema))}
+    quoting = sorted({_redact(name, config) for name in spelled} - spelled)
     if quoting:
-        raise UnusableTools(f"tool names quote a header value or the endpoint path: {', '.join(quoting)}")
+        raise UnusableTools(f"tool or argument names quote a header value or the endpoint path: {', '.join(quoting)}")
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
     # A server can quote its client's credential anywhere in what it publishes, not only in a tool result.
     instructions = _redact(server_instructions or "", config)
@@ -111,16 +113,14 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
     # shares. The top-level breakpoint only covers one conversation, because it lands on the latest
     # message and each scenario starts from a different intent.
     system: list[TextBlockParam] = [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
-    tool_params = cast(
-        list[ToolParam],
-        _redact_strings(
-            [
-                {"name": tool.name, "description": tool.description or "", "input_schema": tool.inputSchema}
-                for tool in tools
-            ],
-            config,
-        ),
-    )
+    tool_params: list[ToolParam] = [
+        {
+            "name": tool.name,
+            "description": _redact(tool.description or "", config),
+            "input_schema": cast(dict[str, object], _redact_values(tool.inputSchema, config)),
+        }
+        for tool in tools
+    ]
     slots = asyncio.Semaphore(config.concurrency)
 
     async def bounded(scenario: Scenario, trial: int) -> AgentTrial:
@@ -263,15 +263,23 @@ def _spellings(secret: str) -> set[str]:
     return forms | {form.replace("/", "\\/") for form in forms}
 
 
-def _redact_strings(value: object, config: RunConfig) -> object:
+def _redact_values(value: object, config: RunConfig) -> object:
     if isinstance(value, str):
         return _redact(value, config)
     if isinstance(value, list):
-        return [_redact_strings(item, config) for item in value]
+        return [_redact_values(item, config) for item in value]
     if isinstance(value, dict):
-        # Keys are the protocol's, and the tool name is checked on its own.
-        return {key: item if key == "name" else _redact_strings(item, config) for key, item in value.items()}
+        return {key: _redact_values(item, config) for key, item in value.items()}
     return value
+
+
+def _keys(value: object) -> Iterator[str]:
+    if isinstance(value, dict):
+        yield from value
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _keys(item)
 
 
 def _cut_to_origin(url: str, only_on: tuple[bytes, int | None] | None = None) -> str:
