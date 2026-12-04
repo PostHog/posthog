@@ -56,7 +56,7 @@ export function TransactionalPushMetrics({ actions }: { actions: JSX.Element }):
                 dataSource={rows}
                 loading={pushStatsLoading}
                 rowKey="template_id"
-                pagination={{ pageSize: PAGE_SIZE, hideOnSinglePage: true }}
+                pagination={{ pageSize: PAGE_SIZE, hideOnSinglePage: true, useUrl: false }}
                 data-attr="transactional-push-metrics-by-push"
                 columns={[
                     {
