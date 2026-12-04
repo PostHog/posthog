@@ -17,6 +17,7 @@ from posthog.models.user import User
 from posthog.permissions import AccessControlPermission
 
 from ..facade.api import validate_clustering_filters
+from ..facade.clustering import cluster_trends_enabled
 from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
 from ..models.clustering_job import DEFAULT_LEVEL_SPECS, ClusteringJob
@@ -25,6 +26,11 @@ from .metrics import llma_track_latency
 
 @extend_schema_serializer(many=False)
 class ClusteringConfigSerializer(serializers.ModelSerializer):
+    trends_enabled = serializers.SerializerMethodField()
+
+    def get_trends_enabled(self, config: ClusteringConfig) -> bool:
+        return config.enabled and cluster_trends_enabled(config.team_id)
+
     enabled = serializers.BooleanField(help_text="Whether this project has opted in to automated clustering.")
     event_filters = serializers.ListField(
         child=serializers.DictField(child=serializers.JSONField()),
@@ -35,6 +41,7 @@ class ClusteringConfigSerializer(serializers.ModelSerializer):
         model = ClusteringConfig
         fields = [
             "enabled",
+            "trends_enabled",
             "event_filters",
             "created_at",
             "updated_at",

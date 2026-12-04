@@ -5,12 +5,12 @@ from django.conf import settings
 
 import posthoganalytics
 
-PILOT_FLAG = "ai-observability-generation-trends"
+PILOT_FLAG = "ai-observability-cluster-trends"
 
 
 def enabled_jobs() -> set[tuple[int, UUID]]:
     flag = posthoganalytics.get_feature_flag_result(
-        PILOT_FLAG, "generation-trend-scheduler", send_feature_flag_events=False
+        PILOT_FLAG, "cluster-trend-scheduler", send_feature_flag_events=False
     )
     if not flag or not flag.enabled or not isinstance(flag.payload, dict):
         return set()
@@ -34,4 +34,4 @@ def history_scope(job_scope: str) -> str:
 
 
 def snapshot_run_id(team_id: int, level: str, job_id: str, scope: str, day: date) -> str:
-    return f"{team_id}_{level}_{day:%Y%m%d}_000000_{job_id}_{scope.split(':')[-1]}_daily"
+    return f"{team_id}_{level}_{day:%Y%m%d}_000000_{job_id}_{scope}_daily"

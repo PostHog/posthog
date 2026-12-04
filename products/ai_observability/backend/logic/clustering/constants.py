@@ -1,3 +1,7 @@
+from typing import Literal
+
+ClusterTrendLevel = Literal["trace", "generation"]
+
 # HDBSCAN requires at least five items per group and disallows a single cluster by default.
 MIN_CLUSTERING_ITEMS = 10
 TRACE_LOOKBACK_DAYS = 7

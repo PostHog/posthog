@@ -100,8 +100,17 @@ export interface ClusteringRun {
     level?: ClusteringLevel // $ai_clustering_level - "trace" or "generation"
 }
 
-export function getClusterSummaryCutoff(runId: string, windowEnd: string, storedCutoff?: string): string | undefined {
-    return storedCutoff || (runId.endsWith('_daily') ? dayjs.utc(windowEnd).add(6, 'hours').toISOString() : undefined)
+export function getClusterSummaryCutoff(
+    event: string | undefined,
+    windowEnd: string,
+    storedCutoff?: string
+): string | undefined {
+    return (
+        storedCutoff ||
+        (event === '$ai_trace_trend_day' || event === '$ai_generation_trend_day'
+            ? dayjs.utc(windowEnd).add(6, 'hours').toISOString()
+            : undefined)
+    )
 }
 
 // Run option for the dropdown selector

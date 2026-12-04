@@ -2,7 +2,7 @@ import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 
-import type { GenerationTrendDayApi, GenerationTrendGroupApi } from '../generated/api.schemas'
+import type { ClusterTrendDayApi, ClusterTrendGroupApi } from '../generated/api.schemas'
 
 export function ClusterHistoryModal({
     group,
@@ -11,10 +11,10 @@ export function ClusterHistoryModal({
     onSelect,
     onClose,
 }: {
-    group: GenerationTrendGroupApi
-    days: GenerationTrendDayApi[]
+    group: ClusterTrendGroupApi
+    days: ClusterTrendDayApi[]
     selected: string
-    onSelect: (day: GenerationTrendDayApi) => void
+    onSelect: (day: ClusterTrendDayApi) => void
     onClose: () => void
 }): JSX.Element {
     return (
@@ -23,14 +23,15 @@ export function ClusterHistoryModal({
             onClose={onClose}
             title={group.title}
             width={520}
-            description={`Share of sampled ${days[0]?.analysis_level === 'trace' ? 'traces' : 'generations'} · First seen ${dayjs.utc(group.first_seen).format('MMM D, YYYY')}`}
+            description={`Share of sampled ${days[0]?.analysisLevel === 'trace' ? 'traces' : 'generations'} · First seen ${dayjs.utc(group.firstSeen).format('MMM D, YYYY')}`}
         >
             <div className="divide-y">
                 {days
-                    .filter((d) => d.day >= group.first_seen)
+                    .filter((d) => d.day >= group.firstSeen)
                     .map((day) => {
-                        const count = day.groups.find((g) => g.id === group.id)?.count ?? 0
-                        const share = day.clustered && day.sampled ? (100 * count) / day.sampled : null
+                        const row = day.groups.find((g) => g.id === group.id)
+                        const count = row?.count ?? 0
+                        const share = day.clustered && day.sampled ? (row?.share ?? 0) : null
                         return (
                             <div key={day.day} className="flex items-center gap-3 py-1">
                                 <div className="flex w-24 shrink-0 items-center">

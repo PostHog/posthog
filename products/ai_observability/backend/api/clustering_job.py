@@ -1,11 +1,8 @@
 from typing import Any
 
 from django.db import IntegrityError, transaction
-from django.db.models import Func, JSONField, Min, Value
 
-from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status, viewsets
-from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,13 +16,9 @@ from products.access_control.backend.presentation.access_control import AccessCo
 from products.cohorts.backend.models.cohort import Cohort
 
 from ..facade.api import validate_clustering_filters
-from ..logic.clustering.constants import MAX_JOBS_PER_TEAM, MIN_CLUSTERING_ITEMS
-from ..logic.clustering.eligibility_queries import load_clustering_enabled_team_ids
-from ..logic.clustering.scope import scope_key
-from ..logic.clustering.trend_config import enabled_jobs, history_scope, snapshot_run_id
+from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
-from ..models.clustering_job import ClusteringAnalysisLevel, ClusteringJob
-from ..models.generation_trends import GenerationTrendDay
+from ..models.clustering_job import ClusteringJob
 from .metrics import llma_track_latency
 
 _COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
@@ -110,88 +103,16 @@ class ClusteringJobSerializer(serializers.ModelSerializer):
         return value
 
 
-class GenerationTrendGroupSerializer(serializers.Serializer):
-    id = serializers.UUIDField()
-    title = serializers.CharField()
-    description = serializers.CharField(required=False, allow_blank=True)
-    first_seen = serializers.DateField(read_only=True)
-    count = serializers.IntegerField()
-    examples = serializers.ListField(child=serializers.CharField())
-
-
-class GenerationTrendDaySerializer(serializers.Serializer):
-    job_id = serializers.UUIDField()
-    job_name = serializers.CharField()
-    run_id = serializers.CharField(read_only=True)
-    analysis_level = serializers.ChoiceField(choices=ClusteringAnalysisLevel.choices, read_only=True)
-    day = serializers.DateField()
-    sampled = serializers.IntegerField()
-    clustered = serializers.BooleanField()
-    baseline_only = serializers.BooleanField(read_only=True)
-    unassigned = serializers.IntegerField()
-    groups = GenerationTrendGroupSerializer(many=True)
-
-
 class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     """CRUD for clustering job configurations (max 10 per team)."""
 
     scope_object = "ai_observability_clusters"
-    scope_object_read_actions = ["list", "retrieve", "trend_history"]
     permission_classes = [IsAuthenticated, AccessControlPermission]
     serializer_class = ClusteringJobSerializer
     queryset = ClusteringJob.objects.supported()
 
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")
-
-    @extend_schema(responses=GenerationTrendDaySerializer(many=True))
-    @action(detail=False, methods=["get"], pagination_class=None)
-    def trend_history(self, request: Request, **kwargs) -> Response:
-        job_ids = [job for team, job in enabled_jobs() if team == self.team_id]
-        if not job_ids or self.team_id not in load_clustering_enabled_team_ids([self.team_id]):
-            return Response([])
-        history = []
-        for job in self.get_queryset().filter(pk__in=job_ids, enabled=True):
-            scope = history_scope(scope_key(job.analysis_level, job.event_filters))
-            snapshots = GenerationTrendDay.objects.for_team(self.team_id).filter(
-                job=job,
-                scope=scope,
-                pending_membership__isnull=True,
-            )
-            rows = snapshots.order_by("-day").values("job_id", "day", "sampled", "unassigned", "groups")
-            days = list(rows[:30])
-            baseline = None
-            if len(days) == 30:
-                baseline = rows.filter(day__lt=days[-1]["day"], sampled__gte=MIN_CLUSTERING_ITEMS).first()
-                if baseline:
-                    days.append(baseline)
-            first_seen = {group["id"]: day["day"] for day in days for group in day["groups"]}
-            if baseline and first_seen:
-                older = (
-                    snapshots.filter(day__lt=days[-1]["day"])
-                    .annotate(
-                        group_id=Func("groups", Value("$[*].id"), function="jsonb_path_query", output_field=JSONField())
-                    )
-                    .order_by()
-                    .values("group_id")
-                    .annotate(first_day=Min("day"))
-                    .values_list("group_id", "first_day")
-                )
-                first_seen.update(older)
-            for day in days:
-                for group in day["groups"]:
-                    group["first_seen"] = first_seen[group["id"]]
-                history.append(
-                    {
-                        **day,
-                        "baseline_only": day is baseline,
-                        "job_name": job.name,
-                        "analysis_level": job.analysis_level,
-                        "run_id": snapshot_run_id(job.team_id, job.analysis_level, str(job.id), scope, day["day"]),
-                        "clustered": day["sampled"] >= MIN_CLUSTERING_ITEMS,
-                    }
-                )
-        return Response(GenerationTrendDaySerializer(history, many=True).data)
 
     @llma_track_latency("llma_clustering_job_list")
     @monitor(feature=None, endpoint="llma_clustering_job_list", method="GET")

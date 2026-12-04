@@ -48,7 +48,7 @@ class TestTraceClusteringCoordinatorWorkflow:
             patch("temporalio.workflow.execute_child_workflow", new=children),
             pytest.raises(ChildWorkflowError, match="Job disabled"),
         ):
-            await TraceClusteringCoordinatorWorkflow().run(TraceClusteringCoordinatorInputs(generation_trends=True))
+            await TraceClusteringCoordinatorWorkflow().run(TraceClusteringCoordinatorInputs(cluster_trends=True))
         assert [call.args[1] for call in children.await_args_list] == [targets[0], targets[2], targets[3]]
 
     @pytest.mark.parametrize(

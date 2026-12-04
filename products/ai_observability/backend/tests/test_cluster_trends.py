@@ -9,23 +9,15 @@ from django.test import override_settings
 
 import numpy as np
 
-from products.ai_observability.backend.logic.clustering.generation_trends import describe_groups, match_groups
+from products.ai_observability.backend.logic.clustering.cluster_trends import DailyGroup, describe_groups, match_groups
 from products.ai_observability.backend.logic.clustering.trend_config import enabled_jobs
 from products.ai_observability.backend.logic.clustering.trend_run import TrendItem, snapshot_clusters
-from products.ai_observability.backend.models import (
-    ClusteringConfig,
-    ClusteringJob,
-    GenerationTrend,
-    GenerationTrendDay,
-)
-from products.ai_observability.backend.temporal.generation_trends import (
-    _checkpoint_labels,
-    plan_trend_days,
-    process_trend_day,
-)
+from products.ai_observability.backend.logic.clustering.trend_write_queries import checkpoint_labels
+from products.ai_observability.backend.models import ClusteringConfig, ClusteringJob, ClusterTrend, ClusterTrendDay
+from products.ai_observability.backend.temporal.cluster_trends import plan_trend_days, process_trend_day
 
 
-class TestGenerationTrends(TestCase):
+class TestClusterTrends(TestCase):
     def test_native_rows_use_the_finalized_group_and_keep_noise_out_of_its_members(self):
         items = [
             TrendItem(
@@ -66,7 +58,34 @@ class TestGenerationTrends(TestCase):
 
 
 class TestDailyTrendLabels(BaseTest):
-    @patch("products.ai_observability.backend.temporal.generation_trends.enabled_jobs")
+    @patch("products.ai_observability.backend.logic.clustering.trend_vector_queries.store_vectors")
+    @patch("products.ai_observability.backend.temporal.cluster_trends.enabled_jobs")
+    def test_retry_delivers_the_committed_membership_without_recomputing(self, targets, store):
+        job = ClusteringJob.objects.create(team=self.team, name="Support", analysis_level="trace")
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
+        targets.return_value = {(self.team.id, job.id)}
+        day = plan_trend_days("2026-01-15T07:00:00+00:00")[0]
+        items = [
+            TrendItem(id=str(i), trace_id=str(i), embedding=[1, i + 1], timestamp=day.day.isoformat())
+            for i in range(10)
+        ]
+        group = DailyGroup(center=np.array([0.2, 0.8]), members=[item.id for item in items], examples=["1"])
+        prepare = Mock(return_value=(items, [group]))
+        label = Mock(return_value={0: {"title": "Delivery", "description": "Delivery questions"}})
+        deliver = Mock(side_effect=[TimeoutError, None])
+        with self.assertRaises(TimeoutError):
+            process_trend_day(day, prepare, label, deliver)
+        process_trend_day(day, prepare, label, deliver)
+        assert deliver.call_args_list[0] == deliver.call_args_list[1]
+        assert deliver.call_args.args[-1]["groups"][0]["first_seen"] == day.day.isoformat()
+        assert ClusterTrend.objects.for_team(self.team.id).get(job=job).first_seen == day.day
+        prepare.assert_called_once()
+        label.assert_called_once()
+        store.assert_called_once()
+
+    @patch("products.ai_observability.backend.temporal.cluster_trends.enabled_jobs")
     def test_first_day_is_retried_before_the_backfill_advances(self, targets):
         job = ClusteringJob.objects.create(team=self.team, name="Bookings", analysis_level="trace")
         self.organization.is_ai_data_processing_approved = True
@@ -83,10 +102,16 @@ class TestDailyTrendLabels(BaseTest):
 
     def test_delivery_retry_preserves_the_same_cluster_label_in_history_and_the_run(self):
         job = ClusteringJob.objects.create(team=self.team, name="Bookings", analysis_level="trace")
-        group = GenerationTrend.objects.for_team(self.team.id).create(
-            team=self.team, job=job, scope="scope", number=0, title="", vector_date=date(2026, 1, 2)
+        group = ClusterTrend.objects.for_team(self.team.id).create(
+            team=self.team,
+            job=job,
+            scope="scope",
+            number=0,
+            title="",
+            first_seen=date(2026, 1, 2),
+            vector_date=date(2026, 1, 2),
         )
-        snapshot = GenerationTrendDay.objects.for_team(self.team.id).create(
+        snapshot = ClusterTrendDay.objects.for_team(self.team.id).create(
             team=self.team,
             job=job,
             scope=group.scope,
@@ -100,8 +125,8 @@ class TestDailyTrendLabels(BaseTest):
             },
         )
         label = {"title": "Booking changes", "description": "- Changes to upcoming bookings\n- Date and time requests"}
-        _checkpoint_labels(snapshot, {0: label})
-        saved = _checkpoint_labels(snapshot, {0: {"title": "A second response", "description": "Different wording"}})
+        checkpoint_labels(snapshot, {0: label})
+        saved = checkpoint_labels(snapshot, {0: {"title": "A second response", "description": "Different wording"}})
         self.assertEqual(saved.groups[0]["title"], label["title"])
         self.assertEqual(saved.groups[0]["description"], label["description"])
         assert saved.pending_membership is not None

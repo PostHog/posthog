@@ -5,9 +5,9 @@ import { LemonButton, LemonTable, LemonTag, Link, Tooltip } from '@posthog/lemon
 
 import { urls } from 'scenes/urls'
 
-import type { GenerationTrendDayApi } from '../generated/api.schemas'
+import type { ClusterTrendDayApi, ClusterTrendGroupApi } from '../generated/api.schemas'
 import { formatErrorRate, formatLLMCost, formatLLMLatency } from '../utils'
-import { compareClusterDays, type GroupComparison, percentagePoints } from './clusterComparison'
+import { percentagePoints } from './clusterComparison'
 import { getClusterColor } from './clusterMapSeries'
 import { ClusterMemberTable } from './ClusterMemberTable'
 import { clustersLogic } from './clustersLogic'
@@ -20,39 +20,36 @@ interface ClusterRow {
     description?: string
     size: number
     cluster?: Cluster
-    trend?: GroupComparison
+    trend?: ClusterTrendGroupApi
 }
 
 export function ClustersTable({
     today,
-    previous,
     onHistory,
     historyOnly = false,
 }: {
-    today?: GenerationTrendDayApi
-    previous?: GenerationTrendDayApi
+    today?: ClusterTrendDayApi
     historyOnly?: boolean
     onHistory?: (id: string) => void
 }): JSX.Element {
     const { filteredSortedClusters, currentRun, expandedClusterIds, clusterMetrics, clusteringLevel, effectiveRunId } =
         useValues(clustersLogic)
     const { toggleClusterExpanded, setHoveredClusterId } = useActions(clustersLogic)
-    const changes = today ? compareClusterDays(today, previous) : []
-    const byId = new Map(changes.map((record) => [record.group.id, record]))
+    const changes = today?.groups ?? []
+    const byId = new Map(changes.map((record) => [record.id, record]))
     const rows: ClusterRow[] = (historyOnly ? [] : filteredSortedClusters).map((cluster) => ({
         id: String(cluster.cluster_id),
         title: cluster.title,
-        description:
-            cluster.description || (cluster.trend_id ? byId.get(cluster.trend_id)?.group.description : undefined),
+        description: cluster.description || (cluster.trend_id ? byId.get(cluster.trend_id)?.description : undefined),
         size: cluster.size,
         cluster,
         trend: cluster.trend_id ? byId.get(cluster.trend_id) : undefined,
     }))
     for (const trend of changes.filter((record) => historyOnly || record.status === 'Disappeared')) {
         rows.push({
-            id: trend.group.id,
-            title: trend.group.title,
-            description: trend.group.description,
+            id: trend.id,
+            title: trend.title,
+            description: trend.description,
             size: trend.count,
             trend,
         })
@@ -165,10 +162,10 @@ export function ClustersTable({
                                               className="ml-auto whitespace-nowrap tabular-nums"
                                               size="xsmall"
                                               type="tertiary"
-                                              aria-label={`History of ${trend.group.title}`}
+                                              aria-label={`History of ${trend.title}`}
                                               icon={<IconClock />}
                                               tooltip={`${trend.previousShare === null ? 'First clustered day' : `${trend.previousShare.toFixed(1)}% → ${trend.share.toFixed(1)}%`}. View history`}
-                                              onClick={() => onHistory?.(trend.group.id)}
+                                              onClick={() => onHistory?.(trend.id)}
                                           >
                                               {percentagePoints(trend.change)}
                                           </LemonButton>

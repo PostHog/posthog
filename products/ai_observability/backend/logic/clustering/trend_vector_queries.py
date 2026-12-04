@@ -6,10 +6,10 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 
-from ...models.generation_trends import GenerationTrend
+from ...models.cluster_trends import ClusterTrend
 
 
-def load_vectors(team_id: int, trends: list[GenerationTrend]) -> dict[int, np.ndarray]:
+def load_vectors(team_id: int, trends: list[ClusterTrend]) -> dict[int, np.ndarray]:
     if not trends:
         return {}
     numbers = {str(trend.pk): trend.number for trend in trends}
@@ -19,7 +19,7 @@ def load_vectors(team_id: int, trends: list[GenerationTrend]) -> dict[int, np.nd
             SELECT document_id, argMax(embedding, inserted_at)
             FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
             WHERE team_id = %(team)s AND toDate(timestamp) IN %(dates)s
-              AND product = 'llm-analytics' AND document_type = 'generation_trend_anchor'
+              AND product = 'llm-analytics' AND document_type = 'cluster_trend_anchor'
               AND document_id IN %(ids)s
             GROUP BY document_id
             """,
@@ -28,7 +28,7 @@ def load_vectors(team_id: int, trends: list[GenerationTrend]) -> dict[int, np.nd
             workload=Workload.OFFLINE,
         )
     if len(rows) != len(numbers):
-        raise RuntimeError("Missing a founding vector for an active generation trend")
+        raise RuntimeError("Missing a founding vector for an active cluster trend")
     return {numbers[key]: np.asarray(vector) for key, vector in rows}
 
 
@@ -47,7 +47,7 @@ def store_vectors(team_id: int, stored_on: date, vectors: dict[str, np.ndarray])
                     team_id,
                     key,
                     "llm-analytics",
-                    "generation_trend_anchor",
+                    "cluster_trend_anchor",
                     "mean",
                     timestamp,
                     timestamp,

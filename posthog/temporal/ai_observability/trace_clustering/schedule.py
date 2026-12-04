@@ -120,12 +120,12 @@ async def delete_generation_clustering_coordinator_schedule(client: Client):
     await a_delete_schedule(client, GENERATION_COORDINATOR_SCHEDULE_ID)
 
 
-async def create_generation_trend_pilot_schedule(client: Client) -> None:
-    schedule_id = "llma-generation-trend-pilot"
+async def create_cluster_trend_pilot_schedule(client: Client) -> None:
+    schedule_id = "llma-cluster-trend-pilot"
     schedule = Schedule(
         action=ScheduleActionStartWorkflow(
             COORDINATOR_WORKFLOW_NAME,
-            TraceClusteringCoordinatorInputs(analysis_level="generation", generation_trends=True),
+            TraceClusteringCoordinatorInputs(cluster_trends=True),
             id=schedule_id,
             task_queue=settings.LLMA_TASK_QUEUE,
             execution_timeout=COORDINATOR_EXECUTION_TIMEOUT,

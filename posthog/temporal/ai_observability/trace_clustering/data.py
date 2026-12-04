@@ -27,7 +27,7 @@ from posthog.temporal.ai_observability.trace_summarization.constants import EMBE
 from products.ai_observability.backend.summarization.models import SummarizationMode
 
 if TYPE_CHECKING:
-    from products.ai_observability.backend.facade.generation_trends import TrendItem
+    from products.ai_observability.backend.facade.cluster_trends import TrendItem
 
 logger = structlog.get_logger(__name__)
 
@@ -190,7 +190,7 @@ def fetch_daily_trend_sample(
 ) -> list["TrendItem"]:
     from posthog.clickhouse.client import sync_execute
 
-    from products.ai_observability.backend.facade.generation_trends import TrendItem
+    from products.ai_observability.backend.facade.cluster_trends import TrendItem
 
     is_generation = analysis_level == "generation"
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):

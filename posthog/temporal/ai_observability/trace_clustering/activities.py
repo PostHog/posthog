@@ -8,8 +8,9 @@ This module contains the 3 activities that make up the clustering pipeline:
 
 import random
 import asyncio
-from datetime import date, timedelta
-from typing import TYPE_CHECKING, Literal, cast
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
+from uuid import UUID
 
 from django.utils.dateparse import parse_datetime
 
@@ -56,20 +57,20 @@ from posthog.temporal.common.errors import NonReportableApplicationError
 from posthog.temporal.common.heartbeat import Heartbeater
 
 from products.ai_observability.backend.facade.clustering_runtime import (
-    PLAN_GENERATION_TRENDS,
-    RUN_GENERATION_TREND_DAY,
+    PLAN_CLUSTER_TRENDS,
+    RUN_CLUSTER_TREND_DAY,
     require_current_job,
 )
 
 logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
-    from products.ai_observability.backend.facade.generation_trends import TrendItem
+    from products.ai_observability.backend.facade.cluster_trends import DailyGroup, TrendItem
 
 
-@activity.defn(name=PLAN_GENERATION_TRENDS)
-async def plan_generation_trends_activity(as_of: str) -> list[ClusteringWorkflowInputs]:
-    from products.ai_observability.backend.facade.generation_trends import plan_trend_days
+@activity.defn(name=PLAN_CLUSTER_TRENDS)
+async def plan_cluster_trends_activity(as_of: str) -> list[ClusteringWorkflowInputs]:
+    from products.ai_observability.backend.facade.cluster_trends import plan_trend_days
 
     targets = await asyncio.to_thread(plan_trend_days, as_of)
     return [
@@ -84,8 +85,8 @@ async def plan_generation_trends_activity(as_of: str) -> list[ClusteringWorkflow
     ]
 
 
-def _prepare_daily_groups(sample: list["TrendItem"], dimensions: int):
-    from products.ai_observability.backend.facade.generation_trends import describe_groups
+def _prepare_daily_groups(sample: list["TrendItem"], dimensions: int) -> list["DailyGroup"]:
+    from products.ai_observability.backend.facade.cluster_trends import describe_groups
 
     if len(sample) < constants.MIN_TRACES_FOR_CLUSTERING:
         return []
@@ -108,8 +109,8 @@ def _prepare_daily_groups(sample: list["TrendItem"], dimensions: int):
     return describe_groups([item.id for item in sample], normalized, np.asarray(labels))
 
 
-def _process_generation_trend_day(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
-    from products.ai_observability.backend.facade.generation_trends import TrendTarget, process_trend_day
+def _process_cluster_trend_day(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
+    from products.ai_observability.backend.facade.cluster_trends import TrendDayConflict, TrendTarget, process_trend_day
 
     if not inputs.trend_day or inputs.analysis_level not in ("trace", "generation") or not inputs.job_id:
         raise ApplicationError("Cluster trends require a trace or generation job and a day", non_retryable=True)
@@ -121,29 +122,41 @@ def _process_generation_trend_day(inputs: ClusteringWorkflowInputs) -> Clusterin
         analysis_level=inputs.analysis_level,
     )
 
-    def prepare(team, scope, start, end, cutoff):
+    def prepare(
+        team: Team, scope: str, start: datetime, end: datetime, cutoff: datetime
+    ) -> tuple[list["TrendItem"], list["DailyGroup"]]:
         sample = fetch_daily_trend_sample(
             team, target.job_id, scope, start, end, cutoff, constants.DEFAULT_MAX_SAMPLES, target.analysis_level
         )
         return sample, _prepare_daily_groups(sample, inputs.dimensionality_reduction_ndims)
 
-    def label(team, clusters, batch_run_ids, start, cutoff, run_id):
+    def label(
+        team: Team,
+        clusters: list[dict[str, Any]],
+        batch_run_ids: dict[str, str],
+        start: datetime,
+        cutoff: datetime,
+        run_id: str,
+    ) -> dict[int, dict[str, str]]:
         return label_daily_clusters(
             team, clusters, batch_run_ids, start, cutoff, target.analysis_level, run_id, target.job_id
         )
 
-    def deliver(team, event_id, timestamp, properties):
+    def deliver(team: Team, event_id: UUID, timestamp: datetime, properties: dict[str, Any]) -> None:
         create_generated_ai_event(
             event_uuid=event_id,
             event=f"$ai_{target.analysis_level}_trend_day",
             team=team,
-            distinct_id=f"generation_trends_{target.team_id}",
+            distinct_id=f"cluster_trends_{target.team_id}",
             timestamp=timestamp,
             properties=properties,
             require_delivery=True,
         )
 
-    result = process_trend_day(target, prepare, label, deliver)
+    try:
+        result = process_trend_day(target, prepare, label, deliver)
+    except TrendDayConflict as error:
+        raise ApplicationError(str(error), non_retryable=True) from error
     return ClusteringResult(
         clustering_run_id=str(result.id),
         team_id=target.team_id,
@@ -155,10 +168,10 @@ def _process_generation_trend_day(inputs: ClusteringWorkflowInputs) -> Clusterin
     )
 
 
-@activity.defn(name=RUN_GENERATION_TREND_DAY)
-async def run_generation_trend_day_activity(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
+@activity.defn(name=RUN_CLUSTER_TREND_DAY)
+async def run_cluster_trend_day_activity(inputs: ClusteringWorkflowInputs) -> ClusteringResult:
     async with Heartbeater():
-        return await asyncio.to_thread(_process_generation_trend_day, inputs)
+        return await asyncio.to_thread(_process_cluster_trend_day, inputs)
 
 
 def _perform_clustering_compute(inputs: ClusteringActivityInputs) -> ClusteringComputeResult:

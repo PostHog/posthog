@@ -6,21 +6,22 @@ from posthog.models.utils import UUIDModel
 from .clustering_job import ClusteringJob
 
 
-class GenerationTrend(UUIDModel):
+class ClusterTrend(UUIDModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     job = models.ForeignKey(ClusteringJob, on_delete=models.CASCADE)
     scope = models.CharField(max_length=100)
     number = models.PositiveIntegerField()
     title = models.CharField(max_length=300)
+    first_seen = models.DateField()
     vector_date = models.DateField()
 
     objects = EnvironmentScopedManager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["job", "scope", "number"], name="aio_generation_trend_number")]
+        constraints = [models.UniqueConstraint(fields=["job", "scope", "number"], name="aio_cluster_trend_number")]
 
 
-class GenerationTrendDay(UUIDModel):
+class ClusterTrendDay(UUIDModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     job = models.ForeignKey(ClusteringJob, on_delete=models.CASCADE)
     scope = models.CharField(max_length=100)
@@ -34,4 +35,4 @@ class GenerationTrendDay(UUIDModel):
     objects = EnvironmentScopedManager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["job", "scope", "day"], name="aio_generation_trend_day")]
+        constraints = [models.UniqueConstraint(fields=["job", "scope", "day"], name="aio_cluster_trend_day")]

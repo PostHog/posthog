@@ -5,12 +5,12 @@ import { getClusterSummaryCutoff } from './types'
 
 describe('loadTraceSummaries', () => {
     it.each([
-        ['run_daily', '2026-02-02T04:00:00Z', '2026-02-02T04:00:00Z'],
-        ['run_daily', undefined, '2026-02-02T06:00:00.000Z'],
-        ['rolling', undefined, undefined],
-    ] as const)('uses the summary window for %s with cutoff %s', async (runId, stored, expected) => {
+        ['$ai_trace_trend_day', '2026-02-02T04:00:00Z', '2026-02-02T04:00:00Z'],
+        ['$ai_generation_trend_day', undefined, '2026-02-02T06:00:00.000Z'],
+        ['$ai_trace_clusters', undefined, undefined],
+    ] as const)('uses the summary window for %s with cutoff %s', async (event, stored, expected) => {
         const dayEnd = '2026-02-02T00:00:00Z'
-        const cutoff = getClusterSummaryCutoff(runId, dayEnd, stored)
+        const cutoff = getClusterSummaryCutoff(event, dayEnd, stored)
         expect(cutoff).toBe(expected)
         const query = jest.spyOn(api, 'queryHogQL').mockResolvedValue({ results: [] })
         try {

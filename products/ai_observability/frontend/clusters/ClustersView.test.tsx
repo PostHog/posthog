@@ -15,7 +15,7 @@ import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { clustersEmptyState } from '../emptyState/clustersEmptyState'
-import type { GenerationTrendDayApi } from '../generated/api.schemas'
+import type { ClusterTrendDayApi } from '../generated/api.schemas'
 import { traceDrawerLogic } from '../redesign/trace/traceDrawerLogic'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
 import { clustersLogic } from './clustersLogic'
@@ -27,7 +27,7 @@ describe('ClustersView', () => {
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
-                '/api/projects/:teamId/llm_analytics/clustering_jobs/trend_history/': [],
+                '/api/projects/:teamId/ai_observability/cluster_trends/': { days: [] },
             },
             post: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/set_enabled/': async ({ request }) => {
@@ -52,6 +52,7 @@ describe('ClustersView', () => {
             expect(screen.getByText('Traces')).toBeVisible()
             expect(screen.getByText('Generations')).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
+            expect(screen.queryByLabelText('Clustering job')).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Clustering enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
@@ -81,16 +82,16 @@ describe('cluster setup and jobs', () => {
 
     const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
     let query: jest.SpyInstance
-    let history: GenerationTrendDayApi[]
-    let config: { enabled: boolean; event_filters: []; created_at: string; updated_at: string }
+    let history: ClusterTrendDayApi[]
+    let config: { trends_enabled: boolean; enabled: boolean; event_filters: []; created_at: string; updated_at: string }
 
     beforeEach(async () => {
-        config = { enabled: false, event_filters: [], created_at: '', updated_at: '' }
+        config = { trends_enabled: true, enabled: false, event_filters: [], created_at: '', updated_at: '' }
         history = []
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
-                '/api/projects/:teamId/llm_analytics/clustering_jobs/trend_history/': () => history,
+                '/api/projects/:teamId/ai_observability/cluster_trends/': () => ({ days: history }),
                 '/api/projects/:teamId/llm_analytics/clustering_jobs/': {
                     results: [
                         {
@@ -146,15 +147,28 @@ describe('cluster setup and jobs', () => {
     it('keeps the selected daily totals when switching from a run with details to one whose request fails', async () => {
         history = ['07', '08'].map((date) => ({
             day: `2026-01-${date}`,
-            job_id: jobId,
-            job_name: 'All traces',
-            analysis_level: 'trace',
-            run_id: `1_trace_202601${date}_000000_${jobId}_daily`,
+            jobId,
+            jobName: 'All traces',
+            analysisLevel: 'trace',
+            runId: `1_trace_202601${date}_000000_${jobId}_daily`,
             sampled: 20,
-            clustered: true,
             unassigned: 10,
-            baseline_only: false,
-            groups: [{ id: 'group', title: `Group on Jan ${date}`, first_seen: '2026-01-07', count: 10, examples: [] }],
+            clustered: true,
+            previousDay: null,
+            groups: [
+                {
+                    id: 'group',
+                    title: `Group on Jan ${date}`,
+                    firstSeen: '2026-01-07',
+                    count: 10,
+                    examples: [],
+                    description: '',
+                    share: 50,
+                    previousShare: null,
+                    change: null,
+                    status: null,
+                },
+            ],
         }))
         const [first, second] = history
         const cluster = {
@@ -179,13 +193,13 @@ describe('cluster setup and jobs', () => {
             if (!String(sql).includes('as total_items')) {
                 return { results: [] }
             }
-            if (String(sql).includes(second.run_id)) {
+            if (String(sql).includes(second.runId)) {
                 throw new Error('Run details unavailable')
             }
             return {
                 results: [
                     [
-                        first.run_id,
+                        first.runId,
                         first.day,
                         '2026-01-08T00:00:00Z',
                         20,
@@ -198,14 +212,14 @@ describe('cluster setup and jobs', () => {
                 ],
             }
         })
-        router.actions.push(`/ai-observability/clusters/${first.run_id}`)
+        router.actions.push(`/ai-observability/clusters/${first.runId}`)
         render(<ClustersView />)
         expect(await screen.findByText(first.groups[0].title)).toHaveAttribute(
             'href',
-            expect.stringContaining(first.run_id)
+            expect.stringContaining(first.runId)
         )
         expect(await screen.findByText('100%')).toBeVisible()
-        act(() => router.actions.push(`/ai-observability/clusters/${second.run_id}`))
+        act(() => router.actions.push(`/ai-observability/clusters/${second.runId}`))
         expect(await screen.findByText('Only group totals are available for this date.')).toBeVisible()
         expect(screen.getByText(second.groups[0].title)).toBeVisible()
         expect(screen.queryByText(first.groups[0].title)).not.toBeInTheDocument()

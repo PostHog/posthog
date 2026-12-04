@@ -54,7 +54,7 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 from products.ai_observability.backend.facade.clustering_runtime import (
     NOISE_CLUSTER_ID,
-    RUN_GENERATION_TREND_DAY,
+    RUN_CLUSTER_TREND_DAY,
     scope_key,
 )
 
@@ -169,7 +169,7 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
         """
         if inputs.trend_day is not None:
             return await workflow.execute_activity(
-                RUN_GENERATION_TREND_DAY,
+                RUN_CLUSTER_TREND_DAY,
                 inputs,
                 result_type=ClusteringResult,
                 start_to_close_timeout=COMPUTE_ACTIVITY_TIMEOUT + LLM_ACTIVITY_TIMEOUT,

@@ -1,3 +1,4 @@
+from .cluster_trends import ClusterTrend, ClusterTrendDay
 from .clustering_config import ClusteringConfig
 from .clustering_job import ClusteringJob
 from .datasets import Dataset, DatasetItem, DatasetItemVersion, DatasetRevision
@@ -7,7 +8,6 @@ from .evaluation_config import EvaluationConfig
 from .evaluation_directories import EvaluationDirectory
 from .evaluation_reports import EvaluationReport, EvaluationReportRun
 from .evaluations import Evaluation
-from .generation_trends import GenerationTrend, GenerationTrendDay
 from .instrumentation_checklist import AIObservabilityChecklistItemState
 from .llm_prompt import LLMPrompt, LLMPromptDependency, LLMPromptLabel
 from .llm_traces_summaries import LLMTraceSummary
@@ -35,8 +35,8 @@ __all__ = [
     "AIObservabilityChecklistItemState",
     "ClusteringConfig",
     "ClusteringJob",
-    "GenerationTrend",
-    "GenerationTrendDay",
+    "ClusterTrend",
+    "ClusterTrendDay",
     "EvalSuggestion",
     "EvalSuggestionRun",
     "EvalSuggestionTeamState",

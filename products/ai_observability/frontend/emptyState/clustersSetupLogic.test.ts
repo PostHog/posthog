@@ -16,6 +16,7 @@ jest.mock('../generated/api', () => ({ llmAnalyticsClusteringConfigList: jest.fn
 const mockConfig = jest.mocked(llmAnalyticsClusteringConfigList)
 const config = (enabled: boolean): ClusteringConfigApi => ({
     enabled,
+    trends_enabled: false,
     event_filters: [],
     created_at: '',
     updated_at: '',

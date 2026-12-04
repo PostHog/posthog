@@ -272,6 +272,8 @@ class TestAIObservabilityModuleIntegrity:
             "check_ai_data_processing_consent_activity",
             "fetch_all_clustering_filters_activity",
             "fetch_all_clustering_jobs_activity",
+            "plan_cluster_trends_activity",
+            "run_cluster_trend_day_activity",
             "perform_clustering_compute_activity",
             "generate_cluster_labels_activity",
             "compute_cluster_aggregates_activity",

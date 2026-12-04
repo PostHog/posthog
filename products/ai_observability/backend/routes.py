@@ -34,6 +34,7 @@ from products.ai_observability.backend.api import (
     TraceReviewViewSet,
 )
 from products.ai_observability.backend.presentation.views.cluster_runs_latest import ClusterRunsLatestViewSet
+from products.ai_observability.backend.presentation.views.cluster_trends import ClusterTrendsViewSet
 from products.ai_observability.backend.presentation.views.error_first_seen import ErrorFirstSeenViewSet
 from products.ai_observability.backend.presentation.views.error_new_count import ErrorNewCountViewSet
 from products.ai_observability.backend.presentation.views.errors import ErrorViewSet
@@ -172,6 +173,9 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(r"ai_observability/tools", ToolViewSet, "project_ai_observability_tools", ["team_id"])
+    routers.projects.register(
+        r"ai_observability/cluster_trends", ClusterTrendsViewSet, "project_ai_observability_cluster_trends", ["team_id"]
+    )
     routers.projects.register(
         r"ai_observability/cluster_runs/latest",
         ClusterRunsLatestViewSet,

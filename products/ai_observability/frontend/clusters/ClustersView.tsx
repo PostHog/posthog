@@ -15,7 +15,7 @@ import { urls } from 'scenes/urls'
 
 import { groupsModel } from '~/models/groupsModel'
 
-import type { GenerationTrendDayApi } from '../generated/api.schemas'
+import type { ClusterTrendDayApi } from '../generated/api.schemas'
 import { TraceDrawerHost } from '../redesign/trace/TraceDrawerHost'
 import { clusterSelection, runJob } from './clusterComparison'
 import { ClusterHistoryModal } from './ClusterHistoryModal'
@@ -26,13 +26,18 @@ import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { ClusterScatterPlot } from './ClusterScatterPlot'
 import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
+import { clusterTrendHistoryLogic } from './clusterTrendHistoryLogic'
 import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
-import { generationTrendHistoryLogic } from './generationTrendHistoryLogic'
 
 export function ClustersView(): JSX.Element {
     const { currentTeamIdStrict } = useValues(teamLogic)
-    const logic = generationTrendHistoryLogic({ teamId: String(currentTeamIdStrict) })
+    const { config } = useValues(clusteringConfigLogic)
+    return config.trends_enabled ? <TrendClustersView teamId={String(currentTeamIdStrict)} /> : <ClusterResults />
+}
+
+function TrendClustersView({ teamId }: { teamId: string }): JSX.Element {
+    const logic = clusterTrendHistoryLogic({ teamId })
     const { history, historyFailed } = useValues(logic)
     const { loadHistory } = useActions(logic)
     return (
@@ -47,7 +52,7 @@ export function ClustersView(): JSX.Element {
     )
 }
 
-function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.Element {
+function ClusterResults({ history }: { history?: ClusterTrendDayApi[] }): JSX.Element {
     const {
         clusteringLevel,
         clusteringRuns,
@@ -62,17 +67,22 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
         shouldFilterTestAccounts,
         propertyFilteredItemIdsLoading,
     } = useValues(clustersLogic)
-    const { setClusteringLevel, toggleScatterPlotExpanded, setPropertyFilters, setShouldFilterTestAccounts } =
-        useActions(clustersLogic)
+    const {
+        setClusteringLevel,
+        setSelectedRunId,
+        toggleScatterPlotExpanded,
+        setPropertyFilters,
+        setShouldFilterTestAccounts,
+    } = useActions(clustersLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { jobs } = useValues(clusteringJobsLogic)
     const { config, configLoading } = useValues(clusteringConfigLogic)
     const { searchParams } = useValues(router)
-    const { jobNames, jobId, jobRuns, days, today, previous, options } = clusterSelection(
+    const { jobNames, jobId, jobRuns, days, today, options } = clusterSelection(
         clusteringLevel,
         jobs,
         clusteringRuns,
-        history,
+        history ?? [],
         selectedRunId,
         currentRun,
         searchParams
@@ -85,7 +95,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
             ...changes,
         })
     }
-    const requestedRun = today?.run_id
+    const requestedRun = today?.runId
     useEffect(() => {
         if (requestedRun && (requestedRun !== effectiveRunId || searchParams.compareDate !== undefined)) {
             router.actions.replace(urls.aiObservabilityClusters(requestedRun), {
@@ -110,13 +120,11 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
     const showRun =
         !!currentRun &&
         currentRun.runId === effectiveRunId &&
-        (today ? effectiveRunId === today.run_id : jobRuns.some((r) => r.runId === effectiveRunId))
-    const isLoading = clusteringRunsLoading || currentRunLoading || (!!today && effectiveRunId !== today.run_id)
+        (!history || (today ? effectiveRunId === today.runId : jobRuns.some((r) => r.runId === effectiveRunId)))
+    const isLoading = clusteringRunsLoading || currentRunLoading || (!!today && effectiveRunId !== today.runId)
     const historyOnly = !!today && !isLoading && !showRun
     const filtered = propertyFilters.length > 0 || shouldFilterTestAccounts
-    const focus = [today, previous, ...days]
-        .flatMap((d) => d?.groups ?? [])
-        .find((g) => g.id === searchParams.clusterGroup)
+    const focus = [today, ...days].flatMap((d) => d?.groups ?? []).find((g) => g.id === searchParams.clusterGroup)
 
     return (
         <div className="space-y-4 @container">
@@ -137,58 +145,74 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                         size="small"
                         data-attr="clusters-level-toggle"
                     />
-                    <LemonSelect
-                        size="small"
-                        aria-label="Clustering job"
-                        value={jobId}
-                        options={[...jobNames].map(([value, label]) => ({ value, label }))}
-                        placeholder="Select a job"
-                        onChange={(id) => {
-                            posthog.capture('llma clusters job selected', { level: clusteringLevel })
-                            const targetDays = history
-                                .filter(
-                                    (d) => !d.baseline_only && d.job_id === id && d.analysis_level === clusteringLevel
-                                )
-                                .sort((a, b) => b.day.localeCompare(a.day))
-                            const date = today?.day ?? currentRun?.timestamp.slice(0, 10)
-                            const target = targetDays.find((d) => d.day === date) ?? targetDays[0]
-                            const runs = clusteringRuns.filter((r) => runJob(r) === id)
-                            const saved = runs.find((r) => r.timestamp?.slice(0, 10) === date) ?? runs[0]
-                            update(
-                                {
-                                    clusterJob: id,
-                                    clusterView: undefined,
-                                    clusterDate: target?.day,
-                                    clusterGroup: undefined,
-                                },
-                                target?.run_id ?? saved?.runId ?? null
-                            )
-                        }}
-                    />
-                    <LemonSelect
-                        size="small"
-                        aria-label="Run date (UTC)"
-                        data-attr="clusters-run-select"
-                        value={
-                            today?.run_id ??
-                            (jobRuns.some((r) => r.runId === effectiveRunId)
-                                ? (effectiveRunId ?? undefined)
-                                : undefined)
-                        }
-                        options={options.map((o) => ({
-                            value: o.value,
-                            label: dayjs.utc(o.date).isValid()
-                                ? dayjs.utc(o.date).format(o.daily ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm [UTC]')
-                                : o.date,
-                        }))}
-                        placeholder="Select a run date"
-                        loading={clusteringRunsLoading}
-                        disabledReason={!options.length ? 'No runs for this job' : undefined}
-                        onChange={(id) => navigate(id, days.find((d) => d.run_id === id)?.day)}
-                    />
-                    {today?.clustered && previous && (
+                    {history ? (
+                        <>
+                            <LemonSelect
+                                size="small"
+                                aria-label="Clustering job"
+                                value={jobId}
+                                options={[...jobNames].map(([value, label]) => ({ value, label }))}
+                                placeholder="Select a job"
+                                onChange={(id) => {
+                                    posthog.capture('llma clusters job selected', { level: clusteringLevel })
+                                    const targetDays = history
+                                        .filter((d) => d.jobId === id && d.analysisLevel === clusteringLevel)
+                                        .sort((a, b) => b.day.localeCompare(a.day))
+                                    const date = today?.day ?? currentRun?.timestamp.slice(0, 10)
+                                    const target = targetDays.find((d) => d.day === date) ?? targetDays[0]
+                                    const runs = clusteringRuns.filter((r) => runJob(r) === id)
+                                    const saved = runs.find((r) => r.timestamp?.slice(0, 10) === date) ?? runs[0]
+                                    update(
+                                        {
+                                            clusterJob: id,
+                                            clusterView: undefined,
+                                            clusterDate: target?.day,
+                                            clusterGroup: undefined,
+                                        },
+                                        target?.runId ?? saved?.runId ?? null
+                                    )
+                                }}
+                            />
+                            <LemonSelect
+                                size="small"
+                                aria-label="Run date (UTC)"
+                                data-attr="clusters-run-select"
+                                value={
+                                    today?.runId ??
+                                    (jobRuns.some((r) => r.runId === effectiveRunId)
+                                        ? (effectiveRunId ?? undefined)
+                                        : undefined)
+                                }
+                                options={options.map((o) => ({
+                                    value: o.value,
+                                    label: dayjs.utc(o.date).isValid()
+                                        ? dayjs.utc(o.date).format(o.daily ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm [UTC]')
+                                        : o.date,
+                                }))}
+                                placeholder="Select a run date"
+                                loading={clusteringRunsLoading}
+                                disabledReason={!options.length ? 'No runs for this job' : undefined}
+                                onChange={(id) => navigate(id, days.find((d) => d.runId === id)?.day)}
+                            />
+                        </>
+                    ) : (
+                        <LemonSelect
+                            size="small"
+                            value={effectiveRunId || undefined}
+                            onChange={(value) => setSelectedRunId(value || null)}
+                            options={clusteringRuns.map((run) => ({
+                                value: run.runId,
+                                label: `${jobNames.get(runJob(run))} · ${run.label}`,
+                            }))}
+                            placeholder={clusteringRunsLoading ? 'Loading runs…' : 'Select a run'}
+                            loading={clusteringRunsLoading}
+                            disabledReason={!clusteringRuns.length ? 'No clustering runs yet' : undefined}
+                            data-attr="clusters-run-select"
+                        />
+                    )}
+                    {today?.previousDay && (
                         <span className="text-xs text-muted">
-                            Compared with {dayjs.utc(previous.day).format('MMM D, YYYY')}
+                            Compared with {dayjs.utc(today.previousDay).format('MMM D, YYYY')}
                         </span>
                     )}
                     {isLoading && <Spinner className="text-base" captureTime />}
@@ -274,7 +298,6 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                             <ClustersTable
                                 historyOnly={historyOnly}
                                 today={filtered ? undefined : today}
-                                previous={previous}
                                 onHistory={(id) => {
                                     posthog.capture('llma clusters daily comparison selected', { group_selected: true })
                                     update({ clusterGroup: id })
@@ -319,7 +342,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                     days={days}
                     selected={today.day}
                     onClose={() => update({ clusterGroup: undefined })}
-                    onSelect={(d) => navigate(d.run_id, d.day)}
+                    onSelect={(d) => navigate(d.runId, d.day)}
                 />
             )}
             <TraceDrawerHost listId="clusters" />

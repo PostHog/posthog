@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid5
 
-from django.db import transaction
 from django.utils import timezone
 
 from temporalio.exceptions import ApplicationError
@@ -14,20 +14,30 @@ from temporalio.exceptions import ApplicationError
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 
-from ..logic.clustering.constants import MIN_CLUSTERING_ITEMS
+from ..logic.clustering.constants import MIN_CLUSTERING_ITEMS, ClusterTrendLevel
 from ..logic.clustering.eligibility_queries import eligible_clustering_team_ids
 from ..logic.clustering.scope import scope_key
 from ..logic.clustering.trend_config import enabled_jobs, history_scope, snapshot_run_id
-from ..models import ClusteringJob, GenerationTrend, GenerationTrendDay
+from ..logic.clustering.trend_write_queries import (
+    AWAITING_SAMPLE,
+    AnchorRegistry,
+    checkpoint_labels,
+    checkpoint_membership,
+    load_day,
+    load_registry,
+    mark_delivered,
+    require_preceding_day,
+    reserve_trend_start,
+)
+from ..models import ClusteringJob, ClusterTrend, ClusterTrendDay
 from .clustering_execution import require_current_job
 
 if TYPE_CHECKING:
-    from ..logic.clustering.generation_trends import DailyGroup
+    from ..logic.clustering.cluster_trends import DailyGroup
     from ..logic.clustering.trend_run import TrendItem
 
 GRACE = timedelta(hours=6)
 BACKFILL_DAYS = 14
-AWAITING_SAMPLE = {"awaiting_sample": True}
 
 
 @frozen
@@ -36,7 +46,7 @@ class TrendTarget:
     job_id: str
     day: date
     event_filters: list[dict[str, Any]]
-    analysis_level: Literal["trace", "generation"] = "generation"
+    analysis_level: ClusterTrendLevel
 
 
 @frozen
@@ -59,41 +69,17 @@ def plan_trend_days(as_of: str) -> list[TrendTarget]:
     for team_id, job_id in sorted(targets):
         if team_id not in eligible:
             continue
-        with transaction.atomic():
-            job = (
-                ClusteringJob.objects.supported()
-                .select_for_update()
-                .filter(team_id=team_id, pk=job_id, enabled=True)
-                .first()
-            )
-            if not job:
-                continue
-            scope = history_scope(scope_key(job.analysis_level, job.event_filters))
-            days = GenerationTrendDay.objects.for_team(team_id).filter(job=job, scope=scope)
-            last = days.order_by("-day").values_list("day", flat=True).first()
-            if last is None:
-                start = last_closed - timedelta(days=BACKFILL_DAYS - 1)
-                days.create(
-                    team_id=team_id,
-                    job=job,
-                    scope=scope,
-                    day=start,
-                    sampled=0,
-                    unassigned=0,
-                    pending_membership=AWAITING_SAMPLE,
-                )
-            else:
-                pending = (
-                    days.filter(pending_membership__isnull=False).order_by("day").values_list("day", flat=True).first()
-                )
-                start = pending or last + timedelta(days=1)
+        reserved = reserve_trend_start(team_id, job_id, last_closed - timedelta(days=BACKFILL_DAYS - 1))
+        if reserved is None:
+            continue
+        job, start = reserved.job, reserved.day
         for offset in range(min(BACKFILL_DAYS, (last_closed - start).days + 1)):
             plan.append(
                 TrendTarget(
                     team_id=team_id,
                     job_id=str(job.id),
                     event_filters=job.event_filters,
-                    analysis_level=job.analysis_level,
+                    analysis_level=cast(ClusterTrendLevel, job.analysis_level),
                     day=start + timedelta(days=offset),
                 )
             )
@@ -102,59 +88,69 @@ def plan_trend_days(as_of: str) -> list[TrendTarget]:
 
 def _save_day(
     job: ClusteringJob, scope: str, day: date, sample: list[TrendItem], groups: list[DailyGroup]
-) -> GenerationTrendDay:
-    from products.ai_observability.backend.logic.clustering.generation_trends import match_groups
+) -> ClusterTrendDay:
+    from products.ai_observability.backend.logic.clustering.cluster_trends import match_groups
     from products.ai_observability.backend.logic.clustering.trend_run import snapshot_clusters
     from products.ai_observability.backend.logic.clustering.trend_vector_queries import load_vectors, store_vectors
 
     stored_on = timezone.now().astimezone(UTC).date()
-    history = GenerationTrend.objects.for_team(job.team_id).filter(job=job, scope=scope)
-    last_number = history.order_by("-number").values_list("number", flat=True).first()
-    next_number = last_number + 1 if last_number is not None else 0
-    active = list(history.filter(vector_date__gte=stored_on - timedelta(days=60))) if groups else []
-    registry = {trend.number: trend for trend in active}
-    anchors = load_vectors(job.team_id, active)
-    numbers = match_groups(anchors, groups, day.isoformat(), next_number)
+    prior = (
+        load_registry(job, scope, stored_on - timedelta(days=60))
+        if groups
+        else AnchorRegistry(active=[], next_number=0)
+    )
+    registry = {trend.number: trend for trend in prior.active}
+    anchors = load_vectors(job.team_id, prior.active)
+    numbers = match_groups(anchors, groups, day.isoformat(), prior.next_number)
     assignments: dict[str, list[str]] = defaultdict(list)
     examples: dict[str, list[str]] = defaultdict(list)
     writes = {}
+    founders = []
+    refreshed = []
+    first_seen = {}
     for number, group in zip(numbers, groups, strict=True):
         trend = registry.get(number)
         if trend is None:
-            trend = history.create(
+            vector_hash = hashlib.sha256(group.center.tobytes()).hexdigest()
+            trend = ClusterTrend(
                 team_id=job.team_id,
-                id=uuid5(job.id, f"{scope}/{day}/{group.members[0]}"),
+                id=uuid5(job.id, f"{scope}/{day}/{number}/{vector_hash}"),
                 job=job,
                 scope=scope,
                 number=number,
                 title="",
+                first_seen=day,
                 vector_date=stored_on,
             )
             registry[number] = trend
+            founders.append(trend)
             writes[str(trend.id)] = group.center
         elif trend.vector_date <= stored_on - timedelta(days=28):
             writes[str(trend.id)] = anchors[number]
             trend.vector_date = stored_on
-            trend.save(update_fields=["vector_date"])
+            refreshed.append(trend)
         key = str(trend.id)
+        first_seen[key] = trend.first_seen.isoformat()
         assignments[key].extend(group.members)
         examples[key].extend(group.examples)
     store_vectors(job.team_id, stored_on, writes)
     assigned = {gid for members in assignments.values() for gid in members}
     noise = [item.id for item in sample if item.id not in assigned]
     summaries = [
-        {"id": key, "count": len(members), "examples": examples[key][:3]} for key, members in assignments.items()
+        {"id": key, "count": len(members), "examples": examples[key][:3], "first_seen": first_seen[key]}
+        for key, members in assignments.items()
     ]
     members = {**assignments, "unassigned": noise}
     clusters = (
         snapshot_clusters(sample, members, summaries, job.analysis_level) if len(sample) >= MIN_CLUSTERING_ITEMS else []
     )
-    snapshot, _ = GenerationTrendDay.objects.for_team(job.team_id).update_or_create(
-        team_id=job.team_id,
-        job=job,
-        scope=scope,
-        day=day,
-        defaults={
+    return checkpoint_membership(
+        job,
+        scope,
+        day,
+        founders,
+        refreshed,
+        {
             "sampled": len(sample),
             "unassigned": len(noise),
             "groups": summaries,
@@ -165,32 +161,6 @@ def _save_day(
             },
         },
     )
-    return snapshot
-
-
-def _checkpoint_labels(snapshot: GenerationTrendDay, labels: dict[int, dict[str, str]]) -> GenerationTrendDay:
-    with transaction.atomic():
-        snapshot = GenerationTrendDay.objects.for_team(snapshot.team_id).select_for_update().get(pk=snapshot.pk)
-        pending = snapshot.pending_membership
-        if pending is None or pending.get("labels_ready"):
-            return snapshot
-        by_trend = {}
-        for cluster in pending["clusters"]:
-            label = labels[cluster["cluster_id"]]
-            cluster.update(label)
-            if cluster["trend_id"]:
-                by_trend[cluster["trend_id"]] = label
-        for group in snapshot.groups:
-            group.update(by_trend[group["id"]])
-        trends = GenerationTrend.objects.for_team(snapshot.team_id)
-        founders = list(trends.filter(job_id=snapshot.job_id, scope=snapshot.scope, id__in=by_trend, title=""))
-        for founder in founders:
-            founder.title = by_trend[str(founder.id)]["title"][:300]
-        trends.bulk_update(founders, ["title"])
-        pending.pop("batch_run_ids", None)
-        pending["labels_ready"] = True
-        snapshot.save(update_fields=["groups", "pending_membership"])
-        return snapshot
 
 
 def process_trend_day(
@@ -210,27 +180,19 @@ def process_trend_day(
     job_scope = scope_key(target.analysis_level, target.event_filters)
     require_current_job(target.team_id, target.job_id, job_scope)
     scope = history_scope(job_scope)
-    jobs = ClusteringJob.objects.filter(team_id=target.team_id, pk=target.job_id, analysis_level=target.analysis_level)
-    job = jobs.select_related("team").get()
-    days = GenerationTrendDay.objects.for_team(target.team_id).filter(job=job, scope=scope)
-    snapshot = days.filter(day=day).first()
+    state = load_day(target.team_id, target.job_id, target.analysis_level, scope, day)
+    job, snapshot = state.job, state.snapshot
     if snapshot is None or snapshot.pending_membership == AWAITING_SAMPLE:
+        require_preceding_day(job, scope, day)
         sample, groups = prepare(job.team, job_scope, start, end, summary_cutoff)
-        with transaction.atomic():
-            jobs.select_for_update().get()
-            require_current_job(target.team_id, target.job_id, job_scope)
-            snapshot = days.filter(day=day).first()
-            if snapshot is None or snapshot.pending_membership == AWAITING_SAMPLE:
-                previous = days.exclude(day=day).order_by("-day").first()
-                if previous and (previous.day + timedelta(days=1) != day or previous.pending_membership is not None):
-                    raise ApplicationError("Previous cluster day must be finalized first", non_retryable=True)
-                snapshot = _save_day(job, scope, day, sample, groups)
+        require_current_job(target.team_id, target.job_id, job_scope)
+        snapshot = _save_day(job, scope, day, sample, groups)
     run_id = snapshot_run_id(job.team_id, job.analysis_level, str(job.id), scope, day)
     pending = snapshot.pending_membership
     if pending is not None and "clusters" in pending and not pending.get("labels_ready"):
         require_current_job(target.team_id, target.job_id, job_scope)
         labels = label(job.team, pending["clusters"], pending.get("batch_run_ids", {}), start, summary_cutoff, run_id)
-        snapshot = _checkpoint_labels(snapshot, labels)
+        snapshot = checkpoint_labels(snapshot, labels)
     if snapshot.pending_membership is not None:
         require_current_job(target.team_id, target.job_id, job_scope)
         pending = snapshot.pending_membership
@@ -262,7 +224,7 @@ def process_trend_day(
                 ),
             },
         )
-        days.filter(pk=snapshot.pk).update(pending_membership=None)
+        mark_delivered(snapshot)
     return TrendDayResult(
         id=snapshot.pk,
         created_at=snapshot.created_at,

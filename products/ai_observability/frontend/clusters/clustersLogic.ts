@@ -531,7 +531,7 @@ export const clustersLogic = kea<clustersLogicType>([
                     const { dayStart, dayEnd } = getTimestampBoundsFromRunId(runId)
                     // Derive level from runId to ensure correct event is queried even on direct URL navigation
                     const level = getLevelFromRunId(runId)
-                    const eventName = runId.endsWith('_daily') ? `$ai_${level}_trend_day` : eventNameForLevel(level)
+                    const eventName = eventNameForLevel(level)
 
                     const response = await api.queryHogQL(
                         hogql`
@@ -544,9 +544,10 @@ export const clustersLogic = kea<clustersLogicType>([
                                 timestamp,
                                 properties.$ai_clustering_params as clustering_params,
                                 properties.$ai_clustering_level as clustering_level,
-                                properties.$ai_summary_cutoff as summary_cutoff
+                                properties.$ai_summary_cutoff as summary_cutoff,
+                                event
                             FROM events
-                            WHERE event = ${eventName}
+                            WHERE event IN (${eventName}, ${`$ai_${level}_trend_day`})
                                 AND timestamp >= ${dayStart}
                                 AND timestamp <= ${dayEnd}
                                 AND properties.$ai_clustering_run_id = ${runId}
@@ -601,7 +602,11 @@ export const clustersLogic = kea<clustersLogicType>([
                         runId: row[0] as string,
                         windowStart: row[1] as string,
                         windowEnd: row[2] as string,
-                        summaryCutoff: getClusterSummaryCutoff(runId, row[2] as string, row[8] as string | undefined),
+                        summaryCutoff: getClusterSummaryCutoff(
+                            row[9] as string,
+                            row[2] as string,
+                            row[8] as string | undefined
+                        ),
                         totalItemsAnalyzed: row[3] as number,
                         clusters: clustersData,
                         timestamp: row[5] as string,

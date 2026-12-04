@@ -71,8 +71,8 @@ from posthog.temporal.ai_observability.trace_clustering import (
     perform_clustering_compute_activity,
 )
 from posthog.temporal.ai_observability.trace_clustering.activities import (
-    plan_generation_trends_activity,
-    run_generation_trend_day_activity,
+    plan_cluster_trends_activity,
+    run_cluster_trend_day_activity,
 )
 from posthog.temporal.ai_observability.trace_summarization import (
     BatchTraceSummarizationCoordinatorWorkflow,
@@ -129,8 +129,8 @@ WORKFLOWS = [
 ]
 
 ACTIVITIES = [
-    plan_generation_trends_activity,
-    run_generation_trend_day_activity,
+    plan_cluster_trends_activity,
+    run_cluster_trend_day_activity,
     # Team discovery
     get_team_ids_for_ai_observability,
     # Summarization activities

@@ -58,7 +58,7 @@ with temporalio.workflow.unsafe.imports_passed_through():
         get_team_ids_for_ai_observability,
     )
 
-    from products.ai_observability.backend.facade.clustering_runtime import PLAN_GENERATION_TRENDS
+    from products.ai_observability.backend.facade.clustering_runtime import PLAN_CLUSTER_TRENDS
 
 logger = structlog.get_logger(__name__)
 
@@ -89,7 +89,7 @@ class TraceClusteringCoordinatorInputs:
     per_team_filters: dict[str, list[dict[str, Any]]] | None = None
     per_team_jobs: dict[str, list[dict[str, Any]]] | None = None
     results_so_far: dict[str, Any] | None = None
-    generation_trends: bool = False
+    cluster_trends: bool = False
 
 
 @temporalio.workflow.defn(name=COORDINATOR_WORKFLOW_NAME)
@@ -117,7 +117,7 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
     @temporalio.workflow.run
     async def run(self, inputs: TraceClusteringCoordinatorInputs) -> dict[str, Any]:
         """Execute coordinator workflow."""
-        if inputs.generation_trends:
+        if inputs.cluster_trends:
             return await self._run_trend_days()
 
         # Phase A: resolve teams and filters.
@@ -313,7 +313,7 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
 
     async def _run_trend_days(self) -> dict[str, int]:
         plan = await temporalio.workflow.execute_activity(
-            PLAN_GENERATION_TRENDS,
+            PLAN_CLUSTER_TRENDS,
             temporalio.workflow.now().isoformat(),
             result_type=list[ClusteringWorkflowInputs],
             start_to_close_timeout=DISCOVERY_ACTIVITY_TIMEOUT,
@@ -329,7 +329,7 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
                 await temporalio.workflow.execute_child_workflow(
                     DailyTraceClusteringWorkflow.run,
                     target,
-                    id=f"generation-trends-{target.team_id}-{target.job_id}-{target.trend_day}",
+                    id=f"cluster-trends-{target.team_id}-{target.job_id}-{target.trend_day}",
                     execution_timeout=constants.WORKFLOW_EXECUTION_TIMEOUT,
                     retry_policy=constants.COORDINATOR_CHILD_WORKFLOW_RETRY_POLICY,
                 )

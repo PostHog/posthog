@@ -30906,10 +30906,6 @@ export namespace Schemas {
       truncated: boolean;
     }
 
-    /**
-     * * `trace` - trace
-     * * `generation` - generation
-     */
     export type ClusteringAnalysisLevelEnum = typeof ClusteringAnalysisLevelEnum[keyof typeof ClusteringAnalysisLevelEnum];
 
 
@@ -30918,11 +30914,56 @@ export namespace Schemas {
       Generation: 'generation',
     } as const;
 
+    export type ClusterTrendGroupStatus = typeof ClusterTrendGroupStatus[keyof typeof ClusterTrendGroupStatus] | null;
+
+
+    export const ClusterTrendGroupStatus = {
+      New: 'New',
+      Returning: 'Returning',
+      Continuing: 'Continuing',
+      Disappeared: 'Disappeared',
+    } as const;
+
+    export interface ClusterTrendGroup {
+      id: string;
+      title: string;
+      description: string;
+      firstSeen: string;
+      count: number;
+      /** Representative item IDs from this day. */
+      examples: string[];
+      /** Percentage of the day's full sample in this group, including unassigned items in the denominator. */
+      share: number;
+      /** Share on the previous clustered day for this job and scope. */
+      previousShare: number | null;
+      /** Difference from the previous share in percentage points. */
+      change: number | null;
+      status: ClusterTrendGroupStatus;
+    }
+
+    export interface ClusterTrendDay {
+      jobId: string;
+      jobName: string;
+      analysisLevel: ClusteringAnalysisLevelEnum;
+      runId: string;
+      day: string;
+      sampled: number;
+      unassigned: number;
+      clustered: boolean;
+      previousDay: string | null;
+      groups: ClusterTrendGroup[];
+    }
+
+    export interface ClusterTrendHistory {
+      days: ClusterTrendDay[];
+    }
+
     export type ClusteringConfigEventFiltersItem = { [key: string]: unknown };
 
     export interface ClusteringConfig {
       /** Whether this project has opted in to automated clustering. */
       enabled: boolean;
+      readonly trends_enabled: boolean;
       /** PostHog property filters that scope automated clustering jobs. Empty array means no saved filters. */
       event_filters: ClusteringConfigEventFiltersItem[];
       readonly created_at: string;
@@ -61339,28 +61380,6 @@ export namespace Schemas {
       Regenerate: 'regenerate',
       Improve: 'improve',
     } as const;
-
-    export interface GenerationTrendGroup {
-      id: string;
-      title: string;
-      description?: string;
-      readonly first_seen: string;
-      count: number;
-      examples: string[];
-    }
-
-    export interface GenerationTrendDay {
-      job_id: string;
-      job_name: string;
-      readonly run_id: string;
-      readonly analysis_level: ClusteringAnalysisLevelEnum;
-      day: string;
-      sampled: number;
-      clustered: boolean;
-      readonly baseline_only: boolean;
-      unassigned: number;
-      groups: GenerationTrendGroup[];
-    }
 
     export interface GitHubAvailableInstallation {
       /** GitHub installation ID to pass to github/link_existing when linking this installation. */
