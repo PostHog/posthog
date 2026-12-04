@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Optional, cast
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 import structlog
 import temporalio
@@ -3505,7 +3506,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         context["include_history_table"] = self.action in ("retrieve", "update", "partial_update")
         return context
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: QuerySet[ExternalDataSchema]) -> QuerySet[ExternalDataSchema]:
         # `table__external_data_source` is read on every schema serialization (SimpleTableSerializer
         # derives the dotted HogQL name from it), and `source` by `get_api_version_deprecation` for
         # any schema carrying a version override — join both for all actions to avoid per-row queries.
