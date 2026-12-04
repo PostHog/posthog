@@ -2,13 +2,14 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { BindLogic, BuiltLogic, LogicWrapper, useActions, useValues } from 'kea'
 import { useCallback, useMemo } from 'react'
 
-import { Button, DataTable, Text } from '@posthog/quill'
+import { Button, DataTable, Text, cn } from '@posthog/quill'
 
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { dayjs } from 'lib/dayjs'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
+import { isURL } from 'lib/utils/url'
 import { InsightEmptyState, InsightErrorState } from 'scenes/insights/EmptyStates'
 
 import { DataNodeLogicProps, dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
@@ -24,6 +25,7 @@ import { EventType, InsightLogicProps } from '~/types'
 
 import { QuillEventRowActions } from './QuillEventRowActions'
 import { QuillEventsToolbar } from './QuillEventsToolbar'
+import { QuillEventUrlCell } from './QuillEventUrlCell'
 
 export interface QuillEventsTableProps {
     uniqueKey: string
@@ -108,16 +110,12 @@ export function QuillEventsTable({
                 cell: ({ row }) => {
                     const { result, label } = row.original
                     if (Array.isArray(result)) {
-                        return renderColumn(
-                            key,
-                            result[index],
-                            result,
-                            row.index,
-                            rows.length,
-                            query,
-                            setQuery,
-                            context
-                        )
+                        const value = result[index]
+                        // A column with its own renderer keeps it, even when its value is a URL.
+                        if (!key.startsWith('context.columns.') && typeof value === 'string' && isURL(value)) {
+                            return <QuillEventUrlCell url={value} />
+                        }
+                        return renderColumn(key, value, result, row.index, rows.length, query, setQuery, context)
                     }
                     // quill has no full-width row, so a day separator row shows its date in the first column.
                     return label && position === 0 ? (
@@ -197,7 +195,14 @@ export function QuillEventsTable({
                 <QuillSurfaceContext.Provider value={true}>
                     <section className="flex flex-col gap-2" aria-label="Events" data-quill>
                         <QuillEventsToolbar query={query} setQuery={setQuery} context={context} />
-                        <div aria-busy={loading} className={loading && rows.length > 0 ? 'opacity-60' : undefined}>
+                        {/* The actions column is empty until a row is hovered, so its sticky divider would cut through the whole table. */}
+                        <div
+                            aria-busy={loading}
+                            className={cn(
+                                '[&_[data-sticky=right]]:border-l-0',
+                                loading && rows.length > 0 && 'opacity-60'
+                            )}
+                        >
                             <DataTable
                                 columns={columns}
                                 data={rows}

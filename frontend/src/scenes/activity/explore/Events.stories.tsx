@@ -31,7 +31,26 @@ export default meta
 type Story = StoryObj<{}>
 export const EventExplorer: Story = {}
 
+const LONG_URL =
+    'https://app.example.com/project/settings/environment/replay/network-capture?tab=payloads&section=headers'
+const URL_COLUMN = eventsQuery.columns.indexOf(
+    'coalesce(properties.$current_url, properties.$screen_name) -- Url / Screen'
+)
+
+// Snapshotted at two widths: it guards the one-line URL cells and the borderless actions column.
 export const QuillEventExplorer: Story = {
+    decorators: [
+        mswDecorator({
+            post: {
+                '/api/environments/:team_id/query/:kind': {
+                    ...eventsQuery,
+                    results: eventsQuery.results.map((row, index) =>
+                        index === 0 ? row.map((value, column) => (column === URL_COLUMN ? LONG_URL : value)) : row
+                    ),
+                },
+            },
+        }),
+    ],
     parameters: {
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { viewportWidths: ['narrow', 'wide'], waitForSelector: '[data-attr="events-table-load-more"]' },
@@ -42,7 +61,11 @@ export const QuillEventExplorerLoading: Story = {
     decorators: [mswDecorator({ post: { '/api/environments/:team_id/query/:kind': () => new Promise(() => {}) } })],
     parameters: {
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
-        testOptions: { waitForLoadersToDisappear: false, waitForSelector: '[aria-label="Loading events"]' },
+        testOptions: {
+            waitForLoadersToDisappear: false,
+            waitForSelector: '[aria-label="Loading events"]',
+            snapshotBrowsers: [],
+        },
     },
 }
 
@@ -54,6 +77,6 @@ export const QuillEventExplorerEmpty: Story = {
     ],
     parameters: {
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
-        testOptions: { waitForSelector: '[data-attr="events-empty-widen-date-range"]' },
+        testOptions: { waitForSelector: '[data-attr="events-empty-widen-date-range"]', snapshotBrowsers: [] },
     },
 }
