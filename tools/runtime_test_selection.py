@@ -381,10 +381,7 @@ class RuntimeSelector:
             selection.reasons.append(f"global:{label}")
 
     def select_subprocess_tests(self, selection: RuntimeSelection) -> None:
-        for test in SUBPROCESS_TESTS:
-            if test not in selection.tests:
-                selection.tests.add(test)
-                selection.reasons.append(f"subprocess_test:{test}")
+        selection.tests.update(SUBPROCESS_TESTS)
 
     def select_directory_listers(self, selection: RuntimeSelection, path: str) -> None:
         directory = str(PurePosixPath(path).parent)

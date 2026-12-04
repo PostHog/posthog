@@ -155,6 +155,22 @@ PYTHON_RECORD = {
             {"posthog/test/test_snob_pick.py"},
             "posthog/models/report.py",
         ),
+        (
+            "standalone models module class body change falls back to snob",
+            'kind = "daily"',
+            'kind = "hourly"',
+            "reach",
+            {"posthog/test/test_snob_pick.py"},
+            "posthog/models.py",
+        ),
+        (
+            "model module constant change stays on the map",
+            "import os",
+            "import os\nLIMIT = 5",
+            "reach",
+            set(),
+            "posthog/models/report.py",
+        ),
     ]
 )
 def test_selects_tests_for_python_changes(
@@ -201,6 +217,49 @@ def test_unread_file_output_follows_snob(
     _name: str, snob: SnobSelection | None, tests: set[str], full_run_reasons: list[str], used_snob: bool
 ) -> None:
     runtime = RuntimeSelection(unread_files=["posthog/queries/other.sql"])
+    output = selection_output(runtime, snob, Path("map.json.gz"))
+    assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
+    assert output["ast"] == {"full_run_reasons": full_run_reasons}
+    assert output["runtime"]["used_snob"] is used_snob
+
+
+@parameterized.expand(
+    [
+        (
+            "python change without a fallback skips snob",
+            [ChangedPath("M", "posthog/api/views.py")],
+            None,
+            set(SUBPROCESS_TESTS),
+            [],
+            False,
+        ),
+        (
+            "migration with snob uses snob",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            SNOB,
+            {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
+            [],
+            True,
+        ),
+        (
+            "migration without snob names only the migration",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            None,
+            set(),
+            ["model_change:posthog/migrations/0999_add_field.py"],
+            False,
+        ),
+    ]
+)
+def test_python_change_output_follows_fallback_reasons(
+    _name: str,
+    changes: list[ChangedPath],
+    snob: SnobSelection | None,
+    tests: set[str],
+    full_run_reasons: list[str],
+    used_snob: bool,
+) -> None:
+    runtime = RuntimeSelector(RuntimeTestMap(RECORD), ImportGraph([])).select("base", "head", changes)
     output = selection_output(runtime, snob, Path("map.json.gz"))
     assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
     assert output["ast"] == {"full_run_reasons": full_run_reasons}
