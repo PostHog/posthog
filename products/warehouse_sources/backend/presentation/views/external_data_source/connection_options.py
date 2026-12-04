@@ -377,24 +377,27 @@ class ExternalDataSourceConnectionOptionsMixin(base.ExternalDataSourceViewSetBas
                 .filter(team_id=self.team_id, source_id=external_data_source.id)
                 .select_related("table")
             )
-            schema_configs = [
-                RevenueAnalyticsSchemaColumnConfig(
-                    name=schema.name,
-                    enabled_columns=tuple(schema.enabled_columns) if schema.enabled_columns is not None else None,
-                    masked_columns=tuple(schema.masked_columns or ()),
-                    known_columns=tuple(
-                        name
-                        for column in ((schema.schema_metadata or {}).get("columns") or [])
-                        if isinstance(column, dict) and isinstance(name := column.get("name"), str)
-                    )
-                    or (
-                        tuple(col["name"] for col in schema.table.get_synced_columns())
-                        if schema.table is not None
-                        else ()
-                    ),
+            schema_configs: list[RevenueAnalyticsSchemaColumnConfig] = []
+            for schema in schemas:
+                synced_columns = (
+                    tuple(col["name"] for col in schema.table.get_synced_columns())
+                    if schema.table is not None and schema.table.columns
+                    else None
                 )
-                for schema in schemas
-            ]
+                metadata_columns = tuple(
+                    name
+                    for column in ((schema.schema_metadata or {}).get("columns") or [])
+                    if isinstance(column, dict) and isinstance(name := column.get("name"), str)
+                )
+                schema_configs.append(
+                    RevenueAnalyticsSchemaColumnConfig(
+                        name=schema.name,
+                        enabled_columns=tuple(schema.enabled_columns) if schema.enabled_columns is not None else None,
+                        masked_columns=tuple(schema.masked_columns or ()),
+                        known_columns=metadata_columns or synced_columns or (),
+                        synced_columns=synced_columns,
+                    )
+                )
             error = revenue_analytics_enable_error(external_data_source.source_type, schema_configs)
             if error:
                 raise ValidationError({"enabled": error})

@@ -90,6 +90,7 @@ from products.warehouse_sources.backend.facade.revenue_analytics_columns import 
     masked_required_columns,
     missing_required_columns_for_selection,
     revenue_analytics_required_columns_for_schema,
+    source_supports_revenue_analytics,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
@@ -907,6 +908,8 @@ def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
 
 
 def _is_revenue_analytics_enabled(source: ExternalDataSource) -> bool:
+    if not source_supports_revenue_analytics(source.source_type):
+        return False
     try:
         config_enabled: bool | None = bool(source.revenue_analytics_config.enabled)
     except ExternalDataSourceRevenueAnalyticsConfig.DoesNotExist:
@@ -1782,6 +1785,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             for attr, value in validated_data.items():
                 setattr(locked, attr, value)
             locked.save(update_fields=_concrete_field_names(validated_data))
+            # Keep the preloaded parent source (and its revenue_analytics_config) on the returned row
+            # so response serialization does not re-query them per schema.
+            if locked.source_id == instance.source_id and ExternalDataSchema.source.is_cached(instance):
+                locked.source = instance.source
             return locked
 
     def update(self, instance: ExternalDataSchema, validated_data: dict[str, Any]) -> ExternalDataSchema:

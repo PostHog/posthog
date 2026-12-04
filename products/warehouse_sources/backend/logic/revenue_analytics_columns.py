@@ -20,6 +20,7 @@ class RevenueAnalyticsSchemaColumnConfig:
     enabled_columns: tuple[str, ...] | None = None
     masked_columns: tuple[str, ...] = ()
     known_columns: tuple[str, ...] = ()
+    synced_columns: tuple[str, ...] | None = None
 
 
 @frozen
@@ -27,6 +28,7 @@ class RevenueAnalyticsSchemaIssue:
     schema_name: str
     excluded: tuple[str, ...]
     masked: tuple[str, ...]
+    unsynced: tuple[str, ...] = ()
 
 
 def source_supports_revenue_analytics(source_type: str) -> bool:
@@ -110,8 +112,22 @@ def collect_revenue_analytics_column_issues(
             continue
         excluded = tuple(missing_required_columns_for_selection(required, schema.enabled_columns, schema.known_columns))
         masked = tuple(masked_required_columns(required, schema.masked_columns))
-        if excluded or masked:
-            issues.append(RevenueAnalyticsSchemaIssue(schema_name=schema.name, excluded=excluded, masked=masked))
+        excluded_set = set(excluded)
+        unsynced = (
+            tuple(
+                col
+                for col in missing_required_columns_for_selection(required, schema.synced_columns, schema.known_columns)
+                if col not in excluded_set
+            )
+            if schema.synced_columns is not None
+            else ()
+        )
+        if excluded or masked or unsynced:
+            issues.append(
+                RevenueAnalyticsSchemaIssue(
+                    schema_name=schema.name, excluded=excluded, masked=masked, unsynced=unsynced
+                )
+            )
     return issues
 
 
@@ -120,6 +136,7 @@ def format_revenue_analytics_enable_error(issues: Sequence[RevenueAnalyticsSchem
         return None
     has_excluded = any(issue.excluded for issue in issues)
     has_masked = any(issue.masked for issue in issues)
+    has_unsynced = any(issue.unsynced for issue in issues)
     parts: list[str] = []
     for issue in issues:
         details: list[str] = []
@@ -127,21 +144,39 @@ def format_revenue_analytics_enable_error(issues: Sequence[RevenueAnalyticsSchem
             details.append(f"excluded: {', '.join(issue.excluded)}")
         if issue.masked:
             details.append(f"masked: {', '.join(issue.masked)}")
+        if issue.unsynced:
+            details.append(f"not yet synced: {', '.join(issue.unsynced)}")
         parts.append(f"{issue.schema_name} ({'; '.join(details)})")
     summary = ", ".join(parts)
-    if has_excluded and has_masked:
-        state = "excluded or masked"
-        action = "Re-enable and unmask"
-    elif has_excluded:
-        state = "excluded"
-        action = "Re-enable"
+
+    states: list[str] = []
+    actions: list[str] = []
+    if has_excluded:
+        states.append("excluded")
+        actions.append("re-enable")
+    if has_masked:
+        states.append("masked")
+        actions.append("unmask")
+    if has_unsynced:
+        states.append("not yet synced")
+
+    if len(states) == 1:
+        state_text = states[0]
+    elif len(states) == 2:
+        state_text = f"{states[0]} or {states[1]}"
     else:
-        state = "masked"
-        action = "Unmask"
-    return (
-        f"Cannot enable Revenue analytics because required columns are {state}: {summary}. "
-        f"{action} these columns in each schema's Columns and filters settings, then try again."
-    )
+        state_text = f"{states[0]}, {states[1]}, or {states[2]}"
+
+    if actions:
+        action_text = (
+            f"{' and '.join(actions).capitalize()} these columns in each schema's Columns and filters settings"
+        )
+        if has_unsynced:
+            action_text += " and run a sync to restore missing columns"
+    else:
+        action_text = "Sync each affected schema to restore the missing columns"
+
+    return f"Cannot enable Revenue analytics because required columns are {state_text}: {summary}. {action_text}, then try again."
 
 
 def revenue_analytics_enable_error(

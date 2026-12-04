@@ -10606,6 +10606,123 @@ class TestExternalDataSource(APIBaseTest):
         config.refresh_from_db()
         assert config.enabled is True
 
+    @patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.external_data_workflow_exists",
+        return_value=False,
+    )
+    def test_enabling_revenue_analytics_requires_sync_after_reselecting_excluded_column(self, _mock_workflow_exists):
+        source = self._create_external_data_source()
+        charge_table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="stripe_charge",
+            format="DeltaS3Wrapper",
+            url_pattern="https://example.com/stripe_charge",
+            external_data_source=source,
+            columns={
+                name: {"clickhouse": "String", "hogql": "StringDatabaseField"}
+                for name in ("id", "created", "customer", "invoice", "currency", "amount_captured", "status")
+            },
+        )
+        charge_schema = ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=source,
+            table=charge_table,
+            should_sync=True,
+        )
+        config = source.revenue_analytics_config_safe
+        config.enabled = False
+        config.save()
+
+        exclude_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{charge_schema.id}",
+            data={"enabled_columns": ["id", "created", "customer", "invoice", "currency", "status"]},
+        )
+        assert exclude_resp.status_code == 200, exclude_resp.json()
+
+        reselect_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{charge_schema.id}",
+            data={"enabled_columns": None},
+        )
+        assert reselect_resp.status_code == 200, reselect_resp.json()
+
+        blocked = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert blocked.status_code == 400
+        body = str(blocked.json())
+        assert "Charge" in body
+        assert "amount_captured" in body
+        assert "not yet synced" in body
+        config.refresh_from_db()
+        assert config.enabled is False
+
+        charge_table.refresh_from_db()
+        charge_table.columns["amount_captured"] = {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}
+        charge_table.save(update_fields=["columns"])
+
+        allowed = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert allowed.status_code == 200, allowed.json()
+        config.refresh_from_db()
+        assert config.enabled is True
+
+    @patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.external_data_workflow_exists",
+        return_value=False,
+    )
+    def test_bulk_update_schemas_reuses_revenue_analytics_config_without_per_schema_queries(
+        self, _mock_workflow_exists
+    ):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        stripe_source = self._create_external_data_source()
+        stripe_schemas = [
+            ExternalDataSchema.objects.create(name=name, team=self.team, source=stripe_source, should_sync=False)
+            for name in ("Charge", "Customer", "Product")
+        ]
+
+        with CaptureQueriesContext(connection) as stripe_queries:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{stripe_source.pk}/bulk_update_schemas/",
+                data={"schemas": [{"id": str(schema.id), "enabled_columns": None} for schema in stripe_schemas]},
+            )
+        assert response.status_code == 200, response.json()
+        direct_ra_queries = [
+            q["sql"]
+            for q in stripe_queries
+            if 'from "posthog_externaldatasourcerevenueanalyticsconfig"' in q["sql"].lower()
+        ]
+        assert direct_ra_queries == []
+        by_name = {item["name"]: item for item in response.json()}
+        assert {c["name"] for c in by_name["Customer"]["protected_columns"]} == {"id", "created"}
+
+        pg_source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_type=ExternalDataSourceType.POSTGRES,
+            job_inputs={"host": "h", "port": "5432", "database": "d", "user": "u", "password": "p", "schema": "public"},
+        )
+        pg_schemas = [
+            ExternalDataSchema.objects.create(name=f"tbl_{i}", team=self.team, source=pg_source, should_sync=False)
+            for i in range(3)
+        ]
+        with CaptureQueriesContext(connection) as pg_queries:
+            pg_response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{pg_source.pk}/bulk_update_schemas/",
+                data={"schemas": [{"id": str(schema.id), "enabled_columns": None} for schema in pg_schemas]},
+            )
+        assert pg_response.status_code == 200, pg_response.json()
+        pg_direct_ra_queries = [
+            q["sql"]
+            for q in pg_queries
+            if 'from "posthog_externaldatasourcerevenueanalyticsconfig"' in q["sql"].lower()
+        ]
+        assert pg_direct_ra_queries == []
+
     def test_disabling_revenue_analytics_removes_person_join(self):
         source = self._create_external_data_source()
 

@@ -140,3 +140,41 @@ class TestRevenueAnalyticsColumns(SimpleTestCase):
         assert "Product (masked: name)" in message
         assert "Customer" not in message
         assert format_revenue_analytics_enable_error([]) is None
+
+    def test_collect_and_format_unsynced_required_columns(self) -> None:
+        schemas = [
+            RevenueAnalyticsSchemaColumnConfig(
+                name="Charge",
+                enabled_columns=None,
+                known_columns=("id", "created", "customer", "invoice", "currency", "amount_captured", "status"),
+                synced_columns=("id", "created", "customer", "invoice", "currency", "status"),
+            ),
+            RevenueAnalyticsSchemaColumnConfig(
+                name="Product",
+                enabled_columns=("id",),
+                known_columns=("id", "name"),
+                synced_columns=("id",),
+            ),
+            RevenueAnalyticsSchemaColumnConfig(
+                name="Customer",
+                enabled_columns=None,
+                synced_columns=None,
+            ),
+        ]
+
+        issues = collect_revenue_analytics_column_issues(ExternalDataSourceType.STRIPE, schemas)
+        assert issues == [
+            RevenueAnalyticsSchemaIssue(schema_name="Charge", excluded=(), masked=(), unsynced=("amount_captured",)),
+            RevenueAnalyticsSchemaIssue(schema_name="Product", excluded=("name",), masked=(), unsynced=()),
+        ]
+
+        unsynced_only = format_revenue_analytics_enable_error([issues[0]])
+        assert unsynced_only is not None
+        assert "Charge (not yet synced: amount_captured)" in unsynced_only
+        assert "Sync each affected schema" in unsynced_only
+
+        mixed = format_revenue_analytics_enable_error(issues)
+        assert mixed is not None
+        assert "Charge (not yet synced: amount_captured)" in mixed
+        assert "Product (excluded: name)" in mixed
+        assert "run a sync" in mixed

@@ -7,6 +7,7 @@ from products.warehouse_sources.backend.logic.revenue_analytics_columns import (
     missing_required_columns_for_selection,
     revenue_analytics_enable_error,
     revenue_analytics_required_columns_for_schema,
+    source_supports_revenue_analytics,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "missing_required_columns_for_selection",
     "revenue_analytics_enable_error",
     "revenue_analytics_required_columns_for_schema",
+    "source_supports_revenue_analytics",
 ]
