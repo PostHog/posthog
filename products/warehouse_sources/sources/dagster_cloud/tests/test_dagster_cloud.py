@@ -178,6 +178,17 @@ class TestPagination:
         assert isinstance(result.raised, Exception)
         assert "PythonError" in str(result.raised)
 
+    def test_graphql_error_on_bad_status_surfaces_message(self) -> None:
+        # A query that fails schema validation can come back on a 4xx status with the real error
+        # in the body; the generic "400 Client Error" fallback must not swallow it.
+        result = _driver().run(
+            "runs",
+            [ScriptedResponse(status=400, json={"errors": [{"message": 'Cannot query field "bogus" on type "Run".'}]})],
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Cannot query field" in str(result.raised)
+
     def test_incremental_runs_send_server_filter(self) -> None:
         # The whole point of incremental: the watermark must reach the API as a server-side filter,
         # not be applied client-side after fetching everything.
