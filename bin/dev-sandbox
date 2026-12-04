@@ -270,8 +270,6 @@ strip_env=(
     -u HF_TOKEN
 )
 
-# One include the sandbox cannot read makes every sandboxed git command fail, because
-# git reads all config first. Only then does sandboxed git get an empty global config.
 # The probes run from /, so an includeIf for one repo does not trigger this.
 sandboxed_git_works() { # $@ = extra environment for the probe
     env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" "$@" \
@@ -288,6 +286,8 @@ if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
 else
     _gitcfg_files=("$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git/config")
 fi
+# One include the sandbox cannot read makes every sandboxed git command fail, because
+# git reads all config first. Only then does sandboxed git get an empty global config.
 if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}" && ! sandboxed_git_works &&
     sandboxed_git_works GIT_CONFIG_GLOBAL=/dev/null && host_git_works; then
     sandbox_gitcfg=/dev/null
