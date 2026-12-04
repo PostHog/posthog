@@ -1729,8 +1729,9 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         )
         if code == "permission_denied":
             # Billing evaluates the same permission from its own cache, so flag rollout windows
-            # can still return a downstream permission denial.
-            raise BillingRoleDenied(BillingRoleDenialReason.BILLING_USAGE_SPEND_ACCESS) from error
+            # can still return a downstream permission denial. The denial can clear on its own,
+            # so it carries no `extra.reason` that would tell the MCP to stop calling billing tools.
+            raise PermissionDenied(HasBillingUsageSpendReadAccess.message) from error
         if isinstance(code, str) and code in BILLING_GUIDANCE_ERRORS:
             raise BILLING_GUIDANCE_ERRORS[code]() from error
         if upstream_status == 400 and isinstance(body, dict) and body.get("type") == "validation_error":

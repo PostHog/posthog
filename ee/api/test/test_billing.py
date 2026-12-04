@@ -3250,7 +3250,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["detail"], HasBillingUsageSpendReadAccess.message)
-        self.assertEqual(response.json()["extra"], {"reason": "billing_usage_spend_access_required"})
+        self.assertNotIn("extra", response.json())
 
     @parameterized.expand([("usage",), ("spend",)])
     def test_a_refusal_billing_gives_no_guidance_for_is_a_400_in_the_pages_words(self, endpoint: str):
