@@ -11,6 +11,8 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { resourceEditedLogic } from 'products/notifications/frontend/resourceEditedLogic'
+
 import { optOutCategoriesLogic } from '../../../OptOuts/optOutCategoriesLogic'
 import { workflowLogic } from '../../workflowLogic'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
@@ -124,6 +126,7 @@ async function renderEmailStep(): Promise<ReturnType<typeof render>> {
 }
 
 const SLACK_WORKFLOW_ID = 'wf-slack-step'
+const EDITED_ELSEWHERE_AT = '2026-12-02T00:00:00.000Z'
 const SLACK_NODE_ID = 'slack_step'
 const OUTPUT_REFUSAL = 'This step saves its result to a variable. Remove it under Output variables before you switch.'
 const TEAM_MEMBER_UNAVAILABLE =
@@ -553,63 +556,130 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         })
     }, 20000)
 
-    it('asks again when the switch is confirmed while a reload from another editor runs', async () => {
-        useMocks(slackStepMocks())
-        await renderChannelStep()
-        await waitForSwitchEnabled()
-        jest.useFakeTimers()
-
-        fireEvent.click(sendToOption('Team member'))
-        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
-        act(() => logic.actions.setSyncingExternalEdit(true))
-        fireEvent.click(screen.getByText('Switch'))
-        await jest.advanceTimersByTimeAsync(3500)
-
-        expect(screen.getByText(/Switching removes Channel to post to/)).toBeInTheDocument()
-        expect(savedWorkflows).toEqual([])
-        fireEvent.click(screen.getByText('Cancel'))
-        await jest.advanceTimersByTimeAsync(3500)
-        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
-        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
-    }, 20000)
-
-    it('does not switch a step that stopped being a Slack step while the switch waited for an answer', async () => {
+    function reloadingMocks(served: () => HogFlow, reloadGate: () => Promise<void>): Parameters<typeof useMocks>[0] {
         const mocks = slackStepMocks()
         const webhookTemplate = slackTemplate('template-webhook', 'Webhook', 'Webhook URL', 'url', 'Where to send', {
             label: 'Body',
         })
-        useMocks({
+        return {
             ...mocks,
             get: {
                 ...mocks.get,
+                '/api/environments/:team_id/hog_flows/:id/': async () => {
+                    await reloadGate()
+                    return [200, served()]
+                },
                 '/api/projects/:team_id/hog_function_templates/': {
                     results: [channelTemplate, webhookTemplate],
                     count: 3,
                 },
             },
-        })
+        }
+    }
+
+    function saveElsewhere(): void {
+        featureFlagLogic.actions.setFeatureFlags(
+            [FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION, FEATURE_FLAGS.WORKFLOWS_KEEP_LOCAL_EDITS],
+            {
+                [FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION]: true,
+                [FEATURE_FLAGS.WORKFLOWS_KEEP_LOCAL_EDITS]: true,
+            }
+        )
+        act(() =>
+            resourceEditedLogic.actions.resourceEdited({
+                notification_type: 'resource_edited',
+                team_id: 1,
+                resource_type: 'HogFlow',
+                resource_id: SLACK_WORKFLOW_ID,
+                updated_at: EDITED_ELSEWHERE_AT,
+                actor_user_id: 99,
+            })
+        )
+    }
+
+    it('asks again from the reloaded step when Switch is clicked while a save from another editor reloads, and keeps that save', async () => {
+        let served = slackStepWorkflow([channelStep()])
+        let releaseReload: () => void = () => {}
+        let reloadGate = Promise.resolve()
+        useMocks(
+            reloadingMocks(
+                () => served,
+                () => reloadGate
+            )
+        )
         await renderChannelStep()
         await waitForSwitchEnabled()
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
         expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
-        act(() =>
-            logic.actions.setWorkflowAction(
-                SLACK_NODE_ID,
-                slackStep(SLACK_NODE_ID, 'template-webhook', { url: { value: '' } }) as Parameters<
-                    typeof logic.actions.setWorkflowAction
-                >[1]
+        served = {
+            ...slackStepWorkflow([channelStep(undefined, 'C123', 'Saved by another editor')]),
+            updated_at: EDITED_ELSEWHERE_AT,
+        }
+        reloadGate = new Promise((resolve) => {
+            releaseReload = resolve
+        })
+        saveElsewhere()
+        expect(logic.values.isSyncingExternalEdit).toBe(true)
+        fireEvent.click(screen.getByText('Switch'))
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+
+        await act(async () => {
+            releaseReload()
+            await jest.advanceTimersByTimeAsync(100)
+        })
+        await waitFor(() => expect(logic.values.isSyncingExternalEdit).toBe(false))
+        await confirmSwitch('Channel to post to')
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+        await confirmSwitch('Channel to post to')
+        await jest.advanceTimersByTimeAsync(3500)
+
+        await waitFor(() =>
+            expect(savedSlackSteps().at(-1)).toMatchObject({
+                config: {
+                    template_id: 'template-posthog-slack-dm-team-member',
+                    inputs: { text: { value: 'Saved by another editor' } },
+                },
+            })
+        )
+    }, 20000)
+
+    it('does not switch a step that another editor replaced with a non-Slack step while the switch waited, and saves nothing', async () => {
+        let served = slackStepWorkflow([channelStep()])
+        useMocks(
+            reloadingMocks(
+                () => served,
+                () => Promise.resolve()
             )
+        )
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        served = {
+            ...slackStepWorkflow([slackStep(SLACK_NODE_ID, 'template-webhook', { url: { value: '' } })]),
+            updated_at: EDITED_ELSEWHERE_AT,
+        }
+        saveElsewhere()
+        await waitFor(() => expect(logic.values.isSyncingExternalEdit).toBe(false))
+        await waitFor(() =>
+            expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
+                config: { template_id: 'template-webhook' },
+            })
         )
         fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
-        expect(savedSlackSteps().map((saved) => (saved.config as { template_id: string }).template_id)).toEqual(
-            savedSlackSteps().map(() => 'template-webhook')
-        )
-        expect(savedSlackSteps().at(-1)).toMatchObject({ config: { template_id: 'template-webhook' } })
+        expect(savedWorkflows).toEqual([])
+        expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
+            config: { template_id: 'template-webhook' },
+        })
     }, 20000)
 
     it('switches a Slack step with an empty channel to a team member on one click', async () => {
