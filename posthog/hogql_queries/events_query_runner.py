@@ -86,6 +86,8 @@ SELECT_STAR_FROM_EVENTS_FIELDS = [
 # Wide columns that defeat presorted optimization
 WIDE_COLUMNS = {"elements_chain", "properties"}
 
+WHOLE_PROPERTIES_COLUMNS = (["properties"], ["person", "properties"], ["poe", "properties"])
+
 
 @frozen
 class EventsListTable:
@@ -698,7 +700,17 @@ class EventsQueryRunner(AnalyticsQueryRunner[EventsQueryResponse]):
         self, select_input: list[str], select: list[ast.Expr], aggregations: list[ast.Expr]
     ) -> list[ast.OrderExpr]:
         if self._default_order_is_first_column(select_input, len(aggregations) > 0):
-            return [ast.OrderExpr(expr=select[0], order="ASC")] if select else []
+            if not select:
+                return []
+            first_column = select[0].expr if isinstance(select[0], ast.Alias) else select[0]
+            # A sort on a whole properties column makes the native events table rebuild the JSON text of every
+            # matching row. The "*" tuple starts with uuid, which is unique, so a sort on uuid alone gives the same
+            # order. A whole properties column has no cheap equivalent, so it gets the same uuid order.
+            if self.select_input_raw()[0] == "*" or (
+                isinstance(first_column, ast.Field) and first_column.chain in WHOLE_PROPERTIES_COLUMNS
+            ):
+                return [ast.OrderExpr(expr=ast.Field(chain=["uuid"]), order="ASC")]
+            return [ast.OrderExpr(expr=select[0], order="ASC")]
         if "count()" in select_input:
             return [ast.OrderExpr(expr=parse_expr("count()"), order="DESC")]
         if len(aggregations) > 0:
