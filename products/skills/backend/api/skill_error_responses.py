@@ -28,6 +28,15 @@ def skill_not_found_response(skill_name: str) -> Response:
     )
 
 
+def skill_file_not_found_response(skill_name: str, file_path: str) -> Response:
+    """The 404 for a file the skill does not hold. `type` tells a client such as the MCP that the skill
+    exists and only the file is missing, without parsing `detail`. Do not rename the type value."""
+    return Response(
+        {"detail": f"File '{file_path}' not found in skill '{skill_name}'.", "type": "skill_file_not_found"},
+        status=status.HTTP_404_NOT_FOUND,
+    )
+
+
 def version_conflict_response(current_version: int) -> Response:
     return Response(
         {

@@ -275,6 +275,18 @@ describe('ToolExecutor', () => {
                 '{"detail":"File \'refs/guide.md\' not found in skill \'real-skill\'."}',
                 'No file "refs/guide.md" in the skill "real-skill".',
             ],
+            [
+                'skill-get',
+                { skill_name: 'missing-skill' },
+                '{"detail":"Any wording the store chooses.","type":"skill_not_found"}',
+                'No skill named "missing-skill" in this project\'s skills store.',
+            ],
+            [
+                'skill-file-get',
+                { skill_name: 'real-skill', file_path: 'refs/guide.md' },
+                '{"detail":"Any wording the store chooses.","type":"skill_file_not_found"}',
+                'No file "refs/guide.md" in the skill "real-skill".',
+            ],
         ])('answers a %s miss with the plain message in tools mode', async (name, args, body, expected) => {
             const state = makeToolExecutorState([{ name }], { context: skillMissContext(args.skill_name, body) })
 

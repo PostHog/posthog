@@ -2063,6 +2063,7 @@ class TestLLMSkillAPI(APIBaseTest):
         response = self.client.get(self._url("name/no-files/files/missing.txt"))
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     # --- File CRUD (create / delete / rename) ---
 
@@ -2192,6 +2193,7 @@ class TestLLMSkillAPI(APIBaseTest):
         response = self.client.delete(self._url("name/crud-delete-missing/files/nope.md"))
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     def test_delete_file_rejects_path_traversal(self):
         self.create_skill(name="crud-delete-traversal")
@@ -2281,6 +2283,7 @@ class TestLLMSkillAPI(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["type"] == "skill_file_not_found"
 
     def test_rename_file_returns_409_when_new_path_exists(self):
         skill = self.create_skill(name="crud-rename-conflict")

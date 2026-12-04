@@ -2,19 +2,16 @@ import { findRecoverableApiError, PostHogApiError } from '@/lib/errors'
 
 import { SKILL_READ_TOOLS } from './analytics'
 
-/** Only the file-level 404 names the enclosing skill, which is how a miss on a
- *  bundled file is told apart from a miss on the skill itself. */
-const FILE_MISSING_DETAIL = 'not found in skill'
-
-/** The store's own skill-level 404 detail, from `_skill_not_found_response` in
- *  `products/skills/backend/api/skills.py`. The name lookup is the only thing
- *  that emits it, so a 404 without it came from somewhere else. */
-const SKILL_MISSING_DETAIL = 'Skill with name'
-
-/** `type` values the store stamps on a skill-level 404, telling the two lookups
- *  apart: an unknown name, or a known name at a version the store does not hold. */
+/** `type` values the store stamps on its own 404s, from `products/skills/backend/api/`.
+ *  A 404 without one of them came from somewhere else, such as a route or a project
+ *  the connection cannot reach. */
+const FILE_MISSING_TYPE = 'skill_file_not_found'
 const VERSION_MISSING_TYPE = 'skill_version_not_found'
 const NAME_MISSING_TYPE = 'skill_not_found'
+
+/** A self-hosted PostHog from before the file `type` sends only these details. */
+const LEGACY_FILE_MISSING_DETAIL = 'not found in skill'
+const LEGACY_SKILL_MISSING_DETAIL = 'Skill with name'
 
 /** The store's 404 body, when it carries the typed shape. Anything else parses to
  *  undefined and the generic messages below stand. */
@@ -98,7 +95,9 @@ export function formatSkillLookupMiss(
         return undefined
     }
 
-    if (typeof filePath === 'string' && filePath && apiError.body.includes(FILE_MISSING_DETAIL)) {
+    const missBody = parseSkillMissBody(apiError.body)
+    const isFileMiss = missBody?.type === FILE_MISSING_TYPE || apiError.body.includes(LEGACY_FILE_MISSING_DETAIL)
+    if (typeof filePath === 'string' && filePath && isFileMiss) {
         // A file belongs to one version row, so the manifest worth reading is the
         // one for the version the caller asked for. An unpinned `skill-get`
         // returns the latest version's files, and a publish replaces the whole
@@ -117,14 +116,17 @@ export function formatSkillLookupMiss(
     // holds, because it can come from a route or a project the connection cannot
     // reach. Rewriting it would assert the skill is absent on evidence that does
     // not support the claim, so it keeps the generic shape.
-    if (!apiError.body.includes(SKILL_MISSING_DETAIL)) {
+    const isSkillMiss =
+        missBody?.type === NAME_MISSING_TYPE ||
+        missBody?.type === VERSION_MISSING_TYPE ||
+        apiError.body.includes(LEGACY_SKILL_MISSING_DETAIL)
+    if (!isSkillMiss) {
         return undefined
     }
 
     // The store answers from the rows `skill-list` returns, so when it says which
     // lookup missed, that verdict is authoritative and its detail carries the
     // recovery the generic messages below can only guess at.
-    const missBody = parseSkillMissBody(apiError.body)
     const serverDetail = typeof missBody?.detail === 'string' ? missBody.detail : undefined
 
     const availableVersions = typedArray(missBody?.available_versions, isNumber)
