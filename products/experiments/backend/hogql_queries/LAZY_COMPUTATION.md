@@ -266,6 +266,12 @@ GROUP BY variant
 5. **Frozen-band expiry jitter**: A backfill builds all frozen chunks on the same day, so with a uniform 60-day TTL the whole history would expire at once, and the next read would rebuild everything while its fallback scan exceeds the per-query read cap on high-volume teams. `PRECOMPUTE_TTL_JITTER_SECONDS` (14 days) adds a stable per-chunk offset to the frozen TTL, derived from the chunk's window start date, so chunks expire days apart and a read only finds a chunk or two missing. Frozen data never changes, so the longer lifetime changes no results. The offset comes from the window date, not from randomness, so a rebuild gives each chunk the same offset again and chunks do not go back to expiring together.
 
 6. **Fallback**: If precomputation fails or isn't ready, the query falls back to scanning the events table directly.
+   In the metric query (`ExperimentQueryRunner`), two build outcomes raise instead.
+   A build that the ClickHouse pool refused raises `ClickHouseAtCapacity`, so the caller retries later.
+   A build that reached the `max_bytes_to_read` limit (`TOO_MANY_BYTES`, `LazyComputationResult.bytes_exceeded`) raises the byte-limit error that the scan would raise.
+   The scan reads the same events over the whole window, which holds the window of the build, under the same limit, so it would fail the same way after a much longer read.
+   A build that ran out of memory still falls back, because the scan runs with other memory settings and can fit where the build did not.
+   The exposures chart (`ExperimentExposuresQueryRunner`) still falls back after a byte-capped build, because its scan reads fewer columns than the build and can fit under the limit.
 
 7. **Future: GROUP BY (entity_id, variant)**: Currently the query groups by entity_id only and resolves the variant during precomputation (e.g., argMin for first-seen). This bakes the variant handling strategy into the stored data, so switching between "first seen" and "exclude multiple" requires recomputation. A better approach is to GROUP BY (entity_id, variant) so we store one row per user-variant pair, then resolve multiple variants at query time.
 

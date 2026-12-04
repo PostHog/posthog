@@ -4043,6 +4043,22 @@ class TestExecuteOOMAndBudget(ClickhouseTestMixin, BaseTest):
         assert result.ready is False
         assert result.memory_exceeded is True
         assert result.capacity_rejected is False
+        assert result.bytes_exceeded is False
+
+    def test_surfaces_bytes_exceeded_on_read_limit(self):
+        def byte_capped_insert(_t, _j) -> None:
+            raise ServerException(message="Limit for bytes to read exceeded", code=307)
+
+        result = LazyComputationExecutor().execute(
+            team=self.team,
+            query_info=self._query_info(),
+            start=datetime(2024, 1, 1, tzinfo=UTC),
+            end=datetime(2024, 1, 2, tzinfo=UTC),
+            run_insert=byte_capped_insert,
+        )
+        assert result.ready is False
+        assert result.bytes_exceeded is True
+        assert result.memory_exceeded is False
 
     def test_surfaces_capacity_rejected_on_too_many_simultaneous_queries(self):
         def rejected_insert(_t, _j) -> None:

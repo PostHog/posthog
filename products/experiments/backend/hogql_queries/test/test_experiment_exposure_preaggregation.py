@@ -26,6 +26,7 @@ from posthog.schema import (
     ExperimentMetricMathType,
     ExperimentQuery,
     ExperimentQueryResponse,
+    ExperimentRatioMetric,
     ExperimentRetentionMetric,
     FunnelConversionWindowTimeUnit,
     IntervalType,
@@ -36,6 +37,7 @@ from posthog.schema import (
 from posthog.hogql.constants import MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, get_default_hogql_global_settings
 
 from posthog.clickhouse.client import sync_execute
+from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
@@ -48,6 +50,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 from products.analytics_platform.backend.models import PreaggregationJob
 from products.experiments.backend.facade.enums import ExposuresPath
 from products.experiments.backend.hogql_queries.base_query_utils import experiment_window
+from products.experiments.backend.hogql_queries.error_handling import classify_experiment_query_error
 from products.experiments.backend.hogql_queries.experiment_exposures_query_runner import ExperimentExposuresQueryRunner
 from products.experiments.backend.hogql_queries.experiment_query_builder import (
     ExperimentQueryBuilder,
@@ -55,8 +58,20 @@ from products.experiments.backend.hogql_queries.experiment_query_builder import 
 )
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.exposure_query_logic import get_entity_key
+from products.experiments.backend.hogql_queries.metric_events_precompute import RatioPrecomputeResults
 from products.experiments.backend.hogql_queries.precompute_policy import PRECOMPUTE_MAX_WINDOW_DAYS
 from products.experiments.backend.hogql_queries.test.experiment_query_runner.base import ExperimentQueryRunnerBaseTest
+
+NOT_READY = LazyComputationResult(ready=False, job_ids=[])
+PRECOMPUTED_EXPOSURES = LazyComputationResult(ready=True, job_ids=[uuid4()])
+OUT_OF_MEMORY = LazyComputationResult(ready=False, job_ids=[], memory_exceeded=True)
+POOL_FULL = LazyComputationResult(ready=False, job_ids=[], capacity_rejected=True)
+BYTE_CAPPED = LazyComputationResult(ready=False, job_ids=[], bytes_exceeded=True)
+FUNNEL = ExperimentFunnelMetric(series=[EventsNode(event="purchase")])
+RATIO = ExperimentRatioMetric(
+    numerator=EventsNode(event="purchase", math=ExperimentMetricMathType.SUM, math_property="amount"),
+    denominator=EventsNode(event="purchase"),
+)
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -930,11 +945,44 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            ("exposure", "_ensure_exposures_precomputed", "_ensure_metric_events_precomputed"),
-            ("metric_events", "_ensure_metric_events_precomputed", "_ensure_exposures_precomputed"),
+            (
+                "exposure_build_raises",
+                "_ensure_exposures_precomputed",
+                "_ensure_metric_events_precomputed",
+                {"side_effect": Exception("boom")},
+                ["exposure"],
+            ),
+            (
+                "metric_events_build_raises",
+                "_ensure_metric_events_precomputed",
+                "_ensure_exposures_precomputed",
+                {"side_effect": Exception("boom")},
+                ["metric_events"],
+            ),
+            (
+                "exposure_build_out_of_memory",
+                "_ensure_exposures_precomputed",
+                "_ensure_metric_events_precomputed",
+                {"return_value": OUT_OF_MEMORY},
+                [],
+            ),
+            (
+                "metric_events_build_out_of_memory",
+                "_ensure_metric_events_precomputed",
+                "_ensure_exposures_precomputed",
+                {"return_value": OUT_OF_MEMORY},
+                [],
+            ),
         ]
     )
-    def test_falls_back_to_events_scan_on_lazy_computation_failure(self, expected_path, failing_method, other_method):
+    def test_falls_back_to_events_scan_on_lazy_computation_failure(
+        self,
+        _name: str,
+        failing_method: str,
+        other_method: str,
+        failure: dict[str, Any],
+        expected_captured_paths: list[str],
+    ) -> None:
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -978,12 +1026,10 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
             )
 
         with (
-            patch.object(ExperimentQueryRunner, failing_method, side_effect=Exception("boom")),
+            patch.object(ExperimentQueryRunner, failing_method, **failure),
             # The non-failing path returns "not ready" so it neither errors nor hits ClickHouse,
             # keeping the assertion scoped to the single failure under test.
-            patch.object(
-                ExperimentQueryRunner, other_method, return_value=LazyComputationResult(ready=False, job_ids=[])
-            ),
+            patch.object(ExperimentQueryRunner, other_method, return_value=NOT_READY),
             patch(
                 "products.experiments.backend.hogql_queries.experiment_query_runner.capture_exception"
             ) as mock_capture,
@@ -1000,18 +1046,72 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
         assert result.variant_results[0].number_of_samples == 3
         assert runner.exposures_path == ExposuresPath.DIRECT_SCAN
 
-        # The fallback keeps the query working, but the precomputation failure must still
-        # be surfaced to error tracking rather than silently masked.
-        mock_capture.assert_called_once()
-        assert mock_capture.call_args.kwargs["additional_properties"]["precomputation_path"] == expected_path
+        # The fallback keeps the query working, but a build that raised must still be surfaced
+        # to error tracking rather than silently masked.
+        captured_paths = [
+            call.kwargs["additional_properties"]["precomputation_path"] for call in mock_capture.call_args_list
+        ]
+        assert captured_paths == expected_captured_paths
 
     @parameterized.expand(
         [
-            ("_ensure_exposures_precomputed", "_ensure_metric_events_precomputed"),
-            ("_ensure_metric_events_precomputed", "_ensure_exposures_precomputed"),
+            (
+                "exposures_pool_full",
+                FUNNEL,
+                "_ensure_exposures_precomputed",
+                POOL_FULL,
+                ClickHouseAtCapacity,
+                "rate_limited",
+                None,
+            ),
+            (
+                "metric_events_pool_full",
+                FUNNEL,
+                "_ensure_metric_events_precomputed",
+                POOL_FULL,
+                ClickHouseAtCapacity,
+                "rate_limited",
+                None,
+            ),
+            (
+                "exposures_byte_capped",
+                FUNNEL,
+                "_ensure_exposures_precomputed",
+                BYTE_CAPPED,
+                CHQueryErrorTooManyBytes,
+                "byte_limit",
+                ExposuresPath.DIRECT_SCAN,
+            ),
+            (
+                "metric_events_byte_capped",
+                FUNNEL,
+                "_ensure_metric_events_precomputed",
+                BYTE_CAPPED,
+                CHQueryErrorTooManyBytes,
+                "byte_limit",
+                ExposuresPath.PRECOMPUTED,
+            ),
+            (
+                "ratio_side_byte_capped",
+                RATIO,
+                "_ensure_ratio_metric_events_precomputed",
+                RatioPrecomputeResults(numerator=POOL_FULL, denominator=BYTE_CAPPED),
+                CHQueryErrorTooManyBytes,
+                "byte_limit",
+                ExposuresPath.PRECOMPUTED,
+            ),
         ]
     )
-    def test_raises_at_capacity_instead_of_falling_back_when_build_is_rejected(self, rejected_method, other_method):
+    def test_raises_instead_of_falling_back_when_the_build_cannot_succeed(
+        self,
+        _name: str,
+        metric: ExperimentFunnelMetric | ExperimentRatioMetric,
+        failed_method: str,
+        failed_result: LazyComputationResult | RatioPrecomputeResults,
+        expected_error: type[Exception],
+        expected_error_type: str,
+        expected_exposures_path: ExposuresPath | None,
+    ) -> None:
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -1019,27 +1119,40 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
             end_date=datetime(2024, 1, 5),
         )
         self._enable_precomputation()
-        metric = ExperimentFunnelMetric(series=[EventsNode(event="purchase")])
         experiment.metrics = [metric.model_dump(mode="json")]
         experiment.save()
 
-        with (
-            patch.object(
-                ExperimentQueryRunner,
-                rejected_method,
-                return_value=LazyComputationResult(ready=False, job_ids=[], capacity_rejected=True),
+        build_results: dict[str, LazyComputationResult | RatioPrecomputeResults] = {
+            "_ensure_exposures_precomputed": PRECOMPUTED_EXPOSURES,
+            "_ensure_metric_events_precomputed": NOT_READY,
+            "_ensure_ratio_metric_events_precomputed": RatioPrecomputeResults(
+                numerator=NOT_READY, denominator=NOT_READY
             ),
-            patch.object(
-                ExperimentQueryRunner, other_method, return_value=LazyComputationResult(ready=False, job_ids=[])
-            ),
-            patch(
-                "products.experiments.backend.hogql_queries.experiment_query_runner.capture_exception"
-            ) as mock_capture,
-            self.assertRaises(ClickHouseAtCapacity),
-        ):
-            self._run_experiment(experiment, metric)
+            failed_method: failed_result,
+        }
+        for method, build_result in build_results.items():
+            self.enterContext(patch.object(ExperimentQueryRunner, method, return_value=build_result))
+        direct_scan = self.enterContext(
+            patch("products.experiments.backend.hogql_queries.experiment_query_runner.execute_hogql_query")
+        )
+        mock_capture = self.enterContext(
+            patch("products.experiments.backend.hogql_queries.experiment_query_runner.capture_exception")
+        )
+        # The recalculation runs the runner this way, and classifies the raw error it gets.
+        runner = ExperimentQueryRunner(
+            query=ExperimentQuery(experiment_id=experiment.id, kind="ExperimentQuery", metric=metric),
+            team=self.team,
+            user_facing=False,
+        )
 
-        # A full pool is a retry signal, not a broken precompute path.
+        with self.assertRaises(expected_error) as raised:
+            runner.calculate()
+
+        direct_scan.assert_not_called()
+        assert classify_experiment_query_error(raised.exception) == expected_error_type
+        # metric_errors stores this path, and the metric calculation health check words the failure by it.
+        assert runner.exposures_path == expected_exposures_path
+        # A full pool and the byte limit of a window are not a broken precompute path.
         mock_capture.assert_not_called()
 
     @parameterized.expand(

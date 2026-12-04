@@ -589,6 +589,8 @@ TOO_MANY_SIMULTANEOUS_QUERIES_CODE = 202
 # build is broken.
 TIMEOUT_EXCEEDED_CODE = 159
 
+TOO_MANY_BYTES_CODE = 307
+
 # ClickHouse error codes that should NOT be retried.
 # These are errors where retrying will never help - the query itself is broken,
 # or the user needs to change something about their request.
@@ -609,8 +611,8 @@ NON_RETRYABLE_CLICKHOUSE_ERROR_CODES = {
     # The rows/bytes-to-read cap is deterministic for a given window: the data
     # won't shrink between attempts, so an immediate retry re-scans the same
     # terabytes only to fail the same way. Fail fast so the caller can fall
-    # back or narrow the window.
-    307,  # TOO_MANY_ROWS_OR_BYTES
+    # back, narrow the window, or fail (see LazyComputationResult.bytes_exceeded).
+    TOO_MANY_BYTES_CODE,
     # An OOM won't succeed on an immediate retry with the same window — retrying just
     # adds memory pressure to a cluster that already signaled it's out of memory. Fail
     # fast so the caller can react (e.g. cap the team's window) and fall back.
@@ -667,6 +669,11 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241
 def is_memory_limit_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse MEMORY_LIMIT_EXCEEDED."""
     return _has_clickhouse_error_code(error, MEMORY_LIMIT_EXCEEDED_CODE)
+
+
+def is_bytes_limit_error(error: Exception) -> bool:
+    """True if the error (or any wrapped cause) is a ClickHouse TOO_MANY_BYTES."""
+    return _has_clickhouse_error_code(error, TOO_MANY_BYTES_CODE)
 
 
 def is_capacity_rejected_error(error: Exception) -> bool:
@@ -814,6 +821,10 @@ class LazyComputationResult:
     # True if an INSERT failed with ClickHouse TIMEOUT_EXCEEDED. With an `insert_deadline` that is the caller's
     # time running out, so a caller can tell it apart from a build that failed.
     insert_timed_out: bool = False
+    # True if an INSERT failed with ClickHouse TOO_MANY_BYTES. A live query that reads at least the data of the build
+    # under the same `max_bytes_to_read` limit fails the same way, so such a caller can fail at once instead of
+    # reading the range directly.
+    bytes_exceeded: bool = False
 
 
 def _served_windows(jobs: list[PreaggregationJob]) -> tuple[ServedWindow, ...]:
@@ -1710,6 +1721,7 @@ class LazyComputationExecutor:
                                     memory_exceeded=memory_exceeded,
                                     capacity_rejected=capacity_rejected,
                                     insert_timed_out=is_timeout_error(e),
+                                    bytes_exceeded=is_bytes_limit_error(e),
                                 )
                                 _log_execution("non_retryable_error", result)
                                 return result

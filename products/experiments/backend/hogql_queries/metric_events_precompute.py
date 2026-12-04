@@ -68,6 +68,10 @@ class RatioPrecomputeResults:
     def capacity_rejected(self) -> bool:
         return self.numerator.capacity_rejected or self.denominator.capacity_rejected
 
+    @property
+    def bytes_exceeded(self) -> bool:
+        return self.numerator.bytes_exceeded or self.denominator.bytes_exceeded
+
 
 @frozen
 class MetricEventsPrecompute:
