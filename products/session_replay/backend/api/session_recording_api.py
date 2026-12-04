@@ -74,7 +74,6 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
 from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.oauth_provenance import get_oauth_access_token
-from posthog.otel_metrics import OtelInstrumentFactory
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.settings.session_replay import SESSION_REPLAY_AI_REGEX_MODEL
 
@@ -87,9 +86,11 @@ from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PR
 from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
-from products.session_replay.backend.logic import rate_limits, recording_listing
+from products.session_replay.backend.logic import recording_listing
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.presentation import rate_limits
+from products.session_replay.backend.presentation.rate_limits import OTEL_PLAYBACK
 from products.session_replay.backend.presentation.views.external_references import (
     SessionRecordingExternalReferenceSerializer,
 )
@@ -121,7 +122,6 @@ from products.session_replay.backend.utils import (
     recordings_query_has_event_filters,
 )
 
-_OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
@@ -806,7 +806,7 @@ class SessionRecordingViewSet(
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
         user_distinct_id = cast(User, request.user).distinct_id
-        auth_type = rate_limits._request_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
 
         try:
             with tracer.start_as_current_span("list_recordings", kind=trace.SpanKind.SERVER):
@@ -829,7 +829,7 @@ class SessionRecordingViewSet(
 
                 if query.comment_text:
                     with tracer.start_as_current_span("search_comments"):
-                        comment_session_ids = recording_listing._get_session_ids_from_comment_search(
+                        comment_session_ids = recording_listing.get_session_ids_from_comment_search(
                             self.team, query.comment_text
                         )
                         query.session_ids = combine_session_id_filters(comment_session_ids, query.session_ids)
@@ -854,7 +854,7 @@ class SessionRecordingViewSet(
 
                     return response
         except ClickHouseAtCapacity as e:
-            rate_limits._count_session_recording_throttled(location="clickhouse_at_capacity", auth_type=auth_type)
+            rate_limits.count_session_recording_throttled(location="clickhouse_at_capacity", auth_type=auth_type)
             raise SessionRecordingAtCapacity(wait=e.wait) from e
         except (ExposedHogQLError, ExposedCHQueryError) as e:
             # A bad filter or query (e.g. a property referencing a field that doesn't exist on the
@@ -868,7 +868,7 @@ class SessionRecordingViewSet(
             raise
         except (ServerException, Exception) as e:
             if isinstance(e, ServerException) and "CHQueryErrorTimeoutExceeded" in str(e):
-                rate_limits._count_session_recording_throttled(location="query_timeout_exceeded", auth_type=auth_type)
+                rate_limits.count_session_recording_throttled(location="query_timeout_exceeded", auth_type=auth_type)
                 raise Throttled(detail="Query timeout exceeded. Try again later.")
 
             posthoganalytics.capture_exception(
@@ -941,7 +941,7 @@ class SessionRecordingViewSet(
             viewed = recording_listing.current_user_viewed(
                 [str(recording.session_id)], cast(User, request.user), self.team
             )
-            other_viewers = recording_listing._other_users_viewed(
+            other_viewers = recording_listing.other_users_viewed(
                 [str(recording.session_id)], cast(User, request.user), self.team
             )
 
@@ -1021,7 +1021,7 @@ class SessionRecordingViewSet(
                     viewed = recording_listing.current_user_viewed(
                         [str(recording.session_id)], cast(User, request.user), self.team
                     )
-                    other_viewers = recording_listing._other_users_viewed(
+                    other_viewers = recording_listing.other_users_viewed(
                         [str(recording.session_id)], cast(User, request.user), self.team
                     )
 
@@ -1348,7 +1348,7 @@ class SessionRecordingViewSet(
         trace.get_current_span().set_attribute("team_id", self.team_id)
         trace.get_current_span().set_attribute("session_id", str(recording.session_id))
 
-        auth_type = rate_limits._request_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
         is_personal_api_key = auth_type == "personal_api_key"
         serializer = SessionRecordingSnapshotsRequestSerializer(
             data=request.GET.dict(),
@@ -1510,7 +1510,7 @@ class SessionRecordingViewSet(
     ) -> Response:
         sources: list[dict] = []
 
-        with _OTEL_PLAYBACK.timed_histogram_twin(GATHER_RECORDING_SOURCES_HISTOGRAM, {"blob_version": "v2"}):
+        with OTEL_PLAYBACK.timed_histogram_twin(GATHER_RECORDING_SOURCES_HISTOGRAM, {"blob_version": "v2"}):
             with timer("list_blocks__gather_session_recording_sources"):
                 # Uncached, so a recording deleted a moment ago fails here before the player asks for any block.
                 blocks = list_blocks(recording, use_cache=False)
@@ -1672,7 +1672,7 @@ class SessionRecordingViewSet(
         span_name = f"fetch_{compress_label}_blocks"
 
         async with recording_api_client() as storage:
-            with _OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
+            with OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
                 with timer(span_name), tracer.start_as_current_span(span_name):
                     return await self._fetch_blocks_parallel(
                         blocks, min_blob_key, max_blob_key, recording, storage, decompress
@@ -1688,7 +1688,7 @@ class SessionRecordingViewSet(
         decompress: bool = True,
     ) -> HttpResponse:
         async def _run() -> HttpResponse:
-            with _OTEL_PLAYBACK.timed_histogram_twin(
+            with OTEL_PLAYBACK.timed_histogram_twin(
                 STREAM_RESPONSE_TO_CLIENT_HISTOGRAM, {"blob_version": "v2", "decompress": str(decompress)}
             ):
                 blocks = await self._fetch_and_validate_blocks(recording, timer, min_blob_key, max_blob_key)

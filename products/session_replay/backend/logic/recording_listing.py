@@ -25,9 +25,7 @@ from products.session_replay.backend.queries.session_recording_list_from_query i
 tracer = trace.get_tracer(__name__)
 
 
-def _get_session_ids_from_comment_search(
-    team: Team, comment_filter: RecordingPropertyFilter | None
-) -> list[str] | None:
+def get_session_ids_from_comment_search(team: Team, comment_filter: RecordingPropertyFilter | None) -> list[str] | None:
     """
     Search for comments containing the given text and return the session IDs they're associated with.
     an empty list means "no session can possibly match"
@@ -243,7 +241,7 @@ def list_recordings_from_query(
         viewed_session_recordings = current_user_viewed(recording_ids_in_list, user, team)
 
     with timer("load_other_viewers_by_recording"), tracer.start_as_current_span("load_other_viewers_by_recording"):
-        other_viewers = _other_users_viewed(recording_ids_in_list, user, team)
+        other_viewers = other_users_viewed(recording_ids_in_list, user, team)
 
     with timer("load_persons"), tracer.start_as_current_span("load_persons"):
         distinct_ids = sorted([x.distinct_id for x in recordings if x.distinct_id])
@@ -266,7 +264,7 @@ def list_recordings_from_query(
     )
 
 
-def _other_users_viewed(recording_ids_in_list: list[str], user: User | None, team: Team) -> dict[str, list[str]]:
+def other_users_viewed(recording_ids_in_list: list[str], user: User | None, team: Team) -> dict[str, list[str]]:
     if not user:
         return {}
 

@@ -23,7 +23,7 @@ from posthog.models.utils import hash_key_value
 from posthog.otel_metrics import OtelInstrumentFactory
 from posthog.rate_limit import PersonalApiKeyRateThrottle, is_rate_limit_enabled, team_is_allowed_to_bypass_throttle
 
-_OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
+OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
 logger = structlog.get_logger(__name__)
 
 
@@ -34,12 +34,12 @@ SESSION_RECORDING_THROTTLED = Counter(
 )
 
 
-def _count_session_recording_throttled(location: str, auth_type: str) -> None:
+def count_session_recording_throttled(location: str, auth_type: str) -> None:
     SESSION_RECORDING_THROTTLED.labels(location=location, auth_type=auth_type).inc()
-    _OTEL_PLAYBACK.record_counter_twin(SESSION_RECORDING_THROTTLED, 1, {"location": location, "auth_type": auth_type})
+    OTEL_PLAYBACK.record_counter_twin(SESSION_RECORDING_THROTTLED, 1, {"location": location, "auth_type": auth_type})
 
 
-def _request_auth_type(request) -> str:
+def request_auth_type(request) -> str:
     authenticator = getattr(request, "successful_authenticator", None)
     if isinstance(authenticator, PersonalAPIKeyAuthentication):
         return "personal_api_key"
@@ -53,9 +53,6 @@ def _request_auth_type(request) -> str:
 
 
 REPLAY_TIER_CACHE_TTL_SECONDS = 12 * 60 * 60
-
-# backward compat alias
-SNAPSHOTS_TIER_CACHE_TTL_SECONDS = REPLAY_TIER_CACHE_TTL_SECONDS
 
 SNAPSHOT_DEFAULT_TIER = "free"
 
@@ -129,7 +126,7 @@ class _TierAwareReplayThrottle(PersonalApiKeyRateThrottle):
         self.scope = f"{base_scope}_{resolved_tier}"
 
     def _is_personal_api_key_request(self, request) -> bool:
-        return _request_auth_type(request) == "personal_api_key"
+        return request_auth_type(request) == "personal_api_key"
 
     def allow_request(self, request, view):
         if self._is_personal_api_key_request(request):
@@ -177,14 +174,14 @@ class ListingSustainedRateThrottle(_TierAwareReplayThrottle):
 
 def get_replay_listing_throttle_error(request, view) -> str | None:
     """Return a client-facing error when replay listing throttles would block this request."""
-    auth_type = _request_auth_type(request)
+    auth_type = request_auth_type(request)
     for throttle_cls in (ListingBurstRateThrottle, ListingSustainedRateThrottle):
         throttle = throttle_cls()
         if throttle.allow_request(request, view):
             continue
         wait = throttle.wait()
         scope = throttle.scope or "listing"
-        _count_session_recording_throttled(location=scope, auth_type=auth_type)
+        count_session_recording_throttled(location=scope, auth_type=auth_type)
         if wait:
             return f"Rate limit exceeded. Expected available in {wait} seconds."
         return "Rate limit exceeded. Try again later."
@@ -218,7 +215,7 @@ class SharingTokenReplayThrottle(SimpleRateThrottle):
             return True
         if super().allow_request(request, view):
             return True
-        _count_session_recording_throttled(location=self.scope, auth_type="sharing_token")
+        count_session_recording_throttled(location=self.scope, auth_type="sharing_token")
         return False
 
 
@@ -261,7 +258,7 @@ class _SnapshotUserRateThrottle(SimpleRateThrottle):
             return True
         enforced = settings.SNAPSHOT_USER_RATE_LIMIT_ENFORCED
         location = self.scope if enforced else f"{self.scope}_log_only"
-        _count_session_recording_throttled(location=location, auth_type=_request_auth_type(request))
+        count_session_recording_throttled(location=location, auth_type=request_auth_type(request))
         # A client over the limit stays over it for every later request, so log once a minute per user, not per request.
         if cache.add(f"{self.scope}_logged:{request.user.pk}", 1, timeout=60):
             # Warning, not info: production drops INFO from this logger, and this line is how we see who goes over.

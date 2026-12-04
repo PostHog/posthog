@@ -744,15 +744,15 @@ class TestDashboardRunWidgets(APIBaseTest):
         self.assertEqual(count_query.limit, ACTIVITY_EVENTS_MAX_LIMIT)
 
     @patch(
-        "products.session_replay.backend.logic.rate_limits.ListingSustainedRateThrottle.allow_request",
+        "products.session_replay.backend.presentation.rate_limits.ListingSustainedRateThrottle.allow_request",
         return_value=True,
     )
     @patch(
-        "products.session_replay.backend.logic.rate_limits.ListingBurstRateThrottle.allow_request",
+        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.allow_request",
         return_value=False,
     )
     @patch(
-        "products.session_replay.backend.logic.rate_limits.ListingBurstRateThrottle.wait",
+        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.wait",
         return_value=30,
     )
     @patch("products.session_replay.backend.logic.recording_listing.list_recordings_from_query")

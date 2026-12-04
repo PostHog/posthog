@@ -18,8 +18,6 @@ from posthog.redis import get_client
 
 from products.session_replay.backend.data_retention import retention_period_in_days
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, Playlist
-
-# A module import: the recordings API imports the facade, which imports this module.
 from products.session_replay.backend.logic import recording_listing
 from products.session_replay.backend.models import SessionRecordingPlaylist, SessionRecordingPlaylistItem
 from products.session_replay.backend.synthetic_playlists import get_synthetic_playlist
