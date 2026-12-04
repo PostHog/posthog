@@ -88,10 +88,12 @@ import {
 import {
     MessageHeader,
     SesEmail,
+    SesSend,
     SesSendOutcomeKind,
     SesSendOutcomeOf,
     SesThrottleErrorName,
     SesTransport,
+    sesClientMode,
 } from './ses-transport'
 
 const emailEngagementSettingReadFailuresTotal = new Counter({
@@ -142,6 +144,13 @@ const emailQueueToSendMs = new Histogram({
     help: 'Milliseconds an email waits on the email queue before its handoff to SES. For source="transactional_api" the wait starts when cdp-api created the job, or at its scheduled time for a scheduled send, so it is the time from the API\'s 202 or the scheduled time to SES and includes every throttled or rate-limited retry. For source="workflow" the wait starts at the job\'s scheduled time: when the job joined the email queue, or when a delayed or rescheduled send became due, so a retried send measures only its last wait. priority_class is the email queue lane. team_capped is true when the team sending cap delayed the send, so that alerts can leave out a wait that the cap causes on purpose. with_files is true for an email that carries attachment files, so plain sends can be read apart from them.',
     labelNames: ['source', 'priority_class', 'team_capped', 'with_files'],
     buckets: [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
+})
+
+const emailAcceptToSesMs = new Histogram({
+    name: 'cdp_email_accept_to_ses_ms',
+    help: 'Milliseconds from acceptedAt (falling back to queueCreatedAt when absent, or state.scheduledAt if later; includes retry waits) for transactional_api sends, or from queueDueAt for workflow sends (current dequeue attempt), until AWS SES returns a message ID on the standard (non-sandbox) sender path. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
+    labelNames: ['source', 'priority_class', 'with_files', 'mode'],
+    buckets: [5, 10, 20, 35, 50, 75, 100, 150, 250, 500, 1_000, 2_500, 5_000, 10_000],
 })
 
 type EmailQueueWait = { source: 'transactional_api' | 'workflow'; startedAt: DateTime; teamCapped: boolean }
@@ -1813,23 +1822,37 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
+        const priorityClass = getEmailQueuePriorityClass(result.invocation.hogFunction.metadata)
         if (queueWait) {
             emailQueueToSendMs
                 .labels({
                     source: queueWait.source,
-                    priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                    priority_class: priorityClass,
                     team_capped: queueWait.teamCapped ? 'true' : 'false',
                     with_files: withFiles,
                 })
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const outcome = await this.sesTransport.send(
-            deadline
-                ? { email: sendEmailParams, files, deadline }
-                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
-        )
-        return messageIdOrSendError(outcome, from.email)
+        const send: SesSend = deadline
+            ? { email: sendEmailParams, files, deadline }
+            : {
+                  email: sendEmailParams,
+                  mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
+              }
+        const outcome = await this.sesTransport.send(send)
+        const messageId = messageIdOrSendError(outcome, from.email)
+        if (queueWait) {
+            emailAcceptToSesMs
+                .labels({
+                    source: queueWait.source,
+                    priority_class: priorityClass,
+                    with_files: withFiles,
+                    mode: sesClientMode(send),
+                })
+                .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+        }
+        return messageId
     }
 
     private generateUnsubscribeHeaders(

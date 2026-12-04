@@ -14,7 +14,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.file_system.file_system import FileSystem
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.synthetic_user import SyntheticUser
 from posthog.user_permissions import UserPermissions
 
@@ -36,6 +35,7 @@ from products.authorization.backend.presentation.querysets import (
     filter_visible_projects,
 )
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.session_replay.backend.models.session_recording import SessionRecording
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 OBJECT_SCENARIOS = [
