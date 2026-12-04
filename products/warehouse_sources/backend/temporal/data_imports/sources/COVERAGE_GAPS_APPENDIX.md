@@ -4657,7 +4657,7 @@ Note: Parsed the v2 OpenAPI paths and response schemas, then read the official l
 
 Re-audited 2026-11-19 against: <https://demodesk.com/api/docs/v2/generated.yaml>
 
-- [ ] `Groups (GET /groups)` — company groups readable by the key owner; resolves team structure for users and recordings we sync, cursor paged with a name search (medium)
+- [x] `Groups (GET /groups)` — company groups readable by the key owner; resolves team structure for users and recordings we sync, cursor paged with a name search (medium)
 
 Note (2026-11-19): Parsed the v2 OpenAPI (16 paths). Users, recordings, summaries, scorecards, details and transcripts are covered, and /meetings is served by the demos table. /groups/{groupId}/members/{userId} has only write methods, so membership must come from the group record if it carries one. /me, settings routes, batch transcripts and feedback submissions were excluded as config or write actions. Group visibility depends on the key owner role.
 
