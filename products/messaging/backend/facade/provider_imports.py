@@ -31,8 +31,8 @@ from products.messaging.backend.provider_imports.base import (
     UnknownImportStep,
 )
 from products.messaging.backend.provider_imports.contacts import NEW_PEOPLE_STEP
+from products.messaging.backend.provider_imports.domain_setup import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 from products.messaging.backend.provider_imports.registry import PROVIDERS, UnknownImportProvider, get_provider
-from products.messaging.backend.provider_imports.resend import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 
 IMPORT_PROVIDER_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportProviderKey.choices]
 PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
