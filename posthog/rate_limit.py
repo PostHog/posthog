@@ -891,19 +891,6 @@ class LlmsTxtFetchSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "200/hour"
 
 
-# The import window's domain check lists every domain in the person's email provider account inside a web request,
-# for up to 15 seconds. The project-global Burst/Sustained pair skips session-authenticated requests, so this team
-# bucket caps the browser too. The window runs one check per key or step change.
-class EmailImportDomainCheckBurstRateThrottle(_TeamBucketRateThrottle):
-    scope = "email_import_domain_check_burst"
-    rate = "10/minute"
-
-
-class EmailImportDomainCheckSustainedRateThrottle(_TeamBucketRateThrottle):
-    scope = "email_import_domain_check_sustained"
-    rate = "60/hour"
-
-
 # A metric catalog search can embed its query through the shared embedding worker, which spends model
 # provider budget on every call. The project-global pair skips session-authenticated requests, so this
 # team bucket caps browser and agent callers alike. An agent makes a few searches per question.

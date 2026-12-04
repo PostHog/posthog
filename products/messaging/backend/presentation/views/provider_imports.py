@@ -7,10 +7,9 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
@@ -19,7 +18,6 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
-from posthog.rate_limit import EmailImportDomainCheckBurstRateThrottle, EmailImportDomainCheckSustainedRateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -242,12 +240,6 @@ class ProviderUnavailable(APIException):
     default_code = "provider_unavailable"
 
 
-class DomainCheckThrottled(Throttled):
-    default_detail = "This project checked its sending domains too many times."
-    extra_detail_singular = "Try again in {wait} second."
-    extra_detail_plural = "Try again in {wait} seconds."
-
-
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
     Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
@@ -267,39 +259,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self.action == "create":
             return ["hog_flow:write", "person:read"]
         return None
-
-    def check_permissions(self, request: Request) -> None:
-        super().check_permissions(request)
-        # Before the throttles, so a caller the check refuses can't spend the project's shared budget.
-        if self.action == "domain_setup_check":
-            self._require_project_access("editor")
-
-    def get_throttles(self) -> list[BaseThrottle]:
-        if self.action == "domain_setup_check":
-            return [
-                *super().get_throttles(),
-                EmailImportDomainCheckBurstRateThrottle(),
-                EmailImportDomainCheckSustainedRateThrottle(),
-            ]
-        return super().get_throttles()
-
-    def check_throttles(self, request: Request) -> None:
-        if self.action != "domain_setup_check":
-            return super().check_throttles(request)
-        waits: list[float | None] = []
-        project_limit_hit = False
-        for throttle in self.get_throttles():
-            if not throttle.allow_request(request, self):
-                waits.append(throttle.wait())
-                project_limit_hit |= isinstance(
-                    throttle, EmailImportDomainCheckBurstRateThrottle | EmailImportDomainCheckSustainedRateThrottle
-                )
-        if waits:
-            wait = max((w for w in waits if w is not None), default=None)
-            # Only the project's own limit gets the project message; a per-key limit keeps DRF's.
-            if project_limit_hit:
-                raise DomainCheckThrottled(wait)
-            raise Throttled(wait)
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
@@ -441,13 +400,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
-            429: OpenApiResponse(description="The project checked its sending domains too many times."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        self._require_project_access("editor")
         data = request.validated_data
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")

@@ -488,9 +488,6 @@ describe('providerImportLogic', () => {
 
     it('checks which sending domains fit only while that step is picked and a key is typed', async () => {
         const checkBodies: Record<string, unknown>[] = []
-        const throttled = {
-            detail: 'This project checked its sending domains too many times. Try again in 30 seconds.',
-        }
         const check = {
             fits: ['a.example.com'],
             wont_fit: ['b.example.com'],
@@ -501,7 +498,7 @@ describe('providerImportLogic', () => {
             post: {
                 '/api/projects/:team_id/messaging_provider_imports/domain_setup_check/': async ({ request }) => {
                     checkBodies.push((await request.json()) as Record<string, unknown>)
-                    return checkBodies.length === 1 ? [200, check] : [429, throttled]
+                    return [200, check]
                 },
             },
         })
@@ -522,14 +519,6 @@ describe('providerImportLogic', () => {
         await jest.advanceTimersByTimeAsync(1000)
         expect(logic.values.domainSetupCheck).toBeNull()
         expect(checkBodies).toHaveLength(1)
-
-        logic.actions.toggleImportStep('domain_setup')
-        await jest.advanceTimersByTimeAsync(1000)
-        await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.domainSetupCheckError).toEqual(throttled.detail)
-
-        logic.actions.setImportFormValue('api_key', 're_other_key')
-        expect(logic.values.domainSetupCheckError).toBeNull()
     })
 
     it('asks which tool to import from only when there is more than one', async () => {
