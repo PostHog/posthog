@@ -46,6 +46,11 @@ from products.experiments.backend.models.team_experiments_config import TeamExpe
 # Exposures and metric events share this schedule. If exposures refreshed more
 # often than metric events, a run would count newly exposed users without their
 # conversions.
+#
+# The bands are UTC days because the executor builds UTC-day windows
+# (`get_daily_windows`). With team-local bands, today's UTC window starts before
+# local midnight for every team west of UTC and lands in the yesterday band, so
+# today's results stay stale for 6 hours instead of 30 minutes.
 DEFAULT_EXPOSURE_TTL_SECONDS = {
     "0d": 30 * 60,  # 30 min
     "1d": 6 * 60 * 60,  # 6 hours
@@ -128,10 +133,10 @@ def project_flag_enabled(team: Team, flag_key: str) -> bool:
     )
 
 
-def experiment_precompute_ttl_schedule(team_timezone: str) -> TtlSchedule:
+def experiment_precompute_ttl_schedule() -> TtlSchedule:
     return parse_ttl_schedule(
         DEFAULT_EXPOSURE_TTL_SECONDS,
-        team_timezone,
+        "UTC",
         max_window_days=PRECOMPUTE_MAX_WINDOW_DAYS,
         default_ttl_jitter_seconds=PRECOMPUTE_TTL_JITTER_SECONDS,
     )
