@@ -1417,6 +1417,10 @@ jobs:
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-e2e-spec-selection'
+                  # The action parses `properties` with a strict JSON.parse, so a comment inside the
+                  # block fails the step and drops the event. runner_billing_multiplier: Depot bills
+                  # the 8 vCPU runner the playwright job uses at 4x a 2 vCPU one. Keep it in step with
+                  # that job's runs-on.
                   properties: |
                       {
                         "mode": ${{ toJSON(needs.select-specs.outputs.mode || 'full') }},
@@ -1430,8 +1434,6 @@ jobs:
                         "selection_reason_category": ${{ toJSON(needs.select-specs.outputs.selection_reason_category || '') }},
                         "playwright_test_seconds": ${{ needs.playwright.outputs.test_seconds || 'null' }},
                         "playwright_result": ${{ toJSON(needs.playwright.result) }},
-                        # Depot bills the 8 vCPU runner the job uses at 4x a 2 vCPU one. Keep this in
-                        # step with the playwright job's runs-on.
                         "runner_billing_multiplier": 4,
                         "event_type": ${{ toJSON(github.event_name) }},
                         "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
