@@ -1086,6 +1086,7 @@ describe('ToolExecutor', () => {
     describe('get-started', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
+        const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
 
         function getStartedState(options: {
             vendorClient: string
@@ -1284,20 +1285,39 @@ describe('ToolExecutor', () => {
         )
 
         it.each([
-            { project: 'a project with no events', ingestedEvent: false, hasEvents: false },
-            { project: 'a project that received its first event', ingestedEvent: true, hasEvents: true },
+            { project: 'a project with no events', ingestedEvent: false, hasEvents: false, hogPrompt: setupPrompt },
+            {
+                project: 'a project that received its first event',
+                ingestedEvent: true,
+                hasEvents: true,
+                hogPrompt: setupPrompt,
+            },
             {
                 project: 'a project that only has LLM analytics or error tracking data',
                 orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 hasEvents: true,
+                hogPrompt: setupPrompt,
             },
-            { project: 'a project whose data check fails', orgFreshness: null, hasEvents: false },
+            {
+                project: 'a project whose data check fails',
+                orgFreshness: null,
+                hasEvents: false,
+                hogPrompt: setupPrompt,
+            },
+            {
+                project: 'a project on EU Cloud with no events',
+                apiHost: 'https://eu.i.posthog.com',
+                ingestedEvent: false,
+                hasEvents: false,
+                hogPrompt: 'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
+            },
         ])(
             'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
-            async ({ ingestedEvent, orgFreshness, hasEvents }) => {
+            async ({ apiHost = 'https://us.i.posthog.com', ingestedEvent, orgFreshness, hasEvents, hogPrompt }) => {
                 const cardArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'card',
+                    apiHost,
                     ingestedEvent,
                     orgFreshness,
                     rendersApps: true,
@@ -1305,6 +1325,7 @@ describe('ToolExecutor', () => {
                 const textArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'text',
+                    apiHost,
                     ingestedEvent,
                     orgFreshness,
                     rendersApps: true,
@@ -1324,10 +1345,9 @@ describe('ToolExecutor', () => {
                     issuedAtIsDate: !Number.isNaN(Date.parse(card?.issued_at)),
                     shellAccess: card?.shell_access,
                     githubConnectUrl: card?.github_connect_url,
-                    hogPromptHasSteps: card?.hog_prompt.includes(hogSteps),
-                    hogPromptHasFallback: card?.hog_prompt.includes('If hog cannot be installed'),
+                    hogPrompt: card?.hog_prompt,
                     snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
-                    snippetHasHost: card?.snippet.includes("api_host: 'https://us.i.posthog.com'"),
+                    snippetHasHost: card?.snippet.includes(`api_host: '${apiHost}'`),
                 }).toEqual({
                     text: textArmResult.content[0].text,
                     structuredContent: undefined,
@@ -1335,8 +1355,7 @@ describe('ToolExecutor', () => {
                     issuedAtIsDate: true,
                     shellAccess: 'no',
                     githubConnectUrl,
-                    hogPromptHasSteps: true,
-                    hogPromptHasFallback: true,
+                    hogPrompt,
                     snippetHasToken: true,
                     snippetHasHost: true,
                 })
