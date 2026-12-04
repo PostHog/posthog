@@ -144,7 +144,7 @@ export const WIZARD_STEP_COPY: Record<WizardStepKey, WizardStepCopy> = {
         label: 'First journey',
         title: 'Pick your first journey',
         description:
-            'Describe it and let AI build it, or start from a template or from scratch. It opens in the editor, where you change the trigger and the messages and save it as a draft. Nothing sends until you launch it.',
+            'Start from a template or from scratch. It opens in the editor, where you change the trigger and the messages and save it as a draft. Nothing sends until you launch it.',
         optional: false,
     },
     broadcast: {
@@ -157,8 +157,7 @@ export const WIZARD_STEP_COPY: Record<WizardStepKey, WizardStepCopy> = {
     template: {
         label: 'Template',
         title: 'What do you want to automate?',
-        description:
-            'Describe it and let AI build it, pick a template, or start from scratch. You can change every step later.',
+        description: 'Pick a template, or start from scratch. You can change every step later.',
         optional: false,
     },
     connect: {
@@ -185,7 +184,7 @@ const JOURNEY_FIRST_STEP_COPY: Record<
         journey: {
             title: 'Pick your first journey',
             description:
-                'Describe it and let AI build it, or start from a template or from scratch. Next, you set up how it reaches people. Then it opens in the editor as a draft, and nothing sends until you launch it.',
+                'Start from a template or from scratch. Next, you set up how it reaches people. Then it opens in the editor as a draft, and nothing sends until you launch it.',
         },
     },
     broadcast: {

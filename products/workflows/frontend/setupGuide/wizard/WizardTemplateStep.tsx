@@ -27,14 +27,6 @@ export function WizardTemplateStep(): JSX.Element {
     } = useValues(workflowsOnboardingWizardLogic)
     const { selectTemplate, setTemplatesShown } = useActions(workflowsOnboardingWizardLogic)
 
-    if (workflowTemplatesLoading && templates.length === 0) {
-        return (
-            <div className="flex justify-center py-6">
-                <Spinner className="text-3xl" />
-            </div>
-        )
-    }
-
     const templateGrid = (
         <div className="WorkflowTemplateChooser">
             <WorkflowTemplateCard
@@ -69,7 +61,11 @@ export function WizardTemplateStep(): JSX.Element {
             <WizardAiEntry />
             <div className="flex flex-col gap-2">
                 <h4 className="m-0 text-sm font-semibold text-secondary">Or pick a starting point</h4>
-                {suggestionsFirst ? (
+                {workflowTemplatesLoading && templates.length === 0 ? (
+                    <div className="flex justify-center py-6">
+                        <Spinner className="text-3xl" />
+                    </div>
+                ) : suggestionsFirst ? (
                     <WizardSuggestionsStep fallback={templateGrid} />
                 ) : offersSuggestions ? (
                     <>

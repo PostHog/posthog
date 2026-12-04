@@ -6,7 +6,6 @@ import posthog from 'posthog-js'
 import { FEATURE_FLAGS, TeamMembershipLevel } from 'lib/constants'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { FeatureFlagsSet, featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
-import { AI_COMPOSER_MODE_VALUE, EDITOR_MODE_PARAM } from 'scenes/max/aiFirstCreate/aiFirstMode'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -17,7 +16,6 @@ import { PUSH_CHANNELS } from '../../Channels/channelSummary'
 import type { ChannelType } from '../../Channels/MessageChannels'
 import { frequencyCapHoldError } from '../../scenes/settings/frequencyCap'
 import type { HogFlowTemplate } from '../../Workflows/hogflows/types'
-import { NEW_WORKFLOW_PROMPT_PARAM } from '../../Workflows/newWorkflowHandoff'
 import { newWorkflowLogic } from '../../Workflows/newWorkflowLogic'
 import { workflowTemplatesLogic } from '../../Workflows/templates/workflowTemplatesLogic'
 import { matchesTemplateType } from '../../Workflows/workflowTypeFilters'
@@ -182,6 +180,9 @@ export interface workflowsOnboardingWizardLogicActions {
     } // newWorkflowLogic
     createWorkflowFromTemplate: (template: HogFlowTemplate) => {
         template: HogFlowTemplate
+    } // newWorkflowLogic
+    startNewWorkflow: (prompt?: string | undefined) => {
+        prompt: string
     } // newWorkflowLogic
     updateCurrentTeam: (payload: Partial<TeamType>) => Partial<TeamType> // teamLogic
     updateCurrentTeamFailure: (
@@ -421,7 +422,7 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
         ],
         actions: [
             newWorkflowLogic,
-            ['createWorkflowFromTemplate', 'createEmptyWorkflow'],
+            ['createWorkflowFromTemplate', 'createEmptyWorkflow', 'startNewWorkflow'],
             newBroadcastAgentLogic,
             ['startNewBroadcast'],
             workflowsSetupGuideLogic,
@@ -1039,13 +1040,7 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
             },
             buildWithPostHogAi: () => {
                 captureAiEntryUsed('posthog-ai')
-                const prompt = values.aiDescription.trim()
-                router.actions.push(
-                    urls.workflowNew(),
-                    prompt
-                        ? { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE, [NEW_WORKFLOW_PROMPT_PARAM]: prompt }
-                        : { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE }
-                )
+                actions.startNewWorkflow(values.aiDescription.trim())
             },
             agentPromptOpened: ({ agentKey }) => {
                 captureAiEntryUsed(agentKey)

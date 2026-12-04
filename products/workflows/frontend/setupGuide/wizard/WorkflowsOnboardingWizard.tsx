@@ -24,7 +24,7 @@ import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic
 
 // Without suggestions the step falls back to the templates, so this copy fits both.
 const SUGGESTIONS_DESCRIPTION =
-    'Describe it and let AI build it, or start from a suggestion made from the events your project sends, a template, or scratch. It opens in the editor as a draft, so nothing sends until you launch it.'
+    'Start from a suggestion made from the events your project sends, a template, or scratch. It opens in the editor as a draft, so nothing sends until you launch it.'
 
 const PATH_LABELS: Record<WorkflowsOnboardingPath, string> = {
     messaging: 'Message your users',

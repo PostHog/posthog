@@ -4,9 +4,6 @@ import { urls } from 'scenes/urls'
 
 import { hogFlowsList } from '../generated/api'
 
-// pinned: URL search param that carries the first prompt into the AI composer
-export const NEW_WORKFLOW_PROMPT_PARAM = 'prompt'
-
 // pinned: MCP tool name from products/workflows/mcp/tools.yaml
 const CREATE_WORKFLOW_TOOL = 'workflows-create'
 

@@ -8,6 +8,7 @@ import posthog from 'posthog-js'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { maxMocks } from 'scenes/max/testUtils'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -15,6 +16,7 @@ import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo, Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 
+import { newWorkflowLogic } from '../../Workflows/newWorkflowLogic'
 import type { WorkflowsOnboardingPath } from '../workflowsSetupGuideLogic'
 import { onboardingWizardUrl } from './onboardingWizardSteps'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
@@ -410,19 +412,27 @@ describe('workflowsOnboardingWizardLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.broadcastNew())
     })
 
-    it.each<[string, string, Record<string, string>]>([
-        ['carries the description', '  Welcome new signups  ', { mode: 'ai', prompt: 'Welcome new signups' }],
-        ['opens an empty composer without one', '   ', { mode: 'ai' }],
-    ])('building with PostHog AI %s to the new workflow page', async (_, description, searchParams) => {
+    it.each([
+        ['carries the description', '  Welcome new signups  ', 'Welcome new signups'],
+        ['opens an empty composer without one', '   ', ''],
+    ])('building with PostHog AI %s to the composer, and keeps it out of the URL', async (_, description, prompt) => {
+        useMocks(maxMocks)
+        const aiFirstFlags = [
+            FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
+            FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
+            FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+        ]
+        featureFlagLogic.actions.setFeatureFlags(aiFirstFlags, Object.fromEntries(aiFirstFlags.map((f) => [f, true])))
         logic = workflowsOnboardingWizardLogic()
         logic.mount()
         await enterWizard('messaging')
 
         logic.actions.setAiDescription(description)
-        logic.actions.buildWithPostHogAi()
+        await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
 
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
-        expect(router.values.searchParams).toEqual(searchParams)
+        expect(router.values.searchParams).toEqual({ mode: 'ai' })
+        expect(newWorkflowLogic.values.pendingAiPrompt).toBe(prompt)
     })
 
     let sdkRuns = 0
