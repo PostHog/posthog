@@ -221,7 +221,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             create_property_access_control(
                 team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
             )
-            prop = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
+            prop: dict[str, Any] = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
         elif rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
