@@ -32,8 +32,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-# A fingerprint match is what proves an entry current. The TTL only bounds how long a process holds
-# rows that no request reads, and limits the damage of a write the fingerprint cannot see.
+# A fingerprint match proves freshness. The TTL bounds reuse, and expired rows can stay in memory until cache maintenance.
 WAREHOUSE_ROWS_CACHE_TTL_SECONDS = 300
 WAREHOUSE_ROWS_CACHE_WAIT_SECONDS = 1.0
 
@@ -81,7 +80,17 @@ class WarehouseRows:
 
     @property
     def weight(self) -> int:
-        return 1 + len(self.saved_queries) + len(self.joins) + len(self.expressions) + len(self.tables)
+        """Conservatively count shared related rows at each reference to avoid tracking object identity."""
+        return (
+            1
+            + len(self.joins)
+            + len(self.expressions)
+            + sum(_table_weight(table) for table in self.tables)
+            + sum(
+                1 + int(_attached(query, "managed_viewset") is not None) + _table_weight(_attached(query, "table"))
+                for query in self.saved_queries
+            )
+        )
 
 
 @frozen
@@ -95,6 +104,7 @@ class WarehouseRowsCacheKey:
 class _Entry:
     fingerprint: "Fingerprint"
     rows: WarehouseRows
+    weight: int
 
 
 # One (input, row count, sum of row-version hashes) triple per input, sorted by input name.
@@ -112,7 +122,7 @@ _cache: TTLCache[WarehouseRowsCacheKey, _Entry] = TTLCache(
     maxsize=WAREHOUSE_ROWS_CACHE_WEIGHT_BUDGET,
     ttl=WAREHOUSE_ROWS_CACHE_TTL_SECONDS,
     timer=_cache_timer,
-    getsizeof=lambda entry: entry.rows.weight,
+    getsizeof=lambda entry: entry.weight,
 )
 # cachetools caches are not thread-safe; the lock guards threaded WSGI/Celery workers.
 _cache_lock = threading.Lock()
@@ -404,9 +414,10 @@ def _serve_snapshot(
             rows = fetch()
 
         try:
-            if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
+            weight = rows.weight
+            if weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
                 with _cache_lock:
-                    _cache[key] = _Entry(fingerprint=current, rows=rows)
+                    _cache[key] = _Entry(fingerprint=current, rows=rows, weight=weight)
             _record(mode, "miss")
         except Exception as error:
             _record_error(mode, error)
@@ -441,10 +452,11 @@ def _shadow(
                 _record(mode, "hit_mismatch")
                 logger.warning("hogql_warehouse_rows_cache_mismatch", team_id=team.pk, model=differing)
         else:
-            if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
+            weight = rows.weight
+            if weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
                 stored = copy.deepcopy(rows)
                 with _cache_lock:
-                    _cache[key] = _Entry(fingerprint=current, rows=stored)
+                    _cache[key] = _Entry(fingerprint=current, rows=stored, weight=weight)
             _record(mode, "miss")
     except Exception as error:
         _record_error(mode, error)
@@ -466,6 +478,19 @@ def _attached(row: "Model", relation: str) -> Optional["Model"]:
     # Reads only what the fetch attached, so a comparison never runs a lazy query.
     related: Model | None = row._state.fields_cache.get(relation)
     return related
+
+
+def _table_weight(table: Optional["Model"]) -> int:
+    if table is None:
+        return 0
+    source = _attached(table, "external_data_source")
+    return (
+        1
+        + len(table.__dict__.get("_active_external_data_schemas") or [])
+        + int(_attached(table, "credential") is not None)
+        + int(source is not None)
+        + int(source is not None and _attached(source, "revenue_analytics_config") is not None)
+    )
 
 
 def _snapshot_table(table: Optional["Model"]) -> list[object] | None:

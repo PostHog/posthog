@@ -22,6 +22,7 @@ from django.db import DatabaseError, connection, connections, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
+from cachetools import TTLCache
 from parameterized import param, parameterized
 from prometheus_client import REGISTRY
 from pydantic import BaseModel
@@ -5902,8 +5903,10 @@ class TestWarehouseRowsCache(NonAtomicBaseTest):
         assert first_table.source.last_synced_at is None
 
         DataWarehouseTable.raw_objects.filter(pk=table.pk).update(name="renamed_table")
+        pipeline_id = table.external_data_source_id
+        assert pipeline_id is not None
         job = ExternalDataJob.objects.create(
-            team=self.team, pipeline_id=table.external_data_source_id, status=ExternalDataJob.Status.COMPLETED
+            team=self.team, pipeline_id=pipeline_id, status=ExternalDataJob.Status.COMPLETED
         )
         second_table = cast(
             DatabaseSchemaDataWarehouseTable,
@@ -5942,6 +5945,60 @@ class TestWarehouseRowsCache(NonAtomicBaseTest):
         assert _warehouse_rows_cache_events("shadow", expected_result) == expected + 1
         assert database.has_table("cached_table")
 
+    @parameterized.expand([("on", "hit"), ("shadow", "hit_match")])
+    def test_attached_schemas_count_towards_admission_and_eviction(self, mode: str, hit: str) -> None:
+        def create_table(team: Team) -> DataWarehouseTable:
+            source = ExternalDataSource.objects.create(
+                team=team, source_id="example", source_type=ExternalDataSourceType.HUBSPOT
+            )
+            table = DataWarehouseTable.objects.create(
+                name="contacts", team=team, external_data_source=source, columns={"id": "String"}, url_pattern=""
+            )
+            ExternalDataSchema.objects.create(team=team, name="active_contacts", source=source, table=table)
+            return table
+
+        def read_catalog(team: Team) -> WarehouseRows:
+            return get_warehouse_rows(
+                team,
+                partial(Database._fetch_warehouse_rows, team, timings=HogQLTimings()),
+                mode=WarehouseRowsCacheMode(mode),
+            )
+
+        table = create_table(self.team)
+        other_team = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team
+        )
+        create_table(other_team)
+        with (
+            patch.object(warehouse_rows_cache, "WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT", 5),
+            patch.object(
+                warehouse_rows_cache,
+                "_cache",
+                TTLCache(
+                    maxsize=9,
+                    ttl=warehouse_rows_cache.WAREHOUSE_ROWS_CACHE_TTL_SECONDS,
+                    getsizeof=warehouse_rows_cache._cache.getsizeof,
+                ),
+            ),
+        ):
+            read_catalog(self.team)
+            hits = _warehouse_rows_cache_events(mode, hit)
+            read_catalog(self.team)
+            assert _warehouse_rows_cache_events(mode, hit) == hits + 1
+
+            read_catalog(other_team)
+            read_catalog(self.team)
+            assert _warehouse_rows_cache_events(mode, hit) == hits + 1
+
+            source_id = table.external_data_source_id
+            assert source_id is not None
+            ExternalDataSchema.objects.create(
+                team=self.team, name="additional_contacts", source_id=source_id, table=table
+            )
+            for _ in range(2):
+                assert [row.pk for row in read_catalog(self.team).tables] == [table.pk]
+            assert _warehouse_rows_cache_events(mode, hit) == hits + 1
+
     @parameterized.expand(["deleted_views", "schema_fanout"])
     def test_oversized_fingerprint_fetches_fresh_even_when_live_catalog_fits(self, input_kind: str) -> None:
         source = ExternalDataSource.objects.create(
@@ -5961,18 +6018,20 @@ class TestWarehouseRowsCache(NonAtomicBaseTest):
                     team=self.team, name=f"retired_view_{index}", query={"query": "SELECT 1"}, deleted=True
                 )
             else:
-                ExternalDataSchema.objects.create(team=self.team, name=f"contacts_{index}", source=source, table=table)
+                ExternalDataSchema.objects.create(
+                    team=self.team, name=f"contacts_{index}", source=source, table=table, deleted=True
+                )
 
         fetch = Mock(wraps=partial(Database._fetch_warehouse_rows, self.team, timings=HogQLTimings()))
         bypasses = _warehouse_rows_cache_events("on", "bypass_oversized")
-        with patch.object(warehouse_rows_cache, "WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT", 2):
-            add_fingerprint_input(0)
-            add_fingerprint_input(1)
+        with patch.object(warehouse_rows_cache, "WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT", 4):
+            for index in range(4):
+                add_fingerprint_input(index)
             get_warehouse_rows(self.team, fetch, mode=WarehouseRowsCacheMode.ON)
             get_warehouse_rows(self.team, fetch, mode=WarehouseRowsCacheMode.ON)
             fetch.assert_called_once()
 
-            add_fingerprint_input(2)
+            add_fingerprint_input(4)
             for _ in range(2):
                 rows = get_warehouse_rows(self.team, fetch, mode=WarehouseRowsCacheMode.ON)
                 assert [row.pk for row in rows.tables] == [table.pk]
