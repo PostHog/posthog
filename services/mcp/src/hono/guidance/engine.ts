@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
+import { calledQueryKind, queryToolFor } from '@/tools/query-tools'
 
 import { placementState } from 'products/workflows/mcp/messagingPlacements'
-import { calledQueryKind, queryToolFor } from '@/tools/query-tools'
 
 import type { RedisLike } from '../cache/RedisCache'
 import { resolveSessionKey } from '../mcp-context'
@@ -398,11 +398,11 @@ function ruleNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall
     if (state.toolFeatureFlags?.[rule.flag] !== true) {
         return { ruleId: rule.id, outcome: 'flag_off' }
     }
-    return { ruleId: rule.id, outcome: 'shown', text:
-        typeof rule.text === 'string'
-            ? rule.text
-            : rule.text(call, queryToolNames(rule, state)),
-          }
+    return {
+        ruleId: rule.id,
+        outcome: 'shown',
+        text: typeof rule.text === 'string' ? rule.text : rule.text(call, queryToolNames(rule, state)),
+    }
 }
 
 function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): GuidanceNotice {

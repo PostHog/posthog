@@ -9,10 +9,10 @@ import { GUIDANCE_RULES, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hon
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
-
-import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
 import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
+
+import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
