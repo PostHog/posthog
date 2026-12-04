@@ -1455,6 +1455,8 @@ async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unles
 
     interrupted = mock.MagicMock(id="interrupted-job", workflow_run_id="interrupted-run")
     earlier = mock.MagicMock(id="earlier-job", workflow_run_id="earlier-run")
+    # A later execution of the continuing job finds the state its first execution copied.
+    manager.has_job_state.return_value = not copied
     manager.continue_from_job.return_value = copied
 
     with (
@@ -1464,7 +1466,7 @@ async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unles
     ):
         await import_data_activity_sync(dataclasses.replace(_inputs_no_reset(), reset_pipeline=reset_pipeline))
 
-    if continues:
+    if continues and copied:
         manager.continue_from_job.assert_called_once_with("interrupted-job")
     else:
         manager.continue_from_job.assert_not_called()
@@ -1487,6 +1489,7 @@ async def test_a_full_refresh_to_an_external_destination_reads_the_source_from_t
     source.parse_config.return_value = {}
     source.source_for_pipeline.return_value = mock.MagicMock()
     manager = source.get_resumable_source_manager.return_value
+    manager.has_job_state.return_value = False
     manager.continue_from_job.return_value = True
     schema = _incremental_schema(is_incremental=is_incremental, lookback_seconds=None)
     interrupted = mock.MagicMock(id="interrupted-job", workflow_run_id="interrupted-run")

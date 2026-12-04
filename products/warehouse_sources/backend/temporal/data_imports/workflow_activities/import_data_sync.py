@@ -342,6 +342,10 @@ def _continue_newest_cursor(
     A job that stalled before its import ran committed no cursor, and an older job of the chain can
     still hold one. None when no job of the chain has a cursor, or when this job has its own state.
     """
+    # `continue_from_job` also returns False when this job has state, so without this check a later
+    # execution would try every job of the chain.
+    if resumable_source_manager.has_job_state():
+        return None
     for previous in chain:
         if resumable_source_manager.continue_from_job(str(previous.id)):
             return previous
