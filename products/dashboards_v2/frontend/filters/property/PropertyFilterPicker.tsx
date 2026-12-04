@@ -1,7 +1,7 @@
 import type { FilterPickerProps } from '../filterDefinition'
 import { FieldSearch } from '../pickers/FieldSearch'
-import type { TaxonomyKind, TaxonomyValuesLoader } from '../pickers/taxonomy'
-import { TaxonomyPicker, type TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
+import type { TaxonomySearch } from '../pickers/taxonomy'
+import { TaxonomyPicker } from '../pickers/TaxonomyPicker'
 import {
     type FeaturedProperty,
     PROPERTY_FILTER_TYPE,
@@ -13,13 +13,7 @@ export type PropertySearch = {
     label: string
     load: (search: string, signal: AbortSignal) => Promise<FeaturedProperty[]>
     /** Each kind's id is the source its properties filter on. */
-    taxonomy?: {
-        kinds: TaxonomyKind[]
-        /** Read when the picker opens, so a host can switch looks without a reload. */
-        variant?: () => TaxonomyPickerVariant
-        values?: TaxonomyValuesLoader
-        namespace?: () => string
-    }
+    taxonomy?: TaxonomySearch
 }
 
 export function PropertyFilterPicker({

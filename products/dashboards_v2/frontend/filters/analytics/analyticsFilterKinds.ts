@@ -23,7 +23,7 @@ import type { FeaturedProperty, PropertyValues } from '../property/propertyFilte
 import { createTimeFilter } from '../time/createTimeFilter'
 import { createVariableFilter } from '../variable/createVariableFilter'
 import type { VariableOptionsLoader } from '../variable/VariableFilter'
-import { PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
+import { BREAKDOWN_KINDS, PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -100,6 +100,12 @@ const BREAKDOWN_SEARCH: BreakdownSearch = {
             key,
             label,
         })),
+    taxonomy: {
+        kinds: BREAKDOWN_KINDS,
+        variant: pickerVariant,
+        values: loadPropertyValues,
+        namespace: () => String(ApiConfig.getCurrentProjectId()),
+    },
 }
 
 const BREAKDOWN_FILTER = defineFilter<BreakdownFilterConfig, BreakdownFilterValue>({
