@@ -15,8 +15,7 @@ import {
     refineEventOps,
 } from './person-update'
 
-// The scenarios below exercise the extract → refine pair end to end, the
-// same composition the Postgres store runs per event.
+// The scenarios below exercise the extract → refine pair end to end.
 const computeEventPropertyUpdates = (event: PluginEvent, personProperties: Properties, updateAllProperties = false) =>
     refineEventOps(extractEventOps(event, updateAllProperties), personProperties, updateAllProperties)
 

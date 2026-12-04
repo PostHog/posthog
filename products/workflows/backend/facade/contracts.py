@@ -112,6 +112,25 @@ class UnusableEmailStep:
 
 
 @frozen
+class WorkflowWithUnusableSenders:
+    """A live workflow with email steps that cannot send all their emails."""
+
+    id: str
+    name: str
+    created_by_id: int | None
+    steps: tuple[UnusableEmailStep, ...]
+
+    @property
+    def sender_ids(self) -> list[str | None]:
+        ids = {sender.sender_id for step in self.steps for sender in step.senders}
+        return sorted(ids, key=lambda sender_id: (sender_id is None, sender_id or ""))
+
+    @property
+    def has_step_without_sender(self) -> bool:
+        return any(step.has_no_sender for step in self.steps)
+
+
+@frozen
 class WorkflowTaskDailyLimits:
     """A team's daily caps on tasks created by workflows. None means the default cap applies."""
 

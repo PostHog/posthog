@@ -16,7 +16,7 @@ export function SelfDrivingUsageSetting(): JSX.Element {
     }
 
     return (
-        <div className="flex flex-col gap-3 max-w-4xl">
+        <div className="flex flex-col gap-3 max-w-200">
             {showBillingUsage && (
                 <>
                     <p className="m-0 text-xs leading-snug text-secondary">

@@ -28,6 +28,7 @@ from .teams_channels import TeamsChannelsView, TeamsInstallAppView, TeamsSelectC
 from .teams_events import teams_event_handler
 from .teams_oauth import TeamsAuthorizeView, TeamsDisconnectView, teams_oauth_callback
 from .widget import WidgetMarkReadView, WidgetMessagesView, WidgetMessageView, WidgetTicketsView
+from .widget_attachments import WidgetAttachmentView
 
 urlpatterns = [
     path("v1/widget/message", ip_restrictions_exempt(WidgetMessageView.as_view()), name="widget-message-v1"),
@@ -40,6 +41,11 @@ urlpatterns = [
         "v1/widget/messages/<uuid:ticket_id>/read",
         ip_restrictions_exempt(WidgetMarkReadView.as_view()),
         name="widget-mark-read-v1",
+    ),
+    path(
+        "v1/widget/attachments",
+        ip_restrictions_exempt(WidgetAttachmentView.as_view()),
+        name="widget-attachments-v1",
     ),
     path("v1/widget/tickets", ip_restrictions_exempt(WidgetTicketsView.as_view()), name="widget-tickets-v1"),
     path(

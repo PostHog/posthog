@@ -94,12 +94,13 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    retire_orphaned_endpoint_saved_query,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
 from products.data_quality.backend.facade.contracts import QUALITY_AUDIT_SKIP, QualityAuditMode
 from products.data_warehouse.backend.facade.api import delta_proxy_storage_options, ensure_bucket_exists, get_s3_client
-from products.endpoints.backend.facade.temporal import prepare_executable_query
+from products.endpoints.backend.facade.temporal import OrphanedEndpointSavedQueryError, prepare_executable_query
 from products.warehouse_sources.backend.facade.hooks import saved_query_binding
 from products.warehouse_sources.backend.facade.pipelines import CDPProducer
 from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
@@ -839,7 +840,10 @@ def _get_matview_input_objects(
         .get(id=node.saved_query.id, team_id=inputs.team_id)
     )
     if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
-        prepare_executable_query(saved_query)
+        try:
+            prepare_executable_query(saved_query)
+        except OrphanedEndpointSavedQueryError as e:
+            retire_orphaned_endpoint_saved_query(saved_query, e)
 
     job = DataModelingJob.objects.get(id=inputs.job_id, team_id=inputs.team_id)
     return MatviewInputObjects(team=team, node=node, saved_query=saved_query, job=job)
@@ -1302,6 +1306,11 @@ async def _compact(delta_table: deltalake.DeltaTable) -> None:
     await asyncio.to_thread(delta_table.optimize.compact)
 
 
+# object_store raises this when S3 answers a batch delete with a body it cannot read, such as an
+# error document.
+INVALID_DELETE_OBJECTS_RESPONSE_ERROR = "invalid DeleteObjects response"
+
+
 @tracer.start_as_current_span("materialize_view.vacuum")
 async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
     """Full vacuum, not the delta-rs 1.x default of lite.
@@ -1313,7 +1322,7 @@ async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogge
     The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
     run's data and watermark are already committed when this runs, and the next run vacuums again,
     so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
-    work.
+    work. The same holds when the object store cannot parse the S3 response to a batch delete.
     """
     await logger.ainfo("Vacuuming delta table")
     try:
@@ -1326,6 +1335,10 @@ async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogge
         )
     except deltalake.exceptions.CommitFailedError as e:
         await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
+    except OSError as e:
+        if INVALID_DELETE_OBJECTS_RESPONSE_ERROR not in str(e):
+            raise
+        await logger.awarning(f"Skipped the delta table vacuum because S3 sent an unreadable delete response: {e}")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)

@@ -99,7 +99,6 @@ export const MarketingAnalyticsTable = ({
     const { showColumnConfigModal, setDrillDownLevel, reportDashboardControlUsed } = useActions(marketingAnalyticsLogic)
     const { drillDownLevel, nativeSourcesHierarchyStatus, draftConversionGoal, setupEnabled } =
         useValues(marketingAnalyticsLogic)
-    const hasExtendedDrillDown = useFeatureFlag('MARKETING_ANALYTICS_EXTENDED_DRILL_DOWN')
     const hasConversionRecordings = useFeatureFlag('MARKETING_ANALYTICS_CONVERSION_RECORDINGS')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { conversion_goals } = useValues(marketingAnalyticsSettingsLogic)
@@ -127,40 +126,36 @@ export const MarketingAnalyticsTable = ({
                 },
             ],
         },
-        ...(hasExtendedDrillDown
-            ? [
-                  {
-                      title: 'UTM',
-                      options: [
-                          {
-                              value: MarketingAnalyticsDrillDownLevel.Medium,
-                              label: 'Medium',
-                          },
-                          {
-                              value: MarketingAnalyticsDrillDownLevel.Content,
-                              label: 'Content',
-                          },
-                          {
-                              value: MarketingAnalyticsDrillDownLevel.Term,
-                              label: 'Term',
-                          },
-                      ],
-                  },
-                  {
-                      title: 'Ad level',
-                      options: [
-                          {
-                              value: MarketingAnalyticsDrillDownLevel.AdGroup,
-                              label: 'Ad group',
-                          },
-                          {
-                              value: MarketingAnalyticsDrillDownLevel.Ad,
-                              label: 'Ad',
-                          },
-                      ],
-                  },
-              ]
-            : []),
+        {
+            title: 'UTM',
+            options: [
+                {
+                    value: MarketingAnalyticsDrillDownLevel.Medium,
+                    label: 'Medium',
+                },
+                {
+                    value: MarketingAnalyticsDrillDownLevel.Content,
+                    label: 'Content',
+                },
+                {
+                    value: MarketingAnalyticsDrillDownLevel.Term,
+                    label: 'Term',
+                },
+            ],
+        },
+        {
+            title: 'Ad level',
+            options: [
+                {
+                    value: MarketingAnalyticsDrillDownLevel.AdGroup,
+                    label: 'Ad group',
+                },
+                {
+                    value: MarketingAnalyticsDrillDownLevel.Ad,
+                    label: 'Ad',
+                },
+            ],
+        },
     ]
     const recordings = conversionRecordings?.tableKey === tableKey ? conversionRecordings : null
     const tableQuery = useMemo(
@@ -318,7 +313,6 @@ export const MarketingAnalyticsTable = ({
             showColumnConfigModal,
             drillDownLevel,
             searchTerm,
-            hasExtendedDrillDown,
             todayRailNav,
         ]
     )

@@ -526,11 +526,11 @@ export const OrganizationsProjectsCreateBody = () => zod
                 'V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields.'
             ),
         session_recording_retention_period: zod
-            .enum(['30d', '90d', '1y', '5y'])
-            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
+            .enum(['30d', '90d', '6m', '1y', '5y'])
+            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
@@ -3502,11 +3502,11 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                 'V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields.'
             ),
         session_recording_retention_period: zod
-            .enum(['30d', '90d', '1y', '5y'])
-            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
+            .enum(['30d', '90d', '6m', '1y', '5y'])
+            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
@@ -6296,11 +6296,19 @@ export const FileSystemMoveCreateParams = () => zod.object({
         ),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = () => zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
         ),
 })
 

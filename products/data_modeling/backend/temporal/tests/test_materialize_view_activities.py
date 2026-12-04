@@ -1976,6 +1976,53 @@ class TestMaterializeViewActivity:
             await activity_environment.run(materialize_view_activity, inputs)
         await database_sync_to_async(table_node.delete)()
 
+    @pytest.mark.parametrize("shadow", [False, True])
+    async def test_retires_an_endpoint_saved_query_no_version_points_at(
+        self, activity_environment, ateam, anode, asaved_query, ajob, adag, shadow
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        asaved_query.is_materialized = True
+        await database_sync_to_async(asaved_query.save)()
+        ids = {"team_id": ateam.pk, "dag_id": str(adag.id), "node_id": str(anode.id), "job_id": str(ajob.id)}
+        with pytest.raises(ApplicationError) as error:
+            if shadow:
+                await activity_environment.run(
+                    materialize_view_managed_warehouse_activity, ManagedWarehouseShadowInputs(**ids)
+                )
+            else:
+                await activity_environment.run(materialize_view_activity, MaterializeViewInputs(**ids))
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.deleted
+        assert not asaved_query.is_materialized
+        assert not await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+
+    async def test_keeps_an_endpoint_saved_query_with_no_version_that_a_view_reads_by_name(
+        self, activity_environment, ateam, auser, anode, asaved_query, ajob, adag
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        await database_sync_to_async(asaved_query.save)()
+        # Nothing in the DAG links the reader to the orphan, so only the name check can protect it.
+        reader = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+            team=ateam,
+            name="reads_the_orphan",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {asaved_query.name}"},
+            created_by=auser,
+        )
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+
+        with pytest.raises(ApplicationError) as error:
+            await activity_environment.run(materialize_view_activity, inputs)
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert not asaved_query.deleted
+        assert await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+        await database_sync_to_async(reader.delete)()
+
     async def test_materializes_view_to_delta_table(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
     ):

@@ -23,10 +23,12 @@ const LANGUAGES: Record<SendFromCodeSdk, Language> = {
 
 export function SendFromCodeSnippet({
     from,
+    templateKey,
     surface,
 }: {
     from: string | null
-    surface: SendFromCodeSurface
+    templateKey?: string
+    surface: SendFromCodeSurface | 'code_email'
 }): JSX.Element {
     const target = useSendFromCodeTarget()
     const [sdk, setSdk] = useState<SendFromCodeSdk>('node')
@@ -34,6 +36,7 @@ export function SendFromCodeSnippet({
         ...target,
         projectToken: target.projectToken ?? '<ph_project_api_key>',
         from,
+        templateKey,
     })
 
     return (
