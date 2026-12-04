@@ -674,7 +674,7 @@ def build_database_root_node(*, include_posthog_tables: bool = True) -> TableNod
 def _dump_catalog_blob(obj: Any) -> bytes:
     # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (serialising our own code-built catalog; loads are restricted by _CatalogUnpickler)
     blob = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
-    return pickletools.optimize(blob)  # drop unused memo opcodes: ~10% smaller, faster load
+    return pickletools.optimize(blob)
 
 
 def _load_lazy_table_blob(blob_index: int) -> list[FieldOrTable]:
@@ -1838,7 +1838,7 @@ class Database(BaseModel):
             if lazy_join_targets is not None and all(
                 would_keep_join(name, is_string) for name, is_string in lazy_join_targets
             ):
-                continue  # A table that has not loaded is pristine, and pruning keeps all of its joins.
+                continue
             table = node.table
             if isinstance(table, Table):
                 for field_name, field in list(table.fields.items()):
@@ -4273,7 +4273,7 @@ def _share_root_tables_with_posthog_namespace(database: Database) -> None:
         qualified_node = posthog_node.children.get(name)
         if root_node is not None and qualified_node is not None:
             if _share_lazy_table(root_node, qualified_node):
-                continue  # Neither has loaded, and both will load the same object.
+                continue
             qualified_node.table = root_node.table
 
 

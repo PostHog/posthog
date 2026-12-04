@@ -719,14 +719,8 @@ class TableNode(BaseModel):
         table_conflict_mode: Literal["override", "ignore"] = "ignore",
         children_conflict_mode: Literal["override", "merge", "ignore"] = "merge",
     ) -> None:
-        if other.has_table():
-            if not self.has_table():  # Easy case, just set it
-                self._take_table_of(other)
-            else:  # We have a conflict so check conflict mode to decide what to do here
-                if table_conflict_mode == "override":
-                    self._take_table_of(other)
-                elif table_conflict_mode == "ignore":
-                    pass
+        if other.has_table() and (not self.has_table() or table_conflict_mode == "override"):
+            self._take_table_of(other)
 
         for child in other.children.values():
             self.add_child(
