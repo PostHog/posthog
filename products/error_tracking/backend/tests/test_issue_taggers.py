@@ -626,8 +626,17 @@ class TestSeverityActivityTagQuestions(BaseTest):
         self.issue.refresh_from_db()
         assert self.issue.severity == "critical"
 
-    def test_leaves_a_transient_failure_of_the_request_with_tag_questions_to_the_activity_retry(self) -> None:
-        with patch(SEVERITY_DECIDE, side_effect=DecisionGatewayError(429, "rate limited")) as decide:
+    @parameterized.expand(
+        [
+            ("rate_limited", DecisionGatewayError(429, "rate limited")),
+            ("gateway_down", DecisionGatewayError(503, "unavailable")),
+            ("unreachable", DecisionGatewayUnreachableError("timeout")),
+        ]
+    )
+    def test_leaves_a_transient_failure_of_the_request_with_tag_questions_to_the_activity_retry(
+        self, _name: str, transient_error: Exception
+    ) -> None:
+        with patch(SEVERITY_DECIDE, side_effect=transient_error) as decide:
             with self.assertRaises(ApplicationError) as raised:
                 infer_issue_created_severity_activity(self._inputs())
 

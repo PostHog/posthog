@@ -33,11 +33,11 @@ class JevTagger:
         return team_flag_enabled(JEV_ISSUE_TAGS_FLAG, team_id) and is_ai_data_processing_approved(team_id)
 
     def answer(self, context: TagContext, definitions: Sequence[IssueTagDefinition]) -> dict[str, TagAnswer]:
-        """Apply the tags that the decision model answers yes to. Raises the ml_inference gateway errors unchanged.
+        """Return the tags that the decision model answers yes to. Raises the ml_inference gateway errors unchanged.
 
-        Use the answers on the context when it has them, and make no model call. Otherwise ask the tag questions in
-        one decision request, or answer nothing, and make no model call, for an event without a stack trace. Ask only
-        the first MAX_JEV_RULES_PER_TEAM tags, in the order given, and answer nothing for the tags after them.
+        With answers on the context, use them and make no model call. Without them, ask the tag questions in one
+        decision request. Without them and without a stack trace on the event, answer nothing and make no model call.
+        Only the first MAX_JEV_RULES_PER_TEAM tags count, in the order given. The tags after them get no answer.
         """
         asked, left_out = definitions[:MAX_JEV_RULES_PER_TEAM], definitions[MAX_JEV_RULES_PER_TEAM:]
         if left_out:

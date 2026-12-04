@@ -30,7 +30,7 @@ class JevTagAnswer:
 
 @frozen
 class JevTagAnswers:
-    """The decision model's answers to a team's tag questions, from a request that the Jev tagger did not send.
+    """The decision model's answers to a team's tag questions.
 
     The issue-created workflow carries this value from the severity activity to the tag activity, and the workflow
     history keeps it. So it holds no question text and no request state, because both hold customer text.
