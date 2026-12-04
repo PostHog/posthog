@@ -26,3 +26,14 @@
     color: var(--muted-foreground);
     text-align: center;
 }
+
+.ChartTypePreview__sample {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    z-index: 1;
+
+    /* The badge's own fill is see-through, so a chart behind it would show through the word. */
+    background-color: var(--card);
+    border-color: var(--border);
+}
