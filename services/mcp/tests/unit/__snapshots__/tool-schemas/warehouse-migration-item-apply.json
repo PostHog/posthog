@@ -26,15 +26,8 @@
             "items": {
                 "properties": {
                     "posthog_table": {
-                        "anyOf": [
-                            {
-                                "type": "string"
-                            },
-                            {
-                                "type": "null"
-                            }
-                        ],
-                        "description": "The PostHog table to sync it as. Null leaves the table out."
+                        "description": "The PostHog table to sync it as. Null leaves the table out.",
+                        "type": ["string", "null"]
                     },
                     "vendor_table": {
                         "description": "A Fivetran table from the item: a planned table's `vendor_table`, or one of `unmatched_tables`.",

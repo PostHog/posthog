@@ -165,15 +165,8 @@
                     "description": "Events a recording must contain, such as `{\"id\": \"$pageview\", \"type\": \"events\", \"order\": 0}`. Each can carry `properties` that filter that event."
                 },
                 "filter_test_accounts": {
-                    "anyOf": [
-                        {
-                            "type": "boolean"
-                        },
-                        {
-                            "type": "null"
-                        }
-                    ],
-                    "description": "Leave out recordings from internal and test accounts."
+                    "description": "Leave out recordings from internal and test accounts.",
+                    "type": ["boolean", "null"]
                 },
                 "having_predicates": {
                     "anyOf": [

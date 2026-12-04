@@ -18,15 +18,8 @@
             "type": "boolean"
         },
         "github_open_pull_request_ready": {
-            "anyOf": [
-                {
-                    "type": "boolean"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "Open implementation pull requests for reports that suggest this user as reviewer ready for review instead of draft, so the full CI matrix runs without anybody clicking Ready. Null follows the project default. A ready pull request runs the full matrix on every push."
+            "description": "Open implementation pull requests for reports that suggest this user as reviewer ready for review instead of draft, so the full CI matrix runs without anybody clicking Ready. Null follows the project default. A ready pull request runs the full matrix on every push.",
+            "type": ["boolean", "null"]
         },
         "slack_notification_channel": {
             "anyOf": [
@@ -45,15 +38,8 @@
             "type": "boolean"
         },
         "slack_notification_integration_id": {
-            "anyOf": [
-                {
-                    "type": "number"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "Primary key of a Slack `Integration` row in one of the caller's teams. Pair with `slack_notification_channel` to enable notifications; pass null on either to disable them."
+            "description": "Primary key of a Slack `Integration` row in one of the caller's teams. Pair with `slack_notification_channel` to enable notifications; pass null on either to disable them.",
+            "type": ["number", "null"]
         },
         "slack_notification_min_priority": {
             "anyOf": [

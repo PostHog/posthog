@@ -3,15 +3,8 @@
     "additionalProperties": false,
     "properties": {
         "click_tracking_enabled": {
-            "anyOf": [
-                {
-                    "type": "boolean"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request."
+            "description": "Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request.",
+            "type": ["boolean", "null"]
         },
         "content": {
             "additionalProperties": false,
@@ -199,15 +192,8 @@
             "type": "string"
         },
         "message_category": {
-            "anyOf": [
-                {
-                    "type": "string"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "Message category ID to file the template under. Must belong to the same project."
+            "description": "Message category ID to file the template under. Must belong to the same project.",
+            "type": ["string", "null"]
         },
         "name": {
             "description": "Human-readable template name shown in the library.",

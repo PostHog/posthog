@@ -6,15 +6,8 @@
             "type": "number"
         },
         "provider_endpoint": {
-            "anyOf": [
-                {
-                    "type": "string"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "Provider endpoint from `available_providers` in the domain-connect check. Omit it to use the provider detected from the domain's DNS."
+            "description": "Provider endpoint from `available_providers` in the domain-connect check. Omit it to use the provider detected from the domain's DNS.",
+            "type": ["string", "null"]
         }
     },
     "required": ["integration_id"],

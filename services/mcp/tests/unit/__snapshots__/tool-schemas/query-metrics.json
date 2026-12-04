@@ -186,15 +186,8 @@
                     "type": "string"
                 },
                 "dropEmptySeries": {
-                    "anyOf": [
-                        {
-                            "type": "boolean"
-                        },
-                        {
-                            "type": "null"
-                        }
-                    ],
-                    "description": "Leave out series whose every point is zero or null, and count them in 'omitted_empty_series'. Defaults to true for MCP clients and false otherwise."
+                    "description": "Leave out series whose every point is zero or null, and count them in 'omitted_empty_series'. Defaults to true for MCP clients and false otherwise.",
+                    "type": ["boolean", "null"]
                 },
                 "filters": {
                     "description": "Label predicates ANDed together. Rows must satisfy every filter.",
