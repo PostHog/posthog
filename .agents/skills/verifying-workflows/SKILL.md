@@ -31,10 +31,15 @@ Nothing else may hold ports 8000, 6738, 6760 or 4566: stop another stack with `h
    - the test sender's switches, with `workflows-sandbox-sender` added to `PERSISTED_FEATURE_FLAGS` so the flag is on without seeding it
    - `SES_ENDPOINT` for Node and `AWS_ENDPOINT_URL_SESV2` for Django, both at the stand-in
    - `UV_THREADPOOL_SIZE=64`, because the dev Node process's Kafka consumers otherwise starve its Postgres logins
-4. Waits until Django, the CDP API, the email-sandbox worker, the SES stand-in and maildev answer, and until Celery's tenant sync has called the stand-in once. Then it prints `stack ready` and exits 0.
+4. Waits until Django, the CDP API, the email-sandbox worker, the SES stand-in and maildev answer, and until Celery's tenant sync has called the stand-in once. Then it prints `stack ready` and exits 0. When the wait runs out, it prints the last lines of each unit's log in `.posthog/.generated/logs/`.
 
 A cold box spends most of the wait on migrations: Django answers 503 until `migrate-postgres` finishes.
-The control CLI reaches Django through the dev proxy on 8010, because Django itself may bind an address other than 127.0.0.1.
+A wait that does not end after the migrations usually means a unit died at start: read its log in `.posthog/.generated/logs/` instead of waiting out `--timeout`.
+Node failing with `ERR_DLOPEN_FAILED` on `liblz4.so.1` or `libsasl2.so.3` means `node-rdkafka` cannot find the Flox copies of those libraries. Link only those two into a directory on `LD_LIBRARY_PATH`: the whole Flox `lib` directory brings an OpenSSL that Node rejects.
+
+The control CLI reaches Django through the dev proxy at `localhost:8010`, because Django itself may bind an address other than 127.0.0.1.
+The proxy matches the `localhost` host name, so `127.0.0.1:8010` can get an empty 200 from the proxy itself; launch and doctor count Django as up only when `/_health` answers `ok`.
+Port 6738 is the dev Node process, whose `/_health` answers 503 when any of its services fails; launch and doctor read the `cdp-api` entry of that answer instead.
 The run id is the UTC launch time. `~/.local/state/verify-workflows/current` points at the run in progress.
 
 ## Doctor
@@ -46,6 +51,7 @@ The run id is the UTC launch time. `~/.local/state/verify-workflows/current` poi
 One read-only check: is this stack worth driving? Run it before the first drive and again after any failed step.
 It checks the five health URLs, that Celery read the SES tenant in the last five minutes (`tenant-sync`), that phrocs runs this run's config (`stack-owner`), that this is the checkout that launched it (`checkout`), that the checkout is unchanged since launch (`freshness`), and, once seeded, that the test sender is on with its local from address and an integration (`test-sender`).
 It exits 1 when any check fails, and saves its table as `doctor-<time>.json`.
+Every command exits 3 on an error it names, such as no run in progress.
 A failed `freshness` means the code changed under the stack: Django and Node reload source edits, but restart (`cleanup`, then `launch`) after a dependency, migration or env change, and before a run you report.
 
 ## Drive
@@ -55,19 +61,21 @@ Only [`features/test-sender.md`](features/test-sender.md) has a proven drive tod
 
 ```bash
 C=.agents/skills/verifying-workflows/scripts/control
-$C seed               # new workspace, verified recipient, test sender, workflow with a test sender step
-$C send && $C check   # DELIVERED, exit 0
-$C delivery break     # SES still accepts, nothing reaches maildev
-$C send && $C check   # SUBMITTED_NOT_DELIVERED, exit 1
+$C seed                # new workspace, verified recipient, test sender, workflow with a test sender step
+$C send; $C check      # DELIVERED, exit 0
+$C delivery break      # SES still accepts, nothing reaches maildev
+$C send; $C check      # SUBMITTED_NOT_DELIVERED, exit 1
 $C delivery restore
 ```
 
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
-It sends the step as saved in the workflow and changes only the subject, so each send has a unique subject.
+It sends the step as the editor shows it, with any staged draft applied, and changes only the subject, so each send has a unique subject.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
-`check` checks the last send, or `--send <n>`, by its SES message id. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`check` checks the last send, or `--send <n>`, by its SES message id, or by its unique subject when the API reply carried no id. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
-For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead.
+For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.
+Commands that touch the run take a lock, so a second `send` or `check` waits for the first to finish.
 
 ## Evidence
 
@@ -79,8 +87,8 @@ Every artifact goes to `~/.local/state/verify-workflows/runs/<run id>/evidence/`
 | `seed-provision.json`, `seed-workflow.json` | The test sender and the workflow the run drove                                                         |
 | `send-<n>.json`                             | Send number n: the API request's status and the test result, logs included                             |
 | `ses-standin.jsonl`                         | Every SES `SendEmail` the stand-in accepted: message id, mode, whether it relayed, recipients, subject |
-| `check-<n>.json`                            | The verdict, joining the submission, the SES acceptance and the maildev message by SES message id      |
-| `mail-<n>.eml`                              | The delivered message's full source, with its `X-SES-Message-ID` header                                |
+| `check-<n>.json`, `check-ses-<id>.json`     | The verdict for send n, or for a `--subject` check by SES message id, joining submission and mail      |
+| `mail-<n>.eml`, `mail-ses-<id>.eml`         | The delivered message's full source, with its `X-SES-Message-ID` header                                |
 | `delivery-<action>-<time>.json`             | When delivery was broken or restored                                                                   |
 
 Proof standards:
@@ -98,8 +106,10 @@ Proof standards:
 ```
 
 It archives the run's workflow, stops phrocs when it runs this run's config, and lists the evidence it kept.
-It exits 1 when a step failed, and keeps the API key in the run state so a second `cleanup` can finish; on success it drops the key.
-Run it from the checkout that launched the run: it refuses another worktree, since the run directory is shared.
+It exits 1 when a step failed and keeps the API key, so a second `cleanup` can finish; on success it drops the key.
+When the archive fails it leaves the stack running, since the retry needs Django.
+
+The run directory is shared across worktrees, so every command after `launch`, except `doctor`, refuses a checkout other than the one that launched the run.
 Docker services stay up, as after `hogli down`; they are shared across worktrees.
 Run it after every failed attempt too, so the next `launch` finds the ports free.
 

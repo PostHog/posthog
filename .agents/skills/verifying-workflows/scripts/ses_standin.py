@@ -139,7 +139,6 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 self._reply(400, {"message": f"Malformed SendEmail request: {error}"}, "BadRequestException")
                 return
             except OSError as error:
-                # maildev is down or refused the message: answer like an SES outage, so the sender retries.
                 self._reply(500, {"message": f"Relay to maildev failed: {error}"}, "InternalFailure")
                 return
             self._reply(200, {"MessageId": record.message_id})

@@ -14,11 +14,14 @@ import copy
 import json
 import time
 import uuid
+import fcntl
 import shlex
 import shutil
 import hashlib
 import argparse
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,26 +37,22 @@ REPO_ROOT = SCRIPTS_DIR.parents[3]
 STATE_HOME = Path(os.environ.get("VERIFY_WORKFLOWS_HOME", Path.home() / ".local/state/verify-workflows"))
 CURRENT = STATE_HOME / "current"
 
-DJANGO = "http://127.0.0.1:8010"
+DJANGO = "http://localhost:8010"
 CDP_API = "http://127.0.0.1:6738"
 SANDBOX_WORKER_PORT = 6760
 SANDBOX_WORKER = f"http://127.0.0.1:{SANDBOX_WORKER_PORT}"
 SES_STANDIN_PORT = 4566
 SES_STANDIN = f"http://127.0.0.1:{SES_STANDIN_PORT}"
-# The worker refuses to send when its tenant mirror is older than this (TENANT_MAX_AGE_MS in Node).
 TENANT_MAX_AGE_S = 300
 MAILDEV = "http://127.0.0.1:1080"
 INTENTS = ("workflows", "debug_tools")
 TEST_SENDER_ADDRESS = "test-sender@example.com"
 
-# Every process of the stack inherits these, so Django, the CDP API and both Node workers agree.
 SANDBOX_SENDER_FLAG = "workflows-sandbox-sender"
 SANDBOX_ENV = {
     "WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED": "true",
     "WORKFLOWS_SANDBOX_SENDER_ENABLED": "true",
     "SES_ENDPOINT": SES_STANDIN,
-    # Django's SES v2 clients take no endpoint setting, but boto3 reads this one. The tenant mirror the
-    # worker checks before every send is filled by a Celery task that calls GetTenant through them.
     "AWS_ENDPOINT_URL_SESV2": SES_STANDIN,
     "SES_SANDBOX_FROM_ADDRESS": TEST_SENDER_ADDRESS,
     "SES_SANDBOX_CONFIGURATION_SET": "local-test-sender",
@@ -63,9 +62,6 @@ SANDBOX_ENV = {
     "WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST": "127.0.0.1",
     "WORKFLOWS_SANDBOX_EMAIL_TEST_URL": SANDBOX_WORKER,
     "WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET": "local-only-test-sender-jwt-secret",
-    # The dev Node process runs many Kafka consumers whose consume calls hold libuv's default 4 threads.
-    # Postgres SCRAM logins then wait seconds for a thread, and the test sender's 2 s read deadline fails
-    # every send with authorization_unavailable.
     "UV_THREADPOOL_SIZE": "64",
 }
 
@@ -76,6 +72,10 @@ class ControlError(Exception):
 
 def now() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
 
 
 def run_dir() -> Path:
@@ -143,7 +143,6 @@ def git(*args: str) -> str:
 
 
 def checkout_fingerprint() -> dict[str, str]:
-    """HEAD plus a hash of every uncommitted change, so a second edit to an already modified file shows."""
     digest = hashlib.sha256(
         subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=REPO_ROOT, capture_output=True, check=True).stdout
     )
@@ -158,8 +157,15 @@ def checkout_fingerprint() -> dict[str, str]:
     return {"head": git("rev-parse", "HEAD"), "changes": digest.hexdigest()}
 
 
+@contextmanager
+def run_lock() -> Iterator[None]:
+    STATE_HOME.mkdir(parents=True, exist_ok=True)
+    with open(STATE_HOME / "control.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def require_this_checkout(state: dict[str, Any]) -> None:
-    """The run directory is shared across worktrees, so refuse to drive another checkout's stack."""
     launched_from = state.get("repo_root")
     if launched_from and launched_from != str(REPO_ROOT):
         raise ControlError(
@@ -171,9 +177,6 @@ def require_this_checkout(state: dict[str, Any]) -> None:
 def listening(port: int) -> bool:
     out = subprocess.run(["ss", "-ltnH", f"sport = :{port}"], capture_output=True, text=True).stdout
     return bool(out.strip())
-
-
-# --- launch -------------------------------------------------------------------------------------
 
 
 def extra_procs() -> dict[str, Any]:
@@ -189,7 +192,6 @@ def extra_procs() -> dict[str, Any]:
             "groups": {"layer": "Tools", "tech": "Python"},
         },
         "email-sandbox-worker": {
-            # Same wrapper as the units dev:apply generates, so the worker gets the macOS sandbox too.
             "shell": f"bin/wait-for-docker && bin/dev-sandbox {worker}",
             "ready_pattern": "All systems go",
             "groups": {"layer": "Processing", "tech": "Node"},
@@ -255,6 +257,30 @@ def tenant_read_age() -> int | None:
     return body.get("tenant_read_age_s") if status == 200 else None
 
 
+def service_check(body: Any, service: str) -> str | None:
+    checks = body.get("checks") if isinstance(body, dict) else None
+    result = checks.get(service) if isinstance(checks, dict) else None
+    return result.get("status") if isinstance(result, dict) else result
+
+
+def answers(name: str, url: str) -> tuple[bool, int]:
+    status, body = http("GET", url, timeout=5)
+    if name == "django":
+        return status == 200 and body == "ok", status
+    if name == "cdp-api":
+        return status in (200, 503) and service_check(body, "cdp-api") == "ok", status
+    return status == 200, status
+
+
+def unit_log_tails(lines: int = 3) -> list[str]:
+    logs = REPO_ROOT / ".posthog" / ".generated" / "logs"
+    tails = []
+    for log in sorted(logs.glob("*.log")) if logs.exists() else []:
+        last = log.read_text(errors="replace").splitlines()[-lines:]
+        tails.append(f"{log}:\n    " + "\n    ".join(last))
+    return tails
+
+
 def wait_ready(timeout: int) -> int:
     deadline = time.monotonic() + timeout
     probes = {
@@ -267,7 +293,7 @@ def wait_ready(timeout: int) -> int:
     pending = dict(probes)
     while pending and time.monotonic() < deadline:
         for name, url in list(pending.items()):
-            if http("GET", url, timeout=5)[0] == 200:
+            if answers(name, url)[0]:
                 print(f"ready: {name}")
                 del pending[name]
         if pending:
@@ -280,13 +306,12 @@ def wait_ready(timeout: int) -> int:
         else:
             print("ready: tenant-sync")
     if pending:
-        print(f"not ready after {timeout}s: {', '.join(pending)}. Run `control doctor` and read `phrocs` logs.")
+        print(f"not ready after {timeout}s: {', '.join(pending)}. The last lines of each unit's log:")
+        for tail in unit_log_tails():
+            print(f"  {tail}")
         return 1
     print("stack ready")
     return 0
-
-
-# --- doctor -------------------------------------------------------------------------------------
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -302,8 +327,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ("email-sandbox-worker", f"{SANDBOX_WORKER}/_health"),
         ("maildev", f"{MAILDEV}/email"),
     ):
-        status, _ = http("GET", url, timeout=5)
-        check(name, status == 200, f"GET {url} -> {status}")
+        ok, status = answers(name, url)
+        check(
+            name, ok, f"GET {url} -> {status}" + ("" if ok or status not in (200, 503) else ", not from this service")
+        )
 
     status, body = http("GET", f"{SES_STANDIN}/_standin/health", timeout=5)
     check("ses-standin", status == 200, f"mode {body.get('mode')}" if status == 200 else f"-> {status}")
@@ -349,14 +376,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         check("test-sender", True, "not seeded yet: run `control seed`")
 
-    path = write_evidence(f"doctor-{now()}.json", checks)
+    path = write_evidence(f"doctor-{stamp()}.json", checks)
     for item in checks:
         print(f"{'ok  ' if item['ok'] else 'FAIL'} {item['check']}: {item['detail']}")
     print(f"evidence: {path}")
     return 0 if all(item["ok"] for item in checks) else 1
-
-
-# --- seed ---------------------------------------------------------------------------------------
 
 
 def sandbox_action(action_id: str, subject: str) -> dict[str, Any]:
@@ -437,8 +461,8 @@ def cmd_seed(args: argparse.Namespace) -> int:
         {"skip_onboarding": True, "use_current_time": True},
         timeout=120,
     )
-    if status != 200:
-        raise ControlError(f"setup_test failed: {status} {body}")
+    if status != 200 or not isinstance(body, dict) or "result" not in body:
+        raise ControlError(f"setup_test failed: HTTP {status}, body {body!r}: run `control doctor`")
     workspace = body["result"]
     state.update(
         team_id=workspace["team_id"],
@@ -449,8 +473,6 @@ def cmd_seed(args: argparse.Namespace) -> int:
     save_state(state)
     print(f"workspace: team {state['team_id']}, user {state['user_email']}")
 
-    # The test sender mails only verified organization members. Setting the flag stands in for
-    # clicking the verification link; it is the one step here that does not go through the API.
     updated = django_shell(
         "from posthog.models import User; "
         f"print(User.objects.filter(email={state['user_email']!r}).update(is_email_verified=True))"
@@ -476,9 +498,6 @@ def cmd_seed(args: argparse.Namespace) -> int:
     return 0
 
 
-# --- send and check -----------------------------------------------------------------------------
-
-
 def cmd_send(args: argparse.Namespace) -> int:
     state = load_state()
     if not state.get("workflow_id"):
@@ -488,8 +507,9 @@ def cmd_send(args: argparse.Namespace) -> int:
     status, workflow = http(
         "GET", f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/", token=state["api_key"]
     )
-    if status != 200:
+    if status != 200 or not isinstance(workflow, dict):
         raise ControlError(f"reading the workflow failed: {status}")
+    workflow = {**workflow, **(workflow.get("draft") or {})}
     step = next((action for action in workflow["actions"] if action["id"] == state["action_id"]), None)
     if step is None or step.get("type") != "email_sandbox":
         raise ControlError(f"the workflow has no test sender step {state['action_id']}: run `control seed` again")
@@ -578,40 +598,49 @@ def ses_message_id(message: dict[str, Any]) -> str | None:
     return (message.get("headers") or {}).get("x-ses-message-id")
 
 
+def select_send(args: argparse.Namespace, sends: list[dict[str, Any]]) -> dict[str, Any]:
+    if not sends:
+        raise ControlError("Nothing sent yet: run `control send` first.")
+    number = len(sends) if args.send is None else args.send
+    send = next((item for item in sends if item.get("send") == number), None)
+    if send is None:
+        raise ControlError(f"no send {number} in this run: sends 1 to {len(sends)} exist")
+    return send
+
+
+def acceptances_for(message_id: str | None, subject: str) -> list[dict[str, Any]]:
+    records = standin_records()
+    if message_id:
+        return [record for record in records if record["message_id"] == message_id]
+    matches = [record for record in records if record["subject"] == subject]
+    if len(matches) > 1:
+        raise ControlError(
+            f"{len(matches)} SES acceptances share the subject '{subject}': give each send a unique subject"
+        )
+    return matches
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     state = load_state()
-    sends = state.get("sends", [])
-    send: dict[str, Any] | None = None
-    if args.subject:
-        label, subject = f"subject-{now()}", args.subject
-    else:
-        if not sends:
-            raise ControlError("Nothing sent yet: run `control send` first.")
-        number = args.send or len(sends)
-        send = next((item for item in sends if item.get("send") == number), None)
-        if send is None:
-            raise ControlError(f"no send {number} in this run")
-        label, subject = str(number), send["subject"]
+    send = None if args.subject else select_send(args, state.get("sends", []))
+    subject = send["subject"] if send else args.subject
+    message_id = send.get("message_id") if send else None
 
     deadline = time.monotonic() + args.wait
     while True:
-        if send is not None:
-            # The SES message id ties the submission, the acceptance and the mail together, so an
-            # older mail with the same subject cannot pass for this send.
-            message_ids = {send["message_id"]} if send.get("message_id") else set()
-            accepted = [record for record in standin_records() if record["message_id"] in message_ids]
-        else:
-            accepted = [record for record in standin_records() if record["subject"] == subject]
-            if len(accepted) > 1:
-                raise ControlError(
-                    f"{len(accepted)} SES acceptances share the subject '{subject}': give each send a unique subject"
-                )
-            message_ids = {record["message_id"] for record in accepted}
+        accepted = acceptances_for(message_id, subject)
+        message_ids = {record["message_id"] for record in accepted}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
             break
         time.sleep(2)
 
+    if send:
+        label = str(send["send"])
+    elif accepted:
+        label = f"ses-{accepted[0]['message_id']}"
+    else:
+        label = f"subject-{stamp()}"
     if accepted and delivered:
         verdict, code = "DELIVERED", 0
     elif accepted:
@@ -661,18 +690,14 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_delivery(args: argparse.Namespace) -> int:
     mode = {"break": "drop", "restore": "relay"}[args.action]
     status, body = http("POST", f"{SES_STANDIN}/_standin/mode", {"mode": mode})
-    write_evidence(f"delivery-{args.action}-{now()}.json", {"status": status, "body": body})
+    write_evidence(f"delivery-{args.action}-{stamp()}.json", {"status": status, "body": body})
     print(f"SES stand-in mode: {body.get('mode') if isinstance(body, dict) else body} (HTTP {status})")
     return 0 if status == 200 else 1
-
-
-# --- cleanup ------------------------------------------------------------------------------------
 
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
     directory = run_dir()
     state = load_state()
-    require_this_checkout(state)
     failures: list[str] = []
     if state.get("workflow_id") and not state.get("workflow_archived"):
         if not state.get("api_key"):
@@ -689,8 +714,11 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
                 state["workflow_archived"] = True
             else:
                 failures.append(f"archiving the workflow answered HTTP {status}")
+    archive_failed = bool(failures) and bool(state.get("api_key"))
     phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
-    if str(directory / "phrocs.yaml") in phrocs:
+    if archive_failed:
+        print("stack left running, since the archive needs Django")
+    elif str(directory / "phrocs.yaml") in phrocs:
         stopped = subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
         if stopped.returncode == 0:
             print("stack stopped")
@@ -725,8 +753,9 @@ def main() -> None:
     send.add_argument("--subject", help="Subject; unique per send by default.")
     send.set_defaults(func=cmd_send)
     check = sub.add_parser("check", help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent.")
-    check.add_argument("--send", type=int, help="Number of the `control send` to check; the last one by default.")
-    check.add_argument(
+    selector = check.add_mutually_exclusive_group()
+    selector.add_argument("--send", type=int, help="Number of the `control send` to check; the last one by default.")
+    selector.add_argument(
         "--subject", help="Check a send made outside this CLI, such as from the UI, by its subject, unique in this run."
     )
     check.add_argument("--wait", type=int, default=30, help="Seconds to wait for the mail to arrive.")
@@ -741,7 +770,13 @@ def main() -> None:
     if shutil.which("hogli") is None and args.command == "launch":
         raise SystemExit("hogli is not on PATH: run through scripts/control, which enters Flox.")
     try:
-        sys.exit(args.func(args))
+        if args.command in ("launch", "doctor"):
+            sys.exit(args.func(args))
+        with run_lock():
+            if CURRENT.exists():
+                require_this_checkout(load_state())
+            code = args.func(args)
+        sys.exit(code)
     except ControlError as control_error:
         print(f"error: {control_error}", file=sys.stderr)
         sys.exit(3)

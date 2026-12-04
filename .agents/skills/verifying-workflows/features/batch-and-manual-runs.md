@@ -24,4 +24,4 @@ Unproven.
 ## Gotchas
 
 - `run` needs an active workflow.
-- Manual runs answer 503 when `WORKFLOWS_CANCEL_JWT_SECRET` resolves empty. Django and Node fall back to a dev key under `DEBUG`, so a local stack needs no setting; an empty value in the environment turns the fallback off.
+- Manual runs need `WORKFLOWS_CANCEL_JWT_SECRET` on Django and Node. Locally both fall back to a dev key, so no setting is needed. Django answers 503 only when its key resolves empty, which needs a non-dev setting. An empty value in the environment turns off Node's fallback but not Django's, so Node rejects Django's signed call.

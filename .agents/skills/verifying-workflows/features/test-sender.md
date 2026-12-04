@@ -50,5 +50,5 @@ A proof keeps both checks: `DELIVERED` shows the mail arrived, and `SUBMITTED_NO
 - The API answers 200 with status `success` even when the step did not send. The step's real result is in the response's `execResult` (`status`, `reason`) and its logs. `control check` reads past it by looking for the SES record and the mail.
 - `reason: authorization_unavailable`: the worker could not read the organization in 2 seconds. In dev that means the Node process's libuv pool is busy with Kafka consumers, so Postgres logins wait. `control launch` sets `UV_THREADPOOL_SIZE=64`.
 - `reason: pause_state_unavailable`: the tenant mirror is missing or older than five minutes. A Celery beat task refreshes it each minute through SES `GetTenant`; `control launch` points that call at the stand-in with `AWS_ENDPOINT_URL_SESV2`. Doctor's `tenant-sync` row shows when it last ran.
-- `reason: not_member`: the recipient is not a verified member. `control seed` marks the seeded user verified.
+- `reason: not_member`: the recipient is not a verified member. `control seed` marks the seeded user verified in the database, the one seeded step that skips the API, since the API verifies only through the emailed link.
 - The email-sandbox worker listens on 6760, because push-api already takes 6750.

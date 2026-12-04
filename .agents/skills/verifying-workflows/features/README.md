@@ -12,11 +12,11 @@ One file per Workflows feature. Match the change you verify to one or more files
 - one draft workflow: a manual trigger, one test sender step, and an exit
 
 `~/.local/state/verify-workflows/current/state.json` holds the project id, the user's email, a personal API key, the workflow id and the step id.
-The user's password is `12345678`, so a browser can log in at `http://127.0.0.1:8010` as that user.
+The user's password is `12345678`, so a browser can log in at `http://localhost:8010` as that user.
 
 ## Driving conventions
 
-- Drive the API calls the UI makes, with the run's personal API key as a bearer token, through Django at `http://127.0.0.1:8010`.
+- Drive the API calls the UI makes, with the run's personal API key as a bearer token, through Django at `http://localhost:8010`.
   The UI entry point each call stands for is named in the feature file.
 - Join a send's submission, its SES record and its mail on the SES message id, as `control send` and `control check` do. A send made outside `control` needs a subject unique to the run, so `check --subject` can find it.
 - Keep every artifact under the run's `evidence/` directory, named after the feature and entry point.
