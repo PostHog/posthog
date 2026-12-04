@@ -13,13 +13,12 @@ class TaggerConfig(Protocol):
 
 _Config = TypeVar("_Config")
 
-# The thresholds of every decision model rule. A rule's label applies at or above JEV_RULE_YES_AT.
 JEV_RULE_YES_AT = 0.7
 JEV_RULE_NO_AT = 0.3
 # The most decision model rules a team may have. The Jev tagger asks one question per rule in one decision request.
 MAX_JEV_RULES_PER_TEAM = 10
-# The event properties that the Jev tagger builds its request state from. A Jev answer tells whether the state
-# matched the question, so a member who may not read one of these properties must not see a tag that Jev answers.
+# The only event properties that the Jev tagger builds its request from. A Jev answer tells whether they matched
+# the question, so a member who may not read one of them must not see a tag that Jev answers.
 JEV_STATE_PROPERTIES = frozenset({"$exception_list", "$exception_level", "$current_url", "$lib"})
 
 

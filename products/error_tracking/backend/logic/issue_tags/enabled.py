@@ -30,7 +30,6 @@ from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssueTagRule
 
 _LABEL_FIELDS = ("id", "key", "label", "description", "color", "version")
-# The visibility check reads these fields of a rule, and only for a user with a property restriction.
 _VISIBILITY_FIELDS = ("kind", "filters")
 _JEV_STATE_FILTERS = [{"type": "event", "key": name} for name in JEV_STATE_PROPERTIES]
 

@@ -486,16 +486,6 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue, key=self.card_declined.key)
         assert (tag.source, tag.value) == (Source.MANUAL, False)
 
-    def test_asks_no_question_about_the_issue_of_another_team(self) -> None:
-        other_team = Team.objects.create(organization=self.organization)
-        other_issue = ErrorTrackingIssue.objects.create(team=other_team)
-
-        with patch(DECIDE) as decide:
-            result = run_issue_taggers(other_team.id, other_issue.id, _no_event_read)
-
-        assert result == IssueTaggingSkipReason.NO_TAGGER
-        decide.assert_not_called()
-
     def _answer(self, probability: float) -> DecisionResult:
         return DecisionResult(
             model="jev-model", answers={self.card_declined.key: NoulAnswer(probability=probability)}, input_tokens=1

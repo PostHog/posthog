@@ -667,7 +667,6 @@ class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
     # A name from contracts.IssueTagColor, which the API validates. Null shows the tag in a color that the frontend picks from its label.
     color = models.CharField(max_length=16, null=True, blank=True)
     kind = models.CharField(max_length=32, choices=Kind, default=Kind.PROPERTY, db_default=Kind.PROPERTY)
-    # The yes/no question of a decision model rule. Empty for a property rule.
     question = models.TextField(blank=True, default="", db_default="")
     # A decision model rule stores an empty filter group and `[]` as bytecode. An empty filter group matches every
     # event, so code that runs a rule's filters or bytecode must select property rules only. The rule tagger disables

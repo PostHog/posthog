@@ -5,6 +5,7 @@ import structlog
 from products.error_tracking.backend.logic.issue_summaries import is_ai_data_processing_approved
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.registry import (
+    JEV_STATE_PROPERTIES,
     MAX_JEV_RULES_PER_TEAM,
     IssueTagDefinition,
     JevTaggerConfig,
@@ -37,7 +38,8 @@ class JevTagger:
         Answer nothing, and make no model call, for an event without a stack trace. Ask only the first
         MAX_JEV_RULES_PER_TEAM tags, in the order given, and answer nothing for the tags after them.
         """
-        stacktrace = render_stacktrace(context.event_properties, TAG_STATE_MAX_TOKENS)
+        properties = {name: value for name, value in context.event_properties.items() if name in JEV_STATE_PROPERTIES}
+        stacktrace = render_stacktrace(properties, TAG_STATE_MAX_TOKENS)
         if not stacktrace:
             return {}
         asked, left_out = definitions[:MAX_JEV_RULES_PER_TEAM], definitions[MAX_JEV_RULES_PER_TEAM:]
@@ -52,7 +54,7 @@ class JevTagger:
         result = ml_inference.decide_when_available(
             DecisionRequest(
                 team_id=context.issue.team_id,
-                state=build_exception_state(stacktrace, context.event_properties),
+                state=build_exception_state(stacktrace, properties),
                 questions={
                     key: DecisionQuestion(type=DecisionQuestionType.NOUL, instructions=config.instructions)
                     for key, config in configs.items()

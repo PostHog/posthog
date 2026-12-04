@@ -1,7 +1,7 @@
 import uuid
 import threading
 import dataclasses
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import ClassVar, cast
 
 from posthog.test.base import BaseTest
@@ -116,25 +116,6 @@ def _flags_on(*flags: str) -> Callable[..., bool]:
     return lambda flag, *args, **kwargs: flag in flags
 
 
-# A Mapping and not a dict subclass, because dict's own `in`, `items` and `copy` read keys without a call to
-# `__getitem__`, so a dict subclass does not record those reads.
-class _RecordingProperties(Mapping[str, object]):
-    def __init__(self, properties: dict[str, object]) -> None:
-        self._properties = properties
-        self.read: set[str] = set()
-
-    def __getitem__(self, key: str) -> object:
-        self.read.add(key)
-        return self._properties[key]
-
-    def __iter__(self) -> Iterator[str]:
-        self.read.update(self._properties)
-        return iter(self._properties)
-
-    def __len__(self) -> int:
-        return len(self._properties)
-
-
 class TestJevTagger(SimpleTestCase):
     @parameterized.expand(
         [
@@ -183,16 +164,23 @@ class TestJevTagger(SimpleTestCase):
             left_out=["retries_itself"],
         )
 
-    def test_builds_the_request_state_only_from_the_properties_that_hide_a_jev_tag(self) -> None:
-        properties = _RecordingProperties(
-            {**EVENT_PROPERTIES, "$current_url": "https://shop.example.com/pay", "$lib": "web", "plan": "scale"}
-        )
-        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=cast(dict[str, object], properties))
+    def test_builds_the_request_only_from_the_properties_that_hide_a_jev_tag(self) -> None:
+        properties = {
+            **EVENT_PROPERTIES,
+            "$current_url": "https://shop.example.com/pay",
+            "$lib": "web",
+            "plan": "scale",
+        }
+        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=properties)
 
-        with patch(DECIDE, return_value=_decision({})):
+        with (
+            patch(DECIDE, return_value=_decision({})),
+            patch.object(jev, "render_stacktrace", wraps=jev.render_stacktrace) as render,
+            patch.object(jev, "build_exception_state", wraps=jev.build_exception_state) as build,
+        ):
             JevTagger().answer(context, [BLOCKS_CHECKOUT])
 
-        assert properties.read == JEV_STATE_PROPERTIES
+        assert set(render.call_args.args[0]) == set(build.call_args.args[1]) == JEV_STATE_PROPERTIES
 
     def test_asks_every_tag_in_one_private_request_and_leaves_out_an_unanswered_tag(self) -> None:
         with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
