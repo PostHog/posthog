@@ -58,6 +58,11 @@ class SageHRResumeConfig:
     parent_id: Any = None
     # For endpoints with derived row ids: how often each row hash already appeared under `parent_id`.
     row_occurrences: dict[str, int] | None = None
+    # For two-level fan-out endpoints: the grandparent page, and the index and id on it of the
+    # grandparent the parent fields belong to.
+    outer_page: int | None = None
+    outer_index: int | None = None
+    outer_id: Any = None
 
 
 def normalize_subdomain(subdomain: str) -> str:
@@ -215,9 +220,14 @@ def _derive_row_id(parent_id: Any, row: dict[str, Any], occurrences: Counter[str
 
 
 def _shape_child_row(
-    config: SageHREndpointConfig, parent_key: str, parent_id: Any, row: dict[str, Any], occurrences: Counter[str]
+    config: SageHREndpointConfig,
+    parent_key: str,
+    parent_id: Any,
+    row: dict[str, Any],
+    occurrences: Counter[str],
+    extra_columns: dict[str, Any],
 ) -> dict[str, Any]:
-    shaped = {**row, parent_key: parent_id}
+    shaped = {**row, **extra_columns, parent_key: parent_id}
     if config.derive_row_id:
         shaped["id"] = _derive_row_id(parent_id, row, occurrences)
     return shaped
@@ -230,10 +240,23 @@ def _get_fan_out_rows(
     resume: SageHRResumeConfig | None,
     resumable_source_manager: ResumableSourceManager[SageHRResumeConfig],
     logger: FilteringBoundLogger,
+    parent_path: str | None = None,
+    state_base: SageHRResumeConfig | None = None,
+    exhausted_state: SageHRResumeConfig | None = None,
+    extra_columns: dict[str, Any] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
+    """Walk every parent, then every child page of each parent.
+
+    A two-level walk calls this once per grandparent: `parent_path` is that grandparent's parent
+    collection, every saved state carries the grandparent fields of `state_base`, and
+    `exhausted_state` (the next grandparent) is staged once the last child page is reached.
+    """
     fan_out = config.fan_out
     if fan_out is None:
         raise ValueError(f"Sage HR endpoint {config.name} has no fan-out parent")
+    parent_path = parent_path or fan_out.parent_path
+    base = state_base or SageHRResumeConfig()
+    extra_columns = extra_columns or {}
 
     parent_page = resume.parent_page if resume is not None and resume.parent_page is not None else 1
     resume_index = resume.parent_index if resume is not None and resume.parent_index is not None else 0
@@ -242,9 +265,14 @@ def _get_fan_out_rows(
 
     while True:
         parents, next_parent_page = _fetch_page(
-            session, _build_url(base_url, fan_out.parent_path, {"page": parent_page}), logger
+            session, _build_url(base_url, parent_path, {"page": parent_page}), logger
         )
         has_next_parent_page = bool(next_parent_page and parents and next_parent_page > parent_page)
+        if not parents:
+            if exhausted_state is not None:
+                resumable_source_manager.save_state(exhausted_state)
+            # Many parents have no children, so the walk needs a stop point that does not depend on rows.
+            resumable_source_manager.safe_point()
         first_index, first_child_page = 0, 1
         if is_resumed_page and resume is not None:
             # The parent list can shift between attempts, so the saved child page applies only to the
@@ -271,11 +299,15 @@ def _get_fan_out_rows(
                 )
 
                 # Shape before staging the cursor, so the saved occurrences cover this page's rows.
-                rows = [_shape_child_row(config, fan_out.parent_key, parent_id, row, occurrences) for row in items]
+                rows = [
+                    _shape_child_row(config, fan_out.parent_key, parent_id, row, occurrences, extra_columns)
+                    for row in items
+                ]
 
                 if has_next_child_page:
                     resumable_source_manager.save_state(
-                        SageHRResumeConfig(
+                        dataclasses.replace(
+                            base,
                             next_page=next_child_page,
                             parent_page=parent_page,
                             parent_index=index,
@@ -285,7 +317,8 @@ def _get_fan_out_rows(
                     )
                 elif index + 1 < len(parents):
                     resumable_source_manager.save_state(
-                        SageHRResumeConfig(
+                        dataclasses.replace(
+                            base,
                             next_page=1,
                             parent_page=parent_page,
                             parent_index=index + 1,
@@ -294,8 +327,10 @@ def _get_fan_out_rows(
                     )
                 elif has_next_parent_page:
                     resumable_source_manager.save_state(
-                        SageHRResumeConfig(next_page=1, parent_page=next_parent_page, parent_index=0)
+                        dataclasses.replace(base, next_page=1, parent_page=next_parent_page, parent_index=0)
                     )
+                elif exhausted_state is not None:
+                    resumable_source_manager.save_state(exhausted_state)
 
                 if rows:
                     yield rows
@@ -313,6 +348,68 @@ def _get_fan_out_rows(
         parent_page = next_parent_page
 
 
+def _get_nested_fan_out_rows(
+    session: requests.Session,
+    base_url: str,
+    config: SageHREndpointConfig,
+    resume: SageHRResumeConfig | None,
+    resumable_source_manager: ResumableSourceManager[SageHRResumeConfig],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    fan_out = config.fan_out
+    outer = fan_out.grandparent if fan_out is not None else None
+    if fan_out is None or outer is None:
+        raise ValueError(f"Sage HR endpoint {config.name} has no two-level fan-out parent")
+
+    outer_page = resume.outer_page if resume is not None and resume.outer_page is not None else 1
+    is_resumed_page = resume is not None
+
+    while True:
+        outers, next_outer_page = _fetch_page(
+            session, _build_url(base_url, outer.parent_path, {"page": outer_page}), logger
+        )
+        has_next_outer_page = bool(next_outer_page and outers and next_outer_page > outer_page)
+        first_index: int = 0
+        first_resume: SageHRResumeConfig | None = None
+        if is_resumed_page and resume is not None:
+            # As in the one-level walk, the saved parent state applies only to the grandparent with
+            # the saved id. A grandparent that is gone restarts at its saved index.
+            first_index = resume.outer_index or 0
+            for candidate_index, candidate in enumerate(outers):
+                if resume.outer_id is not None and candidate.get("id") == resume.outer_id:
+                    first_index = candidate_index
+                    first_resume = resume if resume.parent_page is not None else None
+                    break
+
+        for index in range(first_index, len(outers)):
+            outer_id = outers[index]["id"]
+            next_outer: SageHRResumeConfig | None = None
+            if index + 1 < len(outers):
+                next_outer = SageHRResumeConfig(
+                    outer_page=outer_page, outer_index=index + 1, outer_id=outers[index + 1]["id"]
+                )
+            elif has_next_outer_page:
+                next_outer = SageHRResumeConfig(outer_page=next_outer_page, outer_index=0)
+
+            yield from _get_fan_out_rows(
+                session,
+                base_url,
+                config,
+                first_resume if index == first_index else None,
+                resumable_source_manager,
+                logger,
+                parent_path=fan_out.parent_path.format(id=quote(str(outer_id), safe="")),
+                state_base=SageHRResumeConfig(outer_page=outer_page, outer_index=index, outer_id=outer_id),
+                exhausted_state=next_outer,
+                extra_columns={outer.parent_key: outer_id},
+            )
+
+        is_resumed_page = False
+        if not has_next_outer_page or next_outer_page is None:
+            break
+        outer_page = next_outer_page
+
+
 def get_rows(
     subdomain: str,
     api_key: str,
@@ -327,6 +424,10 @@ def get_rows(
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None:
         logger.debug(f"Sage HR: resuming {endpoint} from page={resume.next_page}, window={resume.window_from}")
+
+    if config.fan_out is not None and config.fan_out.grandparent is not None:
+        yield from _get_nested_fan_out_rows(session, base_url, config, resume, resumable_source_manager, logger)
+        return
 
     if config.fan_out is not None:
         yield from _get_fan_out_rows(session, base_url, config, resume, resumable_source_manager, logger)

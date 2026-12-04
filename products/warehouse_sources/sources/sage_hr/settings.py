@@ -7,6 +7,8 @@ class SageHRFanOut:
     parent_path: str
     # Column added to every child row so rows from different parents stay distinct.
     parent_key: str
+    # Set when `parent_path` is itself a per-row child path: the walk fans out over this level first.
+    grandparent: "SageHRFanOut | None" = None
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,11 @@ class SageHREndpointConfig:
 
 _PER_EMPLOYEE = SageHRFanOut(parent_path="/employees", parent_key="employee_id")
 _PER_RECRUITMENT_POSITION = SageHRFanOut(parent_path="/recruitment/positions", parent_key="position_id")
+_PER_RECRUITMENT_APPLICANT = SageHRFanOut(
+    parent_path="/recruitment/positions/{id}/applicants",
+    parent_key="applicant_id",
+    grandparent=_PER_RECRUITMENT_POSITION,
+)
 
 
 # Sage HR API collection endpoints (https://sagehr.docs.apiary.io). All are full-refresh only:
@@ -40,6 +47,7 @@ SAGE_HR_ENDPOINTS: dict[str, SageHREndpointConfig] = {
     "termination_reasons": SageHREndpointConfig(name="termination_reasons", path="/termination-reasons"),
     "teams": SageHREndpointConfig(name="teams", path="/teams"),
     "positions": SageHREndpointConfig(name="positions", path="/positions"),
+    "recruitment_positions": SageHREndpointConfig(name="recruitment_positions", path="/recruitment/positions"),
     "documents": SageHREndpointConfig(name="documents", path="/documents"),
     "document_categories": SageHREndpointConfig(
         name="document_categories", path="/documents/categories", paginated=False
@@ -73,6 +81,14 @@ SAGE_HR_ENDPOINTS: dict[str, SageHREndpointConfig] = {
         path="/recruitment/positions/{id}/applicants",
         primary_keys=["position_id", "id"],
         fan_out=_PER_RECRUITMENT_POSITION,
+    ),
+    # Action rows carry no identifier, so the source derives `id` from the row content.
+    "recruitment_applicant_actions": SageHREndpointConfig(
+        name="recruitment_applicant_actions",
+        path="/recruitment/applicants/{id}/actions",
+        primary_keys=["position_id", "applicant_id", "id"],
+        fan_out=_PER_RECRUITMENT_APPLICANT,
+        derive_row_id=True,
     ),
 }
 

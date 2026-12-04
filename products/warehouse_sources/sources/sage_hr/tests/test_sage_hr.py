@@ -343,6 +343,119 @@ class TestFanOutEndpoints:
         assert [row["id"] for row in resumed_rows] == [full_rows[1]["id"]]
 
 
+class _CommitTrackingManager(_FakeResumableManager):
+    """Records the latest staged state and the rows yielded so far at each point the pipeline commits."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__()
+        self._rows = rows
+        self.committed: list[tuple[SageHRResumeConfig, int]] = []
+
+    def commit(self) -> None:
+        if self.saved:
+            self.committed.append((self.saved[-1], len(self._rows)))
+
+    def safe_point(self) -> None:
+        self.commit()
+
+
+class TestTwoLevelFanOut:
+    ACTION = {"action": "moved_between_stages", "message": "Moved", "created_at": "2024-01-02T00:00:00Z"}
+    PAGES: dict[str, tuple[list[dict], int | None]] = {
+        "/recruitment/positions?page=1": ([{"id": 10}, {"id": 11}], 2),
+        "/recruitment/positions?page=2": ([{"id": 12}], None),
+        "/recruitment/positions/10/applicants?page=1": ([{"id": 1}], 2),
+        "/recruitment/positions/10/applicants?page=2": ([{"id": 2}], None),
+        "/recruitment/positions/11/applicants?page=1": ([], None),
+        "/recruitment/positions/12/applicants?page=1": ([{"id": 1}, {"id": 3}, {"id": 4}], None),
+        # Identical actions under one applicant, split over two pages, must still get distinct ids.
+        "/recruitment/applicants/1/actions?page=1": ([ACTION], 2),
+        "/recruitment/applicants/1/actions?page=2": ([dict(ACTION)], None),
+        "/recruitment/applicants/2/actions?page=1": ([{**ACTION, "action": "document_created"}], None),
+        "/recruitment/applicants/4/actions?page=1": ([], None),
+        "/recruitment/applicants/3/actions?page=1": ([{**ACTION, "action": "applicant_created"}], None),
+    }
+
+    @staticmethod
+    def _walk(
+        manager: _FakeResumableManager,
+        monkeypatch: Any,
+        rows: list[dict] | None = None,
+        requested: list[str] | None = None,
+    ) -> list[dict]:
+        def fake_fetch(session: Any, url: str, logger: Any) -> tuple[list[dict], int | None]:
+            parsed = urlparse(url)
+            key = parsed.path.removeprefix("/api") + "?" + parsed.query
+            if requested is not None:
+                requested.append(key)
+            return TestTwoLevelFanOut.PAGES[key]
+
+        monkeypatch.setattr(sage_hr, "_fetch_page", fake_fetch)
+        monkeypatch.setattr(sage_hr, "make_tracked_session", lambda **kwargs: MagicMock())
+
+        rows = [] if rows is None else rows
+        for batch in get_rows(
+            subdomain="acme",
+            api_key="sage-key",
+            endpoint="recruitment_applicant_actions",
+            logger=MagicMock(),
+            resumable_source_manager=manager,  # type: ignore[arg-type]
+        ):
+            rows.extend(batch)
+            if isinstance(manager, _CommitTrackingManager):
+                manager.commit()
+        return rows
+
+    def test_walks_positions_applicants_and_actions(self, monkeypatch: Any) -> None:
+        requested: list[str] = []
+        rows = self._walk(_FakeResumableManager(), monkeypatch, requested=requested)
+
+        assert [(row["position_id"], row["applicant_id"], row["action"]) for row in rows] == [
+            (10, 1, "moved_between_stages"),
+            (10, 1, "moved_between_stages"),
+            (10, 2, "document_created"),
+            (12, 1, "moved_between_stages"),
+            (12, 1, "moved_between_stages"),
+            (12, 3, "applicant_created"),
+        ]
+        # The same applicant under another position keeps the same derived ids, so the position is part of the key.
+        assert len({(row["position_id"], row["applicant_id"], row["id"]) for row in rows}) == 6
+        assert set(requested) == set(self.PAGES)
+
+    def test_resuming_from_any_staged_state_reads_exactly_the_remaining_rows(self, monkeypatch: Any) -> None:
+        full_rows: list[dict] = []
+        manager = _CommitTrackingManager(full_rows)
+        self._walk(manager, monkeypatch, rows=full_rows)
+
+        assert manager.committed
+        for state, committed_rows in manager.committed:
+            resumed = self._walk(_FakeResumableManager(state), monkeypatch)
+            assert resumed == full_rows[committed_rows:], state
+
+    @pytest.mark.parametrize(
+        "outer_index, outer_id, first_applicants_key",
+        [
+            pytest.param(1, 12, "/recruitment/positions/12/applicants?page=1", id="saved_position_moved"),
+            pytest.param(0, 99, "/recruitment/positions/12/applicants?page=1", id="saved_position_gone"),
+        ],
+    )
+    def test_resume_finds_the_saved_position_by_id(
+        self, outer_index: int, outer_id: int, first_applicants_key: str, monkeypatch: Any
+    ) -> None:
+        state = SageHRResumeConfig(
+            outer_page=2, outer_index=outer_index, outer_id=outer_id, parent_page=1, parent_index=1, parent_id=3
+        )
+        requested: list[str] = []
+        rows = self._walk(_FakeResumableManager(state), monkeypatch, requested=requested)
+
+        assert requested[:2] == ["/recruitment/positions?page=2", first_applicants_key]
+        if outer_id == 12:
+            # The saved applicant state applies, so applicant 1 on that page is skipped.
+            assert [row["applicant_id"] for row in rows] == [3]
+        else:
+            assert [row["applicant_id"] for row in rows] == [1, 1, 3]
+
+
 class TestCheckAccess:
     def _patch_session(self, monkeypatch: Any, response: Any) -> MagicMock:
         session = MagicMock()
