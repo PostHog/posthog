@@ -32,9 +32,10 @@ import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
+import { useAppLayout } from '@/ui/useAppLayout'
+import { useOverlayBack } from '@/ui/useOverlayBack'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
 import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
-
 import {
     trackLiveBreakdownChanged,
     trackLiveEventSheetOpened,
@@ -44,7 +45,8 @@ import {
 import { useLiveFeed } from './hooks'
 import { LiveActivityCard } from './LiveActivityCard'
 import { LiveBreakdownCard } from './LiveBreakdownCard'
-import { LiveEventSheet } from './LiveEventSheet'
+import { LiveActivitySwitch } from './LiveComparison'
+import { EventDetails, LiveEventSheet } from './LiveEventSheet'
 import { LiveEventsCard } from './LiveEventsCard'
 import { LiveFilterButton, liveNativeFilterButton } from './LiveFilterButton'
 import { LiveFilterSheet } from './LiveFilterSheet'
@@ -207,6 +209,8 @@ function LiveBody({
             preference !== previousFilters.current.preference ||
             trafficFilters !== previousFilters.current.trafficFilters
         ) {
+            setSheetOpen(false)
+            setInspection(null)
             previousFilters.current = { preference, trafficFilters }
             scroll.current?.scrollTo({ y: 0, animated: false })
         }
@@ -220,9 +224,13 @@ function LiveBody({
         internalUsersFilter ?? false,
         internalUsersFilter !== undefined
     )
+    const { paired, paneAxis, paneGap, inboxExtent } = useAppLayout()
+    const wide = paired && paneAxis === 'row'
     const [breakdown, setBreakdown] = useState<LiveBreakdownKind>('devices')
     const [sheetOpen, setSheetOpen] = useState(false)
-    const [sheetEvent, setSheetEvent] = useState<LiveEventRow | null>(null)
+    const [inspection, setInspection] = useState<{ event: LiveEventRow; events: LiveEventRow[] } | null>(null)
+    const sheetEvent = inspection?.event ?? null
+    useOverlayBack(wide && sheetOpen, () => setSheetOpen(false))
     const { snapshot, state } = feed
     const detectedAudience = snapshot.profile?.kind ?? (state === 'app_only' ? 'mobile' : 'unknown')
     const audience =
@@ -237,11 +245,14 @@ function LiveBody({
     const contentTop = topOffset(insets, tab ? LIVE_TAB_CONTENT_TOP : SCREEN_CONTENT_TOP)
     const contentBottom = tab ? tabBottom : bottomOffset(insets, 48)
 
-    const openEvent = useCallback((event: LiveEventRow) => {
-        trackLiveEventSheetOpened({ kind: event.kind })
-        setSheetEvent(event)
-        setSheetOpen(true)
-    }, [])
+    const openEvent = useCallback(
+        (event: LiveEventRow) => {
+            trackLiveEventSheetOpened({ kind: event.kind })
+            setInspection({ event, events: sheetOpen && inspection ? inspection.events : (snapshot.events ?? [event]) })
+            setSheetOpen(true)
+        },
+        [sheetOpen, inspection, snapshot.events]
+    )
     const changeBreakdown = (kind: LiveBreakdownKind): void => {
         trackLiveBreakdownChanged({ breakdown: kind })
         setBreakdown(kind)
@@ -299,40 +310,127 @@ function LiveBody({
               ? ['platforms', ...liveBreakdownKinds(snapshot)]
               : liveBreakdownKinds(snapshot)
         const shownBreakdown = kinds.includes(breakdown) ? breakdown : kinds[0]
+        const eventsCard = (
+            <LiveEventsCard
+                events={wide ? (snapshot.events?.slice(0, 4) ?? null) : snapshot.events}
+                onOpen={openEvent}
+                screenActive={feed.screenActive}
+                audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'}
+            />
+        )
+        const activityChart =
+            preference === 'all' && mixed && internalUsersFilter !== undefined ? (
+                <LiveActivitySwitch
+                    activity={activity}
+                    paused={feed.paused || sheetOpen}
+                    filterTestAccounts={internalUsersFilter}
+                />
+            ) : (
+                <LiveActivityCard activity={activity} audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'} />
+            )
         content = (
             <View style={styles.cards}>
-                <LiveStats
-                    usersOnline={feed.usersOnline}
-                    uniqueVisitors={activity?.uniqueVisitors ?? null}
-                    pageviews={activity?.pageviews ?? null}
-                    onAbout={(text) => toasts.show(text)}
-                    audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'}
-                    metrics={
-                        mobile
-                            ? [
-                                  {
-                                      key: 'users-online',
-                                      label: 'Users online',
-                                      value: feed.usersOnline,
-                                      about: 'Users active right now.',
-                                  },
-                                  {
-                                      key: 'active-users',
-                                      label: 'Active users',
-                                      value: activity?.uniqueVisitors ?? null,
-                                      about: 'Unique users in the last 30 minutes.',
-                                  },
-                                  {
-                                      key: 'screenviews',
-                                      label: 'Screen views',
-                                      value: activity?.screenviews ?? null,
-                                      about: 'Screens viewed in the last 30 minutes.',
-                                  },
-                              ]
-                            : undefined
-                    }
-                />
-                {hasMobile ? <LiveMobileMetrics metrics={snapshot.mobileMetrics} onAbout={toasts.show} /> : null}
+                <View style={[styles.cards, wide && styles.columns, wide && paneGap > 0 && { gap: paneGap }]}>
+                    <View
+                        style={[
+                            styles.cards,
+                            wide && (paneGap > 0 ? { width: inboxExtent - layout.inboxGutter } : styles.primary),
+                        ]}
+                    >
+                        <LiveStats
+                            online={feed.status === 'live'}
+                            usersOnline={feed.usersOnline}
+                            uniqueVisitors={activity?.uniqueVisitors ?? null}
+                            pageviews={activity?.pageviews ?? null}
+                            onAbout={(text) => toasts.show(text)}
+                            audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'}
+                            metrics={
+                                mobile
+                                    ? [
+                                          {
+                                              key: 'users-online',
+                                              label: 'Users online',
+                                              value: feed.usersOnline,
+                                              about: 'Users active right now.',
+                                          },
+                                          {
+                                              key: 'active-users',
+                                              label: 'Active users',
+                                              value: activity?.uniqueVisitors ?? null,
+                                              about: 'Unique users in the last 30 minutes.',
+                                          },
+                                          {
+                                              key: 'screenviews',
+                                              label: 'Screen views',
+                                              value: activity?.screenviews ?? null,
+                                              about: 'Screens viewed in the last 30 minutes.',
+                                          },
+                                      ]
+                                    : undefined
+                            }
+                        />
+
+                        {activityChart}
+                        {wide && eventsCard}
+                        {/* Keyed by form, so a switch between pages and screens redraws the rows instead of sliding them. */}
+                        {screens ? (
+                            <LiveRankedTable
+                                key="screens"
+                                title="Top screens (last 30 minutes)"
+                                columnLabel="Screen"
+                                rows={snapshot.topScreens ?? snapshot.topPages}
+                                emptyText="No screen views recorded in the last 30 minutes"
+                                version={feed.updatedAt}
+                                testID="live-top-screens"
+                            />
+                        ) : (
+                            <LiveRankedTable
+                                key="pages"
+                                title="Top pages (last 30 minutes)"
+                                columnLabel="Path"
+                                rows={snapshot.topPages}
+                                emptyText="No pageviews recorded in the last 30 minutes"
+                                mono
+                                version={feed.updatedAt}
+                                testID="live-top-pages"
+                            />
+                        )}
+                    </View>
+                    <View style={[styles.cards, wide && styles.secondary]}>
+                        {hasMobile ? (
+                            <LiveMobileMetrics metrics={snapshot.mobileMetrics} onAbout={toasts.show} />
+                        ) : null}
+                        {mixed && !screens ? (
+                            <LiveRankedTable
+                                title="Top screens (last 30 minutes)"
+                                columnLabel="Screen"
+                                rows={snapshot.topScreens ?? null}
+                                emptyText="No screen views recorded in the last 30 minutes"
+                                version={feed.updatedAt}
+                                testID="live-top-screens"
+                            />
+                        ) : null}
+                        {appOnly ? null : (
+                            <LiveRankedTable
+                                title="Top referrers (last 30 minutes)"
+                                columnLabel="Referrer"
+                                rows={snapshot.topReferrers}
+                                emptyText="No referrer data in the last 30 minutes"
+                                mono
+                                version={feed.updatedAt}
+                                testID="live-top-referrers"
+                            />
+                        )}
+                        {shownBreakdown ? (
+                            <LiveBreakdownCard
+                                kinds={kinds}
+                                kind={shownBreakdown}
+                                breakdown={snapshot[shownBreakdown] ?? null}
+                                onChange={changeBreakdown}
+                            />
+                        ) : null}
+                    </View>
+                </View>
                 {snapshot.world?.countries.length === 0 ? null : (
                     <LiveMapCard
                         world={snapshot.world}
@@ -344,65 +442,7 @@ function LiveBody({
                         trafficFilters={trafficFilters}
                     />
                 )}
-                <LiveActivityCard activity={activity} audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'} />
-                {/* Keyed by form, so a switch between pages and screens redraws the rows instead of sliding them. */}
-                {screens ? (
-                    <LiveRankedTable
-                        key="screens"
-                        title="Top screens (last 30 minutes)"
-                        columnLabel="Screen"
-                        rows={snapshot.topScreens ?? snapshot.topPages}
-                        emptyText="No screen views recorded in the last 30 minutes"
-                        version={feed.updatedAt}
-                        testID="live-top-screens"
-                    />
-                ) : (
-                    <LiveRankedTable
-                        key="pages"
-                        title="Top pages (last 30 minutes)"
-                        columnLabel="Path"
-                        rows={snapshot.topPages}
-                        emptyText="No pageviews recorded in the last 30 minutes"
-                        mono
-                        version={feed.updatedAt}
-                        testID="live-top-pages"
-                    />
-                )}
-                {mixed && !screens ? (
-                    <LiveRankedTable
-                        title="Top screens (last 30 minutes)"
-                        columnLabel="Screen"
-                        rows={snapshot.topScreens ?? null}
-                        emptyText="No screen views recorded in the last 30 minutes"
-                        version={feed.updatedAt}
-                        testID="live-top-screens"
-                    />
-                ) : null}
-                {appOnly ? null : (
-                    <LiveRankedTable
-                        title="Top referrers (last 30 minutes)"
-                        columnLabel="Referrer"
-                        rows={snapshot.topReferrers}
-                        emptyText="No referrer data in the last 30 minutes"
-                        mono
-                        version={feed.updatedAt}
-                        testID="live-top-referrers"
-                    />
-                )}
-                {shownBreakdown ? (
-                    <LiveBreakdownCard
-                        kinds={kinds}
-                        kind={shownBreakdown}
-                        breakdown={snapshot[shownBreakdown] ?? null}
-                        onChange={changeBreakdown}
-                    />
-                ) : null}
-                <LiveEventsCard
-                    events={snapshot.events}
-                    onOpen={openEvent}
-                    screenActive={feed.screenActive}
-                    audience={hasMobile ? (mixed ? 'mixed' : 'mobile') : 'web'}
-                />
+                {!wide && eventsCard}
             </View>
         )
     }
@@ -419,6 +459,8 @@ function LiveBody({
                 />
             ) : null}
             <ScrollView
+                accessibilityElementsHidden={wide && sheetOpen}
+                importantForAccessibility={wide && sheetOpen ? 'no-hide-descendants' : 'auto'}
                 ref={scroll}
                 contentContainerStyle={[styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]}
                 onScroll={scrollTitle.onScroll}
@@ -476,8 +518,39 @@ function LiveBody({
                 ) : null}
                 {content}
             </ScrollView>
+            {wide && sheetOpen && sheetEvent ? (
+                <View
+                    accessibilityViewIsModal
+                    style={[
+                        styles.inspector,
+                        { paddingTop: contentTop, paddingBottom: contentBottom, gap: paneGap || 12 },
+                    ]}
+                    testID="live-event-inspector"
+                >
+                    <ScrollView style={{ flexGrow: 0, width: inboxExtent - layout.inboxGutter }}>
+                        <LiveEventsCard
+                            events={inspection?.events ?? null}
+                            onOpen={openEvent}
+                            selectedId={sheetEvent.id}
+                            screenActive={feed.screenActive}
+                            audience={audience}
+                        />
+                    </ScrollView>
+                    <EventDetails
+                        key={sheetEvent.id}
+                        expanded
+                        active={feed.screenActive}
+                        event={sheetEvent}
+                        recentEvents={inspection?.events}
+                        scope={scope}
+                        onClose={() => setSheetOpen(false)}
+                        onNotice={toasts.show}
+                    />
+                </View>
+            ) : null}
             <LiveEventSheet
-                visible={sheetOpen}
+                recentEvents={inspection?.events}
+                visible={!wide && sheetOpen}
                 screenActive={feed.screenActive}
                 event={sheetEvent}
                 scope={scope}
@@ -559,6 +632,19 @@ function LiveStatusLine({ status, state, screenActive, updatedAt }: LiveStatusLi
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    columns: { flexDirection: 'row', alignItems: 'flex-start' },
+    primary: { flex: 1.25, minWidth: 0 },
+    secondary: { flex: 1, minWidth: 0 },
+    inspector: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        flexDirection: 'row',
+        backgroundColor: colors.background,
+        paddingHorizontal: layout.inboxGutter,
+    },
     fill: {
         flex: 1,
     },

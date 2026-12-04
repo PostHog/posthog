@@ -225,8 +225,13 @@ export function DateTimePicker({
         >
             {/* Headers */}
             {!compact && showHeader && (
-                <div className={hasPresets ? 'hidden lg:grid lg:grid-cols-[minmax(0,1fr)_9rem]' : 'hidden lg:grid'}>
-                    <div className="flex items-center gap-2 px-2 py-1 bg-muted/30 border-b border-border rounded-tl-lg">
+                <div className={hasPresets ? 'hidden lg:grid lg:grid-cols-[9rem_minmax(0,1fr)]' : 'hidden lg:grid'}>
+                    {hasPresets && (
+                        <div className="flex justify-start px-2 py-1 bg-muted/30 border-b border-r border-border rounded-tl-lg">
+                            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Quick ranges</span>
+                        </div>
+                    )}
+                    <div className={cn('flex items-center gap-2 px-2 py-1 bg-muted/30 border-b border-border', hasPresets ? 'rounded-tr-lg' : 'rounded-tl-lg')}>
                         <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Choose date range</span>
                         {(minDate || hasExplicitMaxDate) && (
                             <div className="flex items-center gap-1 ml-auto">
@@ -236,21 +241,52 @@ export function DateTimePicker({
                             </div>
                         )}
                     </div>
-                    {hasPresets && (
-                        <div className="flex justify-start px-2 py-1 bg-muted/30 border-b border-l border-border rounded-tr-lg">
-                            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Quick ranges</span>
-                        </div>
-                    )}
                 </div>
             )}
 
             {/* Body */}
             <div className={compact || !hasPresets
                 ? 'flex flex-col'
-                : 'flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_9rem]'
+                : 'flex flex-col lg:grid lg:grid-cols-[9rem_minmax(0,1fr)]'
             }>
+                {/* Quick ranges column */}
+                {hasPresets && (
+                <div className={compact
+                    ? 'border-b border-border'
+                    : 'lg:relative lg:border-r lg:border-border border-b border-border lg:border-b-0'
+                }>
+                    <ScrollArea className={compact ? 'w-full' : 'w-full lg:absolute lg:inset-0'}>
+                        <ul className={compact
+                            ? 'flex flex-row p-2 gap-px max-h-[320px]'
+                            : 'flex flex-row lg:flex-col p-2 gap-px max-h-[320px]'
+                        }>
+                            {presetRanges.map((quick) => (
+                                <li key={quick.id} className={compact ? undefined : 'lg:w-full'}>
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        left
+                                        className={compact
+                                            ? 'whitespace-nowrap'
+                                            : 'whitespace-nowrap lg:w-full lg:justify-start'
+                                        }
+                                        aria-selected={picked && range.id === quick.id}
+                                        aria-label={`Choose ${quick.name.toLowerCase()}`}
+                                        title={quick.name}
+                                        onClick={() => handleQuickRange(quick)}
+                                        data-attr={`date-time-picker-quick-range-${quick.name.toLowerCase().replace(/\s+/g, '-')}`}
+                                    >
+                                        {quick.name}
+                                    </Button>
+                                </li>
+                            ))}
+                        </ul>
+                    </ScrollArea>
+                </div>
+                )}
+
                 {/* Calendars column */}
-                <div className={compact ? 'order-1' : 'order-1 lg:order-none'}>
+                <div>
                     {/* Inputs */}
                     {!compact && (
                         <div className="hidden lg:flex justify-center items-center px-3 pt-3 pb-1">
@@ -324,41 +360,6 @@ export function DateTimePicker({
                     </div>
                 </div>
 
-                {/* Quick ranges column */}
-                {hasPresets && (
-                <div className={compact
-                    ? 'order-0 border-b border-border'
-                    : 'order-0 lg:order-none lg:relative lg:border-l lg:border-border border-b border-border lg:border-b-0'
-                }>
-                    <ScrollArea className={compact ? 'w-full' : 'w-full lg:absolute lg:inset-0'}>
-                        <ul className={compact
-                            ? 'flex flex-row p-2 gap-px max-h-[320px]'
-                            : 'flex flex-row lg:flex-col p-2 gap-px max-h-[320px]'
-                        }>
-                            {presetRanges.map((quick) => (
-                                <li key={quick.id} className={compact ? undefined : 'lg:w-full'}>
-                                    <Button
-                                        variant="default"
-                                        size="sm"
-                                        left
-                                        className={compact
-                                            ? 'whitespace-nowrap'
-                                            : 'whitespace-nowrap lg:w-full lg:justify-start'
-                                        }
-                                        aria-selected={picked && range.id === quick.id}
-                                        aria-label={`Choose ${quick.name.toLowerCase()}`}
-                                        title={quick.name}
-                                        onClick={() => handleQuickRange(quick)}
-                                        data-attr={`date-time-picker-quick-range-${quick.name.toLowerCase().replace(/\s+/g, '-')}`}
-                                    >
-                                        {quick.name}
-                                    </Button>
-                                </li>
-                            ))}
-                        </ul>
-                    </ScrollArea>
-                </div>
-                )}
             </div>
 
             <Separator />

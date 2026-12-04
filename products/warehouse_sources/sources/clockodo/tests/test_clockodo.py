@@ -114,6 +114,12 @@ class TestVersionDispatch:
             (CLOCKODO_API_VERSION_V3, "teams", "data", "/api/v3/teams"),
             # surcharges is not decommissioned, so it stays on the v2 path under either pin.
             (CLOCKODO_API_VERSION_V3, "surcharges", "surcharges", "/api/v2/surcharges"),
+            (
+                CLOCKODO_API_VERSION_V3,
+                "work_time_change_requests",
+                "change_requests",
+                "/api/v2/workTimes/changeRequests",
+            ),
         ]
     )
     def test_pin_routes_to_versioned_path_and_envelope(
@@ -160,6 +166,101 @@ class TestWorkTimesSweep:
         assert result.raised is None
         assert result.paths == [expected_users_path, "/api/v2/workTimes"]
         assert [row["users_id"] for row in result.rows] == [7]
+
+
+class TestUserAccessFanOut:
+    @parameterized.expand(
+        [
+            (
+                "customers_projects",
+                "user_customer_project_access",
+                "customers-projects",
+                [
+                    {"add": True, "report": {"12": True, "34": {"projects": {"56": True, "55": True}}}, "edit": False},
+                    # PHP encodes an empty selection map as a list.
+                    {"add": [], "report": False, "edit": {"78": True}},
+                ],
+                [
+                    {
+                        "users_id": 7,
+                        "access_type": "add",
+                        "general_access": True,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 7,
+                        "access_type": "report",
+                        "general_access": False,
+                        "customers_ids": [12],
+                        "projects_ids": [55, 56],
+                    },
+                    {
+                        "users_id": 7,
+                        "access_type": "edit",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "add",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "report",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "edit",
+                        "general_access": False,
+                        "customers_ids": [78],
+                        "projects_ids": [],
+                    },
+                ],
+            ),
+            (
+                "services",
+                "user_service_access",
+                "services",
+                [{"add": {"5": True, "3": True}}, {"add": True}],
+                [
+                    {"users_id": 7, "access_type": "add", "general_access": False, "services_ids": [3, 5]},
+                    {"users_id": 9, "access_type": "add", "general_access": True, "services_ids": []},
+                ],
+            ),
+        ]
+    )
+    def test_reads_each_co_worker_and_shapes_one_row_per_access_type(
+        self,
+        _name: str,
+        endpoint: str,
+        path_suffix: str,
+        bodies: list[dict[str, Any]],
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _response([{"id": 7}, {"name": "no id"}, {"id": 9}], data_key="data", count_pages=1),
+                *[ScriptedResponse(json=body) for body in bodies],
+            ],
+        )
+
+        # The id-keyed maps would otherwise become one column per customer, project or service id.
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v3/users",
+            f"/api/v2/users/7/access/{path_suffix}",
+            f"/api/v2/users/9/access/{path_suffix}",
+        ]
+        assert result.rows == expected_rows
 
 
 class TestUserReportsSweep:

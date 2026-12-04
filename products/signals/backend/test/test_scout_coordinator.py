@@ -4,6 +4,7 @@ import random
 import hashlib
 import dataclasses
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -82,6 +83,7 @@ from products.signals.backend.scout_harness.team_limits import (
     withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
+    CAPACITY_TICK_EVENT,
     COORDINATOR_INTERVAL_MINUTES,
     DUE_GRACE_SECONDS,
     MAX_RUNS_PER_TICK,
@@ -529,6 +531,41 @@ async def test_disabled_config_is_skipped(ateam):
     await database_sync_to_async(_create_config)(ateam, "signals-scout-errors", enabled=False)
 
     assert await _run_activity() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_a_scout_at_its_spend_limit_is_left_off_the_due_list(ateam):
+    for name in ("signals-scout-errors", "signals-scout-revenue"):
+        await database_sync_to_async(_create_skill)(ateam, name)
+        await database_sync_to_async(_create_config)(
+            ateam, name, spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+        )
+    over_limit = await database_sync_to_async(SignalScoutConfig.objects.get)(skill_name="signals-scout-errors")
+    task = await database_sync_to_async(Task.objects.create)(team=ateam, title="t", description="d")
+    task_run = await database_sync_to_async(TaskRun.objects.create)(task=task, team=ateam)
+    await database_sync_to_async(SignalScoutRun.objects.create)(
+        task_run=task_run,
+        team=ateam,
+        scout_config=over_limit,
+        skill_name="signals-scout-errors",
+        skill_version=1,
+        total_spend=Decimal(500),
+    )
+
+    with (
+        patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+        patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+    ):
+        planned = await _run_activity()
+
+    assert [p.skill_name for p in planned] == ["signals-scout-revenue"]
+    (project,) = (
+        call.kwargs["properties"]
+        for call in capture.call_args_list
+        if call.kwargs["event"] == CAPACITY_TICK_EVENT and call.kwargs["properties"]["project_id"] == ateam.id
+    )
+    assert (project["due"], project["dispatched"], project["skipped_spend_limit"]) == (1, 1, 1)
 
 
 @pytest.mark.asyncio

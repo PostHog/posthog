@@ -243,7 +243,7 @@ class TestHoglandSandboxLifecycle:
         with pytest.raises(SnapshotCreationError):
             sandbox.create_snapshot()
         with pytest.raises(SnapshotCreationError):
-            sandbox.create_directory_snapshot("/tmp/workspace")
+            sandbox.create_directory_snapshot("/tmp/workspace", ttl_seconds=3600)
 
 
 class TestSandboxIdPrefixDispatch:

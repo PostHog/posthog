@@ -110,7 +110,6 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
-from posthog.session_recordings.session_recording_api import get_replay_listing_throttle_error
 from posthog.sync import database_sync_to_async
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import (
@@ -264,6 +263,7 @@ from products.product_analytics.backend.presentation.insight import (
     memoize_last_call,
     viewable_insight_or_404,
 )
+from products.session_replay.backend.api.session_recording_api import get_replay_listing_throttle_error
 from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
 from ee.hogai.utils.aio import async_to_sync
@@ -3243,6 +3243,23 @@ class DashboardActivitySummarySerializer(serializers.Serializer):
     )
 
 
+def _parse_tags_filter(values: list[str]) -> list[str]:
+    # Other list endpoints take `?tags=["a","b"]`, so accept that here too. Repeated `?tags=a&tags=b`
+    # and a bare `?tags=a` stay supported for existing callers.
+    tags: list[str] = []
+    for value in values:
+        if value.lstrip().startswith("["):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                decoded = None
+            if isinstance(decoded, list):
+                tags.extend(tag for tag in decoded if isinstance(tag, str))
+                continue
+        tags.append(value)
+    return tags
+
+
 def _sql_tile_bucket(data: Any) -> str:
     """Bucket the board's SQL-backed tile count so it can label a metric without unbounded cardinality."""
 
@@ -3273,6 +3290,14 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
 @extend_schema_view(
     list=extend_schema(
         parameters=[
+            OpenApiParameter(
+                "tags",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    'Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.'
+                ),
+            ),
             OpenApiParameter(
                 "search",
                 OpenApiTypes.STR,
@@ -3429,7 +3454,7 @@ class DashboardsViewSet(
                 )
             queryset = self._apply_search(queryset, search)
 
-        tags = self.request.query_params.getlist("tags")
+        tags = _parse_tags_filter(self.request.query_params.getlist("tags"))
         if tags:
             queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
 

@@ -19,11 +19,7 @@ class TestWebNotableChangesQueryRunner(ClickhouseTestMixin, APIBaseTest):
     QUERY_TIMESTAMP = "2025-01-29"
 
     def _run_query(self, query: WebNotableChangesQuery):
-        runner = WebNotableChangesQueryRunner(
-            team=self.team,
-            query=query,
-            modifiers=HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-        )
+        runner = WebNotableChangesQueryRunner(team=self.team, query=query)
         return runner.calculate()
 
     def _create_query(self, **kwargs) -> WebNotableChangesQuery:
