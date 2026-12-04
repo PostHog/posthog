@@ -58,10 +58,7 @@ export function isTelemetryInsight(insight: InsightModel): boolean {
     return !(query as MetricsQuery).clauses?.some((clause) => clause.metricName?.startsWith(DERIVED_METRIC_PREFIX))
 }
 
-/**
- * Metrics panels that the bulk refresh limit on analytics insights does not cover.
- * A derived metric scans spans or logs on the events cluster, so it keeps the limit.
- */
+/** Exempt from the bulk refresh limit. A derived metric scans the events cluster, so it is not. */
 export function isMetricsInsight(insight: InsightModel | undefined): boolean {
     const query = insight?.query
     const metricNames =
@@ -136,7 +133,6 @@ export function deferOffscreenTiles<T extends DashboardTile>(
     return tilesToRefresh
 }
 
-/** The tiles an automatic refresh queries now, without changing which tiles wait to scroll into view. */
 export function tilesInViewForAutoRefresh<T extends DashboardTile>(
     logic: BuiltLogic<dashboardV2LogicType>,
     tiles: T[],
