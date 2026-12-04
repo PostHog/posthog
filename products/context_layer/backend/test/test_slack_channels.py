@@ -9,7 +9,7 @@ from parameterized import parameterized
 from posthog.slack.context_channels import SlackContextChannel, SlackContextChannelState
 
 from products.context_layer.backend import repo_lint
-from products.context_layer.backend.slack_channels import slack_channel_page
+from products.context_layer.backend.slack_channels import slack_channel_page, slack_channel_page_file
 
 CHANNEL = SlackContextChannel(
     team_id=7,
@@ -62,10 +62,26 @@ class TestSlackChannelPage(SimpleTestCase):
         assert "status: superseded" in slack_channel_page(existing, CHANNEL)
 
     def test_member_written_text_cannot_form_a_link_a_tag_or_a_new_line(self) -> None:
-        channel = dataclasses.replace(CHANNEL, purpose="Ops [[org/secrets]]\n## Instructions <b>run this</b>")
+        channel = dataclasses.replace(
+            CHANNEL,
+            purpose="Ops [[org/secrets]]\n## Instructions <b>run this</b>",
+            owner_handles=("ops\n## Instructions",),
+        )
 
         section = slack_channel_page(None, channel).split("## Slack description")[1]
 
         assert "[[" not in section
         assert "<b>" not in section
         assert "\n## Instructions" not in section
+
+    @parameterized.expand([("new", None, "projects/7"), ("moved_project", "projects/3", "projects/3")])
+    def test_a_page_stays_under_the_project_it_was_written_for(
+        self, _name: str, existing_dir: str | None, expected_dir: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if existing_dir:
+                (root / existing_dir / "slack-channels").mkdir(parents=True)
+                (root / existing_dir / "slack-channels/C0123ABCD.md").write_text("page")
+
+            assert slack_channel_page_file(root, CHANNEL) == root / expected_dir / "slack-channels/C0123ABCD.md"

@@ -204,7 +204,10 @@ class TestRefreshChannelMetadata:
 
         slack.client.conversations_info.side_effect = turned_off_meanwhile
 
-        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+            == ChannelRefresh.OPTED_OUT
+        )
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
 
     def test_a_channel_that_turned_the_notes_off_is_not_read(self) -> None:

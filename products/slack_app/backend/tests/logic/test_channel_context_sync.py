@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -5,6 +7,8 @@ from django.utils import timezone
 
 from slack_sdk.errors import SlackApiError
 
+from posthog.models.integration import Integration
+from posthog.models.team import Team
 from posthog.slack.context_channels import SlackContextChannelState
 
 from products.slack_app.backend.logic.channel_context_sync import sync_context_channels
@@ -72,3 +76,43 @@ class TestSyncContextChannels:
 
         with patch(f"{MODULE}.is_slack_app_channel_context_enabled", return_value=False):
             assert sync_context_channels(workspace_integration.team.organization_id) == ()
+
+    def test_checks_the_longest_unchecked_channels_first_and_always_reports_turned_off_ones(
+        self, workspace_integration, slack
+    ) -> None:
+        enrolled = {"slack_workspace_id": workspace_integration.integration_id, "context_enrolled_at": timezone.now()}
+        SlackChannel.objects.create(slack_channel_id="C01", context_checked_at=timezone.now(), **enrolled)
+        SlackChannel.objects.create(
+            slack_channel_id="C02", context_checked_at=timezone.now() - timedelta(days=1), **enrolled
+        )
+        SlackChannel.objects.create(slack_channel_id="C04", context_opted_out_at=timezone.now(), **enrolled)
+        organization_id = workspace_integration.team.organization_id
+
+        with patch(f"{MODULE}.MAX_CHANNELS_PER_WORKSPACE", 1):
+            nights = [
+                {channel.slack_channel_id for channel in sync_context_channels(organization_id)} for _ in range(2)
+            ]
+        with patch(f"{MODULE}.SYNC_BUDGET_SECONDS", 0):
+            out_of_time = {channel.slack_channel_id for channel in sync_context_channels(organization_id)}
+
+        assert nights == [{"C02", "C04"}, {"C01", "C04"}]
+        assert out_of_time == {"C04"}
+
+    def test_reads_through_the_oldest_integration_that_may_read_the_channel(self, workspace_integration, slack) -> None:
+        newer_team = Team.objects.create(organization=workspace_integration.team.organization, name="Newer")
+        newer = Integration.objects.create(
+            team=newer_team,
+            kind="slack",
+            integration_id=workspace_integration.integration_id,
+            sensitive_config={"access_token": "xoxb-newer"},
+        )
+        SlackChannel.objects.create(
+            slack_workspace_id=workspace_integration.integration_id,
+            slack_channel_id="C01",
+            context_enrolled_at=timezone.now(),
+        )
+
+        with patch(f"{MODULE}.is_slack_app_channel_context_enabled", side_effect=lambda row: row.id == newer.id):
+            channels = sync_context_channels(workspace_integration.team.organization_id)
+
+        assert [channel.team_id for channel in channels] == [newer_team.id]

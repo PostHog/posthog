@@ -32,8 +32,7 @@ def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[S
 
     def mutate(root: Path) -> None:
         for channel in channels:
-            path = slack_channel_page_path(channel.team_id, channel.slack_channel_id)
-            target = root / path
+            target = slack_channel_page_file(root, channel)
             existing = target.read_text(encoding="utf-8") if target.is_file() else None
             if existing is None and channel.state == SlackContextChannelState.OFF:
                 continue
@@ -43,6 +42,14 @@ def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[S
                 target.write_text(content, encoding="utf-8")
 
     store.apply_changes(organization_id, message="Import Slack channel context", mutate=mutate)
+
+
+def slack_channel_page_file(root: Path, channel: SlackContextChannel) -> Path:
+    """The channel's page in the checkout. A page keeps its project when the workspace's linked projects change."""
+    return next(
+        root.glob(f"projects/*/slack-channels/{channel.slack_channel_id}.md"),
+        root / slack_channel_page_path(channel.team_id, channel.slack_channel_id),
+    )
 
 
 def slack_channel_page(existing: str | None, channel: SlackContextChannel) -> str:
@@ -86,7 +93,7 @@ def _description_section(channel: SlackContextChannel) -> str:
         if value.strip()
     ]
     if channel.owner_handles:
-        lines.append(f"- Owner groups: {', '.join(f'@{handle}' for handle in channel.owner_handles)}")
+        lines.append(f"- Owner groups: {', '.join(f'@{_one_line(handle)}' for handle in channel.owner_handles)}")
     if channel.state == SlackContextChannelState.ARCHIVED:
         lines.append("- The channel is archived.")
     return "\n".join(lines) or "The channel has no description."
