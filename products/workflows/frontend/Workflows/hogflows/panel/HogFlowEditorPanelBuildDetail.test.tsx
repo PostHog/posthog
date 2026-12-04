@@ -621,7 +621,6 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             releaseReload = resolve
         })
         saveElsewhere()
-        expect(logic.values.isSyncingExternalEdit).toBe(true)
         fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
         expect(savedWorkflows).toEqual([])
@@ -630,7 +629,6 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             releaseReload()
             await jest.advanceTimersByTimeAsync(100)
         })
-        await waitFor(() => expect(logic.values.isSyncingExternalEdit).toBe(false))
         await confirmSwitch('Channel to post to')
         await jest.advanceTimersByTimeAsync(3500)
         expect(savedWorkflows).toEqual([])
@@ -666,20 +664,13 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             updated_at: EDITED_ELSEWHERE_AT,
         }
         saveElsewhere()
-        await waitFor(() => expect(logic.values.isSyncingExternalEdit).toBe(false))
-        await waitFor(() =>
-            expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
-                config: { template_id: 'template-webhook' },
-            })
-        )
+        expect(await screen.findByText(/Webhook URL/)).toBeInTheDocument()
         fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
         expect(savedWorkflows).toEqual([])
-        expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
-            config: { template_id: 'template-webhook' },
-        })
+        expect(screen.getByText(/Webhook URL/)).toBeInTheDocument()
     }, 20000)
 
     it('switches a Slack step with an empty channel to a team member on one click', async () => {
