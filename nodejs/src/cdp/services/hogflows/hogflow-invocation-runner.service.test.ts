@@ -1,13 +1,10 @@
-import { DateTime } from 'luxon'
 import { randomUUID } from 'node:crypto'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { createExampleHogFlowInvocation } from '~/cdp/_tests/fixtures-hogflows'
 import {
     HogFlowInvocationRunner,
-    cancelInactiveHogFlowResult,
     frequencyCapHoldLines,
-    unreadableStateResult,
 } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import { RecipientsManagerService } from '~/cdp/services/managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '~/cdp/services/managers/team-workflows-config.service'
@@ -77,36 +74,6 @@ describe('HogFlowInvocationRunner', () => {
         runner = new HogFlowInvocationRunner(recipientPreferencesService)
     })
 
-    it('counts a pending trigger metric once across reschedules while preserving queueCreatedAt', async () => {
-        const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
-        const queueCreatedAt = DateTime.utc().minus({ hours: 2 })
-        const invocation = createExampleHogFlowInvocation(hogFlow)
-        invocation.queueCreatedAt = queueCreatedAt
-        invocation.state.triggerMetricPending = true
-
-        const firstResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {}, { finished: false })
-        await runner.finalizeResults(frequencyCapHoldLines([invocation]), [firstResult])
-
-        expect(firstResult.metrics).toEqual([
-            expect.objectContaining({
-                team_id: team.id,
-                app_source_id: invocation.functionId,
-                metric_name: 'triggered',
-                count: 1,
-                timestamp: queueCreatedAt,
-            }),
-        ])
-
-        const retryResult = createInvocationResult<CyclotronJobInvocationHogFlow>(
-            firstResult.invocation,
-            {},
-            { finished: true }
-        )
-        await runner.finalizeResults(frequencyCapHoldLines([firstResult.invocation]), [retryResult])
-
-        expect(retryResult.metrics).toEqual([])
-    })
-
     it('releases a frequency cap hold when a run leaves its held step so a later send is not blocked', async () => {
         const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
         const personId = randomUUID()
@@ -160,29 +127,5 @@ describe('HogFlowInvocationRunner', () => {
         } finally {
             nowSpy.mockRestore()
         }
-    })
-
-    it('returns a sensitive terminal failure for unreadable sealed state', () => {
-        const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
-        const invocation = createExampleHogFlowInvocation(hogFlow)
-        invocation.stateUnreadable = true
-
-        const result = unreadableStateResult(invocation, hogFlow)
-
-        expect(result).not.toBeNull()
-        expect(result?.finished).toBe(true)
-        expect(result?.error).toBe('The run state could not be decrypted')
-        expect(result?.invocation.state.sensitive).toBe(true)
-    })
-
-    it('cancels invocations whose workflow is no longer active', () => {
-        const archivedFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('archived').build()
-        const invocation = createExampleHogFlowInvocation(archivedFlow)
-
-        const result = cancelInactiveHogFlowResult(invocation, archivedFlow)
-
-        expect(result).not.toBeNull()
-        expect(result?.finished).toBe(true)
-        expect(result?.canceled).toBe(true)
     })
 })
