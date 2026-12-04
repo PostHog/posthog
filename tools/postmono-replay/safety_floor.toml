@@ -162,7 +162,8 @@ expect = ["every_unit", "suite_full"]
 name = "product model or migration"
 why = "core loads every model and migration, so Django runs in full before one lands"
 paths = ["products/*/**/models.py", "products/*/**/models/**/*.py", "products/*/**/migrations/**/*.py"]
-excludes = ["products/desktop/**"]
+# Django loads a models package, never the tests kept inside it.
+excludes = ["products/desktop/**", "products/*/**/models/**/test/**", "products/*/**/models/**/tests/**"]
 # [admission] leaves out the warehouse_sources vendor directories, which no Django app loads, so a models.py there
 # starts no backend job and today runs nothing for it. The floor follows its own admission. Beside a file that starts
 # the backend jobs today runs Django in full for one because warehouse_sources is not isolated, not because core loads

@@ -350,6 +350,17 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
             {},
         ),
         (["M\ttools/postmono/owners.yaml"], RUNS_NOTHING_UNTIL_MASTER, {}),
+        (
+            ["M\tproducts/data_warehouse/backend/models/test/test_table.py"],
+            {
+                **RUNS_NOTHING_UNTIL_MASTER,
+                **{
+                    stage: plan({"data_warehouse": {"verdict": "run"}})
+                    for stage in ("ready", "recovery", "queue", "unnarrowed")
+                },
+            },
+            {},
+        ),
     ],
     ids=[
         "runs-everything",
@@ -364,6 +375,7 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
         "vendor-deletion-beside-hogli-markdown",
         "vendor-test-helper-deletion-beside-an-admitted-file-runs-its-owner",
         "postmono-owners-file-no-producer-reads",
+        "test-inside-a-models-package-runs-its-owner",
     ],
 )
 def test_floor_accepts_plans_the_design_allows(diff: list[str], plans: dict[str, Any], options: dict[str, Any]) -> None:
