@@ -350,6 +350,58 @@ class TestFanOut:
         else:
             assert result.raised is None
 
+    @parameterized.expand(
+        [
+            (
+                "full_run",
+                None,
+                ["/v1/cloud-providers/clusters/cl-1/nodes", "/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n1", "n2", "n3"],
+            ),
+            (
+                "resume_mid_cluster",
+                NorthflankResumeConfig(cursor="nodes-cursor-2", parent_id="cl-1"),
+                ["/v1/cloud-providers/clusters/cl-1/nodes", "/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n2", "n3"],
+            ),
+            (
+                "resume_after_cluster",
+                NorthflankResumeConfig(cursor=None, parent_id="cl-1"),
+                ["/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n3"],
+            ),
+        ]
+    )
+    def test_cluster_nodes_fan_out_over_account_clusters(self, _name, resume_state, child_paths, expected_ids):
+        cl1_pages = [
+            ScriptedResponse(json=_page("nodes", [{"nodeId": "n1"}], "nodes-cursor-2")),
+            ScriptedResponse(json=_page("nodes", [{"nodeId": "n2"}], None)),
+        ]
+        result = _driver().run(
+            "cluster_nodes",
+            route(
+                {
+                    "/v1/cloud-providers/clusters": [
+                        ScriptedResponse(json=_page("clusters", [{"id": "cl-1"}, {"id": "cl-2"}], None))
+                    ],
+                    "/v1/cloud-providers/clusters/cl-1/nodes": cl1_pages[1:] if resume_state else cl1_pages,
+                    "/v1/cloud-providers/clusters/cl-2/nodes": [
+                        ScriptedResponse(json=_page("nodes", [{"nodeId": "n3"}], None))
+                    ],
+                }
+            ),
+            resume_state=resume_state,
+        )
+
+        assert result.raised is None
+        cluster_by_node = {"n1": "cl-1", "n2": "cl-1", "n3": "cl-2"}
+        assert result.rows == [{"nodeId": node, "clusterId": cluster_by_node[node]} for node in expected_ids]
+        # Clusters are account-level, so no project is listed or injected.
+        assert result.paths[0] == "/v1/cloud-providers/clusters"
+        assert list(dict.fromkeys(result.paths[1:])) == child_paths
+        assert result.params("cursor")[1] == (resume_state.cursor if resume_state else None)
+        assert result.saved_states[-1] == NorthflankResumeConfig(cursor=None, parent_id="cl-2")
+
     def test_project_without_id_raises(self):
         # A project missing its id would silently drop all of its nested resources; fail loudly instead.
         result = _driver().run("services", [ScriptedResponse(json=_page("projects", [{"name": "no id"}], None))])

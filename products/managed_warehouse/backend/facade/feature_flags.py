@@ -2,6 +2,8 @@ DATA_WAREHOUSE_SCENE_FLAG = "data-warehouse-scene"
 MANAGED_TRINO_QUERY_FLAG = "managed-warehouse-trino-query"
 # Either flag gives an organization the managed warehouse.
 MANAGED_WAREHOUSE_ACCESS_FLAGS = (MANAGED_TRINO_QUERY_FLAG, DATA_WAREHOUSE_SCENE_FLAG)
+# Evaluated for the organization. It gates the Data pane console API on top of having a warehouse.
+MANAGED_WAREHOUSE_CONSOLE_FLAG = "managed-warehouse-console"
 DATA_MODELING_SHADOW_FLAG = "managed-warehouse-data-modeling-shadow"
 # Evaluated for the requesting user. A user with the flag reaches Trino through the canary hostname.
 MANAGED_WAREHOUSE_TRINO_CANARY_FLAG = "managed-warehouse-trino-canary"

@@ -10,6 +10,13 @@ from google.genai import types
 from google.genai.errors import APIError, ClientError
 from pydantic import BaseModel
 
+from products.replay_vision.backend.core.scanners.base import (
+    STEP_MAX_OUTPUT_TOKENS,
+    MissionStep,
+    SignalFinding,
+    SignalsResponse,
+)
+from products.replay_vision.backend.core.scanners.monitor import MonitorLlmResponse, MonitorOutput, MonitorScanner
 from products.replay_vision.backend.gemini_client import ReplayGemini
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
@@ -23,13 +30,6 @@ from products.replay_vision.backend.temporal.activities.call_scanner_provider im
 )
 from products.replay_vision.backend.temporal.errors import FailureKind, ScannerFailureError
 from products.replay_vision.backend.temporal.lookups import Lookup, LookupPlan
-from products.replay_vision.backend.temporal.scanners.base import (
-    STEP_MAX_OUTPUT_TOKENS,
-    MissionStep,
-    SignalFinding,
-    SignalsResponse,
-)
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorLlmResponse, MonitorOutput, MonitorScanner
 from products.replay_vision.backend.temporal.types import ScannerSnapshot
 from products.replay_vision.backend.temporal.video_clock import ActiveSpan, VideoClock
 
@@ -745,13 +745,14 @@ async def test_video_cache_creation_is_best_effort() -> None:
 
 
 @pytest.mark.asyncio
-async def test_apply_experiment_scan_context_injects_into_experiment_scanners_only() -> None:
+async def test_apply_experiment_scan_context_injects_into_any_scanner_that_watches_one() -> None:
     # The injected field is exclude=True, so this per-scan context is the only way the prompt
     # ever learns the experiment; a broken injection silently degrades every experiment scan.
+    # A scope puts any answer format on an experiment, so the type is not what decides this.
     from uuid import uuid4
 
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(
@@ -772,15 +773,23 @@ async def test_apply_experiment_scan_context_injects_into_experiment_scanners_on
     )
 
     experiment_scanner = ExperimentScanner(prompt="p", experiment_id=42)
-    injected = await _apply_experiment_scan_context(experiment_scanner, inputs)
+    injected = await _apply_experiment_scan_context(experiment_scanner, inputs, 42)
     assert isinstance(injected, ExperimentScanner)
     assert injected.experiment_context is not None and injected.experiment_context["name"] == "Checkout CTA copy"
     instruction = injected.core_steps()[0].instruction
     assert "Checkout CTA copy" in instruction
     assert "`test`" not in instruction
 
+    # A scoped monitor reads the same briefing, including the line that keeps it blind to the variant.
+    scoped_monitor = await _apply_experiment_scan_context(MonitorScanner(prompt="p"), inputs, 42)
+    monitor_instruction = scoped_monitor.core_steps()[0].instruction
+    assert "Checkout CTA copy" in monitor_instruction
+    assert "Never name or guess the user's variant" in monitor_instruction
+    assert "`test`" not in monitor_instruction
+
+    # No experiment, no briefing: an ordinary monitor is untouched.
     monitor = MonitorScanner(prompt="p")
-    assert await _apply_experiment_scan_context(monitor, inputs) is monitor
+    assert await _apply_experiment_scan_context(monitor, inputs, None) is monitor
 
 
 @pytest.mark.asyncio
@@ -789,8 +798,8 @@ async def test_evaluation_calls_fall_back_to_the_persisted_attribution() -> None
     # they would test a suggested prompt without its experiment block.
     from uuid import uuid4
 
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(
@@ -805,7 +814,7 @@ async def test_evaluation_calls_fall_back_to_the_persisted_attribution() -> None
             "variants": [],
         },
     ):
-        injected = await _apply_experiment_scan_context(ExperimentScanner(prompt="p", experiment_id=42), inputs)
+        injected = await _apply_experiment_scan_context(ExperimentScanner(prompt="p", experiment_id=42), inputs, 42)
 
     assert isinstance(injected, ExperimentScanner)
     assert injected.experiment_context is not None and injected.experiment_context["name"] == "Checkout CTA copy"

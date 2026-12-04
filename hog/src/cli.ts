@@ -1,4 +1,4 @@
-import { Command as Commander, CommanderError, Option } from 'commander'
+import { Argument, Command as Commander, CommanderError, Option } from 'commander'
 import { win32 } from 'node:path'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { z } from 'zod'
@@ -10,6 +10,8 @@ import { resolveMode, type Mode, type OutputFormat } from '@/core/agent'
 import { inCIWithoutAPerson } from '@/core/approval'
 import {
     argumentSyntax,
+    findChild,
+    isListed,
     longFlag,
     optionFlags,
     parseOption,
@@ -18,6 +20,7 @@ import {
     type Group,
     type OptionSpec,
 } from '@/core/command'
+import { complete, COMPLETE_ARG, formatCompletions } from '@/core/completion'
 import { findConfig, loadConfig } from '@/core/config'
 import { Context } from '@/core/context'
 import {
@@ -32,13 +35,16 @@ import {
 import { DRY_RUN_ENV, envFlag, GLOBAL_OPTIONS, networkRuntime, optOutFlag, resolveGlobals } from '@/core/globals'
 import { parseJsonOrUndefined } from '@/core/json'
 import { Output } from '@/core/output'
-import type { Runtime } from '@/core/runtime'
+import { keptPath, type Runtime } from '@/core/runtime'
 import { Telemetry } from '@/core/telemetry'
 import { joinList, kebabCase } from '@/core/text'
+import { checkWorker } from '@/error-tracking/worker'
 import { ApiError } from '@/posthog/api'
 import { resolveCredentials } from '@/posthog/credentials'
-import { canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
+import { addToKeyHint, canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
 import { UpdateCheck, updateChecksOff } from '@/updates/check'
+import { Notices } from '@/updates/notices'
+import { shippedBinaries, targetFor } from '@/updates/targets'
 import { VERSION } from '@/version'
 
 const CODE_WIDTH = Math.max(...EXIT_CODES.map(({ code }) => String(code).length))
@@ -72,9 +78,16 @@ function overview(out: Output): string {
             `${out.style(heading, 'bold')}\n` +
             commands.map(([usage, text]) => `  ${out.style(`hog ${usage}`.padEnd(width), 'bold')}${text}`).join('\n')
     )
+    // Beside the logo, the title starts on its second line.
+    const beside = ['', `${out.style('hog', 'bold')} ${VERSION}`, 'The PostHog command line']
+    const title =
+        out
+            .logo()
+            ?.map((row, index) => (beside[index] ? `${row}   ${beside[index]}` : row))
+            .join('\n') ?? `hog ${VERSION}, the PostHog command line`
     return (
         [
-            `hog ${VERSION}, the PostHog command line`,
+            title,
             ...sections,
             `Run ${out.style('hog help', 'bold')} to see every command and option, or ${out.style('hog help <command>', 'bold')} for one command.`,
         ].join('\n\n') + '\n'
@@ -123,18 +136,26 @@ function helpText(command: Command): string {
         .join('\n')
 }
 
+// An access_denied failure is a request PostHog refused that a command wrapped, keeping the status in details.
+function refusedByPostHog(error: unknown): error is HogError {
+    return error instanceof ApiError || (error instanceof HogError && error.code === 'access_denied')
+}
+
 // A 403 without a step-up challenge names the scopes the command declares, which the API client doesn't know about.
 async function withScopeHint(error: unknown, scopes: readonly string[] | undefined, ctx: Context): Promise<unknown> {
-    if (!(error instanceof ApiError) || error.status !== 403 || error.code === 'step_up_required' || !scopes?.length) {
+    if (!refusedByPostHog(error) || httpStatus(error) !== 403 || error.code === 'step_up_required' || !scopes?.length) {
         return error
     }
     const credentials = await ctx.requestedCredentials?.catch(() => undefined)
     if (credentials?.source === 'workload') {
         return error.withHint(workloadScopesHint(scopes))
     }
+    if (credentials?.key.status().kind === 'personal_api_key') {
+        return error.withHint(`${addToKeyHint(scopes)} Check that the key can access this project too.`)
+    }
     if (!canStepUp(credentials)) {
         return error.withHint(
-            `Check that the personal API key has the ${scopes.join(', ')} scope and access to this project.`
+            `Check that your credentials have the ${scopes.join(', ')} scope and access to this project.`
         )
     }
     const { scopesNotCovered } = await import('@/posthog/scopes')
@@ -187,7 +208,6 @@ interface RunState {
     debug?: boolean
     options?: string[]
     command?: string
-    properties?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -219,7 +239,8 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
     function addRunnable(command: Commander, node: Command, path: string): void {
         const argEntries = Object.entries(node.args ?? {})
         for (const [name, spec] of argEntries) {
-            command.argument(argumentSyntax(name, spec), spec.description)
+            const argument = new Argument(argumentSyntax(name, spec), spec.description)
+            command.addArgument(spec.choices ? argument.choices(spec.choices) : argument)
         }
         for (const [name, spec] of Object.entries(node.options ?? {})) {
             command.addOption(toOption(name, spec))
@@ -286,24 +307,27 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
                 result = await node.run({ args, options, ctx })
             } catch (error) {
                 throw await withScopeHint(error, node.scopes, ctx)
+            } finally {
+                await ctx.close()
             }
 
             const render = mode.format === 'json' ? node.agent : node.human
             if (render && !globals.raw) {
-                render({ result, out, args, options })
+                const view = node.logo?.(result as never) ? await Output.forBrand(runtime, mode, 'logo') : out
+                render({ result, out: view, args, options })
             } else if (result !== undefined) {
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
             }
             state.exitCode = node.exitCode?.(result) ?? EXIT_SUCCESS
-            state.properties = {
+            telemetry.describeRun({
                 dry_run: options.dryRun === true,
                 ...node.telemetry?.({ result, args, options } as never),
-            }
+            })
         })
     }
 
     function addNode(parent: Commander, name: string, node: Command | Group, prefix = ''): void {
-        const command = parent.command(name).description(node.description)
+        const command = parent.command(name, { hidden: !isListed(node) }).description(node.description)
         const path = prefix ? `${prefix} ${name}` : name
         switch (node.kind) {
             case 'group':
@@ -407,14 +431,12 @@ function resolveRoute(tokens: Token[]): ResolvedRoute {
         if (token.kind !== 'positional') {
             continue
         }
-        const entry = Object.entries(tree).find(
-            ([name, node]) => name === token.value || (node.kind === 'group' && node.aliases?.includes(token.value))
-        )
-        if (!entry) {
+        const node = findChild(tree, token.value)
+        if (!node) {
             break
         }
 
-        const [name, node] = entry
+        const name = Object.keys(tree).find((key) => tree[key] === node)!
         route.names.push(name)
         route.node = node
         if (node.kind !== 'group') {
@@ -551,10 +573,13 @@ function tlsOff(tokens: Token[], runtime: Runtime): boolean {
     )
 }
 
-// Windows can't replace a running hog.exe, so `hog upgrade` renamed it. It isn't running any more.
+// Windows can't replace a running exe, so `hog upgrade` renamed the ones it replaced. They aren't
+// running any more.
 async function removeReplacedBinary(runtime: Runtime): Promise<void> {
-    if (runtime.platform === 'win32' && !runtime.isDevelopment) {
-        await runtime.removeFile(win32.join(win32.dirname(runtime.execPath), 'hog.old.exe')).catch(() => {})
+    const target = runtime.platform === 'win32' && !runtime.isDevelopment && targetFor('win32', runtime.arch, false)
+    for (const name of target ? shippedBinaries(target) : []) {
+        const replaced = keptPath(win32.join(win32.dirname(runtime.execPath), name), '', 'win32')
+        await runtime.removeFile(replaced).catch(() => {})
     }
 }
 
@@ -585,10 +610,18 @@ function stackFrames(error: unknown): Record<string, unknown>[] {
         .reverse()
 }
 
+function httpStatus(error: HogError): number | undefined {
+    if (error instanceof ApiError) {
+        return error.status
+    }
+    const status = error.details?.http_status
+    return typeof status === 'number' ? status : undefined
+}
+
 // Messages and hints can hold paths, setting values and API response text, so like posthog-cli the
 // event carries only the error code, its HTTP details and, for a bug, the stack.
 function captureFailure(telemetry: Telemetry, command: string | undefined, error: HogError, cause: unknown): void {
-    const status = error instanceof ApiError ? error.status : undefined
+    const status = httpStatus(error)
     const bug = !(cause instanceof HogError)
     telemetry.capture('$exception', {
         $exception_list: [
@@ -609,7 +642,15 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
     })
 }
 
-export async function run(argv: readonly string[], runtime: Runtime): Promise<number> {
+export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
+    if (argv[0] === COMPLETE_ARG) {
+        // The word under the cursor stays as typed, so `whoami<Tab>` isn't expanded to `auth status`.
+        const words = [...expandShortcut(argv.slice(1, -1)), ...argv.slice(-1)]
+        baseRuntime.writeStdout(formatCompletions(complete(COMMANDS, SHORTCUTS, words)))
+        return EXIT_SUCCESS
+    }
+    const notices = new Notices(baseRuntime)
+    const runtime: Runtime = { ...baseRuntime, fetch: notices.watch(baseRuntime.fetch) }
     const { format, debug, noFail, noTelemetry, tokens } = preParse(argv)
     const terminal = { isTTY: runtime.stdoutIsTTY, hasColors: runtime.stdoutHasColors, columns: runtime.stdoutColumns }
     const envFormat = GLOBAL_OPTIONS.output.choices.find((choice) => choice === runtime.env.HOG_OUTPUT)
@@ -630,7 +671,7 @@ export async function run(argv: readonly string[], runtime: Runtime): Promise<nu
         if (mode.format === 'json') {
             program.outputHelp()
         } else {
-            runtime.writeStdout(overview(new Output(runtime, mode)))
+            runtime.writeStdout(overview(await Output.forBrand(runtime, mode, 'logo')))
         }
         return EXIT_SUCCESS
     }
@@ -641,7 +682,17 @@ export async function run(argv: readonly string[], runtime: Runtime): Promise<nu
         commandIndex === undefined &&
         tokens.some((token) => token.kind === 'option' && ['version', 'V'].includes(token.name))
     ) {
-        runtime.writeStdout(`${VERSION}\n`)
+        // The installers and the release workflow set this, to check what ships next to hog before they keep it.
+        if (runtime.env.HOG_CHECK_INSTALL) {
+            const failure = await checkWorker(runtime).catch((error: unknown) => error)
+            if (failure) {
+                runtime.writeStderr(`${failure instanceof HogError ? `${failure.message} ${failure.hint}` : failure}\n`)
+                return EXIT_FAILURE
+            }
+        }
+        // Scripts read the version alone. The strip is only for a person at a terminal.
+        const strip = (await Output.forBrand(runtime, mode, 'strip')).strip()
+        runtime.writeStdout(strip ? `${strip} hog ${VERSION}\n` : `${VERSION}\n`)
         return EXIT_SUCCESS
     }
     const isHelp = commandIndex !== undefined && argv[commandIndex] === 'help'
@@ -681,7 +732,8 @@ export async function run(argv: readonly string[], runtime: Runtime): Promise<nu
 
     // A `hog_outdated` failure already says to update, and a JSON failure is one object on stderr.
     if (failure?.code !== 'hog_outdated' && !(failure && mode.format === 'json')) {
-        await updates?.finish({ mode, command: state.command })
+        await updates?.finish({ mode, command: state.command, notices })
+        await notices.show({ mode, telemetry })
     }
 
     // posthog-cli's usage event, so one dashboard covers both CLIs. Option names only, never values.
@@ -694,7 +746,7 @@ export async function run(argv: readonly string[], runtime: Runtime): Promise<nu
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
-        ...state.properties,
+        ...telemetry.runProperties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
     await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))

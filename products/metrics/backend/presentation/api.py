@@ -37,7 +37,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import InsufficientScope
 from posthog.hogql_queries.query_runner import api_queries_budget_enforcement_enabled, get_api_queries_budget_status
 from posthog.models import Team, User
-from posthog.permissions import PostHogFeatureFlagPermission, posthog_feature_flag_enabled, scopes_caller_lacks
+from posthog.permissions import posthog_feature_flag_enabled, scopes_caller_lacks
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.scopes.catalog import APIScopeObject
 from posthog.utils import relative_date_parse
@@ -72,7 +72,6 @@ from products.metrics.backend.facade.contracts import (
     MAX_QUERY_COUNT_DAYS,
     MAX_SPARKLINE_BATCH_SIZE,
     METRICS_ERROR_OVERLAYS_FEATURE_FLAG,
-    METRICS_FEATURE_FLAG,
     MetricFilter,
     MetricGroupBy,
     MetricQueryClause,
@@ -247,7 +246,7 @@ class MetricQueryOutput(models.TextChoices):
 
 
 # ASCII digits with a length cap: `\d` also matches other scripts, which makes the parser backtrack quadratically.
-_RELATIVE_DATE_RE = re.compile(r"^-[0-9]{1,6}[Mhdwmy]$")
+_RELATIVE_DATE_RE = re.compile(r"^(-[0-9]{1,6}[Mhdwmy]|now)$")
 # PostHog-wide, lowercase m is months and capital M is minutes, so "-30m" reads 30 months back.
 _LOWERCASE_MONTHS_RE = re.compile(r"^-([0-9]{1,6})m$")
 _DEFAULT_QUERY_LOOKBACK = dt.timedelta(hours=24)
@@ -275,7 +274,7 @@ _PROMQL_EXCLUDED_FIELDS = (
 
 @extend_schema_field(OpenApiTypes.STR)
 class _RelativeOrIsoDateTimeField(serializers.DateTimeField):
-    # Relative offsets stay strings so the body serializer resolves both bounds against one "now";
+    # Relative offsets and "now" stay strings so the body serializer resolves every bound against one clock read;
     # two separate clock reads would push a maximum-span lookback past the runner's limit.
     def to_internal_value(self, value: dt.datetime | str) -> dt.datetime | str:  # type: ignore[override]
         if isinstance(value, str) and _RELATIVE_DATE_RE.match(value.strip()):
@@ -298,6 +297,8 @@ def _query_error(exc: ValueError, raw_date_from: object) -> ParseError:
 def _resolve_query_bound(value: dt.datetime | str | None, *, now: dt.datetime, field: str) -> dt.datetime | None:
     if not isinstance(value, str):
         return value
+    if value == "now":
+        return now
     try:
         return relative_date_parse(value, ZoneInfo("UTC"), now=now)
     except (ValueError, OverflowError):
@@ -1470,11 +1471,6 @@ class _MetricErrorSpikesResponseSerializer(serializers.Serializer):
 class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "metrics"
     serializer_class = _FallbackSerializer
-    # Metrics is in private alpha: gate the API behind the `metrics` flag so only
-    # PostHog and directly-added teams can reach it. Added to the mixin's default
-    # permissions (team/org/access-control), not replacing them.
-    posthog_feature_flag = METRICS_FEATURE_FLAG
-    permission_classes = [PostHogFeatureFlagPermission]
 
     @extend_schema(responses={200: _HasMetricsResponseSerializer})
     @action(detail=False, methods=["GET"], required_scopes=["metrics:read"])

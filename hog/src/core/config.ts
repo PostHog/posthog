@@ -5,6 +5,7 @@ import { HostSchema } from '@/posthog/host'
 
 import { HogError } from './errors'
 import { JsonObject, parseJson } from './json'
+import { confinedWritePath } from './paths'
 import type { Runtime } from './runtime'
 
 export const CONFIG_FILE = 'posthog.json'
@@ -12,16 +13,21 @@ export const CONFIG_FILE = 'posthog.json'
 // Where editors fetch the schema from. The file is generated from `PostHogConfig` and checked in.
 export const SCHEMA_URL = 'https://raw.githubusercontent.com/PostHog/posthog/master/hog/posthog.schema.json'
 
-export const ARTIFACT_KINDS = ['js', 'hermes', 'proguard', 'dsym', 'elf'] as const
+export const ARTIFACT_KINDS = ['js', 'hermes', 'proguard', 'dsym', 'elf', 'jvm'] as const
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 
 const Source = z
     .strictObject({
-        path: z.string().min(1).describe('A folder or file to scan, relative to posthog.json.'),
+        path: z
+            .string()
+            .min(1)
+            .describe('A folder or file to scan, relative to posthog.json. It must be inside the project.'),
         kind: z
             .enum(ARTIFACT_KINDS)
             .optional()
-            .describe('The artifact type. hog detects it from the files when this is not set.'),
+            .describe(
+                'The artifact type. hog detects it from the files when this is not set. Set `jvm` on a folder of Java or Kotlin source files, which hog never detects, so it uploads source code only when asked to.'
+            ),
         ignore: z.array(z.string()).optional().describe('Glob patterns of files to skip, relative to `path`.'),
         mapId: z
             .string()
@@ -29,7 +35,9 @@ const Source = z
             .optional()
             .describe('ProGuard only: the map ID your Android build injected into the app.'),
     })
-    .describe('A place where the build writes artifacts with symbols, such as bundles and their sourcemaps.')
+    .describe(
+        'A place where the build writes artifacts with symbols, such as bundles and their sourcemaps, or a folder of Java or Kotlin source files.'
+    )
 
 const ErrorTracking = z
     .strictObject({
@@ -59,16 +67,20 @@ const ErrorTracking = z
 
 export const TYPESCRIPT_SDKS = ['posthog-js', 'none'] as const
 export type TypeScriptSdk = (typeof TYPESCRIPT_SDKS)[number]
+export const GO_SDKS = ['posthog-go', 'posthog-go-v2'] as const
+export type GoSdk = (typeof GO_SDKS)[number]
+export const SCHEMA_SDKS = [...TYPESCRIPT_SDKS, ...GO_SDKS] as const
+export type SchemaSdk = (typeof SCHEMA_SDKS)[number]
 
 // Snake case, because posthog-cli writes and reads the same entries in `exp schema pull`.
 const SchemaLanguage = z
     .strictObject({
         output_path: z.string().min(1).describe('Where the generated module goes, relative to posthog.json.'),
         sdk: z
-            .enum(TYPESCRIPT_SDKS)
+            .enum(SCHEMA_SDKS)
             .optional()
             .describe(
-                'TypeScript only: the SDK the module wraps. `none` generates only the event types. Without it, `posthog-js`.'
+                'The SDK the module wraps. TypeScript: `none` generates only the event types; without it, `posthog-js`. Go: `posthog-go` for 1.x or `posthog-go-v2` for 2.x; without it, hog reads the posthog-go version from go.mod.'
             ),
         schema_hash: z.string().optional().describe('The hash of the event definitions the module was generated from.'),
         updated_at: z.string().optional().describe('When the module was last generated.'),
@@ -245,6 +257,16 @@ export async function updateConfig(
             ? { $schema: SCHEMA_URL }
             : parseJson(original, JsonObject, { code: 'invalid_config', context: `${path} is not valid.` })
     change(raw)
-    await runtime.writeFile(path, formatLike(original, raw))
+
+    const target = await confinedWritePath(runtime, dirname(path), path)
+    if (target === undefined) {
+        throw new HogError(
+            'unsafe_config_path',
+            `${path} links to a file outside its folder, so hog won't write there.`,
+            'Replace the link with a posthog.json file, or remove it.'
+        )
+    }
+
+    await runtime.writeFile(target, formatLike(original, raw))
     return path
 }

@@ -19,8 +19,8 @@ import {
     isExperimentQuantileMetric,
     isExperimentRatioMetric,
 } from '~/queries/schema/schema-general'
-import { formatQuantileLevel } from '~/scenes/experiments/MetricsView/shared/utils'
 
+import { formatQuantileLevel } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { isWarehouseNativeSource } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 const getSourceName = (source: ExperimentMetricSource): string =>

@@ -10,10 +10,13 @@ import {
     EmailTextAlign,
     EmailVisibility,
     emptyEmailDoc,
+    keepsOwnPlainText,
     safeBackgroundImage,
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
+import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
+import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
@@ -393,7 +396,11 @@ function lineHeightPercent(value: string | undefined, fontSize: number): number 
         return undefined
     }
     const number = parseFloat(value)
-    return value.endsWith('%') ? number : value.endsWith('px') ? (number / fontSize) * 100 : number * 100
+    return value.endsWith('%')
+        ? number
+        : value.endsWith('px')
+          ? (number / fontSize) * 100
+          : Math.round(number * 10000) / 100
 }
 
 /**
@@ -644,7 +651,7 @@ function textAsHtmlBlock(html: string, style: EmailBlockStyle): JSONContent {
 }
 
 /** The same hosted icons the old editor's export links to, as an HTML block, so a footer looks the way it did. */
-function socialIconsHtml(values: Record<string, any>): string {
+function oldEditorSocialHtml(values: Record<string, any>): string {
     const iconType = String(values.icons?.iconType ?? 'circle-black').replace(/[^a-z-]/gi, '')
     const size = parsePx(values.iconSize) ?? 32
     const spacing = parsePx(values.spacing) ?? 5
@@ -662,6 +669,30 @@ function socialIconsHtml(values: Record<string, any>): string {
         .join(`<!--[if mso]></td><td style="padding-left:${spacing}px"><![endif]-->`)
     const side = align(values.align) ?? 'center'
     return `<div style="text-align:${side};font-size:0;line-height:0"><!--[if mso]><table role="presentation" align="${side}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->${cells}<!--[if mso]></td></tr></table><![endif]--></div>`
+}
+
+/** The old editor's social block as this editor's own, when every icon and the style are ones we host. */
+function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
+    const iconStyle = safeSocialStyle(values.icons?.iconType ?? 'circle')
+    const oldIcons: { name?: string; url?: string }[] = Array.isArray(values.icons?.icons) ? values.icons.icons : []
+    const icons = oldIcons.map((icon) => ({ network: socialNetworkFromOldEditorName(icon.name)?.key, url: icon.url }))
+    if (!iconStyle || !icons.length || icons.some((icon) => !icon.network)) {
+        return null
+    }
+    return {
+        type: 'emailSocial',
+        attrs: {
+            icons: icons.map((icon) => ({ network: icon.network, url: String(icon.url ?? '') })),
+            iconStyle,
+            iconSize: parsePx(values.iconSize) ?? 32,
+            spacing: parsePx(values.spacing) ?? 5,
+            emailStyle: compact({
+                textAlign: align(values.align) ?? 'center',
+                padding: containerPadding(values),
+                backgroundColor: values.backgroundColor || undefined,
+            }),
+        },
+    }
 }
 
 function hexColor(value: unknown, fallback: string): string {
@@ -1204,16 +1235,21 @@ function convertContentBlocksWithoutPhone(
                 },
             ]
         }
-        case 'social':
+        case 'social': {
+            const native = nativeSocialIcons(values)
+            if (native) {
+                return [native]
+            }
             return [
                 {
                     type: 'emailHtml',
                     attrs: {
-                        html: socialIconsHtml(values),
+                        html: oldEditorSocialHtml(values),
                         emailStyle: compact({ padding: containerPadding(values), inheritText: true }),
                     },
                 },
             ]
+        }
         case 'menu':
             return menuBlocks(values)
         case 'custom':
@@ -1317,13 +1353,16 @@ function hasOldRowMarkup(node: JSONContent): boolean {
 const HTML_WRAP_BODY_ID = 'html-wrap-body'
 
 /** The whole email as one HTML block, sent exactly as the old editor exported it. */
-function wholeEmailAsHtml(storedHtml: string, reasons: string[]): EmailDocumentConversion {
+function wholeEmailAsHtml(storedHtml: string, reasons: string[], ownPlainText = false): EmailDocumentConversion {
     return {
         document: {
             version: EMAIL_DOCUMENT_VERSION,
             doc: {
                 type: 'doc',
-                attrs: { page: { oldEditorStyles: true, htmlAsWritten: true } },
+                attrs: {
+                    page: { oldEditorStyles: true, htmlAsWritten: true },
+                    ...(ownPlainText ? { ownPlainText } : {}),
+                },
                 content: [{ type: 'emailHtml', attrs: { html: storedHtml.trim(), emailStyle: null } }],
             },
         },
@@ -1336,10 +1375,12 @@ function wholeEmailAsHtml(storedHtml: string, reasons: string[]): EmailDocumentC
 /**
  * Builds a document from an old-editor design. A row the new editor can't rebuild keeps the old editor's own html for
  * it, so every email converts and sends the same. Nothing is saved until a person accepts the result.
+ * `textFromOutside` is plain text that came with the html, and edits leave it alone unless it only repeats the html.
  */
 export function unlayerToEmailDocument(
     design: Record<string, any> | null | undefined,
-    storedHtml?: string | null
+    storedHtml?: string | null,
+    textFromOutside?: string
 ): EmailDocumentConversion {
     const body = design?.body
     if (!body && !storedHtml?.trim()) {
@@ -1363,7 +1404,7 @@ export function unlayerToEmailDocument(
         contents[0].type === 'html' &&
         storedHtml?.trim()
     ) {
-        return wholeEmailAsHtml(storedHtml, [])
+        return wholeEmailAsHtml(storedHtml, [], !!textFromOutside && !isTextOfHtml(textFromOutside, storedHtml))
     }
     if (!body || !Array.isArray(body.rows)) {
         return storedHtml?.trim()
@@ -1649,10 +1690,14 @@ export function unlayerToEmailDocument(
         page.wrapFullHtml = true
     }
 
+    // Plain text someone wrote themselves stays theirs, so a visual edit doesn't replace it with the html's text.
+    const ownPlainText =
+        keepsOwnPlainText(design) ||
+        (!!textFromOutside && !!storedHtml?.trim() && !isTextOfHtml(textFromOutside, storedHtml))
     if (unsupported.size) {
         // The rows can't be matched to the exported html, so the email as a whole keeps it.
         return storedHtml?.trim()
-            ? wholeEmailAsHtml(storedHtml, [...unsupported])
+            ? wholeEmailAsHtml(storedHtml, [...unsupported], ownPlainText)
             : { document: null, unsupported: [...unsupported], notKept: [...notKept] }
     }
     // The old editor's rows lay out with the page styles it exported, such as its column widths. An HTML block can hold
@@ -1663,17 +1708,17 @@ export function unlayerToEmailDocument(
     }
     const doc: JSONContent = {
         type: 'doc',
-        attrs: { page },
+        attrs: { page, ...(ownPlainText ? { ownPlainText } : {}) },
         content: content.length ? content : [{ type: 'paragraph' }],
     }
     // A design can fall behind its html, for example after the html was changed through the API. The html is what
     // people receive, so it wins.
     if (storedHtml?.trim() && sentContent(renderEmailHtml(doc)) !== sentContent(storedHtml)) {
-        return wholeEmailAsHtml(storedHtml, ['a design that no longer matches the email'])
+        return wholeEmailAsHtml(storedHtml, ['a design that no longer matches the email'], ownPlainText)
     }
     // Html the old editor didn't write only shares its words with the design, not its layout.
     if (storedHtml?.trim() && !exportedByOldEditor) {
-        return wholeEmailAsHtml(storedHtml, [])
+        return wholeEmailAsHtml(storedHtml, [], ownPlainText)
     }
     return {
         document: { version: EMAIL_DOCUMENT_VERSION, doc },

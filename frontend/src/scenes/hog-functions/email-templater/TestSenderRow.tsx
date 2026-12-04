@@ -1,7 +1,5 @@
-import { IconExternal } from '@posthog/icons'
+import { IconPlus } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
-
-import { urls } from 'scenes/urls'
 
 import { EmailHeaderRow } from './EmailHeaderRow'
 import { EmailSender, isSendingStopped, sendingStoppedWarning } from './emailSenderFields'
@@ -11,9 +9,11 @@ import { sandboxSenderHint } from './sandboxSenderOptions'
 export function TestSenderRow({
     sandbox,
     senders,
+    onAddSender,
 }: {
     sandbox: SandboxSenderChoice
     senders: EmailSender[]
+    onAddSender: () => void
 }): JSX.Element {
     const unverified = senders
         .filter((sender) => sender.config?.verified !== true && !isSendingStopped(sender))
@@ -32,7 +32,8 @@ export function TestSenderRow({
                     ) : null}
                     {stopped ? <span className="min-w-0 break-words text-warning">{stopped}</span> : null}
                     <span className="min-w-0 break-words">
-                        Save your changes, then reload this page after you verify a sender.
+                        {sandbox.nextStepNote ??
+                            "Save your changes and wait until they're saved. Reload this page after you verify a sender."}
                     </span>
                 </div>
             </div>
@@ -40,9 +41,8 @@ export function TestSenderRow({
                 size="xsmall"
                 type="secondary"
                 className="shrink-0"
-                to={urls.workflows('channels')}
-                targetBlank
-                icon={<IconExternal />}
+                onClick={onAddSender}
+                icon={<IconPlus />}
                 data-attr="workflow-email-test-sender-add"
             >
                 Add new email sender

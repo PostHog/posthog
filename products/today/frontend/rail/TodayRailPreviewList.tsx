@@ -1,13 +1,19 @@
 import { useActions } from 'kea'
+import { useEffect, useRef } from 'react'
 
-import { Button, Heading, ScrollArea, Skeleton, Text } from '@posthog/quill'
+import { Button, ScrollArea, Separator, Skeleton, Text } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { sidebarRowClassName } from '~/layout/today/sidebar/SidebarOption'
 import { SidebarRowIcon } from '~/layout/today/sidebar/SidebarRow'
+import { TodayHoverCardHeader } from '~/layout/today/TodayHoverCardHeader'
 import { TodayPaneGroupLabel } from '~/layout/today/TodayPaneGroupLabel'
+import { TODAY_PANE_INTROS } from '~/layout/today/todayPaneIntros'
+import { TODAY_PANES } from '~/layout/today/todayRailItems'
 import { TodayRailPane, todayShellLogic } from '~/layout/today/todayShellLogic'
+
+import { todayRailCardLogic } from './todayRailCardLogic'
 
 export interface TodayRailPreviewItem {
     name: string
@@ -17,7 +23,6 @@ export interface TodayRailPreviewItem {
 
 export function TodayRailPreviewList({
     pane,
-    title,
     pins,
     recents,
     loading = false,
@@ -25,43 +30,53 @@ export function TodayRailPreviewList({
     onAction,
 }: {
     pane: TodayRailPane
-    title: string
     pins: TodayRailPreviewItem[]
     recents: TodayRailPreviewItem[]
     loading?: boolean
     failed?: boolean
     onAction: () => void
-}): JSX.Element | null {
+}): JSX.Element {
     const { setPickedPane } = useActions(todayShellLogic)
-    const pinnedHrefs = new Set(pins.map((item) => item.href))
+    const intro = TODAY_PANE_INTROS[pane]
+    const { cardShown, itemOpened } = useActions(todayRailCardLogic)
     const sections = [
-        { label: 'Recents', items: recents.filter((item) => !pinnedHrefs.has(item.href)) },
-        { label: 'Pinned', items: pins },
+        { key: 'pinned' as const, label: 'Pinned', items: pins },
+        { key: 'recents' as const, label: 'Recents', items: recents },
     ].filter((section) => section.items.length > 0)
+    const shownFor = useRef<TodayRailPane | null>(null)
 
-    if (sections.length === 0 && !loading && !failed) {
-        return null
-    }
+    // Every card counts, an intro-only card too, so the counts say how often a card had nothing to list.
+    useEffect(() => {
+        if (!loading && shownFor.current !== pane) {
+            shownFor.current = pane
+            cardShown(pane, recents.length, pins.length)
+        }
+    }, [pane, loading, recents.length, pins.length, cardShown])
 
     return (
         <div
             className="group/colorful-product-icons colorful-product-icons-true flex min-h-0 flex-col"
             data-attr="today-rail-hover-card"
         >
-            <Heading size="sm" className="shrink-0 px-3 pt-2.5 pb-1" render={<h3 className="m-0" />}>
-                {title}
-            </Heading>
+            <TodayHoverCardHeader
+                icon={TODAY_PANES[pane].icon}
+                title={intro.title}
+                description={intro.description}
+                className="shrink-0"
+            />
+            {/* A direct child of the card, so it runs edge to edge. */}
+            {(sections.length > 0 || loading || failed) && <Separator className="shrink-0" />}
             {sections.length > 0 && (
                 <ScrollArea
                     className="min-h-0"
-                    viewportClassName="max-h-[min(20rem,calc(var(--available-height,20rem)-3rem))] overscroll-contain"
+                    viewportClassName="max-h-[min(20rem,calc(var(--available-height,20rem)-6rem))] overscroll-contain"
                 >
                     <div className="px-1 pb-1">
                         {sections.map((section, index) => (
-                            <div key={section.label} role="group" aria-label={section.label}>
+                            <div key={section.key} role="group" aria-label={section.label}>
                                 <TodayPaneGroupLabel first={index === 0}>{section.label}</TodayPaneGroupLabel>
                                 <div className="flex flex-col gap-px">
-                                    {section.items.map((item) => (
+                                    {section.items.map((item, position) => (
                                         <Button
                                             key={item.href}
                                             size="row"
@@ -69,9 +84,17 @@ export function TodayRailPreviewList({
                                             nativeButton={false}
                                             render={<LinkPrimitive to={item.href} />}
                                             className={sidebarRowClassName('default')}
-                                            onClickCapture={onAction}
+                                            onClickCapture={(event) => {
+                                                itemOpened(pane, section.key, position, event.metaKey || event.ctrlKey)
+                                                onAction()
+                                            }}
                                             onClick={() => setPickedPane(pane)}
-                                            onAuxClick={(event) => event.button === 1 && onAction()}
+                                            onAuxClick={(event) => {
+                                                if (event.button === 1) {
+                                                    itemOpened(pane, section.key, position, true)
+                                                    onAction()
+                                                }
+                                            }}
                                             title={item.name}
                                             data-attr="today-rail-preview-item"
                                         >

@@ -10,7 +10,10 @@ import { scoutDisplayName } from '@posthog/agent-contracts/scout-names'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { pluralize } from 'lib/utils/strings'
 
-import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals/frontend/generated/api.schemas'
+import type {
+    SignalScoutConfigApi as SignalScoutConfig,
+    SignalsScoutRunsListParams,
+} from 'products/signals/frontend/generated/api.schemas'
 
 import { SignalScoutRunStatus, SignalScoutRunSummary } from '../types'
 import { formatCredits, usdToCredits } from './credits'
@@ -34,14 +37,14 @@ export {
  * that gets shorter the busier the rest of the fleet is. Counting per scout gives each the same
  * depth whatever its cadence.
  */
-export const SCOUT_RUNS_PER_SCOUT = 25
+export const SCOUT_RUNS_PER_SCOUT = 100
 
-/** Label for per-scout stats, e.g. "last 25 runs". */
+/** Label for per-scout stats, e.g. "last 100 runs". */
 export const SCOUT_RUNS_PER_SCOUT_LABEL = `last ${SCOUT_RUNS_PER_SCOUT} runs`
 
 /**
  * The span every fleet-level number on the roster describes: runs, reports filed and edited, and
- * scratchpad entries learned. Per-scout depth is a run count, but summing "last 25 each" across a
+ * scratchpad entries learned. Per-scout depth is a run count, but summing "last 100 each" across a
  * fleet is bounded by fleet size, so the fleet headline needs a common time span - and a week is
  * the shortest one that gives a daily scout enough runs to say anything.
  */
@@ -217,6 +220,32 @@ export function isRunStuck(run: SignalScoutRunSummary, now: Date): boolean {
     return duration !== null && duration >= STUCK_THRESHOLD_SECONDS
 }
 
+/** Mirrors `STALE_RUN_CUTOFF_S` in the scout harness: an unfinished run older than this blocks nothing. */
+const LIVE_RUN_CUTOFF_MS = 2 * (30 * 60 + 16 * 60) * 1000
+
+/**
+ * The run that holds the scout's lane, matched to the backend's `live_lane_runs`: queued or running,
+ * not a private trial, and inside the stale cutoff. This is the run the stop route cancels, and the
+ * run that makes the backend refuse Run now.
+ */
+export function liveLaneRun(runs: SignalScoutRunSummary[], now: Date): SignalScoutRunSummary | null {
+    const cutoff = now.getTime() - LIVE_RUN_CUTOFF_MS
+    let live: SignalScoutRunSummary | null = null
+    for (const run of runs) {
+        if (isSettledRun(run) || run.metadata?.scout_trial) {
+            continue
+        }
+        const createdAt = Math.min(new Date(run.created_at).getTime(), new Date(run.started_at).getTime())
+        if (!(createdAt >= cutoff)) {
+            continue
+        }
+        if (!live || run.created_at > live.created_at) {
+            live = run
+        }
+    }
+    return live
+}
+
 // ── Report channel (emit_report / edit_report) ───────────────────────────────
 // A second emit channel: instead of a weak `emit_signal` finding (which drives `emitted_count`), an
 // opted-in scout authors a full inbox report directly (`emitted_report_ids`) or edits an existing one
@@ -292,8 +321,8 @@ export type ScoutRunFilter = 'all' | 'emitted' | 'quiet' | 'failed'
 /**
  * Whether a run belongs under a given filter chip. Emitted/Quiet split completed runs by whether they
  * produced any output — a weak finding OR report-channel activity (authored/edited a report); Failed is
- * any failed/cancelled run. There is no server-side `status` filter yet (api gap 1), so the detail view
- * filters its window client-side.
+ * any failed/cancelled run. The detail view filters its polled window with this, and asks the runs list
+ * for older pages with `runFilterQuery`, which must keep the same meaning.
  */
 export function runMatchesFilter(run: SignalScoutRunSummary, filter: ScoutRunFilter): boolean {
     const status = normalizeRunStatus(run.status)
@@ -307,6 +336,38 @@ export function runMatchesFilter(run: SignalScoutRunSummary, filter: ScoutRunFil
         case 'failed':
             return status === 'failed'
     }
+}
+
+/** The runs list filters that return the same runs `runMatchesFilter` keeps for a chip. */
+export function runFilterQuery(filter: ScoutRunFilter): Pick<SignalsScoutRunsListParams, 'emitted' | 'status'> {
+    switch (filter) {
+        case 'all':
+            return {}
+        case 'emitted':
+            return { emitted: true }
+        case 'quiet':
+            return { emitted: false, status: 'completed' }
+        case 'failed':
+            return { status: 'failed' }
+    }
+}
+
+/**
+ * The oldest of these runs by `(created_at, run_id)`, the order the runs list pages in. Its two fields
+ * are the `date_to` / `before_id` cursor for the next older page.
+ */
+export function oldestRun(runs: SignalScoutRunSummary[]): SignalScoutRunSummary | null {
+    let oldest: SignalScoutRunSummary | null = null
+    for (const run of runs) {
+        if (
+            oldest === null ||
+            run.created_at < oldest.created_at ||
+            (run.created_at === oldest.created_at && run.run_id < oldest.run_id)
+        ) {
+            oldest = run
+        }
+    }
+    return oldest
 }
 
 export function scoutRunOutcomeLabel(run: SignalScoutRunSummary, now: Date): string {
@@ -445,6 +506,8 @@ export interface ScoutRollup {
     completedCount: number
     failedCount: number
     emittedCount: number
+    /** Messages the scout's runs in the window sent through its routes. */
+    sentMessageCount: number
     /** Distinct reports authored via `emit_report` across the window (a report authored once, even if
      * later edited, counts here). Deduped across runs since the same report can recur run-to-run. */
     authoredReportIds: Set<string>
@@ -462,6 +525,7 @@ function emptyRollup(): ScoutRollup {
         completedCount: 0,
         failedCount: 0,
         emittedCount: 0,
+        sentMessageCount: 0,
         authoredReportIds: new Set(),
         editedReportIds: new Set(),
         latestRun: null,
@@ -492,6 +556,7 @@ export function computeScoutRollups(runs: SignalScoutRunSummary[]): Map<string, 
             rollup.failedCount += 1
         }
         rollup.emittedCount += run.emitted_count ?? 0
+        rollup.sentMessageCount += run.sent_message_count ?? 0
         for (const reportId of run.emitted_report_ids ?? []) {
             rollup.authoredReportIds.add(reportId)
         }
@@ -880,5 +945,5 @@ Use the exploring-scouts skill from the PostHog MCP to dig into the \`${skillNam
 - Scratchpad memory the fleet holds that relates to this scout
 - Whether its scope, thresholds, and schedule look right – suggest tuning if not
 
-Lead with a short verdict. If the skill is unavailable, fall back to the signals-scout MCP tools directly (config list, runs list, run emissions, scratchpad search).`
+Lead with a short verdict. If the skill is unavailable, fall back to the scout MCP tools directly: \`scout-config-list\`, \`scout-runs-list\`, \`scout-runs-recent-emissions\`, and \`scout-scratchpad-search\`.`
 }

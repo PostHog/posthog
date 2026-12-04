@@ -157,8 +157,6 @@ def _ensure_django_setup() -> None:
     - ``OPT_OUT_CAPTURE=1`` disables ``posthoganalytics`` self-capture
       (skips ``initialize_self_capture_api_token`` Postgres call in
       ``PostHogConfig.ready``).
-    - ``SKIP_ASYNC_MIGRATIONS_SETUP=1`` skips the migration-readiness
-      Postgres queries.
     - ``SANDBOX_PROVIDER=docker`` makes the module-level
       ``Sandbox = get_sandbox_class()`` in sandbox.py avoid importing
       ``modal_sandbox``.
@@ -169,7 +167,6 @@ def _ensure_django_setup() -> None:
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "posthog.settings")
     os.environ.setdefault("SANDBOX_PROVIDER", "docker")
     os.environ.setdefault("OPT_OUT_CAPTURE", "1")
-    os.environ.setdefault("SKIP_ASYNC_MIGRATIONS_SETUP", "1")
     import django  # noqa: PLC0415
 
     django.setup()

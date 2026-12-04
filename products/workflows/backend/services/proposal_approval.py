@@ -18,6 +18,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.facade.enums import WorkflowProposalStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
 from products.workflows.backend.services.workflow_proposals import (
@@ -72,6 +73,13 @@ def approve_proposal(
         merged = merge_proposal_content(snapshot_flow_content(locked), staged.changes)
         # Create validated the merge against the graph as it was then; it can have moved since.
         check_runnable(merged)
+        require_broadcast_shape(
+            team_id=locked.team_id,
+            origin_product=locked.origin_product,
+            actions=merged.get("actions"),
+            edges=merged.get("edges"),
+            previous=(locked.actions, locked.edges),
+        )
         locked.draft = merged
         locked.draft_updated_at = timezone.now()
         # Proposal content carries no secrets, so the draft re-attaches them from live on publish.

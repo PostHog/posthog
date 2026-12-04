@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
+import posthog.tasks.event_definitions as event_definitions_task
 from posthog.models import ActivityLog, Team
 from posthog.models.event_filter_config import EventFilterConfig, EventFilterMode
 from posthog.tasks.event_definitions import (
@@ -16,7 +17,9 @@ from posthog.tasks.event_definitions import (
     delete_scheduled_event_definitions,
 )
 
-from ee.models.event_definition import EnterpriseEventDefinition
+from products.event_definitions.backend.facade.api import get_definition_metadata, update_definition_metadata
+from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
+from products.event_definitions.backend.models import EventDefinition
 
 
 def _drop_tree(event_name: str) -> dict:
@@ -27,21 +30,28 @@ def _drop_tree(event_name: str) -> dict:
 
 
 class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
-    def _scheduled_definition(
-        self, due_since: timedelta = timedelta(minutes=5), **kwargs: Any
-    ) -> EnterpriseEventDefinition:
+    def _scheduled_definition(self, due_since: timedelta = timedelta(minutes=5), **kwargs: Any) -> EventDefinition:
         scheduled_deletion_at = timezone.now() - due_since
-        return EnterpriseEventDefinition.objects.create(
+        definition = EventDefinition.objects.create(
             team=self.team,
             project=self.project,
             name="spam_event",
-            hidden=True,
             scheduled_deletion_at=scheduled_deletion_at,
             ingestion_stopped_at=scheduled_deletion_at - SCHEDULED_DELETION_DELAY,
             **kwargs,
         )
+        self._set_hidden(definition, True)
+        return definition
 
-    def _assert_retried_later(self, definition: EnterpriseEventDefinition) -> None:
+    def _set_hidden(self, definition: EventDefinition, hidden: bool) -> None:
+        update_definition_metadata(
+            "event",
+            [definition.pk],
+            lambda _current: DefinitionMetadataChange(metadata={"hidden": hidden}),
+            updated_by_id=None,
+        )
+
+    def _assert_retried_later(self, definition: EventDefinition) -> None:
         definition.refresh_from_db()
         assert definition.scheduled_deletion_at is not None
         # Moved to the back of the queue, so it no longer blocks definitions that became due later
@@ -67,7 +77,7 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
         delete_scheduled_event_definitions()
 
-        assert not EnterpriseEventDefinition.objects.filter(pk=definition.pk).exists()
+        assert not EventDefinition.objects.filter(pk=definition.pk).exists()
         log = ActivityLog.objects.get(team_id=self.team.id, scope="EventDefinition", item_id=str(definition.id))
         assert log.activity == "deleted"
         assert log.user is None
@@ -82,7 +92,7 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
         delete_scheduled_event_definitions()
 
-        assert not EnterpriseEventDefinition.objects.filter(pk=definition.pk).exists()
+        assert not EventDefinition.objects.filter(pk=definition.pk).exists()
 
     def test_keeps_a_definition_that_is_not_due(self) -> None:
         definition = self._scheduled_definition(due_since=-timedelta(minutes=5))
@@ -90,7 +100,7 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
         delete_scheduled_event_definitions()
 
-        assert EnterpriseEventDefinition.objects.filter(pk=definition.pk).exists()
+        assert EventDefinition.objects.filter(pk=definition.pk).exists()
 
     def test_tries_again_later_when_the_event_is_no_longer_dropped(self) -> None:
         definition = self._scheduled_definition()
@@ -158,14 +168,29 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
     def test_cancels_when_someone_unhid_the_event(self) -> None:
         definition = self._scheduled_definition()
-        definition.hidden = False
-        definition.save()
+        self._set_hidden(definition, False)
         self._drop_in(self.team)
 
         delete_scheduled_event_definitions()
 
         definition.refresh_from_db()
         assert definition.scheduled_deletion_at is None
+
+    def test_a_cancel_keeps_a_schedule_set_after_the_run_read_the_definition(self) -> None:
+        definition = self._scheduled_definition()
+        self._set_hidden(definition, False)
+        rescheduled_at = timezone.now() + SCHEDULED_DELETION_DELAY
+        real_process = event_definitions_task._process
+
+        def stop_again_then_process(read: EventDefinition, hidden: bool, now: Any) -> None:
+            EventDefinition.objects.filter(pk=definition.pk).update(scheduled_deletion_at=rescheduled_at)
+            real_process(read, hidden, now)
+
+        with patch.object(event_definitions_task, "_process", side_effect=stop_again_then_process):
+            delete_scheduled_event_definitions()
+
+        definition.refresh_from_db()
+        assert definition.scheduled_deletion_at == rescheduled_at
 
     def test_gives_up_and_keeps_the_event_hidden(self) -> None:
         definition = self._scheduled_definition()
@@ -176,4 +201,4 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
         definition.refresh_from_db()
         assert definition.scheduled_deletion_at is None
-        assert definition.hidden is True
+        assert get_definition_metadata("event", [definition.pk])[str(definition.pk)].hidden is True

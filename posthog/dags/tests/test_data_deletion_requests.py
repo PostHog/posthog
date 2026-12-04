@@ -15,12 +15,14 @@ import time_machine
 from unittest.mock import Mock, patch
 
 from django.conf import settings as django_settings
+from django.test import override_settings
 from django.utils import timezone
 
 import dagster
 from clickhouse_driver import Client
 from dagster import build_op_context
 
+from posthog.hogql.database.schema.flag_evaluations import FLAG_EVALUATIONS_COMPLETE_DAYS
 from posthog.hogql.test.utils import native_stored_document
 
 from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
@@ -36,11 +38,14 @@ from posthog.dags.data_deletion_requests import (
     HogQLEventRemovalContext,
     PersonRemovalContext,
     PropertyRemovalTarget,
+    _claim_deferred_event_removal,
+    _claim_hogql_event_removal,
     _cleaned_select_list,
-    _holds_rows,
+    _event_removal_placements,
     _json_drop_keys_expr,
     _presence_params,
     _property_removal_where,
+    _queue_events_for_deferred_deletion,
     _refuse_property_removal_unsweepable,
     _ShardStaging,
     _target_presence_clause,
@@ -49,6 +54,7 @@ from posthog.dags.data_deletion_requests import (
     cleanup_property_removal_staging,
     complete_event_deletion,
     copy_property_removal_shard,
+    data_deletion_request_deferred_event_removal,
     data_deletion_request_event_removal,
     data_deletion_request_hogql_event_removal,
     data_deletion_request_person_removal,
@@ -63,7 +69,6 @@ from posthog.dags.data_deletion_requests import (
     get_event_removal_shards,
     get_property_removal_shards,
     load_deletion_request,
-    load_hogql_event_removal_request,
     load_person_removal_request,
     load_property_removal_request,
     reingest_property_removal_shard,
@@ -72,6 +77,8 @@ from posthog.dags.data_deletion_requests import (
 )
 from posthog.dags.deletes import deletes_job
 from posthog.dags.tests.conftest import insert_flag_evaluations
+from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, preview_event_deletion
+from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.data_deletion_request import (
     DataDeletionRequest,
     ExecutionMode,
@@ -81,14 +88,16 @@ from posthog.models.data_deletion_request import (
     count_remaining_for_request,
 )
 from posthog.models.deletion_targets import (
+    AI_EVENTS,
     EVENTS,
     EVENTS_JSON,
+    EXPERIMENT_EXPOSURES,
+    EXPERIMENT_METRIC_EVENTS,
     FLAG_EVALUATIONS,
     PERSONAL_DATA_TARGETS,
     DeletionTarget,
     TargetPlacement,
     UnreachableTargetError,
-    count_surviving_rows,
     placement_for,
     resolve_placements,
 )
@@ -187,19 +196,6 @@ def _truncate_flag_evaluations(client: Client) -> None:
 
 def _truncate_adhoc_events_deletion(client: Client) -> None:
     client.execute(f"TRUNCATE TABLE IF EXISTS {ADHOC_EVENTS_DELETION_TABLE}")
-
-
-def _insert_events_json_rows(rows: list[tuple], client: Client) -> None:
-    for team_id, event, uuid, timestamp, properties in rows:
-        client.execute(
-            "INSERT INTO sharded_events_json (team_id, event, uuid, timestamp, properties) "
-            "SELECT %(team_id)s, %(event)s, %(uuid)s, %(timestamp)s, %(properties)s",
-            {"team_id": team_id, "event": event, "uuid": uuid, "timestamp": timestamp, "properties": properties},
-        )
-
-
-def _truncate_events_json(client: Client) -> None:
-    client.execute("TRUNCATE TABLE IF EXISTS sharded_events_json")
 
 
 def _adhoc_pending_uuids(team_id: int, client: Client) -> set:
@@ -316,7 +312,7 @@ def test_load_deletion_request_rejects_property_removal():
 
 
 @pytest.mark.django_db
-def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
+def test_claim_hogql_event_removal_snapshots_query_and_creator(user):
     request = DataDeletionRequest.objects.create(
         team_id=user.current_team_id,
         request_type=RequestType.HOGQL_EVENT_REMOVAL,
@@ -327,10 +323,9 @@ def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
         status=RequestStatus.APPROVED,
     )
 
-    context = build_op_context()
-    loaded = load_hogql_event_removal_request(context, DataDeletionRequestConfig(request_id=str(request.pk)))
+    claimed = _claim_hogql_event_removal(str(request.pk), "run-1", None)
 
-    assert loaded == HogQLEventRemovalContext(
+    assert claimed == HogQLEventRemovalContext(
         request_id=str(request.pk),
         team_id=user.current_team_id,
         created_by_id=user.pk,
@@ -339,40 +334,42 @@ def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
     )
     request.refresh_from_db()
     assert request.status == RequestStatus.IN_PROGRESS
-    assert request.last_dagster_run_id == context.run_id
+    assert request.last_dagster_run_id == "run-1"
 
 
 @pytest.mark.django_db
-def test_creatorless_hogql_request_fails_and_does_not_block_pickup(user):
-    creatorless = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now() - timedelta(minutes=1),
-    )
-    next_request = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        created_by=user,
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now(),
-    )
+def test_hogql_batch_fails_a_creatorless_request_and_queues_the_rest(user):
+    def approved_request(**fields) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=user.current_team_id,
+            request_type=RequestType.HOGQL_EVENT_REMOVAL,
+            execution_mode=ExecutionMode.DEFERRED,
+            hogql_query="SELECT uuid FROM events",
+            status=RequestStatus.APPROVED,
+            **fields,
+        )
 
-    with pytest.raises(dagster.Failure, match="has no creator"):
-        load_hogql_event_removal_request(build_op_context(), DataDeletionRequestConfig(request_id=str(creatorless.pk)))
+    creatorless = approved_request()
+    queued = approved_request(created_by=user)
 
+    with patch("posthog.dags.data_deletion_requests.sync_execute", return_value=0):
+        result = data_deletion_request_hogql_event_removal.execute_in_process(
+            run_config={
+                "ops": {
+                    "queue_hogql_event_removals": {
+                        "config": {"request_ids": ["not-a-request-id", str(creatorless.pk), str(queued.pk)]}
+                    }
+                }
+            },
+            raise_on_error=False,
+        )
+
+    assert not result.success
     creatorless.refresh_from_db()
+    queued.refresh_from_db()
     assert creatorless.status == RequestStatus.FAILED
     assert creatorless.attempt_count == 0
-    result = data_deletion_request_pickup_sensor(
-        dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
-    )
-    assert isinstance(result, dagster.RunRequest)
-    assert result.run_key == f"{next_request.pk}:{next_request.attempt_count}:0"
+    assert queued.status == RequestStatus.QUEUED
 
 
 @pytest.mark.django_db
@@ -397,6 +394,48 @@ def test_hogql_event_deletion_executor_wraps_compiled_select_and_uses_dedicated_
     assert params["_deletion_request_id"] == request_id
     assert execute.call_args.kwargs["team_id"] == team.pk
     assert execute.call_args.kwargs["ch_user"].value == "deletion_executor"
+    assert execute.call_args.kwargs["settings"]["max_execution_time"] == QUERY_BACKED_MAX_EXECUTION_TIME
+
+
+@pytest.mark.django_db
+def test_query_deletion_selects_flag_evaluations_rows_older_than_the_coverage_start(team, user):
+    distinct_id = f"erase-{uuid4()}"
+    timestamp = datetime.now(UTC) - timedelta(days=FLAG_EVALUATIONS_COMPLETE_DAYS + 10)
+    sync_execute(
+        "INSERT INTO writable_flag_evaluations (team_id, distinct_id, person_id, uuid, timestamp) VALUES",
+        [(team.pk, distinct_id, uuid4(), uuid4(), timestamp)],
+    )
+
+    with patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True):
+        count = preview_event_deletion(
+            query=f"SELECT uuid FROM posthog.flag_evaluations WHERE distinct_id = '{distinct_id}'",
+            variables={},
+            team=team,
+            user=user,
+        )
+
+    assert count == 1
+
+
+@pytest.mark.django_db
+def test_query_deletion_selects_events_older_than_the_events_retention_window(team, user):
+    distinct_id = f"erase-{uuid4()}"
+    team.event_retention_months = 12
+    team.save()
+    sync_execute(
+        "INSERT INTO writable_events (team_id, event, uuid, timestamp, distinct_id) VALUES",
+        [(team.pk, "old event", uuid4(), datetime.now(UTC) - timedelta(days=400), distinct_id)],
+    )
+
+    with override_settings(EVENTS_DATA_RETENTION_ENFORCED=True):
+        count = preview_event_deletion(
+            query=f"SELECT uuid FROM events WHERE distinct_id = '{distinct_id}'",
+            variables={},
+            team=team,
+            user=user,
+        )
+
+    assert count == 1
 
 
 @pytest.mark.django_db
@@ -424,16 +463,28 @@ def test_hogql_event_deletion_executor_rejects_invalid_output_before_insert(team
 
 
 @pytest.mark.django_db
-def test_pickup_sensor_routes_hogql_event_removal_request(user):
-    request = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        created_by=user,
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now(),
-    )
+@pytest.mark.parametrize("other_kind_between", [False, True])
+def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user, other_kind_between):
+    now = timezone.now()
+
+    def approved_request(request_type: RequestType, approved_days_ago: int) -> DataDeletionRequest:
+        fields: dict = (
+            {"hogql_query": "SELECT uuid FROM events", "execution_mode": ExecutionMode.DEFERRED}
+            if request_type == RequestType.HOGQL_EVENT_REMOVAL
+            else {"events": ["$pageview"], "start_time": now - timedelta(days=7), "end_time": now}
+        )
+        return DataDeletionRequest.objects.create(
+            team_id=user.current_team_id,
+            request_type=request_type,
+            created_by=user,
+            status=RequestStatus.APPROVED,
+            approved_at=now - timedelta(days=approved_days_ago),
+            **fields,
+        )
+
+    first = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=3)
+    approved_request(RequestType.EVENT_REMOVAL, approved_days_ago=2 if other_kind_between else 0)
+    second = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=1)
 
     result = data_deletion_request_pickup_sensor(
         dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
@@ -441,8 +492,10 @@ def test_pickup_sensor_routes_hogql_event_removal_request(user):
 
     assert isinstance(result, dagster.RunRequest)
     assert result.job_name == data_deletion_request_hogql_event_removal.name
-    assert "load_hogql_event_removal_request" in result.run_config["ops"]
-    assert result.run_key == f"{request.pk}:{request.attempt_count}:0"
+    assert result.run_config["ops"]["queue_hogql_event_removals"]["config"]["request_ids"] == (
+        [str(first.pk)] if other_kind_between else [str(first.pk), str(second.pk)]
+    )
+    assert result.run_key == f"{first.pk}:{first.attempt_count}:0"
 
 
 @pytest.mark.django_db
@@ -817,6 +870,93 @@ def test_full_job_event_deletion_deferred(cluster: ClickhouseCluster):
 
 
 @pytest.mark.django_db
+def test_deferred_batch_queues_each_request_and_fails_only_the_broken_one(cluster: ClickhouseCluster):
+    now = datetime.now()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+    pageview_uuids = [uuid4() for _ in range(3)]
+    cluster.any_host(
+        partial(_insert_events, [(DEFERRED_TEAM_ID, "$pageview", u, now - timedelta(hours=1)) for u in pageview_uuids])
+    ).result()
+
+    def deferred_request(event: str, status: RequestStatus = RequestStatus.APPROVED) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=DEFERRED_TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=[event],
+            start_time=now - timedelta(days=7),
+            end_time=now + timedelta(minutes=1),
+            status=status,
+            execution_mode=ExecutionMode.DEFERRED,
+        )
+
+    queued = deferred_request("$pageview")
+    broken = deferred_request("$identify")
+    not_approved = deferred_request("$pageleave", status=RequestStatus.PENDING)
+
+    def fail_for_broken(context, cluster, deletion_request):
+        if deletion_request.request_id == str(broken.pk):
+            raise Exception("queueing failed")
+        return _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+
+    with patch("posthog.dags.data_deletion_requests._queue_events_for_deferred_deletion", side_effect=fail_for_broken):
+        result = data_deletion_request_deferred_event_removal.execute_in_process(
+            run_config={
+                "ops": {
+                    "queue_deferred_event_removals": {
+                        "config": {"request_ids": [str(r.pk) for r in (broken, queued, not_approved)]}
+                    }
+                }
+            },
+            resources={"cluster": cluster},
+            raise_on_error=False,
+        )
+
+    assert not result.success
+    statuses = {
+        r.pk: r.status for r in DataDeletionRequest.objects.filter(pk__in=[queued.pk, broken.pk, not_approved.pk])
+    }
+    assert statuses == {
+        queued.pk: RequestStatus.QUEUED,
+        broken.pk: RequestStatus.FAILED,
+        not_approved.pk: RequestStatus.PENDING,
+    }
+    assert cluster.any_host(partial(_adhoc_pending_uuids, DEFERRED_TEAM_ID)).result() == set(pageview_uuids)
+    assert cluster.any_host(partial(_adhoc_pending_request_ids, DEFERRED_TEAM_ID)).result() == {queued.pk}
+
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status, last_run, retry_of, claimed",
+    [
+        pytest.param(RequestStatus.APPROVED, None, None, True, id="approved"),
+        pytest.param(RequestStatus.FAILED, "run-1", None, False, id="failed_on_a_fresh_run"),
+        pytest.param(RequestStatus.FAILED, "run-1", "run-1", True, id="failed_by_the_parent_run"),
+        pytest.param(RequestStatus.IN_PROGRESS, "run-1", "run-1", True, id="stranded_by_the_parent_run"),
+        pytest.param(RequestStatus.FAILED, "run-0", "run-1", False, id="failed_by_another_run"),
+    ],
+)
+def test_deferred_batch_claims_what_its_parent_run_left_behind(status, last_run, retry_of, claimed):
+    request = DataDeletionRequest.objects.create(
+        team_id=DEFERRED_TEAM_ID,
+        request_type=RequestType.EVENT_REMOVAL,
+        events=["$pageview"],
+        start_time=timezone.now() - timedelta(days=7),
+        end_time=timezone.now(),
+        status=status,
+        execution_mode=ExecutionMode.DEFERRED,
+        last_dagster_run_id=last_run,
+    )
+
+    result = _claim_deferred_event_removal(str(request.pk), "run-2", retry_of)
+
+    request.refresh_from_db()
+    assert (result is not None) == claimed
+    assert request.status == (RequestStatus.IN_PROGRESS if claimed else status)
+
+
+@pytest.mark.django_db
 def test_verify_queued_request_promotes_when_events_gone(cluster: ClickhouseCluster):
     from posthog.models.data_deletion_request import verify_queued_request
 
@@ -888,24 +1028,15 @@ def test_verify_queued_job_promotes_in_window_and_skips_old(cluster: ClickhouseC
 
     recent = DataDeletionRequest.objects.create(**common)
     old = DataDeletionRequest.objects.create(**common)
-    old_hogql, _ = _deferred_hogql_flag_request("test-verify-queued-hogql")
-    old_hogql_past_ttl, _ = _deferred_hogql_flag_request("test-verify-queued-hogql-past-ttl")
-    DataDeletionRequest.objects.filter(pk=old_hogql_past_ttl.pk).update(
-        start_time=now - timedelta(days=400), end_time=now - timedelta(days=300)
-    )
-    DataDeletionRequest.objects.filter(pk__in=[old.pk, old_hogql.pk, old_hogql_past_ttl.pk]).update(
-        created_at=timezone.now() - timedelta(days=60)
-    )
+    DataDeletionRequest.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=60))
 
     result = verify_queued_deletion_requests_job.execute_in_process()
     assert result.success
 
-    for request in (recent, old, old_hogql, old_hogql_past_ttl):
+    for request in (recent, old):
         request.refresh_from_db()
     assert recent.status == RequestStatus.COMPLETED
     assert old.status == RequestStatus.QUEUED
-    assert old_hogql.status == RequestStatus.COMPLETED
-    assert old_hogql_past_ttl.status == RequestStatus.QUEUED
 
 
 def test_verify_queued_job_registered_in_clickhouse_location():
@@ -988,7 +1119,7 @@ def test_auto_approve_job_leaves_oversized_request_pending_but_refreshes_its_sta
     cluster.any_host(partial(_insert_events, events)).result()
     request = _pending_event_removal()
 
-    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_EVENTS", 2):
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 3):
         result = auto_approve_deletion_requests_job.execute_in_process()
     assert result.success
 
@@ -1040,7 +1171,7 @@ def test_auto_approve_sweep_does_not_let_stuck_requests_starve_new_ones(cluster:
     DataDeletionRequest.objects.filter(pk=stuck.pk).update(created_at=timezone.now() - timedelta(days=1))
 
     # One slot per tick, and a limit that keeps `stuck` permanently over it.
-    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_EVENTS", 2):
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 3):
         auto_approve_pending_requests(max_requests=1)
     # Second tick: the slot must go to the request that has never been looked at.
     auto_approve_pending_requests(max_requests=1)
@@ -1053,6 +1184,51 @@ def test_auto_approve_sweep_does_not_let_stuck_requests_starve_new_ones(cluster:
     cluster.any_host(_truncate_writable_events).result()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "uncounted_approved, expected",
+    [
+        (False, (RequestStatus.APPROVED, RequestStatus.PENDING)),
+        (True, (RequestStatus.PENDING, RequestStatus.PENDING)),
+    ],
+)
+def test_auto_approve_sweep_counts_queued_uuids_and_its_own_approvals_against_the_team_limit(
+    cluster: ClickhouseCluster, uncounted_approved: bool, expected: tuple[RequestStatus, RequestStatus]
+):
+    cluster.any_host(_truncate_writable_events).result()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+    now = datetime.now()
+    events = [(AUTO_APPROVE_TEAM_ID, "$pageview", uuid4(), now - timedelta(hours=i + 1)) for i in range(3)]
+    cluster.any_host(partial(_insert_events, events)).result()
+    cluster.any_host(
+        lambda client: client.execute(
+            f"INSERT INTO {ADHOC_EVENTS_DELETION_TABLE} (team_id, uuid) VALUES", [(AUTO_APPROVE_TEAM_ID, uuid4())]
+        )
+    ).result()
+    for status, execution_mode in [
+        (RequestStatus.APPROVED, ExecutionMode.IMMEDIATE),
+        (RequestStatus.QUEUED, ExecutionMode.DEFERRED),
+    ]:
+        _pending_event_removal(status=status, execution_mode=execution_mode, count=1_000)
+    if uncounted_approved:
+        _pending_event_removal(status=RequestStatus.APPROVED, execution_mode=ExecutionMode.DEFERRED, count=None)
+    first = _pending_event_removal()
+    second = _pending_event_removal()
+    DataDeletionRequest.objects.filter(pk=first.pk).update(created_at=timezone.now() - timedelta(minutes=1))
+
+    # 1 queued uuid + 3 for the first request stays under 7. The second request's 3 would reach it.
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 7):
+        outcome = auto_approve_pending_requests(max_requests=10)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert (first.status, second.status) == expected
+    assert outcome.approved == expected.count(RequestStatus.APPROVED)
+
+    cluster.any_host(_truncate_writable_events).result()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+
+
 def test_auto_approve_job_registered_in_clickhouse_location():
     from posthog.dags.locations.clickhouse import defs
 
@@ -1060,15 +1236,39 @@ def test_auto_approve_job_registered_in_clickhouse_location():
     assert any(schedule.name == "auto_approve_deletion_requests_schedule" for schedule in defs.schedules or [])
 
 
-def test_auto_approve_schedule_launches_a_run_on_tick():
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "candidate, launches",
+    [
+        pytest.param(None, False, id="no_candidate"),
+        pytest.param({"stats_calculated_at": None}, True, id="never_measured"),
+        pytest.param({"stats_calculated_at": timedelta(minutes=1)}, False, id="measured_this_tick"),
+        pytest.param({"stats_calculated_at": timedelta(minutes=29)}, True, id="measured_last_tick"),
+        pytest.param({"stats_calculated_at": None, "requires_approval": True}, False, id="opted_out"),
+    ],
+)
+def test_auto_approve_schedule_launches_a_run_only_when_a_candidate_is_due(candidate, launches):
     # A schedule function that returns nothing is registered and cronned exactly like a working one,
     # but Dagster skips every tick ("Schedule function returned an empty result") and the sweep never
     # runs. Nothing else here would notice.
+    if candidate is not None:
+        measured_ago = candidate.pop("stats_calculated_at")
+        DataDeletionRequest.objects.create(
+            team_id=TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=["$pageview"],
+            start_time=timezone.now() - timedelta(days=7),
+            end_time=timezone.now() - timedelta(days=1),
+            status=RequestStatus.PENDING,
+            stats_calculated_at=None if measured_ago is None else timezone.now() - measured_ago,
+            requires_approval=candidate.get("requires_approval", False),
+        )
+
     with dagster.build_schedule_context(scheduled_execution_time=None) as context:
         result = auto_approve_deletion_requests_schedule.evaluate_tick(context)
 
-    assert len(result.run_requests or []) == 1
-    assert result.skip_message is None
+    assert len(result.run_requests or []) == (1 if launches else 0)
+    assert (result.skip_message is None) == launches
 
 
 # ---------------------------------------------------------------------------
@@ -2986,7 +3186,7 @@ def test_deferred_event_removal_queues_flag_evaluations_and_blocks_promotion(clu
     from posthog.models.data_deletion_request import verify_queued_request
 
     outcome = verify_queued_request(request)
-    assert outcome.remaining == 1
+    assert outcome.remaining == 2
     assert outcome.promoted is False
 
     cluster.any_host(_truncate_adhoc_events_deletion).result()
@@ -3026,14 +3226,11 @@ def _deferred_hogql_flag_request(
 @pytest.mark.parametrize(
     "hogql_predicate",
     [
-        pytest.param("properties.$browser = 'Chrome'", id="predicate_runs_on_flag_evaluations"),
-        pytest.param(
-            "properties.$browser = 'Chrome' AND properties.plan = 'pro'",
-            id="predicate_cannot_run_on_flag_evaluations",
-        ),
+        pytest.param("properties.$browser = 'Chrome'", id="dollar_property"),
+        pytest.param("properties.$browser = 'Chrome' AND properties.plan = 'pro'", id="property_group_map"),
     ],
 )
-def test_deferred_event_removal_with_a_hogql_predicate_reaches_flag_evaluations_through_event_uuids(
+def test_deferred_event_removal_with_a_hogql_predicate_queues_what_each_table_matches(
     cluster: ClickhouseCluster, hogql_predicate: str
 ) -> None:
     from posthog.models.data_deletion_request import verify_queued_request
@@ -3064,8 +3261,8 @@ def test_deferred_event_removal_with_a_hogql_predicate_reaches_flag_evaluations_
                 (ctx.team_id, "", chrome_pro, str(chrome), now, now),
                 (ctx.team_id, "", '{"$browser": "Firefox"}', str(firefox), now, now),
                 (ctx.team_id, "", chrome_pro, str(earlier_chrome), earlier, earlier),
-                # The predicate matches this flag row and not its events copy. The drain deletes a queued
-                # uuid from every table, so queueing it would also delete an events row the predicate excludes.
+                # The predicate matches this flag row and not the events row with the same uuid. Each
+                # table queues the rows that its own compile of the predicate matches.
                 (ctx.team_id, "", chrome_pro, str(drifted), now, now),
             ],
         )
@@ -3073,35 +3270,21 @@ def test_deferred_event_removal_with_a_hogql_predicate_reaches_flag_evaluations_
 
     try:
         _run_event_deletion(cluster, ctx)
-        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == {chrome, earlier_chrome}
+        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == {
+            chrome,
+            earlier_chrome,
+            drifted,
+        }
 
-        # The queued events no longer match the predicate, so only their queued uuids hold the request.
         for queued_uuid in (chrome, earlier_chrome):
             cluster.any_host(partial(_delete_uuid, EVENTS_DATA_TABLE(), queued_uuid)).result()
-        cluster.any_host(
-            partial(
-                _insert_events_with_properties,
-                [
-                    (ctx.team_id, FLAG_EVALUATIONS_SOURCE_EVENT, chrome, now, "{}"),
-                    (ctx.team_id, FLAG_EVALUATIONS_SOURCE_EVENT, earlier_chrome, earlier, "{}"),
-                ],
-            )
-        ).result()
-        outcome = verify_queued_request(request)
-        assert outcome.remaining == 2
-        assert outcome.promoted is False
+            cluster.any_host(partial(_delete_uuid, FLAG_EVALUATIONS_DATA_TABLE, queued_uuid)).result()
+        cluster.any_host(partial(_delete_uuid, FLAG_EVALUATIONS_DATA_TABLE, drifted)).result()
+        # Every matching row is gone, so only the queued uuids hold the request until the drain runs.
+        assert verify_queued_request(request).promoted is False
 
-        # Emptying the queue stands in for the drain marking the queued uuids deleted. From here on only
-        # flag rows with no events copy hold the request.
+        # Emptying the queue stands in for the drain marking the queued uuids deleted.
         cluster.any_host(_truncate_adhoc_events_deletion).result()
-        cluster.any_host(partial(_delete_uuid, EVENTS_DATA_TABLE(), chrome)).result()
-        assert verify_queued_request(request).promoted is False
-
-        cluster.any_host(partial(_delete_uuid, FLAG_EVALUATIONS_DATA_TABLE, chrome)).result()
-        cluster.any_host(partial(_delete_uuid, EVENTS_DATA_TABLE(), earlier_chrome)).result()
-        assert verify_queued_request(request).promoted is False
-
-        cluster.any_host(partial(_delete_uuid, FLAG_EVALUATIONS_DATA_TABLE, earlier_chrome)).result()
         assert verify_queued_request(request).promoted is True
     finally:
         cluster.any_host(_truncate_adhoc_events_deletion).result()
@@ -3109,23 +3292,12 @@ def test_deferred_event_removal_with_a_hogql_predicate_reaches_flag_evaluations_
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "hogql_predicate, refusal",
-    [
-        pytest.param("properties.$browser = 'Chrome'", None, id="predicate_runs_on_flag_evaluations"),
-        pytest.param(
-            "properties.$browser = 'Chrome' AND properties.plan = 'pro'",
-            "property-group map",
-            id="predicate_cannot_run_on_flag_evaluations",
-        ),
-    ],
-)
-def test_deferred_event_removal_with_a_hogql_predicate_handles_flag_rows_without_an_event(
-    cluster: ClickhouseCluster, hogql_predicate: str, refusal: str | None
+def test_deferred_event_removal_with_a_hogql_predicate_queues_flag_rows_without_an_event(
+    cluster: ClickhouseCluster,
 ) -> None:
     from posthog.models.data_deletion_request import verify_queued_request
 
-    request, ctx = _deferred_hogql_flag_request("test-deferred-hogql-flag-no-copy", hogql_predicate)
+    request, ctx = _deferred_hogql_flag_request("test-deferred-hogql-flag-no-copy")
     earlier = datetime.now(UTC) - timedelta(days=10)
     chrome, firefox = uuid4(), uuid4()
     cluster.any_host(_truncate_adhoc_events_deletion).result()
@@ -3141,16 +3313,14 @@ def test_deferred_event_removal_with_a_hogql_predicate_handles_flag_rows_without
     ).result()
 
     try:
-        with pytest.raises(dagster.Failure, match=refusal) if refusal else nullcontext():
-            _run_event_deletion(cluster, ctx)
-        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == (set() if refusal else {chrome})
+        _run_event_deletion(cluster, ctx)
+        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == {chrome}
         assert verify_queued_request(request).promoted is False
 
         # Emptying the queue stands in for the drain marking the queued uuids deleted.
         cluster.any_host(_truncate_adhoc_events_deletion).result()
         cluster.any_host(partial(_delete_uuid, FLAG_EVALUATIONS_DATA_TABLE, chrome)).result()
-        # The Firefox row holds the request only when verification cannot narrow by the predicate.
-        assert verify_queued_request(request).promoted is (refusal is None)
+        assert verify_queued_request(request).promoted is True
     finally:
         cluster.any_host(_truncate_adhoc_events_deletion).result()
         cluster.any_host(_truncate_flag_evaluations).result()
@@ -3158,105 +3328,18 @@ def test_deferred_event_removal_with_a_hogql_predicate_handles_flag_rows_without
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "has_events_copy, native_properties, refusal",
+    "execution_mode, hogql_predicate",
     [
-        # The predicate excludes the native copy. The drain deletes a queued uuid from every table, so
-        # queueing the flag row would delete that copy too.
-        pytest.param(False, '{"$browser": "Firefox"}', "sharded_events_json holds flag calls", id="only_a_native_copy"),
-        pytest.param(True, '{"$browser": "Chrome"}', None, id="events_and_native_copies"),
+        pytest.param(ExecutionMode.DEFERRED, "properties.$browser = 'Chrome'", id="deferred_with_predicate"),
+        pytest.param(ExecutionMode.DEFERRED, "", id="deferred_without_predicate"),
+        pytest.param(ExecutionMode.IMMEDIATE, "properties.$browser = 'Chrome'", id="immediate_with_predicate"),
     ],
 )
-def test_deferred_event_removal_with_a_hogql_predicate_and_a_native_events_copy(
-    cluster: ClickhouseCluster, has_events_copy: bool, native_properties: str, refusal: str | None
-) -> None:
-    _, ctx = _deferred_hogql_flag_request("test-deferred-hogql-flag-native-copy")
-    earlier = datetime.now(UTC) - timedelta(days=10)
-    flag_uuid = uuid4()
-    cluster.any_host(_truncate_adhoc_events_deletion).result()
-    cluster.any_host(_truncate_flag_evaluations).result()
-    cluster.any_host(_truncate_events_json).result()
-    cluster.any_host(
-        partial(
-            _insert_flag_evaluations_with_properties,
-            [(ctx.team_id, "", '{"$browser": "Chrome"}', str(flag_uuid), earlier, earlier)],
-        )
-    ).result()
-    if has_events_copy:
-        cluster.any_host(
-            partial(
-                _insert_events_with_properties,
-                [(ctx.team_id, FLAG_EVALUATIONS_SOURCE_EVENT, flag_uuid, earlier, '{"$browser": "Chrome"}')],
-            )
-        ).result()
-    cluster.any_host(
-        partial(
-            _insert_events_json_rows,
-            [(ctx.team_id, FLAG_EVALUATIONS_SOURCE_EVENT, flag_uuid, earlier, native_properties)],
-        )
-    ).result()
-
-    try:
-        with pytest.raises(dagster.Failure, match=refusal) if refusal else nullcontext():
-            _run_event_deletion(cluster, ctx)
-        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == (
-            set() if refusal else {flag_uuid}
-        )
-    finally:
-        cluster.any_host(_truncate_adhoc_events_deletion).result()
-        cluster.any_host(_truncate_flag_evaluations).result()
-        cluster.any_host(_truncate_events_json).result()
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "execution_mode, hogql_predicate, refusal, proxy_reads_empty",
-    [
-        # The check for flag rows without an events copy reads both tables on one shard. It cannot run when the
-        # tables are on different clusters. The flag row here has an events copy. Without the refusal, an
-        # immediate request completes without knowing whether the predicate matched that copy.
-        pytest.param(
-            ExecutionMode.DEFERRED,
-            "properties.$browser = 'Chrome'",
-            "different cluster from its events copies",
-            False,
-            id="deferred_with_predicate",
-        ),
-        pytest.param(
-            ExecutionMode.IMMEDIATE,
-            "properties.$browser = 'Chrome'",
-            "different cluster from its events copies",
-            False,
-            id="immediate_with_predicate",
-        ),
-        # The queue fill's INSERT reads its source on the queue's own host, so it cannot read a table on
-        # another cluster.
-        pytest.param(
-            ExecutionMode.DEFERRED,
-            "",
-            "cannot queue uuids from sharded_flag_evaluations",
-            False,
-            id="deferred_without_predicate",
-        ),
-        # The main cluster's proxy reads only the cluster its engine names, so it can read empty while the
-        # flags storage holds the rows. The refusal also counts the storage through the flags handle.
-        pytest.param(
-            ExecutionMode.IMMEDIATE,
-            "properties.$browser = 'Chrome'",
-            "different cluster from its events copies",
-            True,
-            id="immediate_with_predicate_and_an_empty_proxy",
-        ),
-    ],
-)
-def test_event_removal_refuses_when_flag_evaluations_is_on_another_cluster(
-    cluster: ClickhouseCluster,
-    execution_mode: ExecutionMode,
-    hogql_predicate: str,
-    refusal: str,
-    proxy_reads_empty: bool,
+def test_event_removal_reaches_flag_evaluations_on_another_cluster(
+    cluster: ClickhouseCluster, execution_mode: ExecutionMode, hogql_predicate: str
 ) -> None:
     request, _ = _deferred_hogql_flag_request(
-        f"test-flag-other-cluster-{execution_mode.value}-{bool(hogql_predicate)}-{proxy_reads_empty}", hogql_predicate
+        f"test-flag-other-cluster-{execution_mode.value}-{bool(hogql_predicate)}", hogql_predicate
     )
     request.execution_mode = execution_mode.value
     request.save()
@@ -3265,12 +3348,7 @@ def test_event_removal_refuses_when_flag_evaluations_is_on_another_cluster(
     flag_uuid = uuid4()
     cluster.any_host(_truncate_adhoc_events_deletion).result()
     cluster.any_host(_truncate_flag_evaluations).result()
-    cluster.any_host(
-        partial(
-            _insert_events_with_properties,
-            [(ctx.team_id, FLAG_EVALUATIONS_SOURCE_EVENT, flag_uuid, now, '{"$browser": "Chrome"}')],
-        )
-    ).result()
+    # The flag row has no events row, so only a read of flag_evaluations finds its uuid.
     cluster.any_host(
         partial(
             _insert_flag_evaluations_with_properties,
@@ -3287,37 +3365,18 @@ def test_event_removal_refuses_when_flag_evaluations_is_on_another_cluster(
             for p in resolve_placements(handle, targets)
         ]
 
-    def proxy_count(handle: ClickhouseCluster, target: DeletionTarget, predicate: str, params: dict) -> int:
-        if proxy_reads_empty and target is FLAG_EVALUATIONS:
-            return 0
-        return count_surviving_rows(handle, target, predicate, params)
-
     try:
-        with (
-            patch("posthog.dags.data_deletion_requests.resolve_placements", side_effect=placements),
-            patch("posthog.dags.data_deletion_requests.count_surviving_rows", side_effect=proxy_count),
-            patch("posthog.models.deletion_targets.count_surviving_rows", side_effect=proxy_count),
-            pytest.raises(dagster.Failure, match=refusal),
-        ):
+        with patch("posthog.dags.data_deletion_requests.resolve_placements", side_effect=placements):
             _run_event_deletion(cluster, ctx)
-        assert cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result() == set()
+        queued = cluster.any_host(partial(_adhoc_pending_uuids, ctx.team_id)).result()
+        flag_rows = cluster.any_host(partial(_flag_evaluation_person_ids, ctx.team_id)).result()
+        if execution_mode == ExecutionMode.DEFERRED:
+            assert queued == {flag_uuid}
+        else:
+            assert flag_rows == []
     finally:
         cluster.any_host(_truncate_adhoc_events_deletion).result()
         cluster.any_host(_truncate_flag_evaluations).result()
-
-
-def test_holds_rows_reads_storage_on_another_cluster_when_the_proxy_reads_empty() -> None:
-    def resolved(value: object) -> Future:
-        future: Future = Future()
-        future.set_result(value)
-        return future
-
-    cluster = Mock(spec=ClickhouseCluster)
-    cluster.any_host_by_role.return_value = resolved([(0,)])
-    sibling = Mock(spec=ClickhouseCluster)
-    sibling.map_one_host_per_shard.return_value = resolved({"events-host": [(3,)]})
-
-    assert _holds_rows(cluster, TargetPlacement(target=EVENTS_JSON, cluster=sibling), "team_id = 1", {})
 
 
 @pytest.mark.django_db
@@ -3624,33 +3683,33 @@ def test_full_job_property_removal_survives_the_ttl_dropping_reingested_flag_eva
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "events, delete_all_events, hogql_predicate, flag_row_has_events_copy, refusal",
+    "events, delete_all_events, hogql_predicate, refusal, rows_left",
     [
-        pytest.param([FLAG_EVALUATIONS_SOURCE_EVENT], False, "", False, None, id="named_event"),
-        pytest.param([], True, "", False, None, id="all_events"),
+        pytest.param([FLAG_EVALUATIONS_SOURCE_EVENT], False, "", None, 0, id="named_event"),
+        pytest.param([], True, "", None, 0, id="all_events"),
         pytest.param(
             [FLAG_EVALUATIONS_SOURCE_EVENT],
             False,
             "properties.$browser = 'Chrome'",
-            True,
             None,
-            id="hogql_predicate_leaves_rows_with_an_events_copy_to_the_ttl",
+            0,
+            id="hogql_predicate_that_matches",
         ),
         pytest.param(
             [FLAG_EVALUATIONS_SOURCE_EVENT],
             False,
-            "properties.$browser = 'Chrome'",
-            False,
-            "as deferred",
-            id="hogql_predicate_refuses_matching_rows_without_an_events_copy",
+            "properties.$browser = 'Firefox'",
+            None,
+            1,
+            id="hogql_predicate_that_does_not_match",
         ),
         pytest.param(
             [FLAG_EVALUATIONS_SOURCE_EVENT],
             False,
-            "properties.$browser = 'Chrome' AND NOT elements_chain ILIKE '%checkout%'",
-            False,
-            "elements_chain",
-            id="hogql_predicate_that_cannot_run_on_flag_evaluations_refuses_rows_without_an_events_copy",
+            "properties.$browser = 'Chrome' AND person_id = '5f1c9e2a-0b7d-4e63-9a48-2c3d1e7f6b90'",
+            "does not run on this table",
+            1,
+            id="hogql_predicate_that_cannot_run_on_flag_evaluations",
         ),
     ],
 )
@@ -3659,8 +3718,8 @@ def test_immediate_event_deletion_of_flag_evaluations(
     events: list[str],
     delete_all_events: bool,
     hogql_predicate: str,
-    flag_row_has_events_copy: bool,
     refusal: str | None,
+    rows_left: int,
 ) -> None:
     from posthog.models.organization import Organization
     from posthog.models.team import Team
@@ -3677,11 +3736,10 @@ def test_immediate_event_deletion_of_flag_evaluations(
             [(team.id, FLAG_EVALUATIONS_SOURCE_EVENT, event_uuid, now, '{"$browser": "Chrome"}')],
         )
     ).result()
-    flag_uuid = event_uuid if flag_row_has_events_copy else uuid4()
     cluster.any_host(
         partial(
             _insert_flag_evaluations_with_properties,
-            [(team.id, "someone", '{"$browser": "Chrome"}', str(flag_uuid), now, now)],
+            [(team.id, "someone", '{"$browser": "Chrome"}', str(uuid4()), now, now)],
         )
     ).result()
 
@@ -3698,13 +3756,10 @@ def test_immediate_event_deletion_of_flag_evaluations(
         _run_event_deletion(cluster, deletion_ctx)
 
     # A refusal comes before any delete, so the events row survives it too.
-    assert cluster.any_host(partial(_count_events_by_name, team.id, FLAG_EVALUATIONS_SOURCE_EVENT)).result() == (
-        1 if refusal else 0
+    assert (
+        cluster.any_host(partial(_count_events_by_name, team.id, FLAG_EVALUATIONS_SOURCE_EVENT)).result() == rows_left
     )
-    # An immediate request with a predicate never deletes flag rows.
-    assert len(cluster.any_host(partial(_flag_evaluation_person_ids, team.id)).result()) == (
-        1 if hogql_predicate else 0
-    )
+    assert len(cluster.any_host(partial(_flag_evaluation_person_ids, team.id)).result()) == rows_left
 
     cluster.any_host(_truncate_flag_evaluations).result()
 
@@ -3961,6 +4016,39 @@ def test_pickup_sensor_routes_person_removal_request():
 
 
 @pytest.mark.django_db
+def test_pickup_sensor_launches_deferred_event_removals_as_one_batch():
+    now = timezone.now()
+
+    def approved_request(execution_mode: ExecutionMode, approved_days_ago: int) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=["$pageview"],
+            start_time=now - timedelta(days=7),
+            end_time=now,
+            status=RequestStatus.APPROVED,
+            approved_at=now - timedelta(days=approved_days_ago),
+            execution_mode=execution_mode,
+        )
+
+    first = approved_request(ExecutionMode.DEFERRED, approved_days_ago=3)
+    second = approved_request(ExecutionMode.DEFERRED, approved_days_ago=2)
+    approved_request(ExecutionMode.IMMEDIATE, approved_days_ago=1)
+
+    result = data_deletion_request_pickup_sensor(
+        dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
+    )
+
+    assert isinstance(result, dagster.RunRequest)
+    assert result.job_name == "data_deletion_request_deferred_event_removal"
+    assert result.run_config["ops"]["queue_deferred_event_removals"]["config"]["request_ids"] == [
+        str(first.pk),
+        str(second.pk),
+    ]
+    assert result.run_key == f"{first.pk}:{first.attempt_count}:0"
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("older_created_by_staff", [False, None])
 def test_pickup_sensor_launches_staff_request_before_older_non_staff_request(older_created_by_staff):
     def approved_request(created_by_staff: bool | None, approved_at: datetime) -> DataDeletionRequest:
@@ -4178,6 +4266,46 @@ def test_native_property_removal_gate_checks_retained_copies(
 
 
 @pytest.mark.parametrize(
+    "properties,person_properties,marker_age,refuses",
+    [
+        (["$ai_input"], [], timedelta(0), True),
+        ([], ["email"], timedelta(0), True),
+        (["$ai_input"], [], timedelta(days=2), False),
+    ],
+    ids=["event_property", "person_property", "row_ingested_after_the_marker"],
+)
+@pytest.mark.django_db
+def test_property_removal_refuses_while_ai_events_holds_rows_in_its_window(
+    cluster: ClickhouseCluster,
+    properties: list[str],
+    person_properties: list[str],
+    marker_age: timedelta,
+    refuses: bool,
+) -> None:
+    # ai_events has no person_properties or inserted_at, and keeps $ai_input in its own column, so the
+    # presence predicate cannot run there.
+    now = datetime.now(UTC)
+    bulk_create_ai_events(
+        [
+            {
+                "event": "$ai_generation",
+                "distinct_id": "d",
+                "team_id": TEAM_ID,
+                "properties": {"$ai_input": "prompt"},
+                "timestamp": now - timedelta(days=1),
+            }
+        ]
+    )
+    marker = (now - marker_age).strftime("%Y-%m-%d %H:%M:%S.%f")
+    request = _property_removal_ctx(
+        events=["$ai_generation"], properties=properties, person_properties=person_properties
+    )
+
+    with pytest.raises(dagster.Failure, match="cannot be deleted") if refuses else nullcontext():
+        _refuse_property_removal_unsweepable(cluster, [AI_EVENTS], request, marker, log=logging.getLogger(__name__))
+
+
+@pytest.mark.parametrize(
     "properties,person_properties,stored_properties,present",
     [
         ([], ["email"], '{"$unparseable_properties":"malformed $set email"}', True),
@@ -4305,3 +4433,23 @@ def test_json_drop_keys_expr_changes_only_the_member_that_holds_the_key(keys: li
     before = json.loads(stored)
     after = json.loads(rewritten)
     assert {key: after.get(key) for key in before} == {**before, **changed}
+
+
+def test_event_removal_resolves_no_placement_for_a_target_of_derived_rows() -> None:
+    # Resolving a placement probes the target's cluster. Event removal never reads or sweeps a target
+    # of derived rows, so probing its cluster would only make the request fail while that cluster is
+    # down. The target has to be left out before the resolution, not filtered from its result.
+    ctx = DeletionRequestContext(
+        request_id="derived",
+        team_id=1,
+        start_time=datetime(2026, 1, 1, tzinfo=UTC),
+        end_time=datetime(2026, 1, 2, tzinfo=UTC),
+        events=["$pageview"],
+    )
+
+    with patch("posthog.dags.data_deletion_requests.resolve_placements", return_value=[]) as resolve:
+        _event_removal_placements(Mock(), ctx)
+
+    targets = resolve.call_args.args[1]
+    assert EXPERIMENT_EXPOSURES not in targets and EXPERIMENT_METRIC_EVENTS not in targets
+    assert EVENTS in targets and FLAG_EVALUATIONS in targets

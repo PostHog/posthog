@@ -69,21 +69,31 @@ class TestBlueshiftLists:
 
     @parameterized.expand(
         [
-            ("both_passes", None, True, ["false", "true"], ["a", "b", "c"]),
-            ("resume_in_archived_pass", BlueshiftResumeConfig(next_page=0, list_pass=1), True, ["true"], ["b", "c"]),
-            ("rows_without_archived_flag", None, False, ["false", "true"], ["a", "b", "c"]),
+            ("both_passes", "campaigns", None, True, ["false", "true"], ["a", "b", "c"]),
+            (
+                "resume_in_archived_pass",
+                "campaigns",
+                BlueshiftResumeConfig(next_page=0, list_pass=1),
+                True,
+                ["true"],
+                ["b", "c"],
+            ),
+            ("rows_without_archived_flag", "campaigns", None, False, ["false", "true"], ["a", "b", "c"]),
+            ("schemes_numeric_flag", "recommendation_schemes", None, True, ["0", "1"], ["a", "b", "c"]),
         ]
     )
-    def test_campaigns_writes_each_campaign_in_one_pass(
+    def test_archived_passes_write_each_row_once(
         self,
         _name: str,
+        schema: str,
         resume_state: BlueshiftResumeConfig | None,
         with_flag: bool,
         archived: list[str],
         uuids: list[str],
     ) -> None:
         def answer(request: Any) -> ScriptedResponse:
-            rows = [("a", False), ("b", True)] if request.param("archived") == "false" else [("b", True), ("c", True)]
+            active_pass = request.param("archived") in ("false", "0")
+            rows = [("a", False), ("b", True)] if active_pass else [("b", True), ("c", True)]
             return ScriptedResponse(
                 json={
                     "page": 0,
@@ -94,12 +104,13 @@ class TestBlueshiftLists:
                 }
             )
 
-        result = _driver().run("campaigns", answer, resume_state=resume_state)
+        result = _driver().run(schema, answer, resume_state=resume_state)
 
         assert result.raised is None
         assert result.params("archived") == archived
-        assert set(result.params("startdate")) == {"2000-01-01T00:00:00.000Z"}
         assert [row["uuid"] for row in result.rows] == uuids
+        if schema == "campaigns":
+            assert set(result.params("startdate")) == {"2000-01-01T00:00:00.000Z"}
 
     @parameterized.expand(
         [
@@ -188,16 +199,48 @@ class TestBlueshiftLists:
                 [ScriptedResponse(json={"templates": [{"uuid": "a"}, {"uuid": "b"}]})],
                 "/api/v1/email_templates.json",
             ),
+            (
+                "catalogs_wrapped_single_page",
+                "catalogs",
+                [ScriptedResponse(json={"catalogs": [{"uuid": "a"}, {"uuid": "b"}]})],
+                "/api/v1/catalogs",
+            ),
+            (
+                "cloud_app_templates_paged_envelope",
+                "cloud_app_templates",
+                [ScriptedResponse(json=_paged_envelope([{"uuid": "a"}, {"uuid": "b"}]))],
+                "/api/v1/webhook_templates.json",
+            ),
+            (
+                "recommendation_schemes_paged_envelope",
+                "recommendation_schemes",
+                always(ScriptedResponse(json=_paged_envelope([{"uuid": "a"}, {"uuid": "b"}]))),
+                "/api/v1/account_algorithms.json",
+            ),
         ]
     )
-    def test_response_shapes_yield_their_rows(
-        self, _name: str, schema: str, script: list[ScriptedResponse], path: str
-    ) -> None:
+    def test_response_shapes_yield_their_rows(self, _name: str, schema: str, script: Any, path: str) -> None:
         result = _driver().run(schema, script)
 
         assert result.raised is None
         assert set(result.paths) == {path}
         assert len(result.rows) == 2
+
+    def test_catalog_rows_leave_out_feed_credentials(self) -> None:
+        secrets = {
+            "password": "feed-password",
+            "sftp_password": "sftp-password",
+            "secret_access_key": "s3-secret",
+            "s3_access_key": "s3-key",
+            "access_key": "catalog-key",
+            "error_access_key": "error-key",
+        }
+        catalog = {"uuid": "a", "name": "Books", "sftp_login": "feed-user", **secrets}
+
+        result = _driver().run("catalogs", [ScriptedResponse(json={"catalogs": [catalog]})])
+
+        assert result.raised is None
+        assert result.rows == [{"uuid": "a", "name": "Books", "sftp_login": "feed-user"}]
 
     def test_eu_region_calls_the_eu_host(self) -> None:
         result = _driver(region="eu").run("tags", [ScriptedResponse(json=[])])

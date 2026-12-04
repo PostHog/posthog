@@ -6,12 +6,10 @@ import { LemonBanner, LemonSkeleton, LemonTabs, Link } from '@posthog/lemon-ui'
 import { NotFound } from 'lib/components/NotFound'
 import { TZLabel } from 'lib/components/TZLabel'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
-import { accessLevelSatisfied, toAccessControlLevel } from 'lib/utils/accessControlUtils'
 import { pluralize } from 'lib/utils/strings'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { urls } from '~/scenes/urls'
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 
@@ -34,17 +32,18 @@ import {
 } from './constants'
 import { EvaluationConfigurationForm } from './create/EvaluationConfigurationForm'
 import { EvaluationCreatePage } from './create/EvaluationCreatePage'
+import { AI_DATA_PROCESSING_REQUIRED_REASON } from './create/evaluationSummary'
 import {
     evaluationSupportsReportHistory,
     evaluationSupportsReports,
     evaluationSupportsRunOutcomes,
     evaluationTypeUsesModelConfiguration,
+    reportGenerateAccessReason,
 } from './evaluationCapabilities'
 import { REPORT_RUN_PARAM } from './evaluationReportDrawerLogic'
 import { evaluationReportLogic } from './evaluationReportLogic'
 import { LLMEvaluationLogicProps, hasUnsetConditionRollout, llmEvaluationLogic } from './llmEvaluationLogic'
 import { EvaluationDetailResults } from './overview/EvaluationDetailResults'
-import { ReplacedTaggerBanner } from './ReplacedTaggerBanner'
 import { statusReasonLabel, statusReasonRecoveryLabel } from './statusDisplay'
 import { EvaluationFixSuggestionBanner } from './suggestions/EvaluationFixSuggestionBanner'
 
@@ -72,11 +71,11 @@ export function AIObservabilityEvaluation(): JSX.Element {
     } = useValues(llmEvaluationLogic)
     const { props: evaluationLogicProps } = useMountedLogic(llmEvaluationLogic)
     const { searchParams } = useValues(router)
-    const { isConfigDirty: reportConfigDirty } = useValues(
+    const { isConfigDirty: reportConfigDirty, dataProcessingAccepted } = useValues(
         evaluationReportLogic({ evaluationId: isNewEvaluation || !evaluation?.id ? 'new' : evaluation.id })
     )
     // The step layout edits reports with the rest of the configuration, so a report-only edit is unsaved too.
-    const unsaved = hasUnsavedChanges || (!isNewEvaluation && reportConfigDirty)
+    const unsaved = hasUnsavedChanges || (!isNewEvaluation && dataProcessingAccepted && reportConfigDirty)
     const { saveEvaluation, resetEvaluation, setActiveTab, setFormStep } = useActions(llmEvaluationLogic)
     const { push } = useActions(router)
     const settingsUrl = combineUrl(urls.aiObservabilityEvaluations(), {
@@ -146,6 +145,12 @@ export function AIObservabilityEvaluation(): JSX.Element {
         setActiveTab('configuration')
         setFormStep('traffic')
     }
+
+    const generationDisabledReason = !isReportableEvaluation
+        ? 'Add a passing rule to generate new reports.'
+        : !dataProcessingAccepted
+          ? AI_DATA_PROCESSING_REQUIRED_REASON
+          : undefined
 
     const handleSave = (): void => {
         if (basicFieldsValid && percentageUnset) {
@@ -227,8 +232,6 @@ export function AIObservabilityEvaluation(): JSX.Element {
                     </div>
                 </LemonBanner>
             )}
-
-            {!isNewEvaluation && <ReplacedTaggerBanner evaluationId={evaluation.id} />}
 
             {typeof searchParams.suggestion === 'string' && (
                 <EvaluationFixSuggestionBanner
@@ -364,9 +367,7 @@ export function AIObservabilityEvaluation(): JSX.Element {
                         content: (
                             <EvaluationReportsTab
                                 evaluationId={evaluation.id}
-                                generationDisabledReason={
-                                    isReportableEvaluation ? undefined : 'Add a passing rule to generate new reports.'
-                                }
+                                generationDisabledReason={generationDisabledReason}
                                 userAccessLevel={evaluation.user_access_level ?? undefined}
                                 onConfigureClick={() => setActiveTab('configuration')}
                             />
@@ -399,18 +400,7 @@ export function AIObservabilityEvaluation(): JSX.Element {
             {evaluationSupportsReportHistory(originalEvaluation) && (
                 <EvaluationReportDrawer
                     evaluationId={evaluation.id}
-                    generateDisabledReason={
-                        evaluation.user_access_level &&
-                        !accessLevelSatisfied(
-                            AccessControlResourceType.Evaluation,
-                            toAccessControlLevel(evaluation.user_access_level),
-                            AccessControlLevel.Editor
-                        )
-                            ? 'You need edit access to this evaluation to generate reports.'
-                            : isReportableEvaluation
-                              ? undefined
-                              : 'Add a passing rule to generate new reports.'
-                    }
+                    generateDisabledReason={reportGenerateAccessReason(evaluation) ?? generationDisabledReason}
                     onOpenTrace={(traceId, eventId) =>
                         router.actions.push(router.values.location.pathname, {
                             ...router.values.searchParams,

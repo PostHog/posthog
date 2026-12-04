@@ -15,12 +15,14 @@ import {
     blockedState,
     cacheTargetPassed,
     dashboardFloorUntil,
+    HINT_MS,
     hasGoodValue,
     isDue,
     isEligible,
     RECHECK_MS,
     REFRESH_MIN_MS,
     readFloorPassed,
+    refreshHintText,
     type StatusLine,
     statusLine,
 } from './freshness'
@@ -127,6 +129,13 @@ function visibleOf(options: ViewRefreshOptions): RefreshItem[] {
     return visibleKeys ? items.filter((item) => visibleKeys.has(item.key)) : items.slice(0, INITIAL_VISIBLE_ROWS)
 }
 
+function visibleStatus(options: ViewRefreshOptions, busy: boolean): StatusLine {
+    return statusLine(
+        visibleOf(options).map((item) => item.snapshot()),
+        busy
+    )
+}
+
 function drawable(item: RefreshItem): boolean {
     return item.drawable?.() !== false
 }
@@ -153,11 +162,25 @@ function blockedFor(options: ViewRefreshOptions, now: number = serverNow()): Blo
     })
 }
 
-/**
- * Runs the refresh rules of one Views screen. It reads on first paint and when items scroll into view, on screen focus
- * and on app foreground (never forcing), and on pull to refresh (forcing only what the server allows). Every
- * request goes through the app-wide queue. No timer sends requests while the app is open.
- */
+function canRefreshDashboard(options: ViewRefreshOptions, read: JobResult | null, now: number): boolean {
+    const { container } = options
+    if (!container) {
+        return false
+    }
+    // A pinned preview can already have read this dashboard within the automatic minute floor.
+    const hasRecentRead = read
+        ? read.status === 'ok'
+        : !readFloorPassed(container.readAt()) && !useItemErrors.getState().errors[container.key]
+    return hasRecentRead && !blockedFor(options, now).blocked
+}
+
+function dashboardReadMode(snapshot: Freshness | undefined, canRefresh: boolean, now: number): RefreshMode | null {
+    if (!hasGoodValue(snapshot) || cacheTargetPassed(snapshot, now)) {
+        return 'blocking'
+    }
+    return canRefresh && isEligible(snapshot, now) ? 'force_blocking' : null
+}
+
 export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
     const optionsRef = useRef(options)
     optionsRef.current = options
@@ -186,6 +209,14 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
 
     const queueBusy = useQueueBusy(group)
     const [pulling, setPulling] = useState(false)
+    const [hint, setHint] = useState<{ text: string; generation: number } | null>(null)
+    useEffect(() => {
+        if (!hint) {
+            return
+        }
+        const timer = setTimeout(() => setHint(null), HINT_MS)
+        return () => clearTimeout(timer)
+    }, [hint])
     const refreshInFlight = useRef(false)
     const busy = queueBusy || pulling
     const pendingRangeTrigger = useRef(false)
@@ -197,6 +228,7 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
     useNow(30_000)
 
     const containerReading = useRef<Promise<JobResult> | null>(null)
+    const dashboardOpenGroup = useRef<string | null>(group)
     const itemReads = useRef(new Map<string, Promise<JobResult>>())
     const recoverOnEnable = useRef(false)
 
@@ -257,14 +289,15 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
     )
 
     const report = useCallback(
-        async (
+        (
+            screen: ViewsScreen,
             trigger: PassTrigger,
-            counters: PassCounters,
+            results: JobResult[],
             startedAt: number,
             ageAtStart: number | null,
-            blocked: BlockedState | null
-        ): Promise<void> => {
-            const results = await Promise.all(counters.jobs)
+            blocked: BlockedState | null,
+            hintShown = false
+        ): void => {
             const sent = results.filter((result) => ['ok', 'failed'].includes(result.status))
             const capped = results.find((result) => result.status === 'capped')
             const reported: RefreshTrigger | null = trigger === 'open' ? null : trigger
@@ -277,7 +310,8 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             }
             trackViewsRefreshed({
                 trigger: reported,
-                screen: optionsRef.current.screen,
+                screen,
+                hintShown,
                 itemsRequested: sent.length,
                 itemsForced: sent.filter((result) => result.forced).length,
                 itemsComputed: sent.filter((result) => result.computed).length,
@@ -319,11 +353,16 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
                 fresh.map((item) => item.snapshot()),
                 serverNow()
             )
-            if (current.container && containerReading.current) {
-                await containerReading.current
-            }
+            const pendingContainer = current.container && containerReading.current
+            const containerRead = pendingContainer ? await pendingContainer : null
             if (!stillActive(generation, passGroup)) {
                 return
+            }
+            let canRefresh = false
+            const now = serverNow()
+            if (current.container && dashboardOpenGroup.current === passGroup && fresh.length > 0) {
+                dashboardOpenGroup.current = null
+                canRefresh = canRefreshDashboard(optionsRef.current, containerRead, now)
             }
             for (const item of fresh) {
                 const previous = recovering ? await itemReads.current.get(item.key) : undefined
@@ -335,19 +374,21 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
                 }
                 const failed = previous?.status === 'failed'
                 const snapshot = item.snapshot()
-                // Dashboard tiles follow the web's open path: after the cache-only dashboard read, a tile computes
-                // only when it has no result or its `cache_target_age` has passed.
-                const wanted =
-                    drawable(item) &&
-                    (failed ||
-                        (current.container
-                            ? !hasGoodValue(snapshot) || cacheTargetPassed(snapshot)
-                            : (item.openDue?.() ?? isDue(snapshot))))
-                if (wanted) {
-                    send(counters, item.key, item.family, 'blocking', item.read, failed)
+                if (!drawable(item)) {
+                    continue
+                }
+                if (failed) {
+                    send(counters, item.key, item.family, 'blocking', item.read, true)
+                } else if (current.container) {
+                    const mode = dashboardReadMode(snapshot, canRefresh, now)
+                    if (mode) {
+                        send(counters, item.key, item.family, mode, item.read)
+                    }
+                } else if (item.openDue?.() ?? isDue(snapshot)) {
+                    send(counters, item.key, item.family, 'blocking', item.read)
                 }
             }
-            await report(trigger, counters, startedAt, age, null)
+            report(current.screen, trigger, await Promise.all(counters.jobs), startedAt, age, null)
         },
         [report, send, stillActive]
     )
@@ -370,16 +411,22 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             void refetchLists(RECHECK_MS)
             if (current.container) {
                 const readAt = current.container.readAt()
-                if (!readAt || Date.now() - readAt >= RECHECK_MS) {
-                    await readContainer(counters, current.container)
-                }
+                const shouldRead =
+                    trigger === 'foreground' ? readFloorPassed(readAt) : !readAt || Date.now() - readAt >= RECHECK_MS
+                const containerRead = shouldRead ? await readContainer(counters, current.container) : null
                 if (!stillActive(generation, passGroup)) {
                     return
                 }
-                for (const item of visibleOf(optionsRef.current)) {
-                    const snapshot = item.snapshot()
-                    if (drawable(item) && (!hasGoodValue(snapshot) || cacheTargetPassed(snapshot))) {
-                        send(counters, item.key, item.family, 'blocking', item.read)
+                const latest = optionsRef.current
+                const now = serverNow()
+                const canRefresh = trigger === 'foreground' && canRefreshDashboard(latest, containerRead, now)
+                for (const item of visibleOf(latest)) {
+                    if (!drawable(item)) {
+                        continue
+                    }
+                    const mode = dashboardReadMode(item.snapshot(), canRefresh, now)
+                    if (mode) {
+                        send(counters, item.key, item.family, mode, item.read)
                     }
                 }
             } else {
@@ -389,7 +436,7 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
                     }
                 }
             }
-            await report(trigger, counters, startedAt, age, null)
+            report(current.screen, trigger, await Promise.all(counters.jobs), startedAt, age, null)
         },
         [readContainer, refetchLists, report, send, stillActive]
     )
@@ -412,7 +459,8 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             await readContainer(counters, current.container, true)
         }
         if (!stillActive(generation, passGroup)) {
-            await Promise.all([listReads, report('pull', counters, startedAt, age, null)])
+            const [results] = await Promise.all([Promise.all(counters.jobs), listReads])
+            report(current.screen, 'pull', results, startedAt, age, null)
             return
         }
         const latest = optionsRef.current
@@ -428,7 +476,18 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
                 send(counters, item.key, item.family, item.windowMode, item.read, true)
             }
         }
-        await Promise.all([listReads, report('pull', counters, startedAt, age, blocked)])
+        const [results] = await Promise.all([Promise.all(counters.jobs), listReads])
+        const settledStatus = visibleStatus(optionsRef.current, false)
+        const hintShown =
+            current.screen === 'dashboard' &&
+            stillActive(generation, passGroup) &&
+            results.length > 0 &&
+            results.every((result) => result.status === 'ok' && !result.forced) &&
+            !(settledStatus.kind === 'age' && settledStatus.failed)
+        if (hintShown) {
+            setHint({ text: refreshHintText(blocked.until), generation })
+        }
+        report(current.screen, 'pull', results, startedAt, age, blocked, hintShown)
     }, [readContainer, refetchLists, report, send, stillActive])
 
     // First paint and items that come into view. A container (dashboard) read goes first when its key is new.
@@ -506,7 +565,9 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             focusedBefore.current = true
             return () => {
                 passGeneration.current += 1
-                viewsQueue.leave(groupOf(optionsRef.current))
+                const leavingGroup = groupOf(optionsRef.current)
+                dashboardOpenGroup.current = leavingGroup
+                viewsQueue.leave(leavingGroup)
             }
         }, [focusPass])
     )
@@ -536,6 +597,7 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             return
         }
         refreshInFlight.current = true
+        setHint(null)
         setPulling(true)
         void Promise.allSettled([pullPass(), sleep(REFRESH_MIN_MS)]).then(() => {
             refreshInFlight.current = false
@@ -590,15 +652,10 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
         }
     }, [readContainer, send])
 
-    const status = statusLine(
-        visibleOf(options).map((item) => item.snapshot()),
-        busy
-    )
-
     return {
-        status: enabled ? status : { kind: 'hidden', text: null },
+        status: enabled ? visibleStatus(options, busy) : { kind: 'hidden', text: null },
         busy,
-        hint: null,
+        hint: hint && hint.generation === passGeneration.current && enabled && isFocused ? hint.text : null,
         blocked,
         pulling,
         onPull,

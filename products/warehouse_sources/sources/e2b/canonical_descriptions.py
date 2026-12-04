@@ -115,6 +115,14 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "createdAt": "Time when the tag was assigned.",
         },
     },
+    "volumes": {
+        "description": "Persistent volumes of the team.",
+        "docs_url": "https://e2b.dev/docs",
+        "columns": {
+            "volume_id": "Identifier of the volume.",
+            "name": "Name of the volume.",
+        },
+    },
     "team_metrics": {
         "description": "Concurrent sandboxes and sandbox start rate for the team over time.",
         "docs_url": "https://e2b.dev/docs",

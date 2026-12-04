@@ -17,13 +17,13 @@ from posthog.models.user import User
 from posthog.models.utils import RootTeamMixin, UUIDTModel
 from posthog.schema_enums import ProductIntentContext, ProductKey
 from posthog.scoping_audit import skip_team_scope_audit
-from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
 from posthog.utils import get_instance_realm, get_safe_cache, safe_cache_delete, safe_cache_set
 
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
 from products.product_tours.backend.models import ProductTour
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.surveys.backend.models import Survey
 
 logger = structlog.get_logger(__name__)

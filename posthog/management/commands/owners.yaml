@@ -1,0 +1,7 @@
+version: 1
+owners: []
+rules:
+    - match: ['/test_ch_migrations_are_safe.py', '/test/test_ch_migrations_are_safe.py']
+      owners: clickhouse
+    - match: ['/reencrypt_encrypted_fields.py', '/test/test_reencrypt_encrypted_fields.py']
+      owners: team-security

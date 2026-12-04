@@ -1,11 +1,12 @@
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from typing import Any, Optional, cast
 from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from posthog.schema import DetectorType, TrendsAlertConfig, TrendsQuery
+from posthog.schema import DetectorType, TrendsQuery
 
 from posthog.api.services.query import ExecutionMode
 from posthog.caching.calculate_results import calculate_for_query_based_insight
@@ -49,6 +50,7 @@ from products.alerts.backend.evaluation.delay import (
     apply_evaluation_delay,
     validate_evaluation_delay,
 )
+from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
 from products.alerts.backend.facade.contracts import MovedAlertCheck
 from products.alerts.backend.forecast import scorer as forecast_scorer
 from products.alerts.backend.forecast.access import FORECAST_DETECTOR_NO_CREATOR_MESSAGE
@@ -68,6 +70,27 @@ from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 
 
+def detector_filters_override(
+    query: TrendsQuery,
+    detector_config: dict[str, Any],
+    *,
+    evaluation_delay_intervals: int,
+    date_from: str | None = None,
+) -> dict | None:
+    if _is_non_time_series_trend(query):
+        return None
+    interval_value = query.interval.value if query.interval else None
+    min_samples = _compute_min_samples_for_detector(detector_config, interval_value) + 1 + evaluation_delay_intervals
+    min_date_from = _date_range_override_for_detector(query, min_samples)
+    if not date_from:
+        return min_date_from
+    # Use whichever goes further back: the caller's range or the detector minimum.
+    utc = ZoneInfo("UTC")
+    user_dt = relative_date_parse(date_from, utc)
+    min_dt = relative_date_parse(min_date_from["date_from"], utc) if min_date_from else None
+    return min_date_from if (min_dt and min_dt < user_dt) else {"date_from": date_from}
+
+
 def extract_detector_series(
     insight: Insight,
     team: Any,
@@ -80,6 +103,7 @@ def extract_detector_series(
     date_from: str | None = None,
     user: Optional[User] = None,
     evaluation_delay_intervals: int = 0,
+    alert: AlertConfiguration | None = None,
 ) -> ExtractionResult:
     """Run a trends insight over the detector's lookback window and normalize it into series.
 
@@ -89,31 +113,27 @@ def extract_detector_series(
     ``empty_query_result=True``; rows that exist but are too short to score are dropped, also leaving
     an empty series list, but with the flag False — the two cases evaluate to 0 and None respectively.
     """
-    interval_value = query.interval.value if query.interval else None
-    min_samples = _compute_min_samples_for_detector(detector_config, interval_value) + 1 + evaluation_delay_intervals
     is_non_time_series = _is_non_time_series_trend(query)
     already_complete = query_excludes_incomplete_periods(query)
     has_breakdown = _has_breakdown(query)
+    filters_override = detector_filters_override(
+        query, detector_config, evaluation_delay_intervals=evaluation_delay_intervals, date_from=date_from
+    )
 
-    if is_non_time_series:
-        filters_override = None
-    elif date_from:
-        # Use whichever goes further back: the caller's range or the detector minimum.
-        min_date_from = _date_range_override_for_detector(query, min_samples)
-        utc = ZoneInfo("UTC")
-        user_dt = relative_date_parse(date_from, utc)
-        min_dt = relative_date_parse(min_date_from["date_from"], utc) if min_date_from else None
-        filters_override = min_date_from if (min_dt and min_dt < user_dt) else {"date_from": date_from}
-    else:
-        filters_override = _date_range_override_for_detector(query, min_samples)
-
-    calculation_result = calculate_for_query_based_insight(
-        insight,
-        team=team,
-        execution_mode=execution_mode,
-        cache_age_seconds=cache_age_seconds,
-        user=user,
-        filters_override=filters_override,
+    calculation_result = calculate_alert_trends(
+        alert,
+        query,
+        filters_override,
+        alert_kind="detector",
+        calculate=partial(
+            calculate_for_query_based_insight,
+            insight,
+            team=team,
+            execution_mode=execution_mode,
+            cache_age_seconds=cache_age_seconds,
+            user=user,
+            filters_override=filters_override,
+        ),
     )
 
     if calculation_result.result is None:
@@ -130,8 +150,7 @@ def extract_detector_series(
     if has_breakdown:
         results = cast(list[TrendResult], calculation_result.result)[:MAX_DETECTOR_BREAKDOWN_VALUES]
     else:
-        config = TrendsAlertConfig(type="TrendsAlertConfig", series_index=series_index)
-        results = [_pick_series_result(config, calculation_result)]
+        results = [_pick_series_result(series_index, calculation_result, query)]
 
     series: list[ComparableSeries] = []
     for result in results:
@@ -277,9 +296,9 @@ def _saved_alert_flags(team: Team, alert_id: Any) -> tuple[EarlierFlag, ...]:
     alert = AlertConfiguration.objects.filter(team_id=team.id, id=alert_id).first()
     if alert is None:
         # Imported here for the same reason as `_platform_fired_checks`'s import.
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
-        view = native_insight_alert_view(team.id, alert_id)
+        view = rowless_insight_alert_view(team.id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=team.id) if view is not None else None
     return _earlier_flags(alert) if alert is not None else ()
 
@@ -571,6 +590,7 @@ class TrendsDetectorExtractor:
             series_index=series_index,
             user=alert.created_by,
             evaluation_delay_intervals=alert.evaluation_delay_intervals,
+            alert=alert,
         )
 
     def simulate(self, insight: Insight, query: object, ctx: SimulationContext) -> tuple[ExtractionResult, str | None]:

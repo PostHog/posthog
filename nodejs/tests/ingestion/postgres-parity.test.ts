@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon'
 
+import { defaultConfig } from '~/common/config/config'
 import { KAFKA_PERSON, KAFKA_PERSON_DISTINCT_ID } from '~/common/config/kafka-topics'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { PERSONS_OUTPUT, PERSON_DISTINCT_IDS_OUTPUT } from '~/common/outputs'
@@ -15,8 +16,7 @@ import {
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT, castTimestampOrNow } from '~/common/utils/utils'
-import { IngestionGeneralServer } from '~/servers/ingestion-general-server'
-import { PluginServerMode, PluginsServerConfig, TimestampFormat } from '~/types'
+import { PluginsServerConfig, TimestampFormat } from '~/types'
 
 import { Clickhouse } from '../helpers/clickhouse'
 import { waitForExpect } from '../helpers/expectations'
@@ -92,7 +92,6 @@ describe('postgres parity', () => {
     jest.retryTimes(1, { logErrorsBeforeRetry: true }) // Reduced from 5 to limit timeout amplification when kafka/clickhouse is degraded
     let postgres: PostgresRouter
     let kafkaProducer: KafkaProducerWrapper
-    let server: IngestionGeneralServer
     let personRepository: PostgresPersonRepository
     let clickhouse: Clickhouse
     let teamId: number
@@ -107,8 +106,6 @@ describe('postgres parity', () => {
     })
 
     beforeEach(async () => {
-        jest.spyOn(process, 'exit').mockImplementation()
-
         // Generate unique teamId to avoid collisions across test files and shards.
         // This provides both PostgreSQL and ClickHouse isolation without truncating
         // tables, which is redundant (unique teamId already isolates) and harmful
@@ -116,11 +113,7 @@ describe('postgres parity', () => {
         // in-flight state in other shards).
         teamId = uniqueTestId()
 
-        server = new IngestionGeneralServer({
-            PLUGIN_SERVER_MODE: PluginServerMode.ingestion_v2,
-        })
-        await server.start()
-        postgres = server['postgres']!
+        postgres = new PostgresRouter(defaultConfig)
         kafkaProducer = await KafkaProducerWrapper.create(undefined)
         await createUserTeamAndOrganization(
             postgres,
@@ -139,7 +132,7 @@ describe('postgres parity', () => {
 
     afterEach(async () => {
         await kafkaProducer.disconnect()
-        await server.stop()
+        await postgres.end()
     })
 
     test('createPerson', async () => {

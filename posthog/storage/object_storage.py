@@ -1,6 +1,6 @@
 import abc
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import IO, Any, Optional, Union
 from urllib.parse import urlparse
 
@@ -20,11 +20,26 @@ class ObjectStorageError(Exception):
     pass
 
 
+class ObjectStorageRangeNotSatisfiable(ObjectStorageError):
+    def __init__(self, object_size: int | None = None) -> None:
+        super().__init__("range not satisfiable")
+        self.object_size = object_size
+
+
 @frozen
 class StoredObjectSummary:
     key: str
     etag: str | None
     size: int
+
+
+@frozen
+class StoredObjectStream:
+    chunks: Iterator[bytes]
+    close: Callable[[], None]
+    content_type: str | None
+    content_length: int | None
+    content_range: str | None
 
 
 class ObjectStorageClient(metaclass=abc.ABCMeta):
@@ -90,6 +105,19 @@ class ObjectStorageClient(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def read_object(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[tuple[bytes, Optional[str]]]:
         pass
+
+    @abc.abstractmethod
+    def open_object(
+        self, bucket: str, key: str, *, byte_range: str | None = None, chunk_size: int = 1_048_576
+    ) -> StoredObjectStream | None:
+        """The object's body as a stream of chunks, or None when it does not exist.
+
+        The caller must call `close` on the result."""
+
+    def read_bytes_tail(self, bucket: str, key: str, max_bytes: int) -> Optional[bytes]:
+        """The last `max_bytes` of an object, or None when it does not exist."""
+        content = self.read_bytes(bucket, key, missing_ok=True)
+        return None if content is None else content[-max_bytes:]
 
     @abc.abstractmethod
     def tag(self, bucket: str, key: str, tags: dict[str, str]) -> None:
@@ -179,6 +207,11 @@ class UnavailableStorage(ObjectStorageClient):
         return None
 
     def read_object(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[tuple[bytes, Optional[str]]]:
+        return None
+
+    def open_object(
+        self, bucket: str, key: str, *, byte_range: str | None = None, chunk_size: int = 1_048_576
+    ) -> StoredObjectStream | None:
         return None
 
     def tag(self, bucket: str, key: str, tags: dict[str, str]) -> None:
@@ -367,6 +400,17 @@ class ObjectStorage(ObjectStorageClient):
         result = self.read_object(bucket, key, missing_ok=missing_ok)
         return None if result is None else result[0]
 
+    def read_bytes_tail(self, bucket: str, key: str, max_bytes: int) -> Optional[bytes]:
+        from botocore.exceptions import ClientError  # noqa: PLC0415 — keeps the heavy dep off the import path
+
+        try:
+            # A suffix range returns the whole object when it is shorter than max_bytes.
+            return self.aws_client.get_object(Bucket=bucket, Key=key, Range=f"bytes=-{max_bytes}")["Body"].read()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "NoSuchKey":
+                return None
+            raise ObjectStorageError("read failed") from e
+
     def read_object(self, bucket: str, key: str, *, missing_ok: bool = False) -> Optional[tuple[bytes, Optional[str]]]:
         from botocore.exceptions import ClientError  # noqa: PLC0415 — keeps the heavy dep off the import path
 
@@ -396,6 +440,41 @@ class ObjectStorage(ObjectStorageClient):
             )
             capture_exception(e)
             raise ObjectStorageError("read failed") from e
+
+    def open_object(
+        self, bucket: str, key: str, *, byte_range: str | None = None, chunk_size: int = 1_048_576
+    ) -> StoredObjectStream | None:
+        from botocore.exceptions import ClientError  # noqa: PLC0415 — keeps the heavy dep off the import path
+
+        request: dict[str, Any] = {"Bucket": bucket, "Key": key}
+        if byte_range is not None:
+            request["Range"] = byte_range
+        try:
+            response = self.aws_client.get_object(**request)
+            body = response["Body"]
+            content_length = response.get("ContentLength")
+            return StoredObjectStream(
+                chunks=body.iter_chunks(chunk_size),
+                close=body.close,
+                content_type=response.get("ContentType"),
+                content_length=int(content_length) if content_length is not None else None,
+                content_range=response.get("ContentRange"),
+            )
+        except ClientError as e:
+            error = e.response.get("Error", {})
+            error_code = error.get("Code")
+            if error_code == "NoSuchKey":
+                return None
+            if error_code == "InvalidRange":
+                object_size = str(error.get("ActualObjectSize", ""))
+                raise ObjectStorageRangeNotSatisfiable(int(object_size) if object_size.isdigit() else None) from e
+            logger.exception("object_storage.open_failed", bucket=bucket, file_name=key, error=e)
+            capture_exception(e)
+            raise ObjectStorageError("open failed") from e
+        except Exception as e:
+            logger.exception("object_storage.open_failed", bucket=bucket, file_name=key, error=e)
+            capture_exception(e)
+            raise ObjectStorageError("open failed") from e
 
     def tag(self, bucket: str, key: str, tags: dict[str, str]) -> None:
         try:
@@ -722,11 +801,22 @@ def read_bytes(file_name: str, bucket: str | None = None, *, missing_ok: bool = 
     return object_storage_client().read_bytes(bucket, file_name, missing_ok=missing_ok)
 
 
+def read_bytes_tail(file_name: str, max_bytes: int, bucket: str | None = None) -> Optional[bytes]:
+    return object_storage_client().read_bytes_tail(bucket or settings.OBJECT_STORAGE_BUCKET, file_name, max_bytes)
+
+
 def read_object(
     file_name: str, bucket: str | None = None, *, missing_ok: bool = False
 ) -> Optional[tuple[bytes, Optional[str]]]:
     bucket = bucket or settings.OBJECT_STORAGE_BUCKET
     return object_storage_client().read_object(bucket, file_name, missing_ok=missing_ok)
+
+
+def open_object(
+    file_name: str, bucket: str | None = None, *, byte_range: str | None = None
+) -> StoredObjectStream | None:
+    bucket = bucket or settings.OBJECT_STORAGE_BUCKET
+    return object_storage_client().open_object(bucket, file_name, byte_range=byte_range)
 
 
 def list_objects(prefix: str, bucket: str | None = None) -> Optional[list[str]]:

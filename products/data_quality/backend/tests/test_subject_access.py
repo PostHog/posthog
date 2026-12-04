@@ -22,6 +22,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.data_catalog.backend.facade.api import upsert_metric
 from products.data_catalog.backend.facade.models import Metric
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
@@ -152,7 +153,7 @@ class TestMetricSubjectAccess(BaseTest):
             ),
         ):
             database = Database.create_for(team=self.team, user=member, user_access_control=access)
-            context = denial_context(self.team.id, database)
+            context = denial_context(self.team, Subject(user_id=member.id), database)
 
         assert context.readable.table_ids == frozenset({self.metric_table.id, granted_table.id})
         assert context.readable.view_ids == frozenset({self.extra_view.id})
@@ -169,7 +170,7 @@ class TestMetricSubjectAccess(BaseTest):
                 context,
                 subject=self.subject,
             )
-        writable = writable_subjects(context, access, allowed=frozenset(SubjectType))
+        writable = writable_subjects(context, self.team, Subject(user_id=member.id), allowed=frozenset(SubjectType))
         assert writable.table_ids == (context.readable.table_ids if access_level == "editor" else frozenset())
         assert writable.view_ids == (context.readable.view_ids if access_level == "editor" else frozenset())
 
@@ -339,8 +340,39 @@ class TestMetricSubjectAccess(BaseTest):
         assert restricted.readable.contains(SubjectType.POSTHOG_TABLE, events.id) is allowed
         assert bool(restricted.readable.posthog_table_ids) is allowed
 
-    def test_failed_composition_cannot_record_empty_references(self) -> None:
-        assert pin_referenced_subjects(self.team.id, "custom_sql", {"query": "SELECT 1"}, subject=self.subject) is None
+    @parameterized.expand(
+        [
+            ("metric_query_without_placeholder", "metric", "SELECT 1"),
+            (
+                "table_query_alias_shadows_its_column",
+                "table",
+                "SELECT max(amount) AS amount FROM revenue_rows HAVING max(amount) > 0",
+            ),
+        ]
+    )
+    def test_unusable_config_fails_closed_without_reporting_an_exception(
+        self, _name: str, subject_type: str, query: str
+    ) -> None:
+        subject = (
+            self.subject if subject_type == "metric" else resolve_subject(self.team.id, "table", self.metric_table.id)
+        )
+        context = DenialContext(
+            readable=readable_subjects(self.team.id, set()),
+            denied=set(),
+            database=DeferredDatabase.built(Database.create_for(team=self.team, user=self.user)),
+            metadata=subject_metadata(self.team.id),
+        )
+        config = {"query": query}
+
+        with patch("products.data_quality.backend.logic.subject_access.capture_exception") as capture:
+            pinned = pin_referenced_subjects(self.team.id, "custom_sql", config, subject=subject)
+            reads_unreadable = definition_reads_unreadable_subject(
+                self.team.id, "custom_sql", config, context, subject=subject
+            )
+
+        assert pinned is None
+        assert reads_unreadable is True
+        capture.assert_not_called()
 
     def _check_and_suite(self) -> tuple[DataQualityCheck, DataQualitySuiteRun]:
         check, _ = upsert_check(

@@ -1,73 +1,33 @@
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
 
 import type { ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
+import { absolutePath, canonical, isInside } from '@/core/paths'
 
-import { cleanUp, cssTargets, jsTarget, type CleanupTarget } from './cleanup'
-import { contentHash } from './container'
-import { discover, isDsymBundle, isIgnored, listFiles, type Artifact, type Root } from './discover'
+import { discover, isHermesBundlePath, isIgnored, listFiles, type Artifact, type Root } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
+import { bundleSources, readBundle, writeMeta } from './jvm'
+import { packageNative } from './native'
+import { injectPairs, isBundle, preparePairs, readPairs, type InjectedPairs, type OwnedPair } from './pairs'
+import { resolveRelease, type Release } from './release'
 import {
-    injectEventMode,
-    injectSymbolSetMode,
-    preparePairs,
-    randomChunkId,
+    DRY_RUN_RELEASE_WARNING,
+    MISSING_RELEASE_WARNING,
+    releaseFields,
     releaseRequested,
     resolveJsRelease,
-    savePairs,
-    type InjectAction,
-} from './js-flow'
-import { decodeUtf8 } from './json'
-import { cloneMetadata, hermesSkipReason, hermesUpload, isHermesBundlePath } from './kinds/hermes'
-import {
-    loadMapContent,
-    readPair,
-    serializeMapContent,
-    type MapContent,
-    type ReleaseMode,
+    Session,
+    type ErrorTrackingOptions,
+    type InjectedReport,
+    type ReleaseReport,
+    type Selection,
     type Skip,
-    type SourcePair,
-} from './kinds/js'
-import { proguardContainer } from './kinds/proguard'
-import {
-    dedupeNativeFiles,
-    dsymSlices,
-    dsymUpload,
-    mergePreferDsym,
-    nativeCandidates,
-    nativeUpload,
-    type NativeFile,
-    type NativeProblem,
-} from './native/package'
-import { sourceStep } from './native/sources'
-import { plistRelease } from './plist'
-import { fetchOrCreateRelease, resolveRelease, type Release, type ReleaseFields } from './release'
-import { SymbolSetClient, type SymbolSetUpload, type UploadStatus } from './upload'
-
-export interface ErrorTrackingOptions {
-    kind?: ArtifactKind
-    mapId?: string
-    release: ReleaseFields
-    infoPlist?: string
-    releaseMode: ReleaseMode
-    publicPathPrefix?: string
-    force: boolean
-    skipOnConflict: boolean
-    // Undefined uses posthog-cli's default for each artifact type.
-    batchSize?: number
-    concurrency: number
-    deleteAfter: boolean
-    includeSource: boolean
-    dryRun: boolean
-}
-
-export interface ReleaseReport {
-    name: string
-    version: string
-    id: string | null
-}
+} from './session'
+import type { SymbolSetFile, UploadStatus } from './upload'
+import { commandWorker, type MapAnswer, type MapState, type Worker } from './worker'
 
 export interface SymbolSetReport {
     path: string
@@ -78,221 +38,57 @@ export interface SymbolSetReport {
     status: UploadStatus | 'planned'
 }
 
-export interface InjectedReport {
-    path: string
-    map: string
-    chunkId: string
-    action: InjectAction
+// posthog.json can come from someone else, and hog rewrites, deletes and uploads files under these
+// folders. A folder on the command line is the person's own choice, so it can be anywhere.
+function checkSourcesInsideProject(root: string, sources: readonly { path: string }[]): void {
+    const project = canonical(root)
+    for (const source of sources) {
+        const folder = canonical(absolutePath(root, source.path))
+        if (folder !== project && !isInside(project, folder)) {
+            throw new HogError(
+                'unsafe_source_path',
+                `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
+                'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
+            )
+        }
+    }
 }
 
-export interface Selection {
-    artifacts: Artifact[]
-    roots: Root[]
-    cwd: string
+// The paths given, or else the sources in posthog.json. With `only`, posthog.json sources of other
+// kinds are left out, and paths given count as that kind.
+export async function selectRoots(
+    ctx: Context,
+    paths: string[],
+    options: Pick<ErrorTrackingOptions, 'kind' | 'mapId'>,
+    only?: ArtifactKind
+): Promise<{ roots: Root[]; cwd: string }> {
+    const kind = only ?? options.kind
+    if (paths.length > 0) {
+        return { roots: paths.map((path) => ({ path, kind, mapId: options.mapId })), cwd: ctx.runtime.cwd() }
+    }
+    const loaded = await ctx.config()
+    const sources = (loaded?.config.errorTracking?.sources ?? []).filter(
+        (source) => only === undefined || source.kind === only
+    )
+    if (!loaded || sources.length === 0) {
+        throw new HogError(
+            'no_paths',
+            only === undefined
+                ? 'Pass the files or folders to process, or list them under errorTracking.sources in posthog.json.'
+                : `Pass the folders to process, or list them under errorTracking.sources in posthog.json with "kind": "${only}".`,
+            'Run `hog config schema` to see the posthog.json format.',
+            EXIT_USAGE
+        )
+    }
+    checkSourcesInsideProject(loaded.root, sources)
+    return { roots: sources.map((source) => ({ ...source, kind: kind ?? source.kind })), cwd: loaded.root }
 }
 
 export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
-    let roots: Root[]
-    let cwd: string
-    if (paths.length > 0) {
-        roots = paths.map((path) => ({ path, kind: options.kind, mapId: options.mapId }))
-        cwd = ctx.runtime.cwd()
-    } else {
-        const loaded = await ctx.config()
-        const sources = loaded?.config.errorTracking?.sources ?? []
-        if (!loaded || sources.length === 0) {
-            throw new HogError(
-                'no_paths',
-                'Pass the files or folders to process, or list them under errorTracking.sources in posthog.json.',
-                'Run `hog config schema` to see the posthog.json format.',
-                EXIT_USAGE
-            )
-        }
-        roots = sources.map((source) => ({ ...source, kind: options.kind ?? source.kind }))
-        cwd = loaded.root
-    }
-    return { artifacts: discover(roots, cwd, { publicPathPrefix: options.publicPathPrefix }), roots, cwd }
+    const { roots, cwd } = await selectRoots(ctx, paths, options)
+    const artifacts = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
+    return { artifacts, roots, cwd }
 }
-
-// The flags first, then --info-plist, then posthog.json.
-export async function releaseFields(ctx: Context, options: ErrorTrackingOptions): Promise<ReleaseFields> {
-    const configured = (await ctx.config())?.config.errorTracking?.release
-    const plist = options.infoPlist ? plistRelease(resolve(ctx.runtime.cwd(), options.infoPlist), ctx.runtime.env) : {}
-    return {
-        name: options.release.name ?? plist.name ?? configured?.name,
-        version: options.release.version ?? plist.version ?? configured?.version,
-        build: options.release.build ?? plist.build,
-    }
-}
-
-class Releases {
-    private readonly cache = new Map<string, Promise<Release>>()
-
-    constructor(private readonly client: () => Promise<SymbolSetClient>) {}
-
-    get(name: string, version: string, git: GitInfo | undefined): Promise<Release> {
-        const key = `${name}\u0000${version}`
-        if (!this.cache.has(key)) {
-            this.cache.set(
-                key,
-                this.client().then((client) => fetchOrCreateRelease(client, name, version, git ? { git } : {}))
-            )
-        }
-        return this.cache.get(key)!
-    }
-}
-
-// One API client and one release cache per command, created on first use so dry runs and
-// `inject` without a release never read credentials.
-export class Session {
-    private client: Promise<SymbolSetClient> | undefined
-    readonly releases = new Releases(() => this.getClient())
-
-    constructor(private readonly ctx: Context) {}
-
-    getClient(): Promise<SymbolSetClient> {
-        this.client ??= this.ctx
-            .session()
-            .then(
-                (session) =>
-                    new SymbolSetClient(this.ctx.runtime, session, () =>
-                        this.ctx.telemetry.capture('error_tracking_cli_sourcemaps_upload_endpoint_fallback')
-                    )
-            )
-        return this.client
-    }
-}
-
-const isBundle = (artifact: Artifact): boolean =>
-    artifact.kind === 'js' || (artifact.kind === 'hermes' && isHermesBundlePath(artifact.path))
-
-function readPairs(
-    selection: Selection,
-    options: ErrorTrackingOptions,
-    skipped: Skip[]
-): { pairs: SourcePair[]; artifacts: Map<SourcePair, Artifact> } {
-    const seen = new Set<string>()
-    const pairs: SourcePair[] = []
-    const owners = new Map<SourcePair, Artifact>()
-    for (const artifact of selection.artifacts.filter(isBundle)) {
-        const pair = readPair(artifact.path, options.publicPathPrefix, skipped)
-        if (
-            pair &&
-            isIgnored(
-                artifact.root,
-                realpathSync(resolve(selection.cwd, artifact.root.path)),
-                realpathSync(pair.mapPath)
-            )
-        ) {
-            skipped.push({
-                path: artifact.display,
-                reason: `its sourcemap matches an ignore pattern in posthog.json`,
-                intended: true,
-            })
-            continue
-        }
-        if (pair && !seen.has(pair.sourcePath)) {
-            seen.add(pair.sourcePath)
-            pairs.push(pair)
-            owners.set(pair, artifact)
-        }
-    }
-    return { pairs, artifacts: owners }
-}
-
-export interface InjectReport {
-    release: ReleaseReport | null
-    injected: InjectedReport[]
-    skipped: Skip[]
-    warnings: string[]
-    pairs: SourcePair[]
-    owners: Map<SourcePair, Artifact>
-}
-
-export async function inject(
-    ctx: Context,
-    selection: Selection,
-    options: ErrorTrackingOptions,
-    session: Session = new Session(ctx),
-    preset?: Release,
-    warnMissingRelease = true
-): Promise<InjectReport> {
-    const skipped: Skip[] = []
-    const warnings: string[] = []
-    const { pairs, artifacts: owners } = readPairs(selection, options, skipped)
-    if (pairs.length === 0) {
-        throw new HogError(
-            'no_bundles',
-            'hog found no JavaScript or Hermes bundles with sourcemaps to inject in those paths.',
-            'Check the paths, or pass --public-path-prefix if your sourceMappingURL comments are absolute URLs.'
-        )
-    }
-    // Hermes bundles never carry a release in event mode: the app's own metadata names it.
-    const hermes = new Set(pairs.filter((pair) => owners.get(pair)?.kind === 'hermes'))
-    const js = pairs.filter((pair) => !hermes.has(pair))
-    const fields = await releaseFields(ctx, options)
-    let release = preset
-    let reported: ReleaseReport | null = release
-        ? { name: release.project, version: release.version, id: release.id }
-        : null
-    if (!release) {
-        const needed =
-            options.releaseMode === 'event'
-                ? js.length > 0
-                : releaseRequested(fields) || pairs.some((pair) => pair.map.releaseId === null)
-        const resolved = needed ? resolveJsRelease(fields, ctx.runtime.env, selection.cwd, warnings) : undefined
-        if (resolved) {
-            reported = { name: resolved.name, version: resolved.version, id: null }
-            if (options.dryRun) {
-                warnings.push(DRY_RUN_RELEASE_WARNING)
-            } else {
-                release = await session.releases.get(resolved.name, resolved.version, resolved.git)
-                reported.id = release.id
-            }
-        } else if (options.releaseMode === 'event' && js.length > 0) {
-            warnings.push(
-                'No release could be resolved, so hog injected chunk IDs only and events will carry no release.'
-            )
-        }
-    }
-    const releaseId = release?.id ?? null
-    const byPair = new Map(
-        (options.releaseMode === 'event'
-            ? [...injectEventMode(js, releaseId, warnings), ...injectEventMode([...hermes], null, warnings)]
-            : injectSymbolSetMode(pairs, releaseId, randomChunkId(ctx.runtime.now))
-        ).map((outcome) => [outcome.pair, outcome])
-    )
-    const outcomes = pairs.map((pair) => byPair.get(pair)!)
-    if (
-        warnMissingRelease &&
-        options.releaseMode === 'symbol-set' &&
-        reported === null &&
-        pairs.some((pair) => pair.map.releaseId === null)
-    ) {
-        warnings.push(MISSING_RELEASE_WARNING)
-    }
-    if (!options.dryRun) {
-        savePairs(pairs, (pair) => serializeMapContent(pair.map))
-    }
-    return {
-        release: reported,
-        injected: outcomes.map((outcome) => ({
-            path: owners.get(outcome.pair)?.display ?? outcome.pair.sourcePath,
-            map: relative(realpathSync(selection.cwd), outcome.pair.mapPath),
-            chunkId: outcome.chunkId,
-            action: outcome.action,
-        })),
-        skipped,
-        warnings,
-        pairs,
-        owners,
-    }
-}
-
-const DRY_RUN_RELEASE_WARNING =
-    'PostHog assigns the release ID, so a dry run leaves it out. JavaScript content hashes from a dry run can differ from a real run.'
-const MISSING_RELEASE_WARNING =
-    'No release could be resolved. Sourcemaps will upload without a release. Pass both --release-name and --release-version, or run from a git repository or supported CI environment.'
 
 export interface UploadReport {
     dryRun: boolean
@@ -301,18 +97,28 @@ export interface UploadReport {
     skipped: Skip[]
     warnings: string[]
     deletedMaps: string[]
+    meta: string | null
+}
+
+// Folders of JVM sources: roots of the `jvm` kind that hold no bundle `hog error-tracking bundle`
+// wrote. `process` bundles them, and `upload` refuses them.
+export function jvmSourceRoots(selection: Selection): Root[] {
+    const withBundles = new Set(
+        selection.artifacts.filter((artifact) => artifact.kind === 'jvm').map((artifact) => artifact.root)
+    )
+    return selection.roots.filter((root) => root.kind === 'jvm' && !withBundles.has(root))
 }
 
 interface Planned {
     artifact: Artifact
-    upload: SymbolSetUpload
+    upload: SymbolSetFile
     policy: { force: boolean; skipOnConflict: boolean; batchSize: number }
 }
 
 function proguardGit(ctx: Context, artifact: Artifact): GitInfo | undefined {
     try {
         // posthog-cli resolves symlinks first, so a link outside the repository still finds it.
-        return gitInfo(ctx.runtime.env, dirname(realpathSync(artifact.path)))
+        return gitInfo(ctx.runtime, dirname(realpathSync(artifact.path)))
     } catch (error) {
         if (error instanceof GitError) {
             throw new HogError(
@@ -325,19 +131,146 @@ function proguardGit(ctx: Context, artifact: Artifact): GitInfo | undefined {
     }
 }
 
+export const NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING =
+    'None of the Hermes maps has a chunk ID, so a real upload would fail. This is expected after a dry run of `hog error-tracking clone`, which writes no chunk ID.'
+const CONTAINER_FOLDER_PREFIX = 'hog-upload-'
+const CSS_EXTENSION = '.css'
+
+const hasUploadId = ({ pair }: OwnedPair): boolean =>
+    pair.chunkId !== null || pair.sourceDebugId !== null || pair.mapDebugId !== null
+const pairIds = (pairs: OwnedPair[]): number[] => pairs.map(({ pair }) => pair.id)
+const withoutRelease = ({ pair }: OwnedPair): boolean => pair.mapReleaseId === null
+
+async function proguardUpload(
+    worker: Worker,
+    artifact: Artifact,
+    folder: string | null
+): Promise<{ file: string | null; size: number; contentHash: string }> {
+    const built = await worker.proguard(artifact.path, folder)
+    if (!('invalid' in built)) {
+        const { path, ...container } = built
+        return { ...container, file: path }
+    }
+
+    if (built.invalid === 'not_utf8') {
+        throw new HogError(
+            'invalid_proguard_mapping',
+            `${artifact.display} isn't valid UTF-8, so it can't be a ProGuard mapping.`
+        )
+    }
+    throw new HogError(
+        'invalid_proguard_mapping',
+        `${artifact.display} is not a valid ProGuard mapping file.`,
+        'Pass the mapping.txt that the Android build writes, usually under app/build/outputs/mapping/.'
+    )
+}
+
 export async function upload(
     ctx: Context,
     selection: Selection,
     options: ErrorTrackingOptions,
     session: Session = new Session(ctx),
-    injected?: InjectReport
+    injected?: InjectedPairs
 ): Promise<UploadReport> {
+    const folder = options.dryRun ? null : mkdtempSync(join(tmpdir(), CONTAINER_FOLDER_PREFIX))
+    try {
+        return await uploadFrom(ctx, selection, options, session, injected, folder)
+    } finally {
+        if (folder !== null) {
+            rmSync(folder, { recursive: true, force: true })
+        }
+    }
+}
+
+async function uploadFrom(
+    ctx: Context,
+    selection: Selection,
+    options: ErrorTrackingOptions,
+    session: Session,
+    injected: InjectedPairs | undefined,
+    folder: string | null
+): Promise<UploadReport> {
+    const worker = commandWorker(ctx)
     const skipped: Skip[] = [...(injected?.skipped ?? [])]
     const warnings: string[] = [...(injected?.warnings ?? [])]
     const releases = session.releases
     const fields = await releaseFields(ctx, options)
     const planned: Planned[] = []
     let reported: ReleaseReport | null = injected?.release ?? null
+
+    const sourceRoots = jvmSourceRoots(selection)
+    const jvmBundles = selection.artifacts.filter((artifact) => artifact.kind === 'jvm')
+    const jvmCount = jvmBundles.length + (sourceRoots.length > 0 ? 1 : 0)
+    if (options.metaOut !== undefined && jvmCount === 0) {
+        throw new HogError(
+            'meta_out_needs_one_jvm_bundle',
+            '--meta-out writes the ID of a JVM source bundle, and hog found none to upload.',
+            'Pass the folder `hog error-tracking bundle` wrote to, or source folders with --kind jvm to `hog error-tracking process`.',
+            EXIT_USAGE
+        )
+    }
+    if (options.metaOut !== undefined && jvmCount > 1) {
+        throw new HogError(
+            'meta_out_needs_one_jvm_bundle',
+            `--meta-out writes the ID of one JVM source bundle, and hog found ${jvmCount}.`,
+            'Upload one bundle at a time, or leave out --meta-out.',
+            EXIT_USAGE
+        )
+    }
+    // The bundle uploads without a release, so that unchanged sources in a new release reuse the
+    // stored symbol set. The release ID goes into posthog-meta.properties instead, and the server
+    // SDK sends it as `$release_id` with each exception.
+    const jvmPolicy = {
+        force: options.force,
+        skipOnConflict: options.skipOnConflict,
+        batchSize: options.batchSize ?? 50,
+    }
+    const jvmPlan = (
+        artifact: Artifact,
+        bundle: { id: string; file: string | null; size: number; contentHash: string }
+    ): Planned => ({
+        artifact,
+        upload: {
+            chunkId: bundle.id,
+            releaseId: null,
+            file: bundle.file,
+            size: bundle.size,
+            contentHash: bundle.contentHash,
+        },
+        policy: jvmPolicy,
+    })
+    const jvmPlanned: Planned[] = []
+    let gitStart: string | undefined
+    if (sourceRoots.length > 0) {
+        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder)
+        skipped.push(...bundled.skipped)
+        warnings.push(...bundled.warnings)
+        gitStart = resolve(selection.cwd, sourceRoots[0]!.path)
+        const display = sourceRoots.map((root) => root.path).join(', ')
+        jvmPlanned.push(jvmPlan({ kind: 'jvm', path: gitStart, display, root: sourceRoots[0]! }, bundled))
+    }
+    for (const artifact of jvmBundles) {
+        const read = await readBundle(ctx, artifact.path, artifact.display)
+        gitStart ??= dirname(artifact.path)
+        jvmPlanned.push(jvmPlan(artifact, { ...read, file: artifact.path }))
+    }
+    let metaReleaseId: string | null = null
+    if (options.metaOut !== undefined && gitStart !== undefined) {
+        const resolved = resolveJsRelease(fields, ctx.runtime, gitStart, warnings)
+        if (resolved) {
+            reported = { name: resolved.name, version: resolved.version, id: null }
+            if (!options.dryRun) {
+                metaReleaseId = (await releases.get(resolved.name, resolved.version, resolved.git)).id
+                reported.id = metaReleaseId
+            }
+        }
+    }
+    if (jvmPlanned.length > 0 && options.metaOut === undefined) {
+        warnings.push(
+            "hog wrote no posthog-meta.properties, because --meta-out isn't set. The PostHog SDK reads the source bundle ID and the release ID from that file, so pass --meta-out with a folder on the classpath, or write the file yourself."
+        )
+    }
+    planned.push(...jvmPlanned)
 
     const mappings = selection.artifacts.filter((artifact) => artifact.kind === 'proguard')
     if (mappings.length > 0) {
@@ -366,7 +299,7 @@ export async function upload(
                 upload: {
                     chunkId,
                     releaseId: release?.id ?? null,
-                    data: proguardContainer(artifact.path, artifact.display),
+                    ...(await proguardUpload(worker, artifact, folder)),
                 },
                 policy: {
                     force: options.force,
@@ -379,21 +312,22 @@ export async function upload(
 
     // Metro bundles upload through their composed maps, so upload never reads their own pairs.
     const jsOnly = { ...selection, artifacts: selection.artifacts.filter((artifact) => artifact.kind === 'js') }
-    const read = injected ? { pairs: injected.pairs, artifacts: injected.owners } : readPairs(jsOnly, options, skipped)
-    read.pairs = read.pairs.filter((pair) => read.artifacts.get(pair)?.kind === 'js')
-    let targets: { pair: SourcePair; target: CleanupTarget }[] = []
+    const held = injected ? injected.pairs : await readPairs(ctx, jsOnly, options, skipped)
+    const pairs = held.filter(({ artifact }) => artifact.kind === 'js')
+    await worker.drop(pairIds(held.filter(({ artifact }) => artifact.kind !== 'js')))
+    let targets: number[] = []
     // posthog-cli stops before any cleanup when no bundle has an id to upload under.
     let jsUploadable = false
     const composed = selection.artifacts.filter(
         (artifact) => artifact.kind === 'hermes' && !isHermesBundlePath(artifact.path)
     )
-    if (options.releaseMode === 'event' && options.skipOnConflict && (read.pairs.length > 0 || composed.length > 0)) {
+    if (options.releaseMode === 'event' && options.skipOnConflict && (pairs.length > 0 || composed.length > 0)) {
         warnings.push(
             '--skip-on-conflict is ignored in event mode: every chunk is overwritten, so events never keep an old release.'
         )
     }
-    if (read.pairs.length > 0) {
-        const uploadable = read.pairs.filter((pair) => pair.chunkId() !== null || pair.debugId() !== null)
+    if (pairs.length > 0) {
+        const uploadable = pairs.filter(hasUploadId)
         jsUploadable = uploadable.length > 0
         if (!jsUploadable) {
             warnings.push(
@@ -401,14 +335,14 @@ export async function upload(
             )
         }
         if (options.deleteAfter) {
-            targets = uploadable.map((pair) => ({ pair, target: jsTarget(pair) }))
+            targets = await worker.fingerprint(pairIds(uploadable))
         }
         if (
             options.releaseMode === 'symbol-set' &&
             !injected?.release &&
-            (releaseRequested(fields) || uploadable.some((pair) => pair.map.releaseId === null))
+            (releaseRequested(fields) || uploadable.some(withoutRelease))
         ) {
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, selection.cwd, warnings)
+            const resolved = resolveJsRelease(fields, ctx.runtime, selection.cwd, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (options.dryRun) {
@@ -416,8 +350,9 @@ export async function upload(
                 } else {
                     const release = await releases.get(resolved.name, resolved.version, resolved.git)
                     reported.id = release.id
-                    for (const pair of uploadable) {
-                        pair.map.releaseId = release.id
+                    await worker.setRelease({ pairs: pairIds(uploadable) }, release.id)
+                    for (const { pair } of uploadable) {
+                        pair.mapReleaseId = release.id
                     }
                 }
             }
@@ -425,11 +360,11 @@ export async function upload(
         if (
             options.releaseMode === 'symbol-set' &&
             (!options.dryRun || reported === null) &&
-            uploadable.some((pair) => pair.map.releaseId === null)
+            uploadable.some(withoutRelease)
         ) {
             warnings.push(MISSING_RELEASE_WARNING)
         }
-        const prepared = preparePairs(read.pairs, options.releaseMode)
+        const prepared = await preparePairs(worker, pairs, options.releaseMode, folder)
         skipped.push(...prepared.skipped)
         for (const chunkId of prepared.duplicates) {
             warnings.push(`Duplicate chunk ID ${chunkId} across symbol sets: hog uploads the first one.`)
@@ -441,8 +376,8 @@ export async function upload(
                 : { force: options.force, skipOnConflict: options.skipOnConflict }),
             batchSize: options.batchSize ?? 50,
         }
-        for (const { pair, upload: item } of prepared.uploads) {
-            planned.push({ artifact: read.artifacts.get(pair)!, upload: item, policy })
+        for (const { owned, upload: item } of prepared.uploads) {
+            planned.push({ artifact: owned.artifact, upload: item, policy })
         }
     }
 
@@ -452,16 +387,20 @@ export async function upload(
                 'In event mode, exceptions take their release from the app. Pass --release-name, --release-version and --build matching the app identifier, version and build number, or exceptions will report no release.'
             )
         }
-        const maps = composed.map((artifact) => ({
-            artifact,
-            map: loadMapContent(decodeUtf8(readFileSync(artifact.path))),
-        }))
+        const loaded = await worker.loadMaps(composed.map((artifact) => artifact.path))
+        const maps = composed.map((artifact, index) => {
+            const map = loaded[index]!
+            if ('unreadable' in map) {
+                throw new Error(map.unreadable)
+            }
+            return { artifact, map }
+        })
         // posthog-cli creates the release even in event mode, so PostHog has a row to match the
         // app metadata of an event to.
         let releaseId: string | null = null
         if (releaseRequested(fields) || maps.some(({ map }) => map.releaseId === null)) {
             const start = resolve(selection.cwd, composed[0]!.root.path)
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, start, warnings)
+            const resolved = resolveJsRelease(fields, ctx.runtime, start, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (!options.dryRun) {
@@ -476,29 +415,32 @@ export async function upload(
                 : { force: options.force, skipOnConflict: options.skipOnConflict }),
             batchSize: options.batchSize ?? 50,
         }
-        let uploadable = 0
-        for (const { artifact, map } of maps) {
-            const reason = hermesSkipReason(map)
-            if (reason) {
-                skipped.push({
-                    path: artifact.display,
-                    reason:
-                        reason === 'no_chunk_id'
-                            ? 'the map has no chunk ID. Run `hog error-tracking clone` after the Hermes build.'
-                            : 'the sourcemap is empty. Check your bundler sourcemap setting.',
-                })
-                continue
-            }
-            map.releaseId = options.releaseMode === 'event' ? null : (releaseId ?? map.releaseId)
-            planned.push({ artifact, upload: hermesUpload(map), policy })
-            uploadable++
+        const mapIds = maps.map(({ map }) => map.id)
+        if (options.releaseMode === 'event') {
+            await worker.setRelease({ maps: mapIds }, null)
+        } else if (releaseId !== null) {
+            await worker.setRelease({ maps: mapIds }, releaseId)
         }
-        if (uploadable === 0) {
-            throw new HogError(
-                'no_hermes_chunk_ids',
-                'None of the Hermes maps has a chunk ID, so nothing was uploaded.',
-                'Run `hog error-tracking inject` on the Metro bundle before the Hermes build, and `hog error-tracking clone` after it.'
-            )
+        const prepared = await worker.prepareMaps(mapIds, folder)
+        const artifacts = new Map(maps.map(({ artifact, map }) => [map.id, artifact]))
+        for (const { id, reason } of prepared.skipped) {
+            skipped.push({ path: artifacts.get(id)!.display, reason })
+        }
+        if (prepared.prepared.length === 0) {
+            if (!options.dryRun) {
+                throw new HogError(
+                    'no_hermes_chunk_ids',
+                    'None of the Hermes maps has a chunk ID, so nothing was uploaded.',
+                    'Run `hog error-tracking inject` on the Metro bundle before the Hermes build, and `hog error-tracking clone` after it.'
+                )
+            }
+            // A dry run of `clone` writes no chunk ID into the composed map, so a dry run of a whole
+            // React Native build reaches this point with no ID on any map and must still pass.
+            warnings.push(NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING)
+        }
+
+        for (const { id, path, ...container } of prepared.prepared) {
+            planned.push({ artifact: artifacts.get(id)!, upload: { ...container, file: path }, policy })
         }
     }
 
@@ -507,7 +449,15 @@ export async function upload(
     )
     if (nativeArtifacts.length > 0) {
         const before = skipped.length
-        const native = packageNative(nativeArtifacts, selection.cwd, options.includeSource, skipped, warnings)
+        const native = await packageNative(
+            ctx,
+            nativeArtifacts,
+            selection.cwd,
+            options.includeSource,
+            folder,
+            skipped,
+            warnings
+        )
         if (native.length === 0 && planned.length === 0) {
             const details = skipped
                 .slice(before)
@@ -523,7 +473,7 @@ export async function upload(
         // path. A git error only drops the git metadata.
         let git: GitInfo | undefined
         try {
-            git = gitInfo(ctx.runtime.env, resolve(selection.cwd, nativeArtifacts[0]!.root.path))
+            git = gitInfo(ctx.runtime, resolve(selection.cwd, nativeArtifacts[0]!.root.path))
         } catch (error) {
             if (!(error instanceof GitError)) {
                 throw error
@@ -574,8 +524,8 @@ export async function upload(
         path: item.artifact.display,
         kind: item.artifact.kind,
         chunkId: item.upload.chunkId,
-        contentHash: item.upload.contentHash ?? contentHash(item.upload.data),
-        size: item.upload.data.length,
+        contentHash: item.upload.contentHash,
+        size: item.upload.size,
         status,
     })
     if (options.dryRun) {
@@ -586,6 +536,7 @@ export async function upload(
             skipped,
             warnings,
             deletedMaps: [],
+            meta: null,
         }
     }
 
@@ -610,7 +561,7 @@ export async function upload(
         type: kindNames.length === 1 ? (kindNames[0] === 'js' ? 'plain' : kindNames[0]) : 'mixed',
         kinds,
         file_count: planned.length,
-        total_bytes: planned.reduce((sum, item) => sum + item.upload.data.length, 0),
+        total_bytes: planned.reduce((sum, item) => sum + item.upload.size, 0),
     }
     ctx.telemetry.capture('error_tracking_cli_sourcemaps_upload_started', uploadProperties)
     const uploadStarted = ctx.runtime.now()
@@ -640,24 +591,29 @@ export async function upload(
     }
     finished()
 
+    let meta: string | null = null
+    if (options.metaOut !== undefined) {
+        meta = relative(ctx.runtime.cwd(), writeMeta(options.metaOut, jvmPlanned[0]!.upload.chunkId, metaReleaseId))
+    }
+
     let deletedMaps: string[] = []
     if (options.deleteAfter && jsUploadable) {
         const rootPaths = selection.roots.map((root) => resolve(selection.cwd, root.path))
-        const ignored = (mapPath: string): boolean =>
-            selection.roots.some((root, index) =>
-                isIgnored(root, realpathSync(rootPaths[index]!), realpathSync(mapPath))
-            )
-        const cleanup = cleanUp([
-            // Maps skipped as too large go too, as in posthog-cli, so they never ship with the build.
-            ...targets.map(({ target }) => target),
-            ...cssTargets(
-                listFiles(selection.roots, selection.cwd),
-                rootPaths,
-                options.publicPathPrefix,
-                warnings,
-                ignored
-            ),
-        ])
+        const ignored = (mapRealPath: string): boolean =>
+            selection.roots.some((root, index) => isIgnored(root, realpathSync(rootPaths[index]!), mapRealPath))
+        const stylesheets = await worker.cssCandidates(
+            listFiles(selection.roots, selection.cwd).filter((path) => path.endsWith(CSS_EXTENSION)),
+            options.publicPathPrefix
+        )
+        // A stylesheet whose reference can't be read has no map path, and the worker warns about it.
+        const kept = stylesheets.filter(({ mapRealPath }) => mapRealPath === null || !ignored(mapRealPath))
+
+        // Maps skipped as too large go too, as in posthog-cli, so they never ship with the build.
+        const cleanup = await worker.cleanUp(
+            targets,
+            kept.map(({ id }) => id),
+            rootPaths
+        )
         deletedMaps = cleanup.deletedMaps.map((path) => relative(realpathSync(selection.cwd), path))
         warnings.push(...cleanup.warnings)
     }
@@ -668,6 +624,7 @@ export async function upload(
         skipped,
         warnings,
         deletedMaps,
+        meta,
     }
 }
 
@@ -682,13 +639,13 @@ export async function processArtifacts(
     const fields = await releaseFields(ctx, options)
     let preset: Release | undefined
     if (releaseRequested(fields) && !options.dryRun) {
-        const resolved = resolveJsRelease(fields, ctx.runtime.env, selection.cwd, [])
+        const resolved = resolveJsRelease(fields, ctx.runtime, selection.cwd, [])
         if (resolved) {
             preset = await session.releases.get(resolved.name, resolved.version, resolved.git)
         }
     }
     const injected = selection.artifacts.some(isBundle)
-        ? await inject(ctx, selection, options, session, preset, false)
+        ? await injectPairs(ctx, selection, options, session, preset, false)
         : undefined
     const report = await upload(ctx, selection, options, session, injected)
     return { ...report, injected: injected?.injected ?? [] }
@@ -704,13 +661,11 @@ export interface CloneReport {
     releaseId: string | null
 }
 
-function readMap(cwd: string, path: string, role: string): { path: string; map: MapContent } {
-    const full = resolve(cwd, path)
-    try {
-        return { path: full, map: loadMapContent(decodeUtf8(readFileSync(full))) }
-    } catch (error) {
-        throw new HogError('map_unreadable', `hog couldn't read the ${role} map ${path}: ${(error as Error).message}`)
+function readableMap(answer: MapAnswer, path: string, role: string): MapState {
+    if ('unreadable' in answer) {
+        throw new HogError('map_unreadable', `hog couldn't read the ${role} map ${path}: ${answer.unreadable}`)
     }
+    return answer
 }
 
 export async function cloneMaps(
@@ -719,18 +674,22 @@ export async function cloneMaps(
     toPath: string,
     options: ErrorTrackingOptions
 ): Promise<CloneReport> {
+    const worker = commandWorker(ctx)
     const cwd = ctx.runtime.cwd()
-    const from = readMap(cwd, fromPath, 'packager')
-    const to = readMap(cwd, toPath, 'composed')
+    const fromFile = resolve(cwd, fromPath)
+    const answers = await worker.loadMaps([fromFile, resolve(cwd, toPath)])
+    const from = readableMap(answers[0]!, fromPath, 'packager')
+    const to = readableMap(answers[1]!, toPath, 'composed')
+
     const warnings: string[] = []
     let reported: ReleaseReport | null = null
     let releaseId: string | null = null
     if (options.releaseMode === 'symbol-set') {
         // Without release flags, the release `inject` stamped stays, and the upload binds to it.
-        releaseId = from.map.releaseId
+        releaseId = from.releaseId
         const fields = await releaseFields(ctx, options)
-        if (releaseRequested(fields) || from.map.releaseId === null) {
-            const resolved = resolveJsRelease(fields, ctx.runtime.env, from.path, warnings)
+        if (releaseRequested(fields) || from.releaseId === null) {
+            const resolved = resolveJsRelease(fields, ctx.runtime, fromFile, warnings)
             if (resolved) {
                 reported = { name: resolved.name, version: resolved.version, id: null }
                 if (!options.dryRun) {
@@ -743,126 +702,23 @@ export async function cloneMaps(
     if (options.releaseMode === 'symbol-set' && releaseId === null && reported === null) {
         warnings.push(MISSING_RELEASE_WARNING)
     }
-    const fromChanged = from.map.releaseId !== releaseId
-    from.map.releaseId = releaseId
-    cloneMetadata(from.map, to.map)
-    if (!options.dryRun) {
-        if (fromChanged) {
-            writeFileSync(from.path, serializeMapContent(from.map))
-        }
-        writeFileSync(to.path, serializeMapContent(to.map))
+
+    const fromChanged = from.releaseId !== releaseId
+    if (fromChanged) {
+        await worker.setRelease({ maps: [from.id] }, releaseId)
     }
+    const cloned = await worker.cloneMetadata(from.id, to.id)
+    if (!options.dryRun) {
+        await worker.writeMaps(fromChanged ? [from.id, to.id] : [to.id])
+    }
+
     return {
         dryRun: options.dryRun,
         release: reported,
         warnings,
         from: fromPath,
         to: toPath,
-        chunkId: to.map.chunkId,
-        releaseId: to.map.releaseId,
+        chunkId: cloned.chunkId,
+        releaseId: cloned.releaseId,
     }
-}
-
-const NATIVE_PROBLEMS: Record<NativeProblem, string> = {
-    no_debug_info: 'it has no debug info. Build with debug info, and upload before stripping it.',
-    no_build_id:
-        "it has no GNU build ID, so crashes can't be matched to it. Link with `-Wl,--build-id=sha1`. Go needs `-ldflags=-B=gobuildid`.",
-    missing_uuid: "it has no LC_UUID, so crashes can't be matched to it. Link without `-no_uuid`.",
-    compressed_dwarf:
-        "its DWARF is compressed (`__zdebug` sections), which PostHog can't read yet. Go needs `-ldflags=-compressdwarf=false` on macOS.",
-    unparseable_slice: "one of its architectures can't be parsed, so hog skips that architecture.",
-}
-
-// A path the DWARF names can reach the source folder through a symlink, or the folder can be one,
-// so the globs match the path as written and its canonical form, and either one ignores it.
-function sourceIgnored(root: Root, folder: string): (path: string) => boolean {
-    const canonical = (path: string): string => {
-        try {
-            return realpathSync(path)
-        } catch {
-            return path
-        }
-    }
-    const realFolder = canonical(folder)
-    return (path) => isIgnored(root, folder, path) || isIgnored(root, realFolder, canonical(path))
-}
-
-// `symbol-sets upload`: native files are parsed and deduplicated by debug ID, dSYM bundles are
-// split per slice, and a dSYM wins over a native file with the same ID.
-function packageNative(
-    artifacts: Artifact[],
-    cwd: string,
-    includeSource: boolean,
-    skipped: Skip[],
-    warnings: string[]
-): { artifact: Artifact; upload: SymbolSetUpload }[] {
-    const owners = new Map<SymbolSetUpload, Artifact>()
-    const files: { file: NativeFile; artifact: Artifact }[] = []
-    for (const artifact of artifacts.filter((candidate) => !isDsymBundle(candidate.path))) {
-        let candidates
-        try {
-            candidates = nativeCandidates(artifact.path)
-        } catch (error) {
-            skipped.push({ path: artifact.display, reason: `hog couldn't parse it: ${(error as Error).message}` })
-            continue
-        }
-        for (const candidate of candidates) {
-            if ('problem' in candidate) {
-                skipped.push({ path: artifact.display, reason: NATIVE_PROBLEMS[candidate.problem] })
-            } else {
-                files.push({ file: candidate.file, artifact })
-            }
-        }
-    }
-    const byFile = new Map(files.map(({ file, artifact }) => [file, artifact]))
-    const natives = dedupeNativeFiles(
-        files.map(({ file }) => file),
-        (dropped, kept) =>
-            skipped.push({
-                path: byFile.get(dropped)!.display,
-                reason: `${byFile.get(kept)!.display} has the same debug ID and is at least as large, so hog uploads that one.`,
-                intended: true,
-            })
-    ).map((file) => {
-        const { root } = byFile.get(file)!
-        const folder = resolve(cwd, root.path)
-        const sources = includeSource
-            ? sourceStep(file.data, 'native', warnings, sourceIgnored(root, folder))
-            : undefined
-        const upload = nativeUpload(file, sources)
-        owners.set(upload, byFile.get(file)!)
-        return upload
-    })
-    const dsyms: SymbolSetUpload[] = []
-    for (const artifact of artifacts.filter((candidate) => isDsymBundle(candidate.path))) {
-        try {
-            // Sources come from the whole binary, so every slice of a fat binary carries all of them.
-            const steps = new Map<string, ReturnType<typeof sourceStep>>()
-            const folder = resolve(cwd, artifact.root.path)
-            const slices = dsymSlices(artifact.path, (member) => !isIgnored(artifact.root, folder, member))
-            const uploads = slices.map((slice) => {
-                if (includeSource && !steps.has(slice.path)) {
-                    steps.set(
-                        slice.path,
-                        sourceStep(slice.file, 'dsym', warnings, sourceIgnored(artifact.root, folder))
-                    )
-                }
-                return dsymUpload(slice, steps.get(slice.path))
-            })
-            for (const upload of uploads) {
-                owners.set(upload, artifact)
-                dsyms.push(upload)
-            }
-        } catch (error) {
-            skipped.push({ path: artifact.display, reason: `hog couldn't read the dSYM: ${(error as Error).message}` })
-        }
-    }
-    const merged = mergePreferDsym(dsyms, natives, (dropped) =>
-        skipped.push({
-            path: owners.get(dropped)!.display,
-            reason: `a dSYM bundle has the same UUID ${dropped.chunkId}, so hog uploads the bundle.`,
-            intended: true,
-        })
-    )
-    return merged.map((upload) => ({ artifact: owners.get(upload)!, upload }))
 }

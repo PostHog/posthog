@@ -564,7 +564,7 @@ export const todayReportLogic = kea<todayReportLogicType>([
                 return
             }
             captureTodayReportOpened({
-                report: signalReportSnapshot(report),
+                report: signalReportSnapshot(report, context?.ranking),
                 openMethod: context ? 'click' : 'deeplink',
                 linkSource,
                 list: context?.list ?? null,
@@ -648,6 +648,11 @@ export const todayReportLogic = kea<todayReportLogicType>([
                 }).catch(() => ({ index: null }))
                 const chosen = pick === null || !values.asksJev ? null : choices[pick]
                 actions.codeQuoteRead(signal.signal_id, chosen ? { ...quote, ...chosen } : quote)
+            },
+            [todayLogic.actionTypes.askAiFinished]: ({ prompt, reportId, opened }) => {
+                if (!opened && reportId === props.reportId && !values.draft) {
+                    actions.setDraft(prompt)
+                }
             },
             askAboutReport: ({ question }) => {
                 const report = values.currentReport

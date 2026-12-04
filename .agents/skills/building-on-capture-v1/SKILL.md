@@ -27,7 +27,7 @@ Sources of truth, in the order to read them:
 
 - **On behalf of a customer team, from Django:** use `capture_internal` or `capture_batch_internal` for analytics events, and `capture_ai_internal` for `$ai_*` events, from [`posthog/api/capture.py`](../../../posthog/api/capture.py).
   They implement the headers, retries and per-event results, so do not write a new HTTP client.
-- **From Node:** follow [`push-capture.ts`](../../../nodejs/src/messaging/push-subscriptions/push-capture.ts). **From Rust:** follow [`batch-import-worker/src/emit/capture.rs`](../../../rust/batch-import-worker/src/emit/capture.rs).
+- **From Node:** use `InternalCaptureService` from [`internal-capture.ts`](../../../nodejs/src/common/services/internal-capture.ts), which sends through [`internal-capture-v1.ts`](../../../nodejs/src/common/services/internal-capture-v1.ts). Follow [`push-capture.ts`](../../../nodejs/src/messaging/push-subscriptions/push-capture.ts) when the caller must know whether capture stored the event. **From Rust:** follow [`batch-import-worker/src/emit/capture.rs`](../../../rust/batch-import-worker/src/emit/capture.rs).
 - **PostHog's own telemetry (team 2):** use the PostHog SDK for the language, on its v1 major.
 - Never produce to the ingestion Kafka topics directly. Capture owns quotas, restrictions, deduplication and routing.
 - Some internal senders and internal SDK installs still use legacy capture at the first v1 release. [references/internal-senders.md](references/internal-senders.md) lists every sender and which capture it uses. Those move to v1 soon after the release; update the list and this skill when they do. Do not move one in an unrelated PR.
@@ -80,11 +80,11 @@ Every step is required. A consumer that skips its step loses the setting, and no
 
 Change all of these in one PR, or in an ordered stack where consumers ship before capture sends the key:
 
-1. Capture, [`analytics/types.rs`](../../../rust/capture/src/v1/analytics/types.rs): `Options`, `ExpectedOption` (`ALL`, `as_str`), the coercer and branch in `RawOptions::validate`, `OutboundOptions` and `outbound_options`, and `build_property_injections` while the splice code exists. Act on the value where capture needs it (for example `process.rs`, or `has_property` for a quota predicate).
+1. Capture, [`analytics/types.rs`](../../../rust/capture/src/v1/analytics/types.rs): `Options`, `ExpectedOption` (`ALL`, `as_str`), the coercer and branch in `RawOptions::validate`, `OutboundOptions` and `outbound_options`. Act on the value where capture needs it (for example `process.rs`, or `has_property` for a quota predicate).
 2. Capture tests: the option tests in `analytics/types.rs`, [`test_utils.rs`](../../../rust/capture/src/v1/test_utils.rs) and [`tests/v1_publish.rs`](../../../rust/capture/tests/v1_publish.rs).
 3. Consumers of the Kafka `options`: `CAPTURE_OPTION_OVERRIDES` in [`parse-kafka-message.ts`](../../../nodejs/src/ingestion/common/steps/event-preprocessing/parse-kafka-message.ts) and its test, and [`livestream/events/kafka.go`](../../../livestream/events/kafka.go).
-   Services that read and re-produce capture messages must keep the `options` field and the `legacy_property_splice` header (`CapturedEvent` and `CapturedEventHeaders` in [`common/types/src/event.rs`](../../../rust/common/types/src/event.rs), used by kafka-deduplicator).
-4. Internal senders: `_OPTIONS_TO_LEGACY_PROPERTY` and the docstring table in [`posthog/api/capture.py`](../../../posthog/api/capture.py) (test: `posthog/api/test/test_capture_internal.py`), and `OPTIONS_TO_LEGACY_PROPERTY` in [`push-capture.ts`](../../../nodejs/src/messaging/push-subscriptions/push-capture.ts). Only a key that replaces a legacy property needs an entry.
+   Services that read and re-produce capture messages must keep the `options` field (`CapturedEvent` in [`common/types/src/event.rs`](../../../rust/common/types/src/event.rs), used by kafka-deduplicator).
+4. Internal senders: `_OPTIONS_TO_LEGACY_PROPERTY` and the docstring table in [`posthog/api/capture.py`](../../../posthog/api/capture.py) (test: `posthog/api/test/test_capture_internal.py`), `OPTIONS_TO_LEGACY_PROPERTY` in [`push-capture.ts`](../../../nodejs/src/messaging/push-subscriptions/push-capture.ts), and `OPTION_FOR_LEGACY_PROPERTY` in [`internal-capture-v1.ts`](../../../nodejs/src/common/services/internal-capture-v1.ts). Only a key that replaces a legacy property needs an entry.
 5. Docs and specs: the `invalid_options` entry in [`resolving-ingestion-warnings`](../../../products/ingestion/skills/resolving-ingestion-warnings/SKILL.md), the options table in the v1 README, the sdk-specs `capture` spec, and the public capture v1 API docs.
    SDKs change only when an SDK sets the option itself or has a typed options class, such as posthog-kmp's `PostHogEventOptions`. SDK behavior changes need the capture v1 suites in the SDK test harness.
 
@@ -96,14 +96,14 @@ This applies to the legacy handlers and to the v1 handlers.
 - Capture request handlers and processing code must not deserialize `event.properties`, read a value from it or write a value into it.
 - The v1 endpoints (`/i/v1/*`) must not gain a new use of `event.properties`. A value capture must read, act on or change is an option: see [Choose an option or a property](#choose-an-option-or-a-property).
 - Only the ingestion processors that consume the events capture publishes read or change `event.properties`.
-- The uses that capture has today are being removed, such as the legacy handlers that read `$` option properties and the v1 legacy property splice. Do not copy them or add to them.
+- The uses that capture has today are being removed, such as the legacy handlers that read `$` option properties. Do not copy them or add to them.
 
 ## Rules for every capture change
 
 These apply to the legacy handlers and to the v1 handlers.
 
 - **No panic on a request path.** No `unwrap()`, `expect()` or unchecked index on request data: a panic loses the whole batch and the sender gets no result.
-- **No new store or external system.** Capture depends on Kafka and Redis, and on S3 for AI blobs. Anything more needs the ingestion team's agreement in `#team-ingestion` before the code merges.
+- **No new store or external system.** Capture depends on Kafka and Redis, and on S3 for AI blobs and the fallback sink. Anything more needs the ingestion team's agreement in `#team-ingestion` before the code merges.
 - **A new call on the request path has a timeout** and a stated choice between failing open and failing closed.
 - **An endpoint that builds events itself applies every limit the main pipelines apply:** quota, overflow, event restrictions and the AI byte limit.
 - **The AI lane is the `$ai_` event name prefix** (`is_ai_event`). The analytics endpoint sends those events to the AI topic, and the AI endpoint drops any other name as `misrouted_event`. A new route by event name changes both endpoints, the quota check, the README and the public docs together.
@@ -122,7 +122,7 @@ What the analytics endpoint has that legacy analytics capture does not. The [v1 
 - **One batch shape with strict event fields.** `event`, `uuid`, `distinct_id` and `timestamp` are JSON strings. Legacy capture treats `uuid` and `timestamp` as optional and accepts any JSON value as `distinct_id`.
 - **Settings in `options`,** with a type check on each one capture knows.
 - **One result for each event:** `ok`, `drop`, `warning` or `retry`, with a public `details` reason. A sender resends only the `retry` events.
-- **Status codes with one meaning each:** 400, 401, 402, 413 and 415 for the request, 408 and 5xx with `Retry-After`, and never 429.
+- **Status codes with one meaning each:** 400, 401, 402, 404, 413 and 415 for the request, 408 and 5xx with `Retry-After`, and never 429.
 
 **The v1 endpoint rejects input that legacy capture accepts.** Keep these checks, and tell senders that move from legacy about them:
 
