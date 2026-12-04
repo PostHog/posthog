@@ -89,7 +89,7 @@ const SKILL_WORDS: Partial<Record<ProductId, string>> = {
     'ai-observability': 'llm',
     logs: 'log',
     'web-analytics': 'web-analytics',
-    'data-warehouse': 'warehouse',
+    warehouse: 'warehouse',
 }
 const MAX_OTHER_PRODUCTS = 5
 

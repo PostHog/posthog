@@ -962,7 +962,7 @@ describe('hog setup', () => {
 
     test('a product whose ID differs from its PostHog key records that key and reads its skill', async () => {
         const machine = world(setUpFolder())
-        await machine.run(['setup', '--products', 'ai-observability,data-warehouse'])
+        await machine.run(['setup', '--products', 'ai-observability,warehouse'])
 
         const handedOff = await machine.run(['setup'])
 
@@ -985,7 +985,7 @@ describe('hog setup', () => {
         const state = readJson(machine.files[statePath('/work')] ?? '{}') as { adding: { products: string[] } }
         machine.files[statePath('/work')] = JSON.stringify({
             ...state,
-            products: ['llm-analytics'],
+            products: ['data-warehouse'],
             adding: { ...state.adding, products: ['llm-analytics', 'surveys'] },
         })
 

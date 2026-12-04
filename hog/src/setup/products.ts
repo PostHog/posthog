@@ -16,7 +16,7 @@ export const PRODUCT_IDS = [
     'logs',
     'metrics',
     'tracing',
-    'data-warehouse',
+    'warehouse',
 ] as const
 
 export type ProductId = (typeof PRODUCT_IDS)[number]
@@ -137,7 +137,7 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         skill: 'instrument-tracing',
         search: 'tracing',
     },
-    'data-warehouse': {
+    warehouse: {
         label: 'Data warehouse',
         description: 'Query data from your other tools next to your events.',
         intent: 'data_warehouse',
