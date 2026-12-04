@@ -74,10 +74,36 @@ describe('AutoResolveSettings', () => {
 
         fireEvent.change(getDaysInput(), { target: { value: '21' } })
         fireEvent.click(getSaveButton())
-        await waitFor(() => expect(getDaysInput()).not.toBeDisabled())
-        expect(getSaveButton()).toHaveAttribute('aria-disabled', 'true')
+        await waitFor(() => {
+            expect(getSaveButton()).toHaveAttribute('aria-disabled', 'true')
+            expect(getDaysInput()).not.toHaveAttribute('aria-disabled', 'true')
+            expect(getDaysInput()).not.toBeDisabled()
+        })
         expect(mockUpdateSettings).toHaveBeenCalledTimes(1)
         expect(mockUpdateSettings).toHaveBeenCalledWith('11', { auto_resolve_after_days: 21 })
+    })
+
+    test('explains why viewers cannot change the threshold in Quill', async () => {
+        window.POSTHOG_APP_CONTEXT = {
+            ...window.POSTHOG_APP_CONTEXT,
+            resource_access_control: { [AccessControlResourceType.ErrorTracking]: AccessControlLevel.Viewer },
+        } as AppContext
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.TODAY_RAIL_NAV], {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+        })
+        mockRetrieveSettings.mockResolvedValue({ auto_resolve_after_days: 14 })
+        render(<AutoResolveSettings />)
+
+        const input = await screen.findByTestId('error-tracking-auto-resolve-days')
+        act(() => input.focus())
+
+        expect(input).toHaveFocus()
+        expect(input).toHaveAttribute('readonly')
+        expect(
+            await screen.findByText(/doesn't meet the required level \(editor\)/, {
+                selector: '[data-slot="tooltip-content"]',
+            })
+        ).toBeInTheDocument()
     })
 
     test('sends null when the user saves after turning auto-resolve off', async () => {
