@@ -42,10 +42,6 @@ export function ScoutMcpServersPicker(props: ScoutMcpServersPickerProps): JSX.El
     return props.compact ? <CompactPicker {...props} /> : <FullPicker {...props} />
 }
 
-/**
- * `team`: a team share the run mounts. `notShared`: a saved id with no team share, which the run
- * skips. `onlyMe`: the viewer's "Only me" share, which a scout run never mounts.
- */
 type ServerAvailability = 'team' | 'notShared' | 'onlyMe'
 
 interface ServerRow {
@@ -59,7 +55,6 @@ interface ServerRow {
 interface PickerState {
     hiddenCount: number
     initialLoading: boolean
-    /** The saved servers, unavailable ones first, for the collapsed header. */
     selectedRows: ServerRow[]
     selectDisabledReason: string | undefined
     showAll: boolean
@@ -167,7 +162,6 @@ function AvailabilityTag({ row }: { row: ServerRow }): JSX.Element | null {
     ) : null
 }
 
-/** Why a row cannot back a scout run, and where to change that. Null for a team share. */
 function UnavailableReason({ row, className }: { row: ServerRow; className: string }): JSX.Element | null {
     if (row.availability === 'team') {
         return null

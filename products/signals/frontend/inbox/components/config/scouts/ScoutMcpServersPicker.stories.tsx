@@ -11,7 +11,6 @@ import { ScoutMcpServersPicker } from './ScoutMcpServersPicker'
 
 /** Stories drive the picker like its call sites do: selection state lives outside. */
 function ControlledPicker({ compact }: { compact?: boolean }): JSX.Element {
-    // `retired-id` has no grant on the scout account, so it renders as a saved server without a team share.
     const [selectedServerIds, setSelectedServerIds] = useState<string[]>(['linear-id', 'retired-id'])
     return (
         <ScoutMcpServersPicker
@@ -59,7 +58,6 @@ const scoutAccount = {
         grant('github-id', 'GitHub', TEAMMATE),
         grant('stripe-id', 'Stripe', YOU, 'team', 'needs_reauth'),
         grant('slack-id', 'Slack'),
-        // The viewer's "Only me" grant never backs a scout run, so it renders as a row that cannot be selected.
         grant('zendesk-id', 'Zendesk', YOU, 'personal'),
         // A teammate's "Only me" grant is not the viewer's to share, so it does not render.
         grant('sentry-id', 'Sentry', TEAMMATE, 'personal'),

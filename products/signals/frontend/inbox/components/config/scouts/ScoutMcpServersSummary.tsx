@@ -9,7 +9,6 @@ const MAX_SUMMARY_TAGS = 3
 export interface ScoutMcpServerSummaryItem {
     id: string
     name: string
-    /** True when no team share backs the saved id, so a run does not mount it. */
     unavailable: boolean
 }
 

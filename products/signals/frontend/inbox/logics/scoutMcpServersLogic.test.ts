@@ -128,8 +128,6 @@ describe('scoutMcpServersLogic', () => {
         // of Linear collapse to one row, and the ready one carries it so the health tag does
         // not report a problem the run does not have. Sorting ignores case.
         expect(logic.values.teamScoutServers).toEqual([github, readyLinear])
-        // The picker explains only the viewer's own "Only me" shares, and only for servers the
-        // team does not share already.
         expect(logic.values.personalScoutServers).toEqual([personalNotion])
     })
 })

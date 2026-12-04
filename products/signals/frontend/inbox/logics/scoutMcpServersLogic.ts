@@ -106,8 +106,7 @@ export const scoutMcpServersLogic = kea<scoutMcpServersLogicType>([
             (scoutServers: MCPServiceAccountServerApi[]): MCPServiceAccountServerApi[] =>
                 teamSharedAgentServers(scoutServers),
         ],
-        // The viewer's "Only me" shares of servers nobody shares with the team. A scout run never
-        // mounts them, so the picker lists them as rows that cannot be selected and says why.
+        // A scout run never mounts these, so the picker shows them only to say why.
         personalScoutServers: [
             (s) => [s.scoutServers, s.teamScoutServers, s.user],
             (

@@ -44,7 +44,6 @@ const SERVERS = [
     server('notion-id', 'Notion'),
     server('github-id', 'GitHub'),
     server('stripe-id', 'Stripe'),
-    // The viewer's "Only me" share, which a scout run never mounts.
     server('zendesk-id', 'Zendesk', 'personal'),
 ]
 
@@ -86,8 +85,7 @@ describe('ScoutMcpServersPicker', () => {
     })
     afterEach(cleanup)
 
-    // The header is all most people read, so a scout with saved servers must not read "None", also
-    // when a saved server has no team share and the run skips it.
+    // The header is all most people read, so a scout with saved servers must never read "None".
     it.each([
         ['the servers it may use', ['linear-id'], ['Linear'], ['None', 'Notion']],
         ['nothing selected', [], ['None'], ['Linear', 'Zendesk']],
@@ -147,8 +145,6 @@ describe('ScoutMcpServersPicker', () => {
         expect(onChange).toHaveBeenCalledWith(['linear-id'])
     })
 
-    // A saved server without a team share must stay visible and removable. Otherwise the config
-    // holds an id nobody can see, and switching on another server keeps it there.
     it('keeps a saved server without a team share as a row that can only be switched off', async () => {
         const onChange = jest.fn()
         render(<ScoutMcpServersPicker compact selectedServerIds={['retired-id']} onChange={onChange} />)
@@ -166,8 +162,6 @@ describe('ScoutMcpServersPicker', () => {
         expect(onChange).toHaveBeenLastCalledWith([])
     })
 
-    // A viewer who connected a server as "Only me" must see why the scout cannot use it, and
-    // must not be able to select a server the run never mounts.
     it("lists the viewer's Only me server as a row that cannot be selected", async () => {
         const { container } = render(<ScoutMcpServersPicker compact selectedServerIds={[]} onChange={jest.fn()} />)
 
