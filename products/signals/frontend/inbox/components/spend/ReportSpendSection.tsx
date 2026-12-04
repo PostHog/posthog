@@ -3,9 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconReceipt } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
-import { Link } from 'lib/lemon-ui/Link'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 
 import type { ReportSpendApi } from 'products/signals/frontend/generated/api.schemas'
 
@@ -105,13 +103,6 @@ export function ReportSpendSection({
                             <span className="text-muted">Shared across all output of these runs.</span>
                         </div>
                     )}
-                    <Link
-                        to={urls.settings('environment-self-driving', 'self-driving-usage')}
-                        className="self-start"
-                        data-attr="report-spend-usage-settings"
-                    >
-                        View usage across the project
-                    </Link>
                 </div>
             )}
         </DetailSection>
