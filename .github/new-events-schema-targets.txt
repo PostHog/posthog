@@ -91,6 +91,7 @@ products/signals/backend/test/test_report_check_final_metrics.py
 products/signals/backend/test/test_scout_precheck.py
 products/signals/backend/test/test_anomaly_scoring_tick.py
 products/signals/backend/test/test_first_report_evals.py
+products/surveys/backend/summarization/test_fetch.py
 products/web_analytics/backend/hogql_queries
 products/workflows/skills/measuring-email-performance/tests
 
