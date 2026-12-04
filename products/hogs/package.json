@@ -13,6 +13,7 @@
         "kea": "catalog:",
         "kea-disposables": "catalog:",
         "kea-router": "catalog:",
+        "motion": "^14.14.0",
         "papaparse": "^5.5.4",
         "react": "^18.3.1",
         "react-dom": "catalog:",

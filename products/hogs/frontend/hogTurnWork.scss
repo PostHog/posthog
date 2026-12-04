@@ -1,0 +1,320 @@
+.HogsWork {
+    --hogs-work-row: 28px;
+    --hogs-work-ink: color-mix(in oklab, var(--foreground) 82%, transparent);
+    --hogs-work-rail: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
+
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    margin-bottom: 6px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.HogsWork__summary,
+.HogsWork__row {
+    position: relative;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    width: calc(100% + 12px);
+    min-width: 0;
+    min-height: var(--hogs-work-row);
+    padding: 0 6px;
+    margin-inline: -6px;
+    font: inherit;
+    color: var(--hogs-work-ink);
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    transition: background-color 120ms ease;
+
+    &:disabled {
+        cursor: default;
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--ring, var(--primary-3000));
+        outline-offset: -2px;
+    }
+}
+
+.HogsWork__summary {
+    align-self: flex-start;
+    width: auto;
+    max-width: calc(100% + 12px);
+    color: var(--muted-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .HogsWork__summary:not(:disabled):hover,
+    .HogsWork__row:not(:disabled):hover {
+        background: var(--fill-hover);
+    }
+
+    .HogsWork__summary:not(:disabled):hover .HogsWork__chevron {
+        color: var(--foreground);
+    }
+}
+
+.HogsWork__icon {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.HogsWork__glyph {
+    display: grid;
+    place-items: center;
+
+    svg {
+        width: 14px;
+        height: 14px;
+    }
+}
+
+.HogsWork__icon[data-status='failed'] {
+    color: var(--color-text-error);
+}
+
+.HogsWork__icon[data-status='running'] .HogsWork__glyph svg {
+    width: 12px;
+    height: 12px;
+}
+
+.HogsWork__swap {
+    display: inline-grid;
+    min-width: 0;
+
+    > * {
+        grid-area: 1 / 1;
+    }
+}
+
+.HogsWork__lead {
+    display: inline-flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+}
+
+.HogsWork__headline {
+    flex: none;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.HogsWork__duration {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.HogsWork__current {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsWork__failed {
+    flex: none;
+    font-weight: 500;
+    color: var(--color-text-error);
+    white-space: nowrap;
+}
+
+.HogsWork__chevron {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--muted-foreground);
+    transition:
+        transform 200ms cubic-bezier(0.23, 1, 0.32, 1),
+        color 120ms ease;
+}
+
+.HogsWork__summary[aria-expanded='true'] .HogsWork__chevron {
+    transform: rotate(90deg);
+}
+
+.HogsWork__collapse {
+    overflow: hidden;
+}
+
+.HogsWork__list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+
+.HogsWork__item {
+    position: relative;
+    min-width: 0;
+}
+
+.HogsWork__item:not(:last-child)::before,
+.HogsWork[data-open] .HogsWork__summary:not(:disabled)::after {
+    position: absolute;
+    top: calc(var(--hogs-work-row) / 2 + 8px);
+    bottom: calc(var(--hogs-work-row) / -2 + 8px);
+    left: 7.5px;
+    width: 1px;
+    content: '';
+    background: var(--hogs-work-rail);
+}
+
+.HogsWork[data-open] .HogsWork__summary:not(:disabled)::after {
+    left: 13.5px;
+}
+
+.HogsWork__label {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsWork__row:not([data-status='thought']) .HogsWork__label {
+    flex: 0 1 auto;
+}
+
+.HogsWork__thought {
+    min-width: 0;
+    overflow: hidden;
+    font-style: italic;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsWork__tool {
+    flex: none;
+    max-width: 40%;
+    margin-left: auto;
+    overflow: hidden;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: none;
+}
+
+.HogsWork__row[data-status='failed'] .HogsWork__label {
+    color: var(--color-text-error);
+}
+
+.HogsWork__item[data-open] > .HogsWork__row {
+    background: var(--fill-hover);
+}
+
+.HogsWork__detail {
+    padding: 6px 0 8px 24px;
+}
+
+.HogsWork__caption {
+    margin: 4px 0;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsWork__detail pre {
+    max-height: 220px;
+    padding: 8px 10px;
+    margin: 0 0 6px;
+    overflow: auto;
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    background: var(--fill-hover);
+    border-radius: 6px;
+}
+
+.HogsWork__detail pre[data-failed] {
+    color: var(--color-text-error);
+}
+
+.HogsWork__thinking {
+    margin: 0;
+    font-style: italic;
+    line-height: 1.55;
+    color: var(--muted-foreground);
+    white-space: pre-wrap;
+}
+
+.HogsWork__open {
+    display: inline-flex;
+    margin-bottom: 4px;
+    font-size: 12.5px;
+}
+
+.HogsWork[data-live] .HogsWork__summary .HogsWork__headline,
+.HogsWork__row[data-running] .HogsWork__label {
+    color: transparent;
+    background: linear-gradient(
+            90deg,
+            var(--muted-foreground) 0%,
+            var(--muted-foreground) 35%,
+            var(--foreground) 50%,
+            var(--muted-foreground) 65%,
+            var(--muted-foreground) 100%
+        )
+        0 0 / 250% 100%;
+    background-clip: text;
+    animation: HogsWork__shimmer 1.8s linear infinite;
+}
+
+@keyframes HogsWork__shimmer {
+    from {
+        background-position: 100% 0;
+    }
+
+    to {
+        background-position: 0% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsWork[data-live] .HogsWork__summary .HogsWork__headline,
+    .HogsWork__row[data-running] .HogsWork__label {
+        color: var(--foreground);
+        background: none;
+        animation: none;
+    }
+
+    .HogsWork__chevron {
+        transition: none;
+    }
+}
+
+.HogsWork__placeholder {
+    width: 180px;
+    height: 10px;
+    margin: 9px 0 15px;
+    background: var(--fill-hover);
+    border-radius: 999px;
+}
+
+.HogsWork__swap:has(> .HogsWork__current) {
+    flex: 0 1 auto;
+    overflow: hidden;
+}
+
+.HogsWork__current--thought {
+    font-style: italic;
+}

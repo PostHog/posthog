@@ -46,6 +46,7 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
         attempts.append(
             {
                 "id": str(run.id),
+                "task_id": str(run.task_id),
                 "started_at": run.created_at.isoformat() if run.created_at else None,
                 "finished_at": run.completed_at.isoformat() if run.completed_at else None,
                 "initial": task_id not in seen_tasks,

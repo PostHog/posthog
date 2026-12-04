@@ -79,6 +79,63 @@ export function applyToolUpdate(steps: Map<string, RunStep>, update: Record<stri
     })
 }
 
+export type WorkItem = { kind: 'thought'; id: string; text: string } | { kind: 'step'; id: string }
+
+export interface TurnWork {
+    items: WorkItem[]
+    steps: Map<string, RunStep>
+}
+
+export function emptyWork(): TurnWork {
+    return { items: [], steps: new Map() }
+}
+
+export function foldWork(work: TurnWork, update: Record<string, unknown> | undefined): TurnWork {
+    if (!update) {
+        return work
+    }
+    if (update.sessionUpdate === 'agent_thought_chunk') {
+        const content = update.content as { text?: unknown } | undefined
+        if (typeof content?.text !== 'string') {
+            return work
+        }
+        const last = work.items.at(-1)
+        const items: WorkItem[] =
+            last?.kind === 'thought'
+                ? [...work.items.slice(0, -1), { ...last, text: last.text + content.text }]
+                : [...work.items, { kind: 'thought', id: `thought-${work.items.length}`, text: content.text }]
+        return { ...work, items }
+    }
+    if (
+        typeof update.toolCallId !== 'string' ||
+        !['tool_call', 'tool_call_update'].includes(update.sessionUpdate as string)
+    ) {
+        return work
+    }
+    const id = update.toolCallId
+    const steps = new Map(work.steps)
+    applyToolUpdate(steps, update)
+    const items: WorkItem[] = work.items.some((item) => item.kind === 'step' && item.id === id)
+        ? work.items
+        : [...work.items, { kind: 'step', id }]
+    return { items, steps }
+}
+
+export function readRunWork(logs: string): TurnWork {
+    let work = emptyWork()
+    for (const line of logs.split('\n')) {
+        if (!line) {
+            continue
+        }
+        try {
+            work = foldWork(work, JSON.parse(line)?.notification?.params?.update)
+        } catch {
+            continue
+        }
+    }
+    return work
+}
+
 export function readRunLog(logs: string): { messages: string[]; steps: RunStep[] } {
     const messages: string[] = []
     const steps = new Map<string, RunStep>()

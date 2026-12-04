@@ -3,7 +3,7 @@ import './chatResources.scss'
 
 import { router } from 'kea-router'
 import Papa from 'papaparse'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconChevronDown, IconDocument, IconMessage, IconPlus, IconStopFilled, IconTrash } from '@posthog/icons'
@@ -28,22 +28,32 @@ import { QuillAssistantBubble, QuillHumanBubble } from 'products/posthog_ai/fron
 import { ChatAttachment, uploadChatFile } from './chatFiles'
 import { HogComposerFrame } from './HogChatComposer'
 import { HogDecisionOption } from './HogDecisionOption'
-import { HogRunSteps } from './HogRunSteps'
 import { hogUrl } from './hogSections'
 import { HogTaskMark } from './HogTaskMark'
 import { HogTime } from './HogTime'
+import { HogTurnWork } from './HogTurnWork'
 import { WorkProps, WorkTask, groupedReviews, useWorkRead, useWorkState, variantName } from './hogWorkState'
 import { CommandEnvelope, replicaUrl } from './replica'
-import { readRunLog } from './runLog'
+import { readRunLog, readRunWork } from './runLog'
 import { useHogCommand } from './useHogCommand'
 import { useHogHeaderActions } from './useHogHeaderActions'
+import { useRunStream } from './useRunStream'
 
 interface Models {
     models: { id: string; name: string; supported_efforts: string[] }[]
     selected?: string
 }
 interface Conversation {
-    attempts: { id: string; started_at: string; status: string; logs: string; reply?: string; followup?: string }[]
+    attempts: {
+        id: string
+        task_id?: string
+        started_at: string
+        finished_at?: string | null
+        status: string
+        logs: string
+        reply?: string
+        followup?: string
+    }[]
 }
 function topicUrl({ project, hog }: WorkProps): string {
     return `${replicaUrl(project)}/topics/${encodeURIComponent(hog)}`
@@ -263,8 +273,21 @@ function TaskReply({ text }: { text: string }): JSX.Element {
     )
 }
 
-function TaskAttempt({ attempt, result }: { attempt: Conversation['attempts'][number]; result?: string }): JSX.Element {
-    const { messages, steps } = readRunLog(attempt.logs)
+const RUNNING = new Set(['queued', 'in_progress', 'started'])
+
+function TaskAttempt({
+    project,
+    attempt,
+    result,
+}: {
+    project: number
+    attempt: Conversation['attempts'][number]
+    result?: string
+}): JSX.Element {
+    const live = !attempt.finished_at && RUNNING.has(attempt.status)
+    const streamed = useRunStream(project, live ? attempt.task_id : undefined, live ? attempt.id : undefined)
+    const logged = useMemo(() => readRunWork(attempt.logs), [attempt.logs])
+    const { messages } = readRunLog(attempt.logs)
     const reply = messages.join('') || attempt.reply
     return (
         <div className="HogsTaskTurn">
@@ -272,7 +295,12 @@ function TaskAttempt({ attempt, result }: { attempt: Conversation['attempts'][nu
                 <span>{attemptLabels[attempt.status] ?? attempt.status.replace(/_/g, ' ')}</span>
                 <HogTime time={attempt.started_at} />
             </p>
-            <HogRunSteps steps={steps} />
+            <HogTurnWork
+                work={live && streamed.items.length ? streamed : logged}
+                live={live}
+                startedAt={attempt.started_at}
+                finishedAt={attempt.finished_at ?? undefined}
+            />
             {reply?.trim() && reply.trim() !== result?.trim() && (
                 <QuillAssistantBubble>
                     <TaskReply text={reply} />
@@ -526,7 +554,7 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                 </p>
             </div>
             {history.data?.attempts.map((attempt) => (
-                <TaskAttempt key={attempt.id} attempt={attempt} result={task.result} />
+                <TaskAttempt key={attempt.id} project={props.project} attempt={attempt} result={task.result} />
             ))}
             {task.result && (
                 <QuillAssistantBubble>

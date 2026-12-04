@@ -5,6 +5,7 @@ import { replicaUrl } from './replica'
 
 interface Attempt {
     id: string
+    started_at?: string | null
     finished_at: string | null
     logs?: string
 }
