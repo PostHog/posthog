@@ -8939,7 +8939,7 @@ mod tests {
                 .unwrap();
         let personhog = FakeRouter::serve(&[(distinct_id, 42)]).await;
         let probe = PersonhogProbe::from_config(
-            &personhog.addr(),
+            personhog.addr().as_str(),
             Duration::from_secs(5),
             "100".parse().unwrap(),
         )
@@ -8985,7 +8985,7 @@ mod tests {
         assert_eq!(
             calls[1].message,
             Message::GetFlagContext(GetFlagContextRequest {
-                team_id: i64::from(team.id),
+                team_id: team.id.into(),
                 person_id: Some(42),
                 static_cohort_ids,
                 group_identifiers,

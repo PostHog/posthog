@@ -3,9 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -18,7 +16,8 @@ use personhog_proto::personhog::types::v1::{
 use tokio::sync::watch;
 use tonic::body::BoxBody;
 use tonic::codec::ProstCodec;
-use tonic::codegen::http;
+use tonic::codegen::http::uri::Authority;
+use tonic::codegen::{http, BoxFuture};
 use tonic::metadata::MetadataMap;
 use tonic::server::{Grpc, NamedService};
 use tonic::{Code, Request, Response, Status};
@@ -99,8 +98,11 @@ impl FakeRouter {
         router
     }
 
-    pub fn addr(&self) -> String {
-        self.addr.to_string()
+    pub fn addr(&self) -> Authority {
+        self.addr
+            .to_string()
+            .parse()
+            .expect("a socket address is an authority")
     }
 
     pub fn script(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -167,7 +169,7 @@ impl FakeRouter {
 impl tower::Service<http::Request<BoxBody>> for FakeRouter {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+    type Future = BoxFuture<Self::Response, Self::Error>;
 
     fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         Poll::Ready(Ok(()))

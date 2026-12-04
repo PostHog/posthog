@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use common_types::TeamId;
 use metrics::histogram;
-use personhog_proto::personhog::types::v1::{GetFlagContextRequest, GroupIdentifier};
 use rand::Rng;
 use tokio::time::Instant;
 use tonic::codegen::http::uri::Authority;
@@ -16,7 +15,7 @@ use tonic::codegen::http::uri::Authority;
 use crate::cohorts::cohort_models::CohortId;
 use crate::flags::flag_group_type_mapping::GroupTypeIndex;
 use crate::metrics::consts::FLAG_PERSONHOG_READ_DURATION_MS;
-use crate::persons::personhog::PersonhogClient;
+use crate::persons::personhog::{outcome_label, FlagContextQuery, PersonhogClient};
 
 /// `Rng::gen_bool` panics on a share outside 0 to 1, so parsing refuses one at startup.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +42,16 @@ impl FromStr for SampleRate {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ProbeConfigError {
+    #[error("PERSONHOG_ADDR must be host:port, got {0:?}")]
+    Addr(String),
+    #[error("PERSONHOG_TIMEOUT_MS is 0, so every personhog call would time out")]
+    ZeroTimeout,
+    #[error("invalid PERSONHOG_ADDR: {0}")]
+    Endpoint(tonic::transport::Error),
+}
+
 #[derive(Clone)]
 pub struct PersonhogProbe {
     client: Arc<PersonhogClient>,
@@ -54,22 +63,21 @@ impl PersonhogProbe {
         addr: &str,
         timeout: Duration,
         rate: SampleRate,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, ProbeConfigError> {
         if rate == SampleRate::NEVER {
             return Ok(None);
         }
         // Without a valid port the client dials port 80, so every call would fail.
-        if !addr
+        let authority = addr
             .parse::<Authority>()
-            .is_ok_and(|authority| authority.port_u16().is_some())
-        {
-            return Err(format!("PERSONHOG_ADDR must be host:port, got {addr:?}"));
-        }
+            .ok()
+            .filter(|authority| authority.port_u16().is_some())
+            .ok_or_else(|| ProbeConfigError::Addr(addr.to_owned()))?;
         if timeout.is_zero() {
-            return Err("PERSONHOG_TIMEOUT_MS is 0, so every personhog call would time out".into());
+            return Err(ProbeConfigError::ZeroTimeout);
         }
-        let client = PersonhogClient::new(addr, timeout)
-            .map_err(|e| format!("invalid PERSONHOG_ADDR: {e}"))?;
+        let client =
+            PersonhogClient::new(&authority, timeout).map_err(ProbeConfigError::Endpoint)?;
         Ok(Some(Self {
             client: Arc::new(client),
             rate,
@@ -87,25 +95,17 @@ impl PersonhogProbe {
         if !self.rate.sampled() {
             return;
         }
-        let context = GetFlagContextRequest {
-            team_id: i64::from(team_id),
+        let query = FlagContextQuery {
+            team_id,
             person_id: None,
-            static_cohort_ids: static_cohort_ids.iter().map(|&id| i64::from(id)).collect(),
-            group_identifiers: groups
-                .iter()
-                .map(|(&group_type_index, group_key)| GroupIdentifier {
-                    group_type_index,
-                    group_key: group_key.clone(),
-                })
-                .collect(),
-            override_distinct_ids: Vec::new(),
+            static_cohort_ids: static_cohort_ids.to_vec(),
+            groups: groups.clone(),
         };
         // Detached, so the request never waits. The task cannot reach the request's canonical log.
         tokio::spawn(read_person(
             Arc::clone(&self.client),
-            team_id,
             distinct_id.to_owned(),
-            context,
+            query,
             deadline,
         ));
     }
@@ -113,28 +113,24 @@ impl PersonhogProbe {
 
 async fn read_person(
     client: Arc<PersonhogClient>,
-    team_id: TeamId,
     distinct_id: String,
-    mut context: GetFlagContextRequest,
+    mut query: FlagContextQuery,
     deadline: Option<Instant>,
 ) {
     let started = Instant::now();
     let read = async {
         let person_id = client
-            .resolve_person_id(team_id, &distinct_id, deadline)
+            .resolve_person_id(query.team_id, &distinct_id, deadline)
             .await?;
-        if person_id.is_none() && context.group_identifiers.is_empty() {
+        if person_id.is_none() && query.groups.is_empty() {
             return Ok(());
         }
-        context.person_id = person_id;
+        query.person_id = person_id;
         // Dropped, because the probe measures the call and serves nothing.
-        client.flag_context(context, deadline).await.map(drop)
+        client.flag_context(query, deadline).await.map(drop)
     };
-    let outcome = match read.await {
-        Ok(()) => "ok",
-        Err(error) => error.as_str(),
-    };
-    histogram!(FLAG_PERSONHOG_READ_DURATION_MS, "outcome" => outcome)
+    let result = read.await;
+    histogram!(FLAG_PERSONHOG_READ_DURATION_MS, "outcome" => outcome_label(&result))
         .record(started.elapsed().as_secs_f64() * 1000.0);
 }
 
@@ -142,7 +138,9 @@ async fn read_person(
 mod tests {
     use common_types::PersonId;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
-    use personhog_proto::personhog::types::v1::ResolvePersonIdsRequest;
+    use personhog_proto::personhog::types::v1::{
+        GetFlagContextRequest, GroupIdentifier, ResolvePersonIdsRequest,
+    };
     use rstest::rstest;
 
     use super::*;
@@ -204,7 +202,7 @@ mod tests {
 
         let probe = PersonhogProbe::from_config(addr, timeout, every_request);
 
-        assert_eq!(probe.err().as_deref(), Some(refusal));
+        assert_eq!(probe.err().map(|e| e.to_string()).as_deref(), Some(refusal));
     }
 
     #[rstest]
@@ -226,26 +224,25 @@ mod tests {
         let _guard = metrics::set_default_local_recorder(&recorder);
         let router = FakeRouter::serve(persons).await;
         let client = PersonhogClient::new(&router.addr(), Duration::from_secs(5)).unwrap();
-        let context = GetFlagContextRequest {
-            team_id: i64::from(TEAM_ID),
+        let query = FlagContextQuery {
+            team_id: TEAM_ID,
             static_cohort_ids: vec![3],
-            group_identifiers: group.into_iter().collect(),
-            ..GetFlagContextRequest::default()
+            groups: group
+                .iter()
+                .map(|group| (group.group_type_index, group.group_key.clone()))
+                .collect(),
+            ..FlagContextQuery::default()
         };
 
-        read_person(
-            Arc::new(client),
-            TEAM_ID,
-            VISITOR.to_string(),
-            context.clone(),
-            None,
-        )
-        .await;
+        read_person(Arc::new(client), VISITOR.to_string(), query, None).await;
 
         let expected_context = context_person.map(|person_id| {
             Message::GetFlagContext(GetFlagContextRequest {
+                team_id: TEAM_ID.into(),
                 person_id,
-                ..context
+                static_cohort_ids: vec![3],
+                group_identifiers: group.into_iter().collect(),
+                override_distinct_ids: vec![],
             })
         });
         let messages: Vec<_> = router
@@ -256,7 +253,7 @@ mod tests {
         assert_eq!(
             messages,
             std::iter::once(Message::ResolvePersonIds(ResolvePersonIdsRequest {
-                team_id: i64::from(TEAM_ID),
+                team_id: TEAM_ID.into(),
                 distinct_ids: vec![VISITOR.to_string()],
                 read_options: None,
             }))
