@@ -193,7 +193,7 @@ const sesDeliveriesNotToRecipientCounter = new Counter({
 
 const sesDeliveryProcessingTimeMs = new Histogram({
     name: 'cdp_email_ses_processing_time_ms',
-    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, for trusted-topic, signed-header attributed, non-test single-recipient deliveries on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
+    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, per trusted-topic, signed-header attributed, non-test SES Delivery event on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
     labelNames: ['source'],
     buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
@@ -697,7 +697,6 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 !isTest &&
                 fromTrustedTopic &&
                 parsedCode?.format === 'signed' &&
-                rec.mail.destination.length === 1 &&
                 rec.delivery.processingTimeMillis !== undefined &&
                 rec.delivery.processingTimeMillis >= 0
             ) {

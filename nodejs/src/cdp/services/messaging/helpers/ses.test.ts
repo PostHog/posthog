@@ -806,6 +806,18 @@ describe('SesWebhookHandler', () => {
                 130,
                 'transactional_api',
             ],
+            [
+                'delivery for an email that also copies a cc recipient',
+                {
+                    ...confirmedMail,
+                    destination: ['to@example.com', 'cc@example.com'],
+                    commonHeaders: { to: ['to@example.com'], cc: ['cc@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                confirmedDelivery(210),
+                210,
+                'transactional_api',
+            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, mail, delivery, processingTimeMillis, source) => {
@@ -849,25 +861,6 @@ describe('SesWebhookHandler', () => {
                     headers: [],
                     tags: { ...confirmedMail.tags, ph_id: [signer.generateShort(baseInvocation)] },
                 },
-                confirmedDelivery(150),
-            ],
-            [
-                'the email has multiple recipients (such as cc or bcc)',
-                trustedHandler,
-                true,
-                {
-                    ...confirmedMail,
-                    destination: ['to@example.com', 'cc@example.com'],
-                    commonHeaders: { to: ['to@example.com'], cc: ['cc@example.com'] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 150 },
-            ],
-            [
-                'the destination list is empty',
-                trustedHandler,
-                true,
-                { ...confirmedMail, destination: [] },
                 confirmedDelivery(150),
             ],
             [
