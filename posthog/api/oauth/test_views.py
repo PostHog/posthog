@@ -1404,7 +1404,7 @@ class TestOAuthAPI(APIBaseTest):
 
         with (
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks, None),
             ),
             patch("posthog.api.oauth.views.enqueue_cimd_refresh_if_stale") as refresh,
@@ -1426,7 +1426,7 @@ class TestOAuthAPI(APIBaseTest):
 
         with (
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks, None),
             ),
             patch(
@@ -1534,7 +1534,7 @@ class TestOAuthAPI(APIBaseTest):
         assertion, jwks = self._signed_assertion_and_jwks(app, private_key)
 
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
+            "posthog.api.oauth.client_assertion.fetch_json_document",
             return_value=(jwks, None),
         ):
             response = self._post_assertion_exchange(app, grant, assertion)
@@ -1554,7 +1554,7 @@ class TestOAuthAPI(APIBaseTest):
         forged_assertion, _attacker_jwks = self._signed_assertion_and_jwks(app, attacker_key)
 
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
+            "posthog.api.oauth.client_assertion.fetch_json_document",
             return_value=(jwks, None),
         ):
             response = self._post_assertion_exchange(app, grant, forged_assertion)
@@ -1591,7 +1591,7 @@ class TestOAuthAPI(APIBaseTest):
         forged_assertion, _attacker_jwks = self._signed_assertion_and_jwks(app, attacker_key)
 
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
+            "posthog.api.oauth.client_assertion.fetch_json_document",
             return_value=(jwks, None),
         ):
             response = self._post_assertion_exchange(app, grant, forged_assertion)
@@ -4659,7 +4659,7 @@ class TestOAuthAPI(APIBaseTest):
 
         with (
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks, None),
             ),
             patch("posthog.api.oauth.views.enqueue_cimd_refresh_if_stale"),
@@ -4715,7 +4715,7 @@ class TestOAuthAPI(APIBaseTest):
 
         with (
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks, None),
             ),
             patch("posthog.api.oauth.views.enqueue_cimd_refresh_if_stale"),
@@ -4745,7 +4745,7 @@ class TestOAuthAPI(APIBaseTest):
 
         with (
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks, None),
             ),
             patch("posthog.api.oauth.views.enqueue_cimd_refresh_if_stale"),

@@ -10,7 +10,7 @@ from posthog.api import id_jag
 from posthog.api.oauth.claims import OIDC_CLAIMS
 from posthog.models.oauth import TokenEndpointAuthMethod
 from posthog.scopes.oauth import AUTHORIZATION_SERVER_SCOPES_SUPPORTED, OAUTH_SCOPES_SUPPORTED
-from posthog.workload_identity.token_exchange import TOKEN_EXCHANGE_GRANT_TYPE
+from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 
 type Document = dict[str, object]
 

@@ -372,9 +372,7 @@ class TestOAuthDeviceGrant(APIBaseTest):
         with (
             time_machine.travel(START, tick=False) as clock,
             override_settings(SITE_URL="http://testserver"),
-            patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=({"keys": [jwk]}, None)
-            ),
+            patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=({"keys": [jwk]}, None)),
         ):
             started = self.client.post(
                 "/oauth/device-authorization/",
@@ -413,7 +411,7 @@ class TestOAuthDeviceGrant(APIBaseTest):
             "verified_client_assertion": forged,
         }
 
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=({"keys": []}, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=({"keys": []}, None)):
             response = self.client.post("/oauth/device-authorization/", urlencode(body), content_type=FORM)
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED, response.content)

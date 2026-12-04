@@ -82,7 +82,7 @@ class TestPrivateKeyJwtPartner(ProvisioningTestBase):
         }
 
     def _post(self, url: str, data: dict):
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)):
             return self._post_api(url, data)
 
     def test_account_request_authenticates_with_an_assertion(self):

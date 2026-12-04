@@ -8,7 +8,6 @@ removing the need for pre-registration or Dynamic Client Registration.
 """
 
 import re
-import json
 import time
 import hashlib
 from collections.abc import Callable
@@ -45,8 +44,15 @@ from posthog.ph_client import ph_scoped_capture
 from posthog.rate_limit import IPThrottle
 from posthog.scopes.ceilings import filter_self_registered_ceiling, filter_to_unprivileged_scopes
 from posthog.scopes.oauth import OIDC_SCOPES
-from posthog.security.pinned_requests import PinnedIPAdapter, canonical_host, select_pinned_ip
-from posthog.security.url_validation import UNRESOLVED_HOST_REASON, is_url_allowed, validate_url_and_pin_ips
+from posthog.security.json_documents import (
+    JSONDocumentFetchError,
+    JSONDocumentRejectedError,
+    fetch_json_document,
+    https_document_url_error,
+    public_block_reason,
+)
+from posthog.security.pinned_requests import canonical_host
+from posthog.security.url_validation import is_url_allowed
 
 from .client_name import sanitize_client_name, validate_cimd_client_name
 from .logo_uri import usable_logo_uri
@@ -160,17 +166,6 @@ CIMDMetadataDocument = TypedDict(
 )
 
 
-def _public_block_reason(what: str, reason: str | None) -> str:
-    """The client-facing reason an SSRF check refused a client-controlled URL.
-
-    Never the raw reason: it can name the address a host resolved to, which would make
-    these errors an oracle for DNS answers inside our network.
-    """
-    if reason == UNRESOLVED_HOST_REASON:
-        return f"{what} host name does not resolve"
-    return f"{what} host is not a public internet address"
-
-
 def validate_fetchable_https_url(
     url: str | None, *, perform_dns_check: bool = False, what: str = "URL"
 ) -> tuple[bool, str | None]:
@@ -185,23 +180,14 @@ def validate_fetchable_https_url(
     stricter shape rules that make a URL usable as a CIMD ``client_id`` live in
     :func:`validate_cimd_url`.
     """
-    if not url or not url.startswith("https://"):
-        return False, f"{what} must use HTTPS"
-
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False, "Invalid URL"
-
-    if parsed.fragment:
-        return False, f"{what} must not contain a fragment"
-    if parsed.username or parsed.password:
-        return False, f"{what} must not contain userinfo"
+    error = https_document_url_error(url, what=what)
+    if error:
+        return False, error
 
     if perform_dns_check:
-        allowed, reason = is_url_allowed(url)
+        allowed, reason = is_url_allowed(cast(str, url))
         if not allowed:
-            return False, _public_block_reason(what, reason)
+            return False, public_block_reason(what, reason)
 
     return True, None
 
@@ -407,121 +393,29 @@ def _parse_cache_ttl(response: requests.Response) -> int:
     return CIMD_CACHE_DEFAULT_TTL
 
 
-def fetch_client_json_document(
-    url: str,
-    *,
-    what: str,
-    max_size: int = CIMD_MAX_DOCUMENT_SIZE,
-    user_agent: str = "PostHog-CIMD/1.0",
-    require_identity_url_shape: bool = True,
-) -> tuple[dict, requests.Response]:
-    """Fetch a client-controlled JSON document over HTTPS with the full hardening set.
-
-    Shared by the CIMD metadata document and the JWKS a private_key_jwt client publishes,
-    so both partner-controlled URLs we dereference get identical protections: SSRF
-    validation including a DNS check, no redirects, a byte cap enforced both from
-    Content-Length and incrementally, and a total transfer deadline so a slow-drip server
-    can't hold a worker open.
-
-    ``require_identity_url_shape`` applies the extra CIMD ``client_id`` shape rules. A
-    ``jwks_uri`` is an ordinary document reference rather than an identifier, so it passes
-    False and stays free to carry a query string.
+def fetch_client_json_document(url: str, *, what: str) -> tuple[dict, requests.Response]:
+    """Fetch a client-controlled JSON document with CIMD's URL rules and `fetch_json_document`'s hardening.
 
     Returns the parsed JSON object and the response, the latter so callers can read cache
     headers. Raises CIMDValidationError for an unsafe URL or oversized/invalid body,
     CIMDFetchError for network and HTTP failures.
     """
-    if require_identity_url_shape:
-        valid, error = validate_cimd_url(url)
-    else:
-        valid, error = validate_fetchable_https_url(url, what=what)
+    valid, error = validate_cimd_url(url)
     if not valid:
         raise CIMDValidationError(error)
 
-    # The SSRF check resolves the host, and requests would resolve it a second time when
-    # it opens the connection. The client controls this URL and its DNS, so it can answer
-    # the first lookup with a public address and the second with an internal one. Pinning
-    # the connection to the addresses we actually validated closes that rebinding window;
-    # PinnedIPAdapter keeps the original hostname for SNI and certificate verification.
-    verdict = validate_url_and_pin_ips(url)
-    if not verdict.allowed:
-        raise CIMDValidationError(_public_block_reason(what, verdict.reason))
-
-    adapter = PinnedIPAdapter()
-    hostname = (urlparse(url).hostname or "").lower()
-    chosen_ip = select_pinned_ip(verdict.pinned_ips)
-    if chosen_ip is not None:
-        adapter.pin(hostname, chosen_ip)
-
-    # Validation above rejects any non-HTTPS URL, so only the https adapter is mounted.
-    session = requests.Session()
-    session.mount("https://", adapter)
-
     try:
-        response = session.get(
+        return fetch_json_document(
             url,
-            timeout=CIMD_FETCH_TIMEOUT_SECONDS,
-            headers={
-                "Accept": "application/json",
-                "User-Agent": user_agent,
-            },
-            stream=True,
-            allow_redirects=False,
+            what=what,
+            max_size=CIMD_MAX_DOCUMENT_SIZE,
+            timeout_seconds=CIMD_FETCH_TIMEOUT_SECONDS,
+            user_agent="PostHog-CIMD/1.0",
         )
-    except requests.RequestException as e:
-        session.close()
-        # The exception text can carry the pinned IP and connection internals, so the client
-        # gets the kind of failure and the full exception stays on the chained cause.
-        if isinstance(e, requests.Timeout):
-            raise CIMDFetchError(f"{what} fetch timed out after {CIMD_FETCH_TIMEOUT_SECONDS} seconds") from e
-        if isinstance(e, requests.exceptions.SSLError):
-            raise CIMDFetchError(f"{what} fetch failed: the TLS certificate could not be verified") from e
-        if isinstance(e, requests.ConnectionError):
-            raise CIMDFetchError(f"{what} fetch failed: could not connect") from e
-        raise CIMDFetchError(f"{what} fetch failed") from e
-
-    try:
-        if response.is_redirect or response.is_permanent_redirect:
-            raise CIMDFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
-        if response.status_code != 200:
-            raise CIMDFetchError(f"{what} endpoint did not return HTTP 200")
-
-        # Early reject if Content-Length exceeds limit
-        content_length = response.headers.get("Content-Length")
-        if content_length:
-            try:
-                if int(content_length) > max_size:
-                    raise CIMDValidationError(f"{what} exceeds {max_size} byte limit")
-            except ValueError:
-                pass  # Non-numeric Content-Length; fall through to incremental size check
-
-        # Read incrementally to avoid buffering unbounded responses.
-        # Also enforce a total transfer deadline so a slow-drip server
-        # (1 byte per recv, just under the per-recv timeout) can't keep
-        # the connection open indefinitely.
-        deadline = time.monotonic() + CIMD_FETCH_TIMEOUT_SECONDS * 2
-        chunks: list[bytes] = []
-        bytes_read = 0
-        for chunk in response.iter_content(chunk_size=4096):
-            bytes_read += len(chunk)
-            if bytes_read > max_size:
-                raise CIMDValidationError(f"{what} exceeds {max_size} byte limit")
-            chunks.append(chunk)
-            if time.monotonic() > deadline:
-                raise CIMDFetchError(f"{what} fetch exceeded total time limit")
-        body = b"".join(chunks)
-    finally:
-        response.close()
-        session.close()
-
-    try:
-        parsed = json.loads(body)
-    except Exception as e:
-        raise CIMDValidationError(f"{what} is not valid JSON") from e
-
-    if not isinstance(parsed, dict):
-        raise CIMDValidationError(f"{what} must be a JSON object")
-    return parsed, response
+    except JSONDocumentRejectedError as e:
+        raise CIMDValidationError(str(e)) from e
+    except JSONDocumentFetchError as e:
+        raise CIMDFetchError(str(e)) from e
 
 
 def _resolve_grant_type(metadata: CIMDMetadataDocument) -> str:
