@@ -258,6 +258,7 @@ function createCodexConnection(config: AcpConnectionConfig): AcpConnection {
         developerInstructions: codexOptions.developerInstructions,
         httpHeaders: codexOptions.httpHeaders,
         configOverrides: codexOptions.configOverrides,
+        toolOnly: codexOptions.toolOnly,
         contextWiki: config.contextWiki,
       },
       model: codexOptions.model,

@@ -21,7 +21,8 @@ from products.warehouse_sources.sources.sdk import (
 )
 
 # Token Factory rebrand of the former api.studio.nebius.ai host. OpenAI-compatible surface.
-NEBIUS_AI_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
+NEBIUS_AI_HOST = "https://api.tokenfactory.nebius.com"
+NEBIUS_AI_BASE_URL = f"{NEBIUS_AI_HOST}/v1"
 
 # OpenAI-style `limit`. Nebius accepts up to 100 on the paginated list endpoints.
 PAGE_SIZE = 100
@@ -55,8 +56,8 @@ def _get_headers(api_key: str) -> dict[str, str]:
     }
 
 
-def _build_url(path: str, params: dict[str, Any]) -> str:
-    url = f"{NEBIUS_AI_BASE_URL}{path}"
+def _build_url(path: str, params: dict[str, Any], api_prefix: str = "/v1") -> str:
+    url = f"{NEBIUS_AI_HOST}{api_prefix}{path}"
     if not params:
         return url
     return f"{url}?{urlencode(params)}"
@@ -300,7 +301,7 @@ def get_rows(
         return
 
     if not config.paginated:
-        data = _fetch_page(session, _build_url(config.path, {}), headers, logger)
+        data = _fetch_page(session, _build_url(config.path, {}, config.api_prefix), headers, logger)
         items = data.get("data", [])
         if items:
             yield items
@@ -314,7 +315,7 @@ def get_rows(
         if after:
             params["after"] = after
 
-        data = _fetch_page(session, _build_url(config.path, params), headers, logger)
+        data = _fetch_page(session, _build_url(config.path, params, config.api_prefix), headers, logger)
         items = data.get("data", [])
         if not items:
             break

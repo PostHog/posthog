@@ -92,7 +92,6 @@ OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
 
-# The result of one read as plain data: one row or not found (get, find), rows (get_many, list), or a value (exists, count).
 ExpectedResult = Expected | NotFound | tuple[Expected, ...] | bool | int
 ObservedResult = Observed | NotFound | tuple[Observed, ...] | bool | int
 # Runs the read again on the shadow backend, with the scope narrowed to the enrolled kinds and, for
@@ -113,15 +112,12 @@ class _Sample:
     operation: str
     team_id: int
     scope: RowScope
-    # The kinds that the flags must hold. Empty means the read cannot be attributed to a kind.
     kinds: frozenset[str]
     # True when the result cannot be split by kind (one row, not found, or a value), so every kind must be enrolled.
     every_kind_required: bool
     expected: ExpectedResult = field(repr=False)
-    # False for `get_many`, whose dict has no order.
     ordered: bool
     repeat: Repeat = field(repr=False)
-    # True when the result had too many rows to copy. The job only counts `skipped_large` after the flag gate.
     too_large: bool = False
 
 
@@ -238,7 +234,6 @@ class ShadowReadBackend:
         try:
             record = self.primary.get(scope, team_id=team_id, id=id)
         except IntegrationNotFound:
-            # Not found is a result too. The caller still gets the error.
             self._offer("get", team_id, scope, admit, NOT_FOUND, repeat)
             raise
         self._offer("get", team_id, scope, admit, record, repeat)
@@ -256,7 +251,6 @@ class ShadowReadBackend:
             return any(admitted)
 
         def repeat(backend: StorageBackend, shadow_scope: RowScope, row_ids: tuple[int, ...]) -> object:
-            # Only the enrolled rows that the primary returned, so the shadow resolves no other row.
             return backend.get_many(shadow_scope, team_id=team_id, ids=row_ids)
 
         self._offer("get_many", team_id, scope, admit, records, repeat)
@@ -818,7 +812,6 @@ def _snapshot(result: object) -> ExpectedResult:
 
 
 def _canonical_id(id: int | str) -> int | None:
-    # The primary converts an id with `int()` and finds no row when that fails.
     try:
         return int(id)
     except (TypeError, ValueError):

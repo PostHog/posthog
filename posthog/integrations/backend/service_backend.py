@@ -116,9 +116,7 @@ class ServiceRowLimitExceeded(IntegrationServiceError):
 class UnreturnedSecrets(StrEnum):
     """Why a record of this backend holds no secrets."""
 
-    # The service cannot decrypt the secrets of the row.
     UNREADABLE = "unreadable"
-    # The read returns rows without secrets, like `list_across_teams`.
     WITHHELD = "withheld"
 
 

@@ -1,4 +1,5 @@
-import { validFilterValues, withLockedValues } from './filtersContext'
+import { validFilterValues, withDefaultValues, withLockedValues } from './filtersContext'
+import { propertyFilterSpec } from './property/propertyFilterSpec'
 import { TIME_FILTER_SPEC } from './time/timeFilterSpec'
 
 describe('validFilterValues', () => {
@@ -10,6 +11,13 @@ describe('validFilterValues', () => {
         const values = { time: { from: 'yesterday', to: 'now' }, other: 'kept' }
 
         expect(validFilterValues(values, saved, [TIME_FILTER_SPEC])).toEqual({ other: 'kept' })
+    })
+
+    it('keeps a cleared cohort, so its default "in cohort" does not come back', () => {
+        const saved = [{ id: 'cohort', type: 'property', config: { key: '12', source: 'cohort' } }]
+        const kinds = [propertyFilterSpec([])]
+
+        expect(withDefaultValues(validFilterValues({ cohort: [] }, saved, kinds), saved, kinds)).toEqual({ cohort: [] })
     })
 })
 

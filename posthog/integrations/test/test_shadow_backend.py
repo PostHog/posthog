@@ -144,7 +144,6 @@ class _ShadowTestBase(BaseTest):
             rollout.DUAL_WRITE_FLAG: {"kinds": ["*"]},
         }
         self.definitions: list[dict[str, Any]] | None = None
-        # The keys of the flags that the SDK evaluated, in order.
         self.flag_evaluations: list[str] = []
 
         def evaluate(key: str, *_args: Any, **_kwargs: Any) -> FeatureFlagResult | None:
@@ -339,7 +338,6 @@ class TestShadowReadBackend(_ShadowTestBase):
             ("exists_match", "exists", {}, "match"),
             ("count_mismatch", "count", None, "mismatch"),
             ("get_many_match", "get_many", {}, "match"),
-            # `resolve` never returns a refresh token, so a service that returns one differs.
             (
                 "withheld_secret_returned",
                 "withheld",
@@ -398,7 +396,6 @@ class TestShadowReadBackend(_ShadowTestBase):
         self.payloads[rollout.DUAL_WRITE_FLAG] = {"kinds": ["slack", "github"]}
         self._mirror(self.fake, self._row("T1"))
         self._mirror(self.fake, self._row("G1", kind="github"), config={"account": "other"})
-        # Only in Django, and of a kind that is not enrolled, so it must not count as missing in the service.
         self._row("H1", kind="hubspot")
         keys = [
             (kind, outcome)
@@ -988,8 +985,6 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
             self._backend().get(SLACK, team_id=self.team.id, id=github.id)
         self.worker.drain()
 
-        # The token names only slack, so the service refuses the github row before it decrypts it. A
-        # refusal never counts as `match`, because a missing policy entry gives the same answer.
         resolve_kinds = [claims.get("kinds") for _m, path, claims, _h in self.stub.calls if path == "/resolve"]
         assert (_sample("slack", "forbidden") - before, resolve_kinds) == (1, [["slack"]])
 
@@ -1024,7 +1019,6 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         self._backend().list(SLACK, RowFilter(team_id=self.team.id))
         self.worker.drain()
 
-        # Only the list request: no resolve token names the other team.
         assert (_sample("slack", "error") - before, len(session.timeouts)) == (1, 1)
 
     @parameterized.expand(
@@ -1075,7 +1069,6 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         self._backend().get(SLACK, team_id=self.team.id, id=row.id)
         self.worker.drain()
 
-        # One request with the shadow timeout: the shadow transport does not retry.
         assert (_sample("slack", outcome) - before, session.timeouts) == (1, [2])
 
     @parameterized.expand(

@@ -1,4 +1,7 @@
-import { CyclotronJobInputType } from '~/types'
+import { objectsEqual } from 'lib/utils/objects'
+import { sanitizeInputs } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
+
+import { CyclotronJobInputSchemaType, CyclotronJobInputType } from '~/types'
 
 export const SLACK_CHANNEL_TEMPLATE_ID = 'template-slack'
 export const SLACK_TEAM_MEMBER_TEMPLATE_ID = 'template-posthog-slack-dm-team-member'
@@ -47,6 +50,18 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
             inputs: { ...kept, ...(mode === 'channel' && kept.text ? { blocks: { value: [] } } : {}) },
         },
     }
+}
+
+const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(value) && value.length === 0)
+
+export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
+    const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
+    return inputsSchema
+        .filter(({ key, default: defaultValue }) => {
+            const value = inputs[key]?.value
+            return !SHARED_INPUT_KEYS.includes(key) && isSet(value) && !objectsEqual(value, defaultValue)
+        })
+        .map(({ label }) => label)
 }
 
 export function savesOutput(outputVariable: unknown): boolean {

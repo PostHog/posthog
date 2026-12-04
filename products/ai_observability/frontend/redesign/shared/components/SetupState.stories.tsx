@@ -2,14 +2,19 @@ import type { Meta, StoryObj } from '@storybook/react'
 
 import { SetupState } from './SetupState'
 
-const EXAMPLE_ROWS = ['Refund requests', 'Account login help', 'Order tracking', 'Product comparisons']
+const EXAMPLE_ROWS = [
+    'Backing up photos before hibernation',
+    'Sharing foraging maps with family',
+    'Restoring a deleted burrow plan',
+    'Upgrading to a bigger plan',
+]
 
 const meta: Meta<typeof SetupState> = {
     title: 'Scenes-App/AI observability/Shared/Setup state',
     component: SetupState,
     args: {
         title: 'See what people ask your AI about',
-        description: 'Clusters group your traces by topic once a day, so you can see the most common requests.',
+        description: 'Clusters group your traces by topic once a day. Set them up and your top topics show here.',
         primaryAction: { label: 'Set up clusters', to: '/ai-observability/clusters', 'data-attr': 'story-set-up' },
         secondaryAction: {
             label: 'Learn more',

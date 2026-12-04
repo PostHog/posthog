@@ -46,7 +46,7 @@ jobs:
             # the diff against it is exactly what the PR changes, even when the branch is behind.
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 2
                   sparse-checkout: |
@@ -60,7 +60,7 @@ jobs:
 
             - name: Set up Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.2.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
 
@@ -125,7 +125,7 @@ jobs:
         steps:
             - name: Checkout trusted scripts from base
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   ref: ${{ github.event.pull_request.base.sha }}
                   sparse-checkout: |

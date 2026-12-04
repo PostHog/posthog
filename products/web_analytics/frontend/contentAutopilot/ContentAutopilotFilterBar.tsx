@@ -4,7 +4,7 @@ import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, 
 
 import { AiVisibilityDateFilter } from './AiVisibilityDateFilter'
 import type { AiVisibilityFilter, AiVisibilityFilterTab } from './aiVisibilityFilters'
-import { ContentAutopilotBrandedSegmentControl } from './ContentAutopilotBrandedSegmentControl'
+import { ContentAutopilotBrandedFilter } from './ContentAutopilotBrandedFilter'
 import { ContentAutopilotDataFreshness } from './ContentAutopilotDataFreshness'
 import { contentAutopilotFilterBarLogic, type FilterOption } from './contentAutopilotFilterBarLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
@@ -48,9 +48,12 @@ const FilterSelect = ({
 export const ContentAutopilotFilterBar = ({
     tab,
     filters,
+    showFreshness = true,
 }: {
     tab: AiVisibilityFilterTab
     filters: readonly AiVisibilityFilter[]
+    /** Off where the page shows when the data was updated elsewhere, such as the workspace tab row. */
+    showFreshness?: boolean
 }): JSX.Element => {
     const { engine } = useValues(contentAutopilotFiltersLogic)
     const { setEngine, setTopic } = useActions(contentAutopilotFiltersLogic)
@@ -96,8 +99,8 @@ export const ContentAutopilotFilterBar = ({
                     />
                 )
             ) : null}
-            {filters.includes('branded') ? <ContentAutopilotBrandedSegmentControl tab={tab} /> : null}
-            <ContentAutopilotDataFreshness />
+            {filters.includes('branded') ? <ContentAutopilotBrandedFilter tab={tab} /> : null}
+            {showFreshness ? <ContentAutopilotDataFreshness /> : null}
         </div>
     )
 }

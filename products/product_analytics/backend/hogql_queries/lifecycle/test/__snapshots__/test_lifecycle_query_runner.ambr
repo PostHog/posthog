@@ -1,16 +1,6 @@
 # serializer version: 1
 # name: TestLifecycleQueryRunner.test_cohort_filter
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestLifecycleQueryRunner.test_cohort_filter.1
-  '''
   SELECT groupArray(start_of_period) AS date,
          groupArray(counts) AS total,
          status AS status

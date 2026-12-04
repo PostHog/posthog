@@ -41,10 +41,11 @@ class ClusterRunSummary(Contract):
 class LatestClusterRun(Contract):
     status: LatestClusterRunStatus = Field(
         description="`not_set_up` when no scheduled run can come: clustering is off, the organization has not "
-        "approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when "
+        "approved AI data processing, or the project has no enabled traces job. `no_run` when "
         f"scheduled runs can come and none has landed in the last {LATEST_RUN_LOOKBACK_DAYS} days. `ok` when a run "
         "is shown."
     )
     run: ClusterRunSummary | None = Field(
-        description="The newest scheduled run of the project's default traces job. Null unless the status is `ok`."
+        description="The newest scheduled run of one enabled traces job: the default traces job when it has a run, "
+        "else the oldest enabled traces job that has one. Null unless the status is `ok`."
     )

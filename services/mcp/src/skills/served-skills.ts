@@ -6,12 +6,16 @@ import type { EvaluatedFlags } from '@/lib/posthog/flags'
 
 import type { SkillHeader } from './skill-catalog'
 
+// The one audience that `learn` and the CLI serve. A scout run reads its skill from the project's skill
+// store, and an internal skill is for PostHog's own jobs, so neither is served.
+const SERVED_AUDIENCE = 'customer'
+
 // The PostHog-run agents that read skills through `learn`. Other PostHog consumers read an installed copy.
 const SkillConsumerSchema = z.enum([SLACK_CONSUMER, POSTHOG_AI_CONSUMER])
 
 const ServedSkillSchema = z.strictObject({
     // The generated file carries each product skill's audience. A skill with any other audience must not be in it.
-    audience: z.enum(['customer', 'scout']).optional(),
+    audience: z.literal(SERVED_AUDIENCE).optional(),
     feature_flag: z.string().min(1).optional(),
     consumers: z.array(SkillConsumerSchema).min(1).optional(),
 })
@@ -41,8 +45,8 @@ export function servedSkillsFromHeaders(headers: Iterable<SkillHeader>): ServedS
     const served = new Map<string, z.infer<typeof ServedSkillSchema>>()
     for (const { name, audience, featureFlag, consumers } of headers) {
         // Context-mill has no way to name a consumer, so a header that does is not one this server can honor.
-        if (audience !== undefined && CONTEXT_MILL_AUDIENCES.includes(audience) && consumers === undefined) {
-            served.set(name, { audience: 'customer', ...(featureFlag ? { feature_flag: featureFlag } : {}) })
+        if (audience === SERVED_AUDIENCE && consumers === undefined) {
+            served.set(name, { audience: SERVED_AUDIENCE, ...(featureFlag ? { feature_flag: featureFlag } : {}) })
         }
     }
     return served
@@ -52,21 +56,12 @@ export function getServedSkillFeatureFlags(served: ServedSkills = PRODUCT_SERVED
     return [...new Set([...served.values()].flatMap(({ feature_flag }) => (feature_flag ? [feature_flag] : [])))]
 }
 
-// The audiences each archive may serve: context-mill skills to customers only, product skills also to scouts.
-export const CONTEXT_MILL_AUDIENCES: readonly string[] = ['customer']
-export const PRODUCT_AUDIENCES: readonly string[] = ['customer', 'scout']
-
 // The CLI reads this from the bundle it downloads, not from a list built into its binary, so a newly
 // published skill is served without an upgrade. A skill behind a feature flag is served only when the
 // CLI's flags turn it on, as on the server. The CLI names no consumer, so it leaves out a skill limited to one.
-export function isHeaderServedToCli(
-    header: SkillHeader,
-    audiences: readonly string[],
-    featureFlags: EvaluatedFlags = {}
-): boolean {
+export function isHeaderServedToCli(header: SkillHeader, featureFlags: EvaluatedFlags = {}): boolean {
     return (
-        header.audience !== undefined &&
-        audiences.includes(header.audience) &&
+        header.audience === SERVED_AUDIENCE &&
         header.consumers === undefined &&
         (header.featureFlag === undefined || featureFlags[header.featureFlag] === true)
     )
