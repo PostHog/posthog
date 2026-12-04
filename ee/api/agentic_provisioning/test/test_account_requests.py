@@ -67,8 +67,17 @@ class TestAccountRequests(ProvisioningTestBase):
         assert res.json()["error"]["code"] == "access_blocked"
         assert not User.objects.filter(email="newuser@example.com").exists()
 
-    def test_new_user_creates_org_and_team_attributed_to_partner(self):
-        self._post_account_request(self._account_request_payload())
+    @parameterized.expand(
+        [
+            ("customer_organization", {}, False),
+            ("test_organization", {"test_organization": True}, True),
+        ]
+    )
+    def test_new_user_creates_org_and_team_attributed_to_partner(
+        self, _name: str, configuration: dict[str, bool], is_test: bool
+    ) -> None:
+        self.partner.update_provisioning(can_create_test_organizations=True)
+        self._post_account_request(self._account_request_payload(configuration=configuration))
         user = User.objects.get(email="newuser@example.com")
         assert user.organization is not None
         assert user.team is not None
@@ -78,7 +87,7 @@ class TestAccountRequests(ProvisioningTestBase):
         assert user.onboarding_skipped_organization_id == user.organization.id
         assert user.team.completed_snippet_onboarding is True
         record = OrganizationProvisioning.objects.get(organization=user.organization)
-        assert (record.partner, record.application_id) == ("provisioning_api", self.partner.id)
+        assert (record.partner, record.application_id, record.is_test) == ("provisioning_api", self.partner.id, is_test)
 
     def test_new_user_starts_unverified(self):
         # Partner-asserted email ownership is not trusted: the user must prove they own
@@ -236,6 +245,13 @@ class TestAccountRequests(ProvisioningTestBase):
         assert len(refusals) == 1
         assert refusals[0].kwargs["error_code"] == "account_creation_disabled"
         assert refusals[0].kwargs["partner"] == self.partner
+
+    def test_test_organization_is_refused_without_the_capability(self) -> None:
+        res = self._post_account_request(self._account_request_payload(configuration={"test_organization": True}))
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        assert not User.objects.filter(email="newuser@example.com").exists()
 
     @parameterized.expand(
         [
@@ -480,3 +496,13 @@ class TestAccountRequestEmail(SimpleTestCase):
         serializer = AccountRequestSerializer(data={"email": raw})
         assert not serializer.is_valid()
         assert "email" in serializer.errors
+
+
+class TestAccountRequestConfiguration(SimpleTestCase):
+    @parameterized.expand([("string", "true"), ("number", 1)])
+    def test_test_organization_must_be_a_boolean(self, _name: str, value: object) -> None:
+        serializer = AccountRequestSerializer(
+            data={"email": "jane@example.org", "configuration": {"test_organization": value}}
+        )
+        assert not serializer.is_valid()
+        assert serializer.errors["configuration"] == ["test_organization must be true or false"]

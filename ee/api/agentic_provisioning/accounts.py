@@ -368,6 +368,7 @@ def handle_new_user(
     partner: OAuthApplication,
     code_challenge: str,
     code_challenge_method: str,
+    test_organization: bool,
 ) -> dict[str, Any]:
     name = data.get("name", "")
     first_name = name.split(" ")[0] if name else ""
@@ -425,6 +426,7 @@ def handle_new_user(
                 organization=organization,
                 partner=OrganizationProvisioning.Partner.PROVISIONING_API,
                 application=partner,
+                is_test=test_organization,
             )
     except IntegrityError:
         existing = EmailLookupHandler.get_user_by_email(email, is_active=None)
@@ -450,6 +452,7 @@ def handle_new_user(
         partner=partner,
         region=region,
         team_id=team.id,
+        test_organization=test_organization,
     )
     report_attempt_success(radar_attempt)
 

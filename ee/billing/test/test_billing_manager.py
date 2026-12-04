@@ -1638,6 +1638,24 @@ class TestBuildBillingToken(BaseTest):
         else:
             assert "payer_partner_id" not in decoded
 
+    @parameterized.expand([("customer_organization", False, True), ("test_organization", True, False)])
+    def test_build_billing_token_payer_claim_skips_test_organizations(
+        self, _name: str, is_test: bool, expect_claim: bool
+    ) -> None:
+        partner = _create_partner_app()
+        partner.update_provisioning(pays_for_customers=True)
+        OrganizationProvisioning.objects.create(
+            organization=self.organization,
+            partner=OrganizationProvisioning.Partner.PROVISIONING_API,
+            application=partner,
+            is_test=is_test,
+        )
+
+        token = build_billing_token(self.license, self.organization)
+
+        decoded = jwt.decode(token, "license_secret", algorithms=["HS256"], audience="posthog:license-key")
+        assert decoded.get("payer_partner_id") == (str(partner.id) if expect_claim else None)
+
     def test_build_billing_token_with_user_who_is_member(self):
         """Token with user should include distinct_id and organization_role as level display string"""
         token = build_billing_token(self.license, self.organization, user=self.user)

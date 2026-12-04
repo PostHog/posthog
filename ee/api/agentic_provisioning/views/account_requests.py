@@ -72,12 +72,23 @@ class AccountRequestsView(ProvisioningAPIView):
             # /authorize: an empty app ceiling resolves to the unprivileged set.
             scopes = sorted(effective_ceiling(partner.ceiling_scopes))
         configuration = data["configuration"]
+        test_organization = configuration.get("test_organization") is True
 
         if not partner.provisioning.can_create_accounts:
             capture_provisioning_event(
                 "account_request", "error", partner=partner, error_code="account_creation_disabled"
             )
             raise ProvisioningError("forbidden", "Account creation is not enabled for this partner", status=403)
+
+        if test_organization and not partner.provisioning.can_create_test_organizations:
+            capture_provisioning_event(
+                "account_request", "error", partner=partner, error_code="test_organizations_disabled"
+            )
+            raise ProvisioningError(
+                "forbidden",
+                "Test organizations are not enabled for this partner. Ask PostHog to turn them on.",
+                status=403,
+            )
 
         self.charge_rate_limit(request, partner)
 
@@ -121,5 +132,6 @@ class AccountRequestsView(ProvisioningAPIView):
                 partner=partner,
                 code_challenge=code_challenge,
                 code_challenge_method=code_challenge_method,
+                test_organization=test_organization,
             )
         )
