@@ -12533,6 +12533,10 @@ export namespace Schemas {
                 | undefined;
         }>;
         /**
+         * Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source.
+         */
+        revenue_analytics_protected_columns: Array<string>;
+        /**
          * Whether exact source-side column metadata is available for safe source-query projection.
          */
         source_column_metadata_available: boolean;
