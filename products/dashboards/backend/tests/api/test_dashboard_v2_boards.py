@@ -278,10 +278,21 @@ class TestDashboardV2Boards(APIBaseTest):
         renamed = self.client.put(
             self._url(board["uid"]), {"spec": {**board["spec"], "title": "Renamed"}}, format="json"
         )
+        shared = self._create(
+            {
+                **_board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": "p1"}}]}]),
+                "panels": {"p1": recordings},
+            }
+        )
+        odd_type = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
+        )
 
         assert added.status_code == status.HTTP_403_FORBIDDEN
         assert changed.status_code == status.HTTP_403_FORBIDDEN
         assert renamed.status_code == status.HTTP_200_OK
+        assert shared.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]

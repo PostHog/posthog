@@ -5,6 +5,7 @@ can read, or is over `MAX_BOARD_SPEC_BYTES`. The scene validates each tile when 
 saves and shows as an error tile instead of blocking the whole board.
 """
 
+import json
 from collections.abc import Callable
 from typing import Any
 from uuid import UUID
@@ -41,18 +42,31 @@ PANEL_PRODUCT_ACCESS = {"session_recordings": "session_recording"}
 CanAccess = Callable[[str], bool]
 
 
-def _gated_panels(node: Any) -> list[tuple[Any, dict[str, Any]]]:
+def _gated_panels(spec: Any) -> set[tuple[str, str]]:
+    """Each gated tile as its product and a canonical key of its id and panel, so a comparison is a set lookup."""
+    shared = spec.get("panels") if isinstance(spec, dict) else None
+    shared = shared if isinstance(shared, dict) else {}
+    found: set[tuple[str, str]] = set()
     # Tiles nest inside sections, so the whole document is walked.
-    found: list[tuple[Any, dict[str, Any]]] = []
-    if isinstance(node, dict):
+    stack: list[Any] = [spec]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        stack.extend(node.values())
         panel = node.get("panel")
-        if isinstance(panel, dict) and panel.get("type") in PANEL_PRODUCT_ACCESS:
-            found.append((node.get("id"), panel))
-        for value in node.values():
-            found.extend(_gated_panels(value))
-    elif isinstance(node, list):
-        for value in node:
-            found.extend(_gated_panels(value))
+        if not isinstance(panel, dict):
+            continue
+        # A saved tile can point at a panel in the document's `panels` instead of carrying it.
+        if "type" not in panel and isinstance(shared.get(panel.get("ref")), dict):
+            panel = {**shared[panel["ref"]], **panel}
+        panel_type = panel.get("type")
+        product = PANEL_PRODUCT_ACCESS.get(panel_type) if isinstance(panel_type, str) else None
+        if product:
+            found.add((product, json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
     return found
 
 
@@ -60,12 +74,11 @@ def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> 
     """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
     # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
     try:
-        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else []
+        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else set()
     except BoardSpecInvalid:
         old = _gated_panels(old_spec)
-    for tile in _gated_panels(new_spec):
-        product = PANEL_PRODUCT_ACCESS[tile[1]["type"]]
-        if tile not in old and not can_access(product):
+    for product in sorted({product for product, _ in _gated_panels(new_spec) - old}):
+        if not can_access(product):
             # Deferred: the widget catalog imports the dashboards facade, which imports this module.
             from products.dashboards.backend.widget_catalog import (  # noqa: PLC0415
                 get_widget_product_access_denied_message,
