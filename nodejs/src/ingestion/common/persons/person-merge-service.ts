@@ -3,10 +3,7 @@ import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
 import { isDistinctIdUnmergeable } from '~/common/persons/person-utils'
-import {
-    PersonClaimedByLifecycleOpError,
-    PersonTombstoneBlockedError,
-} from '~/common/persons/repositories/person-repository'
+import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
 import { timeoutGuard } from '~/common/utils/db/utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
@@ -113,7 +110,7 @@ function isLeaderUnavailable(error: unknown): error is PersonMergeCallFailedErro
 
 /** Maps a thrown fold failure to the fallback counter's reason label. */
 function foldAbandonReason(error: unknown): MergeFoldAbortReason {
-    if (error instanceof PersonClaimedByLifecycleOpError || error instanceof PersonTombstoneBlockedError) {
+    if (error instanceof PersonClaimedByLifecycleOpError) {
         return 'conflict'
     }
     if ((error as { code?: string })?.code === '40P01') {
@@ -138,7 +135,7 @@ export class PersonMergeService {
      * stay here, because only this side knows its retries and policy.
      */
     private identityOwnsVerdictWarnings(): boolean {
-        return this.context.personStore.backend === 'personhog' && this.context.identityEmitsMergeWarnings
+        return this.context.identityEmitsMergeWarnings
     }
 
     async handleIdentifyOrAlias(): Promise<PersonMergeResult> {
@@ -216,10 +213,10 @@ export class PersonMergeService {
                 throw e
             }
             // PersonMergeCallFailedError falls through: bounded retries ran,
-            // so it takes the same give-up the Postgres path has always had.
+            // so the merge is given up.
             mergeFinalFailuresCounter
                 .labels({
-                    backend: this.context.personStore.backend,
+                    backend: 'personhog',
                     call: this.context.event.event,
                     error: e instanceof Error ? e.constructor.name : 'unknown',
                 })
@@ -250,7 +247,7 @@ export class PersonMergeService {
                 }).then(() => undefined)
                 return mergeSuccess(undefined, warningAck, true)
             } else if (e instanceof PersonMergeCallFailedError) {
-                // Bounded retries ran; give up as Postgres does, but warned.
+                // Bounded retries ran; give up with a warning.
                 logger.warn('🤔', 'merge call failed through every retry; given up with a warning', {
                     team_id: this.context.team.id,
                     distinctId: this.context.distinctId,
@@ -331,8 +328,8 @@ export class PersonMergeService {
             [{ distinctId: otherPersonDistinctId, eventUuid: this.context.event.uuid }],
             timestamp
         )
-        // The store owns the whole merge; retryable Postgres conflicts
-        // surface as throws and each re-entry runs against fresh state. A
+        // The store owns the whole merge; retryable conflicts surface as
+        // throws and each re-entry runs against fresh state. A
         // raw ConnectError is a deterministic refusal the store
         // deliberately unwrapped; retrying re-runs the same comparison.
         // Mapping inside the retry lets an unsettled verdict re-present the
@@ -350,9 +347,8 @@ export class PersonMergeService {
                 throw error
             }
             // Retries exhausted without a settled answer, or a creation race that
-            // outlasted them: dropped with the race warning, as Postgres drops a
-            // persistent conflict. The drop also counts on the claim-drop series,
-            // so the drop rate reads whole across both backends.
+            // outlasted them: dropped with the race warning. The drop also counts
+            // on the claim-drop series, so that series carries the whole drop rate.
             if (error instanceof PersonMergeUnsettledError) {
                 mergeUnsettledCounter.inc()
             }
@@ -505,7 +501,7 @@ export class PersonMergeService {
     }
 
     /**
-     * One request for either backend, single-source or folded. The event
+     * One request, single-source or folded. The event
      * uuid doubles as the op id: retries re-enter with the same id and
      * must not merge twice.
      */
@@ -525,8 +521,8 @@ export class PersonMergeService {
             allowIdentifiedSources: this.context.event.event === '$merge_dangerously',
             mergeMode: this.context.mergeMode,
             // Passed as the event stated it, pre-epoch values included:
-            // clamping here would rewrite the created_at Postgres records
-            // for a merge-born person.
+            // clamping here would rewrite the created_at recorded for a
+            // merge-born person.
             createdAtMs: timestamp.toMillis(),
         }
     }

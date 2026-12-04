@@ -21,7 +21,7 @@ env:
     OBJECT_STORAGE_BUCKET: 'posthog'
     # set the max buffer size small enough that the functional tests behave the same in CI as when running locally
     SESSION_RECORDING_MAX_BUFFER_SIZE_KB: 1024
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 concurrency:
     # The hourly lane gets its own group, so it queues behind itself rather than
@@ -391,7 +391,7 @@ jobs:
         if: needs.changes.outputs.nodejs == 'true' && github.event_name == 'pull_request'
         name: Node.js Code quality (depot-ubuntu-24.04)
         needs: changes
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -468,7 +468,7 @@ jobs:
         if: needs.changes.outputs.nodejs == 'true' && github.event_name != 'push'
         name: Node.js Build (depot-ubuntu-24.04)
         needs: changes
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -555,7 +555,7 @@ jobs:
         if: needs.changes.outputs.nodejs == 'true' && github.event_name != 'push'
         name: Node.js ${{ matrix.lane }} Tests ${{ matrix.shard }}/${{ matrix.shard_count }} (${{ matrix.runner }})
         needs: changes
-        runs-on: ${{ matrix.runner }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.runner || 'ubuntu-24.04' }}
         # Tests fit comfortably in 30, but a rust change misses the turbo cache and cold-builds the
         # replay-anonymizer addon's whole dependency tree first (no rust caching in this job yet).
         timeout-minutes: 45
@@ -730,10 +730,6 @@ jobs:
                   [ "$(cat "$RUNNER_TEMP/django-db-setup.exit" 2>/dev/null)" = "0" ] || { echo "Django test database setup failed or timed out"; exit 1; }
                   pnpm --filter=@posthog/nodejs setup:test:rust
 
-            - name: Set up postgres-parity database
-              if: matrix.lane == 'serial' && matrix.shard == 1
-              run: cd nodejs && pnpm run setup:test:persons-parity
-
             # Build workspace deps (Rust addons + TS) up front so the Jest step times only tests, not the addon compile.
             - name: Prepare Node.js workspace
               env:
@@ -793,24 +789,6 @@ jobs:
                     echo "Parallel Jest config is not present on this branch; skipping."
                   fi
 
-            - name: Test postgres-parity (isolated DB)
-              id: run-parity
-              continue-on-error: true
-              if: (success() || failure()) && matrix.lane == 'serial' && matrix.shard == 1
-              env:
-                  DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_posthog'
-                  BEHAVIORAL_COHORTS_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_behavioral_cohorts'
-                  PERSONS_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_persons_parity'
-                  PERSONS_READONLY_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_persons_parity'
-                  REDIS_URL: 'redis://localhost'
-                  NODE_OPTIONS: '--max_old_space_size=4096'
-                  LOG_LEVEL: ${{ runner.debug == '1' && 'info' || 'error' }}
-                  JEST_JUNIT_OUTPUT_DIR: ${{ github.workspace }}/junit-results
-                  JEST_JUNIT_OUTPUT_NAME: junit-nodejs-postgres-parity.xml
-                  JEST_JUNIT_SUITE_NAME: '{filepath}'
-                  JEST_JUNIT_ADD_FILE_ATTRIBUTE: 'true'
-              run: cd nodejs && pnpm run test:postgres-parity
-
             - name: Upload test results
               if: always()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -847,16 +825,14 @@ jobs:
               with:
                   junit-paths: junit-results/junit-*.xml
                   test-collection-id: ugvRjGsw # nodejs
-                  # Worst of the two test steps: the gate must know the run failed even when
-                  # only the parity step (shard 1) did. A skipped parity step counts as success.
-                  previous-step-outcome: ${{ (steps.run-jest.outcome == 'failure' || steps.run-parity.outcome == 'failure') && 'failure' || 'success' }}
+                  previous-step-outcome: ${{ steps.run-jest.outcome == 'failure' && 'failure' || 'success' }}
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
             # Verdict: red a real failure the gate didn't clear as a quarantined flake. != 'success'
             # also covers the skipped gate on fork/Dependabot. Sits before the logs-on-failure step
             # so a real failure still triggers it via failure().
             - name: Fail on test failure
-              if: ${{ !cancelled() && (steps.run-jest.outcome == 'failure' || steps.run-parity.outcome == 'failure') && (vars.TRUNK_QUARANTINE_ENABLED != 'true' || steps.quarantine_gate.outcome != 'success') }}
+              if: ${{ !cancelled() && steps.run-jest.outcome == 'failure' && (vars.TRUNK_QUARANTINE_ENABLED != 'true' || steps.quarantine_gate.outcome != 'success') }}
               shell: bash
               run: exit 1
 
@@ -876,7 +852,7 @@ jobs:
         if: (needs.changes.outputs.nodejs == 'true' || needs.changes.outputs.personhog_e2e == 'true') && github.event_name != 'push'
         name: Rust ingestion consumer Node API e2e (depot-ubuntu-24.04-4)
         needs: changes
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}

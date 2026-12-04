@@ -76,6 +76,7 @@ describe('RecordingService', () => {
         it.each([
             ['session_recordings/30d/1764634738680-3cca0f5d3c7cc7ee', true],
             ['session_recordings/90d/1764634738680-abcdef0123456789', true],
+            ['session_recordings/6m/1764634738680-abcdef0123456789', true],
             ['session_recordings/1y/1764634738680-0000000000000000', true],
             ['session_recordings/5y/1764634738680-ffffffffffffffff', true],
             ['../etc/passwd', false],

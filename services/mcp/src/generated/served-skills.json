@@ -109,6 +109,9 @@
         "copying-flags-across-projects": {
             "audience": "customer"
         },
+        "creating-actions-from-events": {
+            "audience": "customer"
+        },
         "creating-ai-subscription": {
             "audience": "customer"
         },
@@ -392,6 +395,9 @@
             "feature_flag": "web-analytics-content-autopilot"
         },
         "setting-up-an-email-domain": {
+            "audience": "customer"
+        },
+        "setting-up-conversion-goals": {
             "audience": "customer"
         },
         "setting-up-data-catalog": {

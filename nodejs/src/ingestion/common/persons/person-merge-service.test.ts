@@ -32,7 +32,7 @@ import {
     TargetPersonNotFoundError,
     createDefaultSyncMergeMode,
 } from './person-merge-types'
-import { MergePersonsOutcome, MergePersonsResult, PersonsBackend } from './persons-store'
+import { MergePersonsOutcome, MergePersonsResult } from './persons-store'
 import { PersonsStoreForBatch } from './persons-store-for-batch'
 
 const counterTotal = async (counter: { get: () => Promise<{ values: { value: number }[] }> }): Promise<number> =>
@@ -56,7 +56,6 @@ describe('PersonMergeService store-owned merges', () => {
     let store: {
         mergePersons: jest.Mock
         fetchForUpdate: jest.Mock
-        backend?: PersonsBackend
     }
     let outputs: { queueMessages: jest.Mock }
 
@@ -957,10 +956,6 @@ describe('PersonMergeService store-owned merges', () => {
                 .filter((entry: any) => entry?.value)
                 .map((entry: any) => parseJSON(Buffer.from(entry.value).toString()).type)
 
-        beforeEach(() => {
-            store.backend = 'personhog'
-        })
-
         it.each(['skipped_already_identified', 'skipped_illegal', 'skipped_race', 'skipped_refused', 'error'])(
             'a settled %s verdict acks without a consumer-side warning',
             async (outcome) => {
@@ -1039,16 +1034,6 @@ describe('PersonMergeService store-owned merges', () => {
 
             expect(store.mergePersons).not.toHaveBeenCalled()
             expect(warnedTypes()).toContain('cannot_merge_with_illegal_distinct_id')
-        })
-
-        it('the setting is inert on the postgres backend', async () => {
-            store.backend = 'postgres'
-            store.mergePersons.mockResolvedValue(result('skipped_already_identified'))
-            const service = makeService('$identify', undefined, true)
-
-            await service.merge('anon-1', 'd1', 1, timestamp)
-
-            expect(warnedTypes()).toContain('cannot_merge_already_identified')
         })
 
         it('a fold leaves its settled verdicts to the identity service and still counts them', async () => {

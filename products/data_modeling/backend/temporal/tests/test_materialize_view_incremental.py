@@ -662,18 +662,29 @@ class TestIncrementalMaterialization:
         await database_sync_to_async(asaved_query.refresh_from_db)()
         assert get_incremental_state(asaved_query).watermark == before
 
-    async def test_a_vacuum_commit_conflict_does_not_fail_the_run(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                deltalake.exceptions.CommitFailedError("a concurrent transaction deleted data this operation read"),
+                id="commit_conflict",
+            ),
+            pytest.param(
+                OSError("Generic S3 error -> Got invalid DeleteObjects response -> unknown variant Code"),
+                id="unreadable_delete_objects_response",
+            ),
+        ],
+    )
+    async def test_a_tolerated_vacuum_error_does_not_fail_the_run(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, error
     ):
         await _configure(asaved_query)
-        # A test cannot make a concurrent writer win the vacuum's commit on purpose, so the vacuum
-        # raises the error delta-rs gives when that race is lost. The first run takes the
-        # full-refresh path and the second run takes the incremental path.
-        conflict = deltalake.exceptions.CommitFailedError("a concurrent transaction deleted data this operation read")
-
+        # A test cannot make a concurrent writer win the vacuum's commit, or make S3 send an error
+        # document to a batch delete, so the vacuum raises the error delta-rs gives in each case. The
+        # first run takes the full-refresh path and the second run takes the incremental path.
         with (
             _settings(bucket_name),
-            unittest.mock.patch.object(deltalake.DeltaTable, "vacuum", side_effect=conflict) as vacuum,
+            unittest.mock.patch.object(deltalake.DeltaTable, "vacuum", side_effect=error) as vacuum,
         ):
             first = await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1, DAY2], [10, 20]))
             second = await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY2, DAY3], [99, 30]))
@@ -688,16 +699,28 @@ class TestIncrementalMaterialization:
         assert state.last_run_mode == "incremental"
         assert state.watermark is not None
 
-    async def test_a_vacuum_error_that_is_not_a_conflict_fails_the_run(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                deltalake.exceptions.DeltaError("Generic error: the object store refused the delete"),
+                id="delta_error",
+            ),
+            pytest.param(
+                OSError("Generic S3 error -> the object store refused the delete"),
+                id="other_s3_error",
+            ),
+        ],
+    )
+    async def test_a_vacuum_error_that_is_not_tolerated_fails_the_run(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, error
     ):
         await _configure(asaved_query)
-        error = deltalake.exceptions.DeltaError("Generic error: the object store refused the delete")
 
         with (
             _settings(bucket_name),
             unittest.mock.patch.object(deltalake.DeltaTable, "vacuum", side_effect=error),
-            pytest.raises(deltalake.exceptions.DeltaError, match="object store refused the delete"),
+            pytest.raises(type(error), match="object store refused the delete"),
         ):
             await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1], [10]))
 

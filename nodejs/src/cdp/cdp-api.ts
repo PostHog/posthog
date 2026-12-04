@@ -99,12 +99,14 @@ import {
     TransactionalPushOutcome,
     TransactionalPushRequestSchema,
     expiresBeforeItsUseRecord,
+    isTokenForBody,
     isTokenForPerson,
     sendsOnePushToRequestPerson,
     sendsOnlyPush,
     transactionalPushFingerprints,
     transactionalPushRequestsTotal,
     useTransactionalPushToken,
+    withinTeamPushRate,
 } from './services/hogflows/transactional-push'
 import {
     KeyedTransactionalEmailRequest,
@@ -150,6 +152,7 @@ import {
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
+import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
 import {
     CyclotronJobInvocationHogFlow,
@@ -182,6 +185,7 @@ import {
     findLiquidTemplateError,
 } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
+import { settleAllThenThrowFirst } from './utils/settle-all'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Code send fields that each team gets only once its email workers can send them.
@@ -412,6 +416,7 @@ export class CdpApi {
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
+    private cdpUsageReporter: CdpUsageReporterService
     private hogFlowFunctionsService: HogFlowFunctionsService
     private hogWatcher: HogWatcherService
     private hogWatcherMirror: HogWatcherService
@@ -471,6 +476,7 @@ export class CdpApi {
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
+        this.cdpUsageReporter = services.cdpUsageReporter
         this.hogFlowFunctionsService = services.hogFlowFunctionsService
         this.nativeDestinationExecutorService = services.nativeDestinationExecutorService
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
@@ -604,10 +610,11 @@ export class CdpApi {
 
     async stop(): Promise<void> {
         // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
-        await Promise.all([
+        await settleAllThenThrowFirst([
             this.cdpSourceWebhooksConsumer.stop(),
             this.batchExportHogFunctionService.stop(),
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
+            this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
         ])
     }
@@ -2007,6 +2014,7 @@ export class CdpApi {
             const unauthorized = { error: 'Unauthorized: Invalid transactional push token' }
             if (
                 !isTokenForPerson(claims, parsed.data.distinct_id) ||
+                !isTokenForBody(claims, req.rawBody) ||
                 !expiresBeforeItsUseRecord(claims) ||
                 typeof claims.jti !== 'string' ||
                 !claims.jti
@@ -2015,6 +2023,9 @@ export class CdpApi {
             }
             let tokenUse: 'first_use' | 'used'
             try {
+                if ((await withinTeamPushRate(this.redis, parseInt(req.params.team_id))) === 'over') {
+                    return reply('rate_limited', 429, { error: 'rate_limited' })
+                }
                 tokenUse = await useTransactionalPushToken(this.redis, claims.jti)
             } catch (error) {
                 logger.error('🔑', 'Transactional push token check failed', {
