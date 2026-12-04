@@ -99,6 +99,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.x
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
 
+_HOST_MISSING_ERROR = "Enter your database's hostname in the host field (for example, db.example.com)."
+
 _HOST_IS_URL_ERROR = (
     "Enter just the hostname in the host field (for example, db.example.com), not a full URL or "
     "connection string. Remove any scheme (like http:// or postgres://) and any username, "
@@ -2272,6 +2274,10 @@ class PostgresSource(
         is_ssh_valid, ssh_valid_errors = self.ssh_tunnel_is_valid(config, team_id)
         if not is_ssh_valid:
             return is_ssh_valid, ssh_valid_errors
+
+        # `validate_config` only checks that the key is present, so an API caller can send `"host": null`.
+        if not isinstance(config.host, str) or not config.host.strip():
+            return False, _HOST_MISSING_ERROR
 
         # A pasted URL or connection string in the host field otherwise fails DNS resolution with a
         # misleading "check the spelling" message that echoes the raw value back (which can embed
