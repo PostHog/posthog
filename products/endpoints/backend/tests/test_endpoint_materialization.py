@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -2266,6 +2266,8 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             hogql = saved_query.query["query"]
             self.assertIn("2026-04-30", hogql)
             self.assertNotIn("2026-04-20", hogql)
+            # The access gate treats the old copy as stale until a build with this definition completes.
+            self.assertEqual(saved_query.query_updated_at, datetime(2026, 4, 30, 12, tzinfo=UTC))
 
     def test_prepare_executable_query_raises_when_no_linked_version(self):
         saved_query = DataWarehouseSavedQuery.objects.create(
