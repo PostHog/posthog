@@ -2851,7 +2851,9 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         # Flipping a static cohort to dynamic, or restoring a deleted cohort, activates its saved definition.
         restoring = instance is not None and instance.deleted and attrs.get("deleted") is False
         # A static cohort whose population is still running or waiting to retry calculates its criteria once restored.
-        runs_static_criteria = self._reactivates_static_cohort(attrs) or (restoring and instance.is_calculating)
+        runs_static_criteria = self._reactivates_static_cohort(attrs) or (
+            restoring and instance is not None and instance.is_calculating
+        )
         reactivating = self._reactivates_static_cohort(attrs) or restoring
         # A query can read any property, and the cohort it fills runs it with no user.
         user = getattr(self.context.get("request"), "user", None)
