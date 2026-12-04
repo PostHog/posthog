@@ -782,6 +782,12 @@ describe('load', () => {
         ],
         ['a second project', { ...devCard, setup: { teams: 2 } }, devProfile, 'setup.teams: '],
         [
+            'a liveness probe, which only the local edge runs',
+            { ...devCard, liveness: { period: '10s', timeout: '5s', failures: 3 } },
+            devProfile,
+            'liveness: dev does not run the roles it would probe',
+        ],
+        [
             'the same traffic twice, whose first offers would start together',
             {
                 ...devCard,

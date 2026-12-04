@@ -217,7 +217,10 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
                 }).catch(() => undefined)
             }
             waiting -= 1
-            if (!gone.signal.aborted) {
+            if (gone.signal.aborted) {
+                // The server blocks on a full socket while the edge holds its answer, so it never reads the end.
+                from.destroy()
+            } else {
                 pass(chunk)
             }
         })

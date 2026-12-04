@@ -474,6 +474,32 @@ describe('the edge in front of the main read database', () => {
         expect(performance.now() - releasedAt).toBeLessThan(1500)
     })
 
+    test('closes the database connection of a reader that leaves while its answer is held', async () => {
+        const name = 'chaoshog-reader-that-leaves'
+        const leaving = new Client({ connectionString: await edge.pgReaderOf(READ_UPSTREAM), application_name: name })
+        await leaving.connect()
+        const held = throttle({ bytesPerSecond: ROW_BYTES })
+        const answer = leaving.query('SELECT repeat($1::text, $2::int)', ['x', 200 * ROW_BYTES]).catch(() => undefined)
+        expect(await held.observed()).toBe(true)
+
+        const left = leaving.end()
+
+        const direct = new Client({ connectionString: READ_UPSTREAM })
+        await direct.connect()
+        try {
+            await waitForExpect(async () => {
+                const { rows } = await direct.query(
+                    'SELECT count(*)::int AS open FROM pg_stat_activity WHERE application_name = $1',
+                    [name]
+                )
+                expect(rows[0].open).toBe(0)
+            })
+        } finally {
+            await direct.end()
+        }
+        await Promise.all([left, answer])
+    })
+
     test('stops observing a throttle once it is released, though no read reached it', async () => {
         const held = throttle({ bytesPerSecond: 10 ** 9 })
         const observed = held.observed()
