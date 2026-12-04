@@ -136,6 +136,7 @@ filters:
         - 'posthog/migration_helpers/**'
         - common/migration_utils/__init__.py
         - 'posthog/clickhouse/migrations/**'
+        - 'products/session_replay/backend/sql/**'
         - posthog/management/commands/migrate_clickhouse.py
         - posthog/clickhouse/client/__init__.py
         - posthog/clickhouse/client/execute.py
@@ -697,7 +698,8 @@ filters:
         - posthog/taxonomy/taxonomy.py
         - posthog/taxonomy/__init__.py
         - posthog/taxonomy/dynamic_properties.py
-        - posthog/session_recordings/__init__.py
+        - products/session_replay/backend/facade/clickhouse.py
+        - 'products/session_replay/backend/sql/**'
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
@@ -1701,7 +1703,8 @@ filters:
         - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai_data}/**}'
         - 'posthog/*.py'
         - 'posthog/{api/{element,id_jag,person,utils},tasks/{alerts/utils,usage_report}}.py'
-        - 'posthog/{helpers,session_recordings,temporal/entitlement_reactions}/**'
+        - 'posthog/{helpers,temporal/entitlement_reactions}/**'
+        - 'products/session_replay/backend/sql/**'
         - 'posthog/api/{capture,embedding_worker}.py'
         - 'posthog/api/services/query.py'
         - 'posthog/temporal/oauth.py'

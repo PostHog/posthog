@@ -30,7 +30,8 @@ from posthog.models.raw_sessions.sessions_v2 import (
     TABLE_BASE_NAME as RAW_SESSIONS_TABLE,
 )
 from posthog.run_mode import run_mode
-from posthog.session_recordings.sql.session_replay_event_sql import DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL
+
+from products.session_replay.backend.facade.clickhouse import DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 # Read-only Distributed readers on the aux cluster for the tables that log_entries queries join.
 # `log_entries` is a Distributed table over the aux cluster, so ClickHouse runs a JOIN against it on

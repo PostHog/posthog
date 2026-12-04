@@ -243,7 +243,6 @@
         ],
         "products/cohorts/backend/**": ["playwright/e2e/product-analytics/cohorts.spec.ts"],
         "posthog/models/person/**": ["playwright/e2e/persons/persons.spec.ts"],
-        "posthog/session_recordings/**": ["products/session_replay/frontend/e2e/"],
         "products/session_replay/backend/**": ["products/session_replay/frontend/e2e/"],
         "products/feature_flags/backend/**": ["playwright/e2e/feature-flags.spec.ts"],
         "products/experiments/backend/**": ["playwright/e2e/experiments/"],

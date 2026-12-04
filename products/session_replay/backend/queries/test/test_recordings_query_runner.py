@@ -6,10 +6,10 @@ from parameterized import parameterized
 from posthog.schema import RecordingsQuery, SessionRecordingType, SnapshotSource
 
 from posthog.clickhouse.client import sync_execute
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
+from products.session_replay.backend.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 
 @time_machine.travel("2021-01-01T13:46:23", tick=False)

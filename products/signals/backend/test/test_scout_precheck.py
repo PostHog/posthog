@@ -20,10 +20,10 @@ from rest_framework import status
 from posthog.clickhouse.client import sync_execute
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.scoping import team_scope
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.customer_analytics.backend.facade.testing import create_account
 from products.experiments.backend.facade.testing import create_experiment
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
 from products.signals.backend.anomaly_scores.queue import SCORE_EVENT
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun

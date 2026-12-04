@@ -40,9 +40,9 @@ from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, INSERT_EVENT_SQL
 from posthog.models.event.util import _json_dumps_for_clickhouse
 from posthog.models.person.sql import INSERT_PERSON_DISTINCT_ID2, INSERT_PERSON_SQL
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import INSERT_SINGLE_SESSION_REPLAY
 
 from products.error_tracking.backend.facade.testing import sync_issue_to_clickhouse
+from products.session_replay.backend.facade.testing import INSERT_SINGLE_SESSION_REPLAY
 
 if TYPE_CHECKING:
     from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueFingerprintV2

@@ -6,7 +6,6 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, f
 from posthog.schema import ErrorTrackingIssueEventsQuery, EventsQuery
 
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.error_tracking.backend.hogql_queries.error_tracking_issue_events_query_runner import (
     ErrorTrackingIssueEventsQueryRunner,
@@ -16,6 +15,7 @@ from products.error_tracking.backend.models import (
     ErrorTrackingIssueFingerprintV2,
     sync_issues_to_clickhouse,
 )
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 ISSUE_ID = "01936e7f-d7ff-7314-b2d4-7627981e34f0"

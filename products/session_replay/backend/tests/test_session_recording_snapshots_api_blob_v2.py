@@ -17,11 +17,11 @@ from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models import PersonalAPIKey, SharingConfiguration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.session_replay.backend.api.session_recording_api import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.session_recording_v2_service import RecordingBlock, listing_cache_key

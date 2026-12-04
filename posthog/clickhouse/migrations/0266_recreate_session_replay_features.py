@@ -2,7 +2,8 @@ from posthog import settings
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.client.migration_tools import run_sql_with_exceptions
 from posthog.run_mode import run_mode
-from posthog.session_recordings.sql.session_replay_feature_sql import (
+
+from products.session_replay.backend.sql.session_replay_feature_sql import (
     DISTRIBUTED_SESSION_REPLAY_FEATURES_TABLE_SQL,
     KAFKA_SESSION_REPLAY_FEATURES_TABLE_SQL,
     KAFKA_SESSION_REPLAY_FEATURES_WS_TABLE_SQL,
