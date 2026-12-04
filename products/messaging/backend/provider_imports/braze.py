@@ -134,7 +134,6 @@ _EXPORT_FIELDS = (
     "email_subscribe",
     "custom_attributes",
 )
-# Braze's own fields, and the person property each one fills.
 _STANDARD_PROPERTIES = {
     "external_id": EXTERNAL_ID_PROPERTY,
     "braze_id": BRAZE_ID_PROPERTY,
@@ -226,7 +225,6 @@ def _probes(today: date) -> Mapping[str, tuple[_Probe, ...]]:
     }
 
 
-# The labels of the steps that need permissions, for the key's help text and the refusal.
 _STEP_LABELS = {
     "suppressions": "Hard bounces",
     "opt_outs": "Email unsubscribes",
@@ -352,7 +350,6 @@ class BrazeImportProvider(ImportProvider):
     ) -> ImportCredentials:
         if not api_key:
             raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
-        # The run checked the setting against the instance choices before this.
         instance = settings[INSTANCE_SETTING]
         if not api_key.isascii() or not api_key.strip():
             raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE.format(instance=instance))
@@ -532,7 +529,6 @@ class _ExportedUsers:
         self.collector = ContactCollector()
         self.members: dict[str, dict[int, dict[str, str]]] = {segment.id: {} for segment in segments}
         self.non_members: set[str] = set()
-        # The address each user was first seen with, by lowercased address.
         self.addresses: dict[str, str] = {}
         # Each user's row by Braze ID, or None for a user that was skipped. A user in several segments is read once
         # per segment, and only the first read counts toward the skip reasons and the contact totals.
@@ -578,7 +574,6 @@ def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) 
     users = _ExportedUsers(segments)
     for start in range(0, len(segments), EXPORTS_AT_ONCE):
         batch = segments[start : start + EXPORTS_AT_ONCE]
-        # Braze prepares the exports of a batch side by side, and the step downloads them in turn.
         urls = [client.start_segment_export(segment.id, _EXPORT_FIELDS) for segment in batch]
         if any(url is None for url in urls):
             # Another try gets the same answer, so the step stops instead of starting new exports.
@@ -638,9 +633,7 @@ class _ContactCounts:
 
 @frozen
 class _Groups:
-    # Each email subscription group by its Braze ID, with its name.
     names: Mapping[str, str]
-    # The groups each address left.
     left: Mapping[str, frozenset[str]]
 
 

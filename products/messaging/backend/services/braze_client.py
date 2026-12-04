@@ -35,7 +35,6 @@ MAX_RATE_LIMIT_WAITS = 6
 MAX_RATE_LIMIT_WAIT_SECONDS = 120
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
-# Braze reads up to 50 identifiers a request on its user endpoints.
 MAX_IDS_PER_REQUEST = 50
 # A segment export can take an hour or more for a large workspace.
 EXPORT_POLL_FIRST_DELAY_SECONDS = 5

@@ -41,7 +41,6 @@ _BRAZE_TAGS = frozenset(
         "message_extras",
     }
 )
-# Braze's default attributes, and the person property the Braze import fills with each.
 _DEFAULT_ATTRIBUTES = {
     "first_name": "person.properties.first_name",
     "last_name": "person.properties.last_name",
