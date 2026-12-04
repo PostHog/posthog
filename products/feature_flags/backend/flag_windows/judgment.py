@@ -12,7 +12,9 @@ from typing import Any
 from django.db import transaction
 from django.db.models import QuerySet
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.feature_flags.backend.facade.flag_windows import (
     FlagWindow,
     FlagWindowNotFound,
@@ -27,9 +29,9 @@ from products.feature_flags.backend.models.observation_window import FlagObserva
 MAX_WINDOWS_PER_RUN = 5
 
 
-def suspicious_windows(team_id: int, access_control: UserAccessControl | None) -> list[FlagWindow]:
+def suspicious_windows(team_id: int, viewer: Subject | None) -> list[FlagWindow]:
     rows = (
-        _visible_windows(team_id, access_control)
+        _visible_windows(team_id, viewer)
         .filter(state=FlagWindowState.SUSPICIOUS)
         .select_related("feature_flag")
         .order_by("suspicious_at", "edited_at")[:MAX_WINDOWS_PER_RUN]
@@ -39,7 +41,7 @@ def suspicious_windows(team_id: int, access_control: UserAccessControl | None) -
 
 def record_verdict(
     team_id: int,
-    access_control: UserAccessControl | None,
+    viewer: Subject | None,
     window_id: uuid.UUID,
     verdict: FlagWindowVerdictInput,
     now: datetime,
@@ -48,7 +50,7 @@ def record_verdict(
     flag the caller may not read, and `FlagWindowNotSuspicious` for a window that is not waiting for a verdict."""
     with transaction.atomic():
         row = (
-            _visible_windows(team_id, access_control)
+            _visible_windows(team_id, viewer)
             .select_for_update(of=("self",))
             .select_related("feature_flag")
             .filter(id=window_id)
@@ -71,15 +73,18 @@ def record_verdict(
     return _window(row)
 
 
-def _visible_windows(team_id: int, access_control: UserAccessControl | None) -> QuerySet[FlagObservationWindow]:
-    """The windows of the flags that the caller may read. A window holds the targeting config of its flag, so a caller
+def _visible_windows(team_id: int, viewer: Subject | None) -> QuerySet[FlagObservationWindow]:
+    """The windows of the flags that `viewer` may read. A window holds the targeting config of its flag, so a viewer
     that object-level access control denies a flag must not see its windows. None skips the check, for the service
-    credentials that `UserAccessControl` cannot evaluate."""
+    credentials that the access rules cannot evaluate."""
     rows = FlagObservationWindow.objects.for_team(team_id)
-    if access_control is None:
+    if viewer is None:
         return rows
-    flags = access_control.filter_queryset_by_access_level(
-        FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id), include_all_if_admin=True
+    flags = filter_queryset(
+        FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id),
+        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id),
+        subject=viewer,
+        include_all_if_admin=True,
     )
     return rows.filter(feature_flag_id__in=flags.values("id"))
 

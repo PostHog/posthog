@@ -23,7 +23,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.exceptions import Conflict
 from posthog.permissions import is_scout_sandbox_request, is_service_auth
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.feature_flags.backend.facade.api import record_flag_window_verdict, suspicious_flag_windows
 from products.feature_flags.backend.facade.enums import FlagWindowReversibility, FlagWindowVerdict
 from products.feature_flags.backend.facade.flag_windows import (
@@ -100,7 +100,7 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         description="The flag edits whose errors look suspicious and wait for a verdict, oldest first.",
     )
     def list(self, request: ValidatedRequest, *args: object, **kwargs: object) -> Response:
-        windows = suspicious_flag_windows(self.team_id, access_control=self._access_control(request))
+        windows = suspicious_flag_windows(self.team_id, viewer=self._viewer(request))
         return Response(FlagWindowListSerializer({"results": windows}).data)
 
     @validated_request(
@@ -132,7 +132,7 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         )
         try:
             window = record_flag_window_verdict(
-                self.team_id, window_id, verdict, timezone.now(), access_control=self._access_control(request)
+                self.team_id, window_id, verdict, timezone.now(), viewer=self._viewer(request)
             )
         except FlagWindowNotFound:
             raise NotFound("No window with this ID in the project.")
@@ -140,7 +140,7 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise Conflict(str(error))
         return Response(FlagWindowSerializer(window).data)
 
-    def _access_control(self, request: ValidatedRequest) -> UserAccessControl | None:
+    def _viewer(self, request: ValidatedRequest) -> Subject | None:
         # The mixin skips the same check for service credentials, because they authenticate as a synthetic user that
-        # `UserAccessControl` cannot evaluate, and their scopes already grant access to the whole project.
-        return None if is_service_auth(request) else self.user_access_control
+        # the access rules cannot evaluate, and their scopes already grant access to the whole project.
+        return None if is_service_auth(request) else Subject(user_id=request.user.pk)
