@@ -374,10 +374,6 @@ jobs:
                         # backend:mcp-surface task). Add a manifest here only with that wiring.
                         - products/feature_flags/mcp/tools.yaml
                         - products/tasks/mcp/tools.yaml
-                        - 'products/hogs/Cargo.toml'
-                        - 'products/hogs/Cargo.lock'
-                        - 'products/hogs/domain/**'
-                        - 'products/hogs/packages/**'
                         - 'products/hogs/skills/working-with-hogs/SKILL.md'
                         # The message normalizer tests read the case file shared with the frontend and the
                         # frontend's copies of the bundled recipes. Both are turbo inputs of ai_observability's

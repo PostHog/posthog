@@ -2,9 +2,7 @@
     "name": "@posthog/products-hogs",
     "private": true,
     "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short",
-        "domain:build": "cargo build --locked --manifest-path domain/Cargo.toml --target-dir domain/target",
-        "domain:test": "cargo test --locked --workspace --target-dir domain/target"
+        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
     },
     "peerDependencies": {
         "@posthog/icons": "catalog:",
