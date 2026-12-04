@@ -461,8 +461,7 @@ export type ServerDataGap = { kind: MarketingAnalyticsRecommendationsDataGapKind
 
 export function serverDataGaps(
     gaps: MarketingAnalyticsRecommendationsDataGap[],
-    selectedSources: ExternalDataSource[],
-    utmAuditEnabled: boolean
+    selectedSources: ExternalDataSource[]
 ): ServerDataGap[] {
     return gaps.map((gap) => {
         const source = gap.campaignTable
@@ -473,7 +472,7 @@ export function serverDataGaps(
         if (action === 'manage_source' && source && sourceName) {
             return { kind: gap.kind, message: gap.message, action, sourceId: source.id, sourceName }
         }
-        const reachable = action === 'edit_conversion_goals' || (action === 'open_utm_audit' && utmAuditEnabled)
+        const reachable = action === 'edit_conversion_goals' || action === 'open_utm_audit'
         return { kind: gap.kind, message: gap.message, action: reachable ? action : null, sourceName }
     })
 }
@@ -501,6 +500,7 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             searchTermKeywordTable: syncedTable(source, 'search_term_keyword_stats'),
             performanceMaxSearchTermTable: syncedTable(source, 'performance_max_search_term_stats'),
             adTable: syncedTable(source, 'ad'),
+            adGroupTable: syncedTable(source, 'ad_group'),
             keywordTable: syncedTable(source, 'keyword'),
         }
     }

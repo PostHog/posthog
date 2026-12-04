@@ -9,6 +9,7 @@ interface UseChartLegendSeriesMenuOptions {
     /** Which chart the legend belongs to, e.g. 'trends' or 'sql'. Reported with the menu's events. */
     surface: string
     seriesCount: number
+    seriesDescriptions?: Record<string, string>
 }
 
 /** Attaches {@link ChartLegendSeriesMenu} to every row of a quill chart's built-in legend. Pass the
@@ -18,12 +19,14 @@ interface UseChartLegendSeriesMenuOptions {
 export function useChartLegendSeriesMenu({
     surface,
     seriesCount,
+    seriesDescriptions,
 }: UseChartLegendSeriesMenuOptions): NonNullable<ChartLegendConfig['renderItem']> {
     return useCallback(
         (node, item, controls) => (
             <ChartLegendSeriesMenu
                 seriesLabel={item.label}
                 seriesColor={item.color}
+                seriesDescription={seriesDescriptions?.[item.key]}
                 isHidden={controls.isHidden}
                 isOnlyVisible={controls.isOnlyVisible}
                 areAllVisible={controls.areAllVisible}
@@ -60,6 +63,6 @@ export function useChartLegendSeriesMenu({
                 {node}
             </ChartLegendSeriesMenu>
         ),
-        [surface, seriesCount]
+        [surface, seriesCount, seriesDescriptions]
     )
 }

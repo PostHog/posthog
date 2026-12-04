@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { useState } from 'react'
 
 import { LemonInput } from './LemonInput'
@@ -34,6 +34,10 @@ function typeInto(input: HTMLInputElement, text: string): void {
 }
 
 describe('LemonInput', () => {
+    afterEach(() => {
+        jest.restoreAllMocks()
+    })
+
     it('does not refocus the native input when it handles the click itself', () => {
         const { container } = render(<LemonInput type="time" />)
         const wrapper = container.querySelector<HTMLElement>('.LemonInput')
@@ -177,6 +181,29 @@ describe('LemonInput', () => {
 
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(input.value).toBe('100')
+    })
+
+    it.each([
+        ['number', 'Chrome', false],
+        ['number', 'Firefox', true],
+        ['text', 'Chrome', true],
+    ] as const)('on wheel over a focused %s input in %s, keeps focus: %s', (type, browser, keepsFocus) => {
+        jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+            browser === 'Firefox'
+                ? 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'
+                : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+        )
+        const { container } = render(
+            type === 'number' ? <NumberFieldHarness /> : <LemonInput type="text" value="abc" onChange={() => {}} />
+        )
+        const input = container.querySelector<HTMLInputElement>('input')!
+
+        act(() => input.focus())
+        expect(document.activeElement).toBe(input)
+
+        fireEvent.wheel(input, { deltaY: 100 })
+
+        expect(document.activeElement === input).toBe(keepsFocus)
     })
 
     it('leaves a cleared text input to its consumer', () => {

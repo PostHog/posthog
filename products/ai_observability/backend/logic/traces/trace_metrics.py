@@ -64,9 +64,9 @@ class PeriodTotals:
     traces_with_cost: int
     traces_with_latency: int
     traces_with_session: int
-    session_declines: int
-    identified_generations: int
-    non_otel_generations: int
+    traces_declining_session: int
+    traces_with_identified_generation: int
+    traces_with_non_otel_generation: int
 
 
 NO_TRACES = PeriodTotals(
@@ -81,9 +81,9 @@ NO_TRACES = PeriodTotals(
     traces_with_cost=0,
     traces_with_latency=0,
     traces_with_session=0,
-    session_declines=0,
-    identified_generations=0,
-    non_otel_generations=0,
+    traces_declining_session=0,
+    traces_with_identified_generation=0,
+    traces_with_non_otel_generation=0,
 )
 
 
@@ -295,7 +295,7 @@ def _status(totals: PeriodTotals, key: MetricKey) -> TileStatus:
             missing = totals.traces_with_latency == 0
         case MetricKey.SESSIONS:
             missing = not answers_session(
-                with_session=totals.traces_with_session, declining_session=totals.session_declines
+                with_session=totals.traces_with_session, declining_session=totals.traces_declining_session
             )
         case MetricKey.USERS:
             # Users counted in the range show identification works, also where the SDK signal reads it as missing,
@@ -303,9 +303,9 @@ def _status(totals: PeriodTotals, key: MetricKey) -> TileStatus:
             missing = (
                 totals.users == 0
                 and grade_signal(
-                    events=totals.non_otel_generations,
+                    events=totals.traces_with_non_otel_generation,
                     floor=FIRST_EVENT_FLOOR,
-                    has_signal=totals.identified_generations > 0,
+                    has_signal=totals.traces_with_identified_generation > 0,
                 )
                 == SignalGrade.MISSING
             )

@@ -562,9 +562,7 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
         schemas: list[SourceSchema] = []
         for collection_name, columns in mongo_schemas.items():
             index_keys = index_keys_by_collection.get(collection_name)
-            incremental_fields = filter_mongo_incremental_fields(
-                columns, index_keys.covered if index_keys else frozenset()
-            )
+            incremental_fields = filter_mongo_incremental_fields(columns)
             schemas.append(
                 SourceSchema(
                     name=collection_name,

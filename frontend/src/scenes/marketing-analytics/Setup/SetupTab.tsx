@@ -79,13 +79,6 @@ export function SetupTab(): JSX.Element {
     const { closeIntegrationSettingsModal } = useActions(marketingAnalyticsSettingsLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    // Keep the audit gated for one release so the two flags can roll independently;
-    // drop this once Setup is the only way in.
-    const sections = SETUP_SECTIONS.filter(
-        (section) =>
-            section.key !== SetupSection.INTEGRATION_HEALTH || featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT]
-    )
-
     // Once on arrival and never again on its own — the plan is six ClickHouse queries
     // deep, one unioning every ad adapter.
     useEffect(() => {
@@ -95,7 +88,7 @@ export function SetupTab(): JSX.Element {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
-    const active = sections.find((section) => section.key === setupSection) ?? sections[0]
+    const active = SETUP_SECTIONS.find((section) => section.key === setupSection) ?? SETUP_SECTIONS[0]
     const dismissedPrompt =
         active.key === SetupSection.SOURCES && dismissed.sources
             ? 'sources'
@@ -115,7 +108,7 @@ export function SetupTab(): JSX.Element {
         <div className="flex flex-col @min-[48rem]/main-content:flex-row gap-6 mt-4 mb-8">
             {todayRailNav ? (
                 <QuillSetupSectionNav
-                    sections={sections}
+                    sections={SETUP_SECTIONS}
                     activeKey={active.key}
                     suggestions={visibleSuggestions}
                     onSelect={setSetupSection}
@@ -127,12 +120,12 @@ export function SetupTab(): JSX.Element {
                             fullWidth
                             value={active.key}
                             onChange={setSetupSection}
-                            options={sections.map((section) => ({ value: section.key, label: section.label }))}
+                            options={SETUP_SECTIONS.map((section) => ({ value: section.key, label: section.label }))}
                             aria-label="Setup section"
                         />
                     </div>
                     <nav className="hidden @min-[48rem]/main-content:flex w-56 shrink-0 flex-col gap-px">
-                        {sections.map((section) => (
+                        {SETUP_SECTIONS.map((section) => (
                             <LemonButton
                                 key={section.key}
                                 size="small"

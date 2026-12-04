@@ -1,7 +1,6 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Separator } from '@posthog/quill'
 
 import { BaseCurrency } from 'lib/components/BaseCurrency/BaseCurrency'
-import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 
 import { LegacyOAuthReconnectBanner } from '../LegacyOAuthReconnectBanner'
 import { AttributionSettings } from './AttributionSettings'
@@ -24,17 +23,13 @@ export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBase
                     <BaseCurrency />
                 </>
             )}
-            <FlaggedFeature flag="advance-marketing-analytics-settings">
-                <>
-                    <Separator />
-                    <Collapsible variant="folder">
-                        <CollapsibleTrigger>Advanced marketing settings</CollapsibleTrigger>
-                        <CollapsibleContent className="pt-2">
-                            <MarketingIntegrationAdvancedSettings />
-                        </CollapsibleContent>
-                    </Collapsible>
-                </>
-            </FlaggedFeature>
+            <Separator />
+            <Collapsible variant="folder">
+                <CollapsibleTrigger>Advanced marketing settings</CollapsibleTrigger>
+                <CollapsibleContent className="pt-2">
+                    <MarketingIntegrationAdvancedSettings />
+                </CollapsibleContent>
+            </Collapsible>
         </div>
     )
 }

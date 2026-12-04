@@ -314,17 +314,17 @@
         "session": "session-2"
     },
     {
-        "name": "same_time_session_tie_goes_to_the_smallest_id",
+        "name": "same_time_session_tie_goes_to_the_id_whose_hash_orders_first",
         "events": [
-            { "event": "$ai_generation", "latency": null, "parent_id": null, "session_id": "session-b", "second": 0 },
-            { "event": "$ai_generation", "latency": null, "parent_id": null, "session_id": "session-a", "second": 0 }
+            { "event": "$ai_generation", "latency": null, "parent_id": null, "session_id": "session-a", "second": 0 },
+            { "event": "$ai_generation", "latency": null, "parent_id": null, "session_id": "session-b", "second": 0 }
         ],
         "latency": null,
         "errored": false,
         "identified": [true, true],
         "cost": null,
         "person": "user-1",
-        "session": "session-a"
+        "session": "session-b"
     },
     {
         "name": "feedback_and_metric_events_carry_no_session",
