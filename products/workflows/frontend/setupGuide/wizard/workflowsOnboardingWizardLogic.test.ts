@@ -8,6 +8,7 @@ import { createElement } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { maxMocks } from 'scenes/max/testUtils'
 import { teamLogic } from 'scenes/teamLogic'
@@ -16,6 +17,7 @@ import { urls } from 'scenes/urls'
 import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo, Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
+import type { PreflightStatus } from '~/types'
 
 import { NewWorkflowAgent } from '../../Workflows/NewWorkflowAgent'
 import type { WorkflowsOnboardingPath } from '../workflowsSetupGuideLogic'
@@ -417,6 +419,34 @@ describe('workflowsOnboardingWizardLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.broadcastNew())
     })
 
+    const AI_FIRST_FLAGS = [
+        FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
+        FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
+        FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+    ]
+
+    const setAiFirstFlags = (flags: string[]): void => {
+        featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
+    }
+
+    it.each<[string, boolean, string[], boolean, boolean, boolean]>([
+        ['self-hosted without PostHog AI', false, [], false, false, false],
+        ['Cloud without PostHog AI', true, [], false, true, true],
+        ['Cloud with PostHog AI', true, AI_FIRST_FLAGS, true, true, true],
+    ])('the AI box offers only paths that work: %s', async (_, cloud, flags, inApp, agentPrompt, shown) => {
+        setAiFirstFlags(flags)
+        logic = workflowsOnboardingWizardLogic()
+        logic.mount()
+        await enterWizard('messaging')
+        preflightLogic.actions.loadPreflightSuccess({ cloud, is_debug: false } as PreflightStatus)
+
+        expect(logic.values).toMatchObject({
+            inAppAiBuilderAvailable: inApp,
+            agentPromptAvailable: agentPrompt,
+            aiEntryShown: shown,
+        })
+    })
+
     it.each([
         ['fills the composer with the description', '  Welcome new signups  ', 'Welcome new signups'],
         ['opens an empty composer without one', '   ', ''],
@@ -424,15 +454,7 @@ describe('workflowsOnboardingWizardLogic', () => {
         'building with PostHog AI %s after the wizard unmounts, with no exposure before the click',
         async (_, description, prompt) => {
             useMocks(maxMocks)
-            const aiFirstFlags = [
-                FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
-                FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
-                FEATURE_FLAGS.PHAI_SANDBOX_MODE,
-            ]
-            featureFlagLogic.actions.setFeatureFlags(
-                aiFirstFlags,
-                Object.fromEntries(aiFirstFlags.map((f) => [f, true]))
-            )
+            setAiFirstFlags(AI_FIRST_FLAGS)
             const capture = jest.spyOn(posthog, 'capture')
             const recordExposure = jest.spyOn(posthog, 'getFeatureFlag').mockReturnValue(undefined)
             const aiFirstExposures = (): number =>
@@ -450,11 +472,17 @@ describe('workflowsOnboardingWizardLogic', () => {
             expect(aiFirstExposures()).toBe(0)
 
             logic.actions.setAiDescription(description)
+            const step = logic.values.currentStep
             await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
 
             expect(aiFirstExposures()).toBeGreaterThan(0)
             expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
             expect(router.values.searchParams).toEqual({ mode: 'ai' })
+            expect(capture).toHaveBeenCalledWith('workflows onboarding wizard step completed', {
+                path: 'messaging',
+                step,
+                skipped: false,
+            })
             expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
                 path: 'messaging',
                 template_id: 'posthog_ai',

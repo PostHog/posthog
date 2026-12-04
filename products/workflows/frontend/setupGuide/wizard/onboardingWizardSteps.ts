@@ -37,7 +37,6 @@ export const ONBOARDING_WIZARD_TAB = 'onboarding'
 export const BLANK_START_ID = 'blank'
 /** The `template_id` the finished event reports when a data suggestion created the workflow. */
 export const DATA_SUGGESTION_START_ID = 'data_suggestion'
-/** The `template_id` the finished event reports when PostHog AI builds the workflow. */
 export const AI_BUILDER_START_ID = 'posthog_ai'
 
 // pinned: URL value and analytics property value of the wizard events - renaming breaks dashboards

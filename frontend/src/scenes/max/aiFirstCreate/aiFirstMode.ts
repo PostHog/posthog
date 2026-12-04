@@ -13,7 +13,6 @@ export function isAiFirstVariant(flagKey: FeatureFlagKey, featureFlags: FeatureF
     return isAiFirstValue(featureFlags[flagKey])
 }
 
-/** The same check without an exposure, for a surface that only offers the AI-first path. */
 export function peekAiFirstVariant(flagKey: FeatureFlagKey, featureFlags: FeatureFlagsSet): boolean {
     return isAiFirstValue(peekFeatureFlag(featureFlags, flagKey))
 }
