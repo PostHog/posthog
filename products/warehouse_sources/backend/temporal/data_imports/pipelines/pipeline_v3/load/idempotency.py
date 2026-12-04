@@ -13,7 +13,10 @@ from posthog.temporal.common.errors import NonReportableError
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import IDENTITY_PROJECTION
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    Projection,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -68,7 +71,7 @@ def get_idempotency_key(
     run_uuid: str,
     batch_index: int,
     destination_id: str | None = None,
-    projection: str = IDENTITY_PROJECTION,
+    projection: Projection = IDENTITY_PROJECTION,
 ) -> str:
     """Generate a unique idempotency key for a batch at one destination and projection.
 
@@ -93,7 +96,7 @@ def is_batch_already_processed(
     destination_id: str | None = None,
     *,
     is_first_attempt: bool = False,
-    projection: str = IDENTITY_PROJECTION,
+    projection: Projection = IDENTITY_PROJECTION,
 ) -> bool:
     """Check if a batch has already been processed.
 
@@ -155,7 +158,7 @@ def mark_batch_as_processed(
     run_uuid: str,
     batch_index: int,
     destination_id: str | None = None,
-    projection: str = IDENTITY_PROJECTION,
+    projection: Projection = IDENTITY_PROJECTION,
 ) -> None:
     """Mark a batch as processed at one destination and projection."""
     with get_redis_client() as redis_client:
