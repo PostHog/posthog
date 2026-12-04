@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 from urllib import parse
+from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -343,3 +344,27 @@ class RecordingDeletedError(Exception):
         super().__init__(message)
         self.deleted_at = deleted_at
         self.deleted_by = deleted_by
+
+
+@frozen
+class ExternalReferenceIntegration:
+    id: int
+    kind: str
+    display_name: str
+
+
+@frozen
+class ExternalReference:
+    """An issue in an external tracker that links to a recording."""
+
+    id: UUID
+    # None when the integration was removed or is no longer one of the issue tracker kinds.
+    integration: ExternalReferenceIntegration | None
+    external_url: str
+    title: str
+    issue_id: str
+    metadata: dict[str, str]
+
+
+class ExternalReferenceRejectedError(Exception):
+    """The issue could not be created; the message is safe to show to the user."""

@@ -1836,7 +1836,6 @@ core-internals	products.revenue_analytics.backend.views.test.data.structure.STRI
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_SUBSCRIPTION_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.security.backend.presentation.hub_api.urlpatterns	posthog.urls	import	1
 core-internals	products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet	posthog.api.rest_router	import	1
-core-internals	products.session_replay.backend.api.session_recording_external_reference_api.SessionRecordingExternalReferenceViewSet	posthog.api.rest_router	import	1
 core-internals	products.session_replay.backend.api.session_recording_playlist_api.SessionRecordingPlaylistViewSet	posthog.api.rest_router	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_object_media_preview	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
