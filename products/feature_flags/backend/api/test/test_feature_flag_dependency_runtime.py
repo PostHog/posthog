@@ -1,4 +1,3 @@
-import time
 import threading
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
 from posthog.models import Team
+from posthog.test.waiting import wait_until
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -779,17 +779,25 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
 
     def _waits_on_a_lock(self, thread: threading.Thread, timeout: float = 10) -> bool:
         """Poll until a database backend waits on a row lock. False when the thread ends first or the wait times out."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and thread.is_alive():
+        waiting = False
+
+        def lock_wait_seen() -> bool:
+            nonlocal waiting
+            if not thread.is_alive():
+                return True
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
                     "AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
                 )
-                if cursor.fetchone():
-                    return True
-            time.sleep(0.05)
-        return False
+                waiting = cursor.fetchone() is not None
+            return waiting
+
+        try:
+            wait_until(lock_wait_seen, timeout=timeout, interval=0.05)
+        except AssertionError:
+            return False
+        return waiting
 
     def _flag(self, key: str, runtime: str) -> FeatureFlag:
         return FeatureFlag.objects.create(
