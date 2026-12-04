@@ -33,6 +33,7 @@ Send only a specific question the docs don't answer, a deletion only PostHog sta
 - Name only API endpoints the docs present as available to everyone.
   The deletion reference covers one exception, which works only after PostHog turns it on for an organization, and says which of its details have no page to cite.
 - If two pages disagree, say so and link both.
+  If one of them is from the Trust Center, give the docs' answer as the current one: the docs are kept more current.
 
 ## Settings and retention
 
@@ -52,7 +53,7 @@ AI observability content, <https://posthog.com/docs/ai-observability/data-retent
 what AI providers keep, <https://posthog.com/docs/posthog-ai/faq>.
 When they ask about AI features, give all three: AI observability content, PostHog AI chats, and what AI providers keep.
 Also give where AI features process data, from every `type: ai` entry in the subprocessors list below, including those marked global.
-When events are actually removed, and how long backups keep them, is on <https://posthog.com/docs/privacy/data-storage#when-expired-events-are-deleted>
+When expired events are actually removed is on <https://posthog.com/docs/privacy/data-storage#when-expired-events-are-deleted>, and how long backups keep event data and app data is on <https://posthog.com/docs/privacy/data-storage#backups>
 
 If they ask whether their data is used to train AI models, don't look up PostHog's AI training setting.
 Link the PostHog AI FAQ, which explains what AI providers and PostHog do with the data and where the setting is: <https://posthog.com/docs/posthog-ai/faq#do-the-ai-providers-train-on-my-data-does-posthog>
