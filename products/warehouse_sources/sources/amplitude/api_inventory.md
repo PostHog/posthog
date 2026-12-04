@@ -83,8 +83,8 @@ cost 1,000 in total, and a retention query costs 8 per day, so the window must s
   `rm=nday`, `i=1`: the default chart of new users who return with any event. Response:
   `data.series[0].values` maps each cohort date label to a list of `{count, outof, incomplete}`. Index 0
   holds the cohort size and index N + 1 holds day N, so we emit one row per cohort date and day.
-  Primary key: `["date", "day"]`. Accepted date labels include `Aug 14`, `Aug 14, 2026`, and `YYYY-MM-DD`.
-  Labels without a year use the window end to infer the year.
+  Primary key: `["date", "day"]`. Accepted date labels include `Aug 14`, `Aug 14, 2026`, `Aug 14 2026`,
+  `August 14, 2026`, and `YYYY-MM-DD`. Labels without a year use the window end to infer the year.
 - `composition` — `GET /api/2/composition?p=<property>`, one request per built-in property the docs list
   (`version`, `country`, `city`, `region`, `DMA`, `language`, `platform`, `os`, `device`, `start_version`,
   `paying`). Response: `data.xValues` (property values) aligned with `data.series[0]` (unique users).
