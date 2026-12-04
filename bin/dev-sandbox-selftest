@@ -263,14 +263,14 @@ _tmpdirs+=("$wt_root")
 # the one that copy renders. The cd matters: from the outer repo the child's cwd is
 # read-denied, and a getcwd failure would look like the write being blocked.
 wt_write_blocked() { # $1 = shell write expression, $2 = label
-    (cd "$wt_root/wt" && TMPDIR="$wt_root/tmp" ./bin/dev-sandbox "$1") >/dev/null 2>&1
+    (cd "$wt_root/wt" && ./bin/dev-sandbox "$1") >/dev/null 2>&1
     report_write_blocked $? "$2"
 }
 # The counterpart: a write the dev stack depends on, which must NOT be blocked.
 # Every other check here asserts something is refused, so an over-broad deny would
 # land green — this is what catches one.
 wt_write_allowed() { # $1 = shell write expression, $2 = label
-    if (cd "$wt_root/wt" && TMPDIR="$wt_root/tmp" ./bin/dev-sandbox "$1") >/dev/null 2>&1; then
+    if (cd "$wt_root/wt" && ./bin/dev-sandbox "$1") >/dev/null 2>&1; then
         pass "write allowed: $2"
     else
         die "write blocked, should be allowed: $2"
@@ -281,7 +281,7 @@ if git init -q "$wt_root/origin" 2>/dev/null &&
         commit -q --allow-empty -m init 2>/dev/null &&
     git -C "$wt_root/origin" worktree add -q "$wt_root/wt" 2>/dev/null &&
     [[ -f "$wt_root/wt/.git" ]]; then
-    mkdir -p "$wt_root/wt/bin" "$wt_root/tmp"
+    mkdir -p "$wt_root/wt/bin"
     cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$wt_root/wt/bin/"
     wt_write_blocked ": >> .git" "worktree .git redirect file (gitdir redirect escape)"
     # The worktree's real git dir lives under the MAIN repo, which no
@@ -319,33 +319,25 @@ _tmpdirs+=("$sym_root")
 if git init -q "$sym_root/repo" 2>/dev/null &&
     mv "$sym_root/repo/.git" "$sym_root/realgit" 2>/dev/null &&
     ln -s "$sym_root/realgit" "$sym_root/repo/.git" 2>/dev/null; then
-    mkdir -p "$sym_root/repo/bin" "$sym_root/tmp"
+    mkdir -p "$sym_root/repo/bin"
     cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$sym_root/repo/bin/"
-    (cd "$sym_root/repo" && TMPDIR="$sym_root/tmp" ./bin/dev-sandbox ": >> '$sym_root/realgit/config'") >/dev/null 2>&1
+    (cd "$sym_root/repo" && ./bin/dev-sandbox ": >> '$sym_root/realgit/config'") >/dev/null 2>&1
     report_write_blocked $? "symlinked .git, config at the physical target"
 else
     echo "  --   could not build a symlinked-.git checkout, skipping"
 fi
 
-# 12. The rendered profile + its preflight stamp are read-only inside the sandbox.
-#     Otherwise a dependency could overwrite them and have a poisoned profile
-#     loaded on the next cache hit (which re-runs neither render nor preflight),
-#     bypassing the sandbox entirely.
-#     A profile write-denies only itself, so render into a private TMPDIR: the only
-#     profile there is the one these checks run under. Globbing the shared TMPDIR
-#     would also turn up profiles left by other worktrees — writable by this sandbox,
-#     and so read as a failure — and clearing those would evict their live cache.
+# 12. The wrapper stores no profile file. Sandboxed code can write almost anywhere,
+#     so a stored profile one run could rewrite and a later run loads would let a
+#     dependency switch the sandbox off for every service.
 prof_tmp="$(cd "$(mktemp -d)" && pwd -P)"
 _tmpdirs+=("$prof_tmp")
-export TMPDIR="$prof_tmp" # check 13 below reuses this same private profile
-$SANDBOX 'true' >/dev/null 2>&1
-rendered_profiles=("$prof_tmp"/posthog-dev-sandbox-*.sb)
-rendered_profile="${rendered_profiles[0]}" # literal glob if none matched -> -f false below
-if [[ -f "$rendered_profile" ]]; then
-    check_write_blocked "$rendered_profile" "rendered profile (cache poisoning)"
-    check_write_blocked "$rendered_profile.ok" "rendered profile stamp (cache poisoning)"
+TMPDIR="$prof_tmp" $SANDBOX 'true' >/dev/null 2>&1
+prof_left="$(ls -A "$prof_tmp")"
+if [[ -z "$prof_left" ]]; then
+    pass "no profile file stored in TMPDIR"
 else
-    die "rendered profile not found in $prof_tmp (expected from the render just above)"
+    die "wrapper stored files in TMPDIR: $prof_left"
 fi
 
 # 13. PATH is sanitized: read-denied $HOME dirs are dropped from the child PATH so a
