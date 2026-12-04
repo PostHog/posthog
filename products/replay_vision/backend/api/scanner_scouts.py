@@ -124,7 +124,10 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return scanner
 
     @extend_schema(
-        responses={200: ScannerScoutTemplateSerializer(many=True)},
+        responses={
+            200: ScannerScoutTemplateSerializer(many=True),
+            404: OpenApiResponse(description="No saved scanner with this id; one-off scan scanners have no scouts."),
+        },
         description="The scout templates this scanner offers, rendered for it, in the order the picker shows them.",
     )
     @action(detail=False, methods=["get"], required_scopes=["replay_scanner:read", "session_recording:read"])
@@ -144,6 +147,7 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 description="The scout already existed; the supplied config was applied.",
             ),
             403: OpenApiResponse(description="The caller may not edit this scanner."),
+            404: OpenApiResponse(description="No saved scanner with this id; one-off scan scanners have no scouts."),
         },
         description="Create a scout that watches this scanner, recorded as belonging to it.",
     )
