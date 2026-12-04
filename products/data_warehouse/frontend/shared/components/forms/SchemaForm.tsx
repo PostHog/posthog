@@ -677,7 +677,7 @@ export default function SchemaForm(): JSX.Element {
                         <h4 className="font-semibold mb-0">Columns to sync</h4>
                         <ColumnSelectionPicker
                             hideActions
-                            enableMasking={!isDirectQueryMode}
+                            enableMasking={!isDirectQueryMode && !columnSelectionSchema?.webhook_only}
                             schema={
                                 columnSelectionSchema
                                     ? {

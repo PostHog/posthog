@@ -879,6 +879,12 @@ def masked_key_conflict_error(
     return None
 
 
+WEBHOOK_ONLY_MASKING_ERROR = (
+    "Column masking isn't supported for webhook-only tables because previously synced rows can't be re-synced "
+    "from the source."
+)
+
+
 def masked_columns_error(
     masked_columns: list[str],
     *,
@@ -888,11 +894,14 @@ def masked_columns_error(
     primary_key_columns: Iterable[str] | None,
     incremental_fields: Iterable[str | None],
     partition_keys: Iterable[str] = (),
+    is_webhook_only: bool = False,
 ) -> str | None:
     """Why this mask cannot be saved, or None. `source_columns` is empty when no columns are known yet."""
     # A direct query source never syncs, so a saved mask would protect nothing.
     if is_direct_query:
         return "Column masking is not supported for direct query sources."
+    if is_webhook_only:
+        return WEBHOOK_ONLY_MASKING_ERROR
     if not source_supports_column_selection(source_type):
         return "Column masking is not supported for this source type."
     if masking_key_unavailable():
@@ -1950,6 +1959,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError(ra_error)
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
+        if masked_columns_changed and self._is_webhook_only_schema_cached(instance):
+            raise ValidationError(WEBHOOK_ONLY_MASKING_ERROR)
         # A masking rebuild leaves the history table's past values readable. Only a CDC table that keeps history
         # reseeds it; elsewhere the request must delete it with `drop_history_table`.
         stored_masks = {fold_column_name(column) for column in instance.masked_columns or []}
@@ -2839,12 +2850,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
         source = schema.source
         try:
-            source_inputs = SourceInputsStore.load(source)
-        except UnreadableSourceInputsError:
-            return False
-        if not source_inputs:
-            return False
-        try:
             source_type = known_source_key(source.source_type)
             source_impl = SourceRegistry.get_source(source_type)
         except Exception:
@@ -2852,13 +2857,31 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Only a webhook source reports webhook-only tables, so other sources skip the discovery call.
         if not isinstance(source_impl, WebhookSource):
             return False
+        api_version = source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl))
+        if source_impl.lists_tables_without_credentials:
+            try:
+                source_schemas = source_impl.get_schemas(
+                    source_impl._placeholder_config(),
+                    team_id=schema.team_id,
+                    names=[schema.name],
+                    api_version=api_version,
+                )
+                return any(s.name == schema.name and s.webhook_only for s in source_schemas)
+            except Exception:
+                pass
+        try:
+            source_inputs = SourceInputsStore.load(source)
+        except UnreadableSourceInputsError:
+            return False
+        if not source_inputs:
+            return False
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
                 source_impl,
                 config,
                 schema,
-                api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
+                api_version=api_version,
             )
         except Exception:
             return False
@@ -2952,7 +2975,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # pre-transaction warm step can't drift apart and push the network call back into the
         # transaction. Reads `initial_data` (the raw request payload), like update() does.
         data = self.initial_data if isinstance(self.initial_data, dict) else {}
-        return "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK
+        if "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK:
+            return True
+        if "masked_columns" in data:
+            incoming = data.get("masked_columns") or []
+            current = (self.instance.masked_columns or []) if self.instance is not None else []
+            return incoming != current
+        return False
 
     def _is_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool:
         if "_webhook_only_result" not in self.__dict__:

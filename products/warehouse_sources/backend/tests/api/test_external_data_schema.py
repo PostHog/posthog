@@ -6304,6 +6304,37 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         ]
         assert masked_fallback_queries == []
 
+    @parameterized.expand(["Discount", "CustomerPaymentMethodHistory"])
+    def test_stripe_webhook_only_schema_rejects_masked_columns(self, schema_name: str) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        schema = ExternalDataSchema.objects.create(
+            name=schema_name,
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "customer", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+
+        masked_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"masked_columns": ["customer"]},
+        )
+        assert masked_resp.status_code == 400
+        assert "webhook-only" in str(masked_resp.json())
+
+        selected_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"enabled_columns": ["id"]},
+        )
+        assert selected_resp.status_code == 200, selected_resp.json()
+
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):
     def _create(
@@ -6885,6 +6916,7 @@ class TestMaskedColumnsError(SimpleTestCase):
             ("partition_column", ["region"], "can't be masked"),
             ("two_source_columns_fold_to_one_name", ["Email"], "collide after normalization"),
             ("direct_query_source", ["password"], "direct query", ExternalDataSourceType.POSTGRES, True),
+            ("webhook_only_schema", ["password"], "webhook-only", ExternalDataSourceType.STRIPE, False, True),
             ("managed_schema_source_allowed", ["password"], None, ExternalDataSourceType.STRIPE),
             (
                 "unknown_source_type",
@@ -6901,6 +6933,7 @@ class TestMaskedColumnsError(SimpleTestCase):
         expected: str | None,
         source_type: str = ExternalDataSourceType.POSTGRES,
         is_direct_query: bool = False,
+        is_webhook_only: bool = False,
     ) -> None:
         error = masked_columns_error(
             masked_columns,
@@ -6910,6 +6943,7 @@ class TestMaskedColumnsError(SimpleTestCase):
             primary_key_columns=["id"],
             incremental_fields=["created_at"],
             partition_keys=["region"],
+            is_webhook_only=is_webhook_only,
         )
         if expected is None:
             assert error is None

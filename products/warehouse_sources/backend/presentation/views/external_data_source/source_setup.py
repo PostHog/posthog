@@ -2280,6 +2280,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     or detected_primary_keys
                     or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1],
                     incremental_fields=[incremental_field],
+                    is_webhook_only=bool(source_schema and source_schema.webhook_only),
                 )
                 if masking_error:
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
