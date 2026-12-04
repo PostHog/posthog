@@ -113,14 +113,14 @@ export function DashboardImportInput(): JSX.Element {
                 label="Dashboard name"
                 help={
                     source === 'grafana'
-                        ? 'Leave this empty to use the title of the Grafana dashboard.'
+                        ? 'PostHog fills this in from the title of the Grafana dashboard. You can change it.'
                         : 'Leave this empty to use the title in the screenshot.'
                 }
             >
                 <LemonInput
                     value={dashboardName}
                     onChange={setDashboardName}
-                    placeholder="Optional"
+                    placeholder={source === 'grafana' ? 'Enter a dashboard name' : 'Optional'}
                     maxLength={400}
                     disabled={starting}
                     autoFocus={source === 'screenshot'}
