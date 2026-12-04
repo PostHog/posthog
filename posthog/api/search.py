@@ -5,7 +5,20 @@ from collections.abc import Mapping
 from functools import reduce
 from typing import Any, Literal, Protocol, TypedDict, cast
 
-from django.db.models import BigIntegerField, CharField, F, Model, OuterRef, Q, QuerySet, Subquery, Value
+from django.db.models import (
+    BigIntegerField,
+    Case,
+    CharField,
+    F,
+    IntegerField,
+    Model,
+    OuterRef,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Cast, JSONObject, Lower
 from django.db.models.lookups import Contains
 from django.http import HttpResponse
@@ -17,7 +30,7 @@ from rest_framework.response import Response
 
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.helpers.full_text_search import build_rank, process_query
+from posthog.helpers.full_text_search import build_rank, integer_id_query, process_query
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
@@ -46,6 +59,7 @@ class EntityConfig(TypedDict, total=False):
     annotations: dict[str, Any]
     filters: dict[str, Any]
     excludes: list[dict[str, Any]]
+    match_id: bool
 
 
 FEATURE_FLAG_SEARCH_CONFIG: EntityConfig = {
@@ -94,8 +108,11 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "klass": Experiment,
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
+        "match_id": True,
+        "filters": {"deleted": False},
     },
-    "feature_flag": FEATURE_FLAG_SEARCH_CONFIG,
+    # PostHog AI's entity search shares FEATURE_FLAG_SEARCH_CONFIG, so ID matching is set here for this search only.
+    "feature_flag": {**FEATURE_FLAG_SEARCH_CONFIG, "match_id": True},
     "notebook": {
         "klass": Notebook,
         "search_fields": {"title": "A", "text_content": "C"},
@@ -105,6 +122,8 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "klass": Cohort,
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
+        "match_id": True,
+        "filters": {"deleted": False},
     },
     "event_definition": {
         "klass": EventDefinition,
@@ -287,6 +306,7 @@ def search_entities(
             annotations=entity_meta.get("annotations"),
             filters=entity_meta.get("filters"),
             excludes=entity_meta.get("excludes"),
+            match_id=entity_meta.get("match_id", False),
         )
         qs = qs.union(klass_qs)
         if include_counts:
@@ -296,7 +316,8 @@ def search_entities(
     # happens here when facade-searched entities were the only ones requested.
     if entities or not requested_facades:
         if query:
-            qs = qs.order_by(F("rank").desc())
+            # `ts_rank` sums every prefix match, so it has no ceiling an ID match could sit above.
+            qs = qs.order_by(F("_id_match").desc(), F("rank").desc())
         else:
             qs = qs.order_by("type", F("_sort_name").asc(nulls_first=True))
 
@@ -332,13 +353,14 @@ def search_entities(
         # Every input arrives in the database order, so a stable sort on the leading key keeps it.
         merged = [*union_results, *facade_results]
         if query:
-            merged.sort(key=lambda result: result["rank"], reverse=True)
+            merged.sort(key=lambda result: (result.get("_id_match", 0), result["rank"]), reverse=True)
         else:
             merged.sort(key=lambda result: result["type"])
         results = merged[offset : offset + limit]
 
     for result in results:
         result.pop("_sort_name", None)
+        result.pop("_id_match", None)
         result.pop("_pk", None)
         result.pop("_created_by_id", None)
     return results, counts or None, total_count
@@ -384,8 +406,13 @@ def class_queryset(
     annotations: dict[str, Any] | None = None,
     filters: dict[str, Any] | None = None,
     excludes: list[dict[str, Any]] | None = None,
+    match_id: bool = False,
 ):
-    """Builds a queryset for the class."""
+    """Builds a queryset for the class.
+
+    With `match_id`, a query that is a bare integer also matches the row with that primary key, flagged
+    by `_id_match` so it sorts above every text match, so a user can paste an ID from a URL or an API response.
+    """
     entity_type = entity_type or class_to_entity_name(klass)
     values = ["type", "result_id", "extra_fields", "_sort_name", "_pk", "_created_by_id"]
 
@@ -459,9 +486,15 @@ def class_queryset(
             words = re.findall(r"[^\W_]+", query)
             if words:
                 qs = qs.filter(reduce(operator.or_, (Q(Contains(Lower("name"), Lower(Value(word)))) for word in words)))
-        qs = qs.annotate(rank=build_rank(search_fields, query, config="simple"))
-        qs = qs.filter(rank__gt=0.05)
-        values.append("rank")
+        exact_id = integer_id_query(query) if match_id else None
+        id_match = (
+            Case(When(pk=exact_id, then=Value(1)), default=Value(0), output_field=IntegerField())
+            if exact_id is not None
+            else Value(0, output_field=IntegerField())
+        )
+        qs = qs.annotate(rank=build_rank(search_fields, query, config="simple"), _id_match=id_match)
+        qs = qs.filter(Q(rank__gt=0.05) | Q(_id_match=1))
+        values.extend(["rank", "_id_match"])
         qs.annotate(rank=F("rank"))
 
     # specify fields to fetch
