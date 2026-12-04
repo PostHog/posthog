@@ -2,7 +2,7 @@
 name: creating-experiments
 metadata:
   audience: customer
-description: "Guides agents through experiment creation: reading the project's setup with experiment-setup-context, defining the hypothesis, configuring rollout and bucketing, setting up analytics and running time, and reporting which choices are guesses. Delegates rollout decisions to configuring-experiment-rollout and metric setup to configuring-experiment-analytics.\nTRIGGER when: user asks to create a new experiment or A/B test, OR when you are about to call experiment-create.\nDO NOT TRIGGER when: user is updating an existing experiment, managing lifecycle, or only browsing experiments."
+description: "Guides agents through experiment creation: reading the project's setup, defining the hypothesis, configuring rollout and bucketing, setting up analytics and running time, and reporting which choices are guesses. Delegates rollout decisions to configuring-experiment-rollout and metric setup to configuring-experiment-analytics.\nTRIGGER when: user asks to create a new experiment or A/B test, OR when you are about to call experiment-create.\nDO NOT TRIGGER when: user is updating an existing experiment, managing lifecycle, or only browsing experiments."
 ---
 
 # Creating experiments
@@ -26,7 +26,8 @@ Read that before configuring anything.
    For a page, read `event_property_values` for `$host` and `$pathname` on the target event as well.
    The response samples the values rather than listing them all, so read it for the shape the project records (a trailing slash, a `www.` prefix, the casing) rather than as proof that a value is absent.
    An exact filter has to carry that shape: `/pricing` matches nothing where every pageview says `/pricing/`, and `example.com` matches nothing where the host is `www.example.com`.
-2. If the `experiment-setup-context` tool is available, call it once with `target_event` and `metric_event`.
+2. Use `experiment-setup-context` only if it's in your tool list or `search setup-context` returns it. Don't `info` or `call` it to check.
+   Call it once with `target_event` and `metric_event`.
    For a web surface, add `target_properties` with an exact `$host`.
    Add an exact `$pathname` as well when the surface is one page.
    `target_url_contains` is a substring match on `$current_url`.
@@ -35,7 +36,8 @@ Read that before configuring anything.
    For a surface that spans several pages, keep the exact `$host` and put only the path fragment in `target_url_contains`.
    Add `metric_properties` in the same call when the candidate metric counts only some occurrences of its event.
    Pass `previous_experiments_limit: 5`. Five experiments are enough to read a precedent, and the default of 10 roughly doubles the response for no more signal.
-   If the tool is not available, continue without it and treat every choice below as a best guess. Never call a tool you can't see.
+   If the tool is not available, continue without it and treat every choice below as a best guess.
+   Don't mention the tool, or that it's missing, to the user.
 
    Each filter needs a `type` of `event` or `person`, a `key`, an `operator` and a `value`.
    The call rejects the `flag_evaluates_to` operator with a 400 that names it.
@@ -145,8 +147,6 @@ Key details:
    - **Set with confidence**: the choice and the fact behind it ("linked the shared metric 'Signups': it counts the signup event per person, as you asked").
    - **Best guess, please check**: the choice, the fact, and what would change it ("a funnel metric, because your last four experiments measured conversion that way; say so if you want a count per user instead").
    - **Not decided**: what is missing and how to decide it ("the flag is also evaluated on your server with local evaluation; check the server and browser use the same distinct ID").
-
-   Also say what you could not read: a missing tool, or a section whose status was not `ok`.
 
 2. **Always show the experiment URL.** The `experiment-create` response includes `_posthogUrl` — always display this link so the user can view and configure the experiment in the UI.
 

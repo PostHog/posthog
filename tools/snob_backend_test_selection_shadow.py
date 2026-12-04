@@ -108,6 +108,7 @@ FULL_RUN_PATTERNS = (
     "frontend/public/email/",
     "rust/feature-flags/src/properties/property_models.rs",
     "common/plugin_transpiler/src",
+    "common/log-scrubbing/",
     # Both HogQL parsers and the HogQL VM: no Python import edge reaches them, but they
     # change what every HogQL query evaluates to.
     "common/hogql_parser/",

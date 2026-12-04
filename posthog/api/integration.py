@@ -312,6 +312,16 @@ def _verify_stripe_install_signature(state: str, user_id: str, account_id: str, 
         return False
 
 
+OAUTH_STATE_COOKIE_MAX_AGE = 60 * 5
+# pinned: cookie name prefix — integrationsLogic.ts builds the same name to verify the callback.
+OAUTH_STATE_COOKIE_PREFIX = "ph_oauth_state_"
+OAUTH_STATE_COOKIE_KEY_LENGTH = 16
+
+
+def oauth_state_cookie_name(token: str) -> str:
+    return f"{OAUTH_STATE_COOKIE_PREFIX}{token[:OAUTH_STATE_COOKIE_KEY_LENGTH]}"
+
+
 # Keep in sync with INTEGRATION_TOKEN_REFRESH_FAILED_ERROR_CODE in frontend/src/lib/api-error.ts, which
 # keeps this expected failure out of error tracking.
 INTEGRATION_TOKEN_REFRESH_FAILED_ERROR_CODE = "integration_token_refresh_failed"
@@ -356,6 +366,7 @@ _USAGE_TYPE_LABELS: dict[str, str] = {
     "workflow": "active workflows",
     "hog_function": "enabled data pipelines",
     "batch_export": "batch exports",
+    "knowledge_source": "business knowledge sources",
 }
 
 
@@ -378,14 +389,22 @@ def _integration_in_use_error(usages: list[IntegrationUsage]) -> ValidationError
     )
 
 
+# Internal pipeline tasks carry a step marker, such as "[sandbox_prompt:signals_scout:<skill>] ...", in their title.
+_SANDBOX_PROMPT_TASK_TITLE_PREFIX = "[sandbox_prompt:"
+_SIGNALS_SCOUT_TASK_TITLE_PREFIX = "[sandbox_prompt:signals_scout:"
+
+
 def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_id: int) -> str:
     # Link one task so that the user can find what blocks the disconnect, and count the rest.
     if live_runs.oldest_task_id is None:
         runs = f"{live_runs.count} in-progress background agent run{'s' if live_runs.count != 1 else ''}"
     else:
         task_url = absolute_uri(f"/project/{team_id}/ai?task={live_runs.oldest_task_id}")
-        if live_runs.oldest_task_title:
-            runs = f'the in-progress background agent task "{live_runs.oldest_task_title}" ({task_url})'
+        title = live_runs.oldest_task_title or ""
+        if title.startswith(_SIGNALS_SCOUT_TASK_TITLE_PREFIX):
+            runs = f"an in-progress signals scout run ({task_url})"
+        elif title and not title.startswith(_SANDBOX_PROMPT_TASK_TITLE_PREFIX):
+            runs = f'the in-progress background agent task "{title}" ({task_url})'
         else:
             runs = f"an in-progress background agent task ({task_url})"
         others = live_runs.count - 1
@@ -2090,8 +2109,11 @@ class IntegrationViewSet(
                     team=self.team,
                 )
                 response = redirect(auth_url)
+                # One cookie per flow, so a second connect started before the first one returns (another
+                # tab, a double click) does not overwrite the first flow's token. The callback in
+                # integrationsLogic.ts reads the cookie whose name ends with the same token prefix.
                 # nosemgrep: python.django.security.audit.secure-cookies.django-secure-set-cookie (OAuth state, short-lived, needed for cross-site redirect)
-                response.set_cookie("ph_oauth_state", token, max_age=60 * 5)
+                response.set_cookie(oauth_state_cookie_name(token), token, max_age=OAUTH_STATE_COOKIE_MAX_AGE)
 
                 return response
             except NotImplementedError:

@@ -100,7 +100,11 @@ from products.approvals.backend.tasks import (
 )
 from products.canvas.backend.facade.tasks import cleanup_canvas_builds, sweep_canvas_builds
 from products.conversations.backend.tasks.email import cleanup_mailgun_domains, flush_pending_email_replies
-from products.conversations.backend.tasks.maintenance import purge_deleted_tickets, wake_snoozed_tickets
+from products.conversations.backend.tasks.maintenance import (
+    purge_deleted_tickets,
+    sweep_abandoned_widget_uploads_task,
+    wake_snoozed_tickets,
+)
 from products.conversations.backend.tasks.slack import sweep_delivery_parts, sweep_inbound_events
 from products.conversations.backend.tasks.teams import poll_teams_shared_channels
 from products.customer_analytics.backend.facade.tasks import schedule_task_digests
@@ -151,8 +155,10 @@ from products.signals.backend.facade.tasks import (
     refresh_signal_scout_background_bands,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
+    sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
+    sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
 )
@@ -190,6 +196,7 @@ from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
     capture_workflow_first_real_sends,
     check_ses_sender_health,
+    notify_unusable_workflow_email_senders,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
     recheck_pending_email_senders,
@@ -445,6 +452,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=15 * 60,
     )
 
+    # Close signals inbox reports with no activity for two weeks, and their pull requests - hourly at minute 35
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="35"),
+        sweep_inactive_reports.s(),
+        name="close inactive signals reports",
+        expires_seconds=60 * 60,
+    )
+
     # Recompute the activity bands the background scout lane samples from - daily at 5:50 AM
     add_periodic_task_with_expiry(
         sender,
@@ -466,6 +482,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/10"),
         recover_incomplete_spend.s(),
         name="recover signals spend",
+        expires_seconds=10 * 60,
+    )
+
+    # Sync canonical signals scout fleet changes to projects nobody visits - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        sweep_signal_scout_fleet.s(),
+        name="sweep signals scout fleet",
         expires_seconds=10 * 60,
     )
 
@@ -980,6 +1005,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         purge_deleted_tickets.s(),
         name="purge soft-deleted conversation tickets",
     )
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="35"),
+        sweep_abandoned_widget_uploads_task.s(),
+        name="sweep abandoned conversation widget uploads",
+    )
 
     # Re-drive queued outbound support email replies (survives a multi-day email provider outage)
     add_periodic_task_with_expiry(
@@ -1179,6 +1210,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="23"),
         check_ses_sender_health.s(),
         name="workflows ses sender health check",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="9", minute="51"),
+        notify_unusable_workflow_email_senders.s(),
+        name="workflows unusable email sender notices",
     )
 
     add_periodic_task_with_expiry(

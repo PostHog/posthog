@@ -76,6 +76,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     CohortsStaffTools: () => import('../../products/cohorts/frontend/staff/CohortsStaffToolsScene'),
     SupportOverview: () => import('../../products/conversations/frontend/scenes/overview/SupportOverviewScene'),
     SupportTickets: () => import('../../products/conversations/frontend/scenes/tickets/SupportTicketsScene'),
+    SupportAiHandoffs: () => import('../../products/conversations/frontend/scenes/aiHandoffs/SupportAiHandoffsScene'),
     SupportTicketDetail: () => import('../../products/conversations/frontend/scenes/ticket/SupportTicketScene'),
     SupportSettings: () => import('../../products/conversations/frontend/scenes/settings/SupportSettingsScene'),
     MyTickets: () => import('../../products/conversations/frontend/scenes/myTickets/MyTicketsScene'),
@@ -94,6 +95,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     WarehouseProperties: () =>
         import('../../products/customer_analytics/frontend/scenes/WarehousePropertiesScene/WarehousePropertiesScene'),
     DashboardV2: () => import('../../products/dashboards_v2/frontend/scene/DashboardScene'),
+    DashboardV2List: () => import('../../products/dashboards_v2/frontend/scene/BoardListScene'),
     DataCatalog: () => import('../../products/data_catalog/frontend/DataCatalogScene'),
     DataCatalogMetric: () => import('../../products/data_catalog/frontend/DataCatalogMetricScene'),
     DataCatalogNewMetric: () => import('../../products/data_catalog/frontend/DataCatalogNewMetricScene'),

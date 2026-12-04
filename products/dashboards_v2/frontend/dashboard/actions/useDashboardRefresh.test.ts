@@ -39,6 +39,7 @@ describe('useDashboardRefresh', () => {
         act(() => result.current.refreshTile('a'))
         act(() => result.current.button?.onRefresh())
 
-        expect(result.current.count).toBeGreaterThan(result.current.tileCounts.a)
+        expect(result.current.tileCounts.a).toBe(1)
+        expect(result.current.count).toBe(2)
     })
 })

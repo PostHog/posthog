@@ -58,7 +58,7 @@ jobs:
             - name: Post to Slack
               id: slack
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -85,7 +85,7 @@ jobs:
 
             - name: Cache Slack message info
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: .priority-review-slack
                   key: priority-review-slack-pr-${{ github.event.pull_request.number }}
@@ -100,7 +100,7 @@ jobs:
         steps:
             - name: Restore Slack message info
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: .priority-review-slack
                   key: priority-review-slack-pr-${{ github.event.pull_request.number }}
@@ -142,7 +142,7 @@ jobs:
               if: steps.slack_msg.outputs.found == 'true'
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.update
                   token: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -168,7 +168,7 @@ jobs:
         steps:
             - name: Restore Slack message info
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: .priority-review-slack
                   key: priority-review-slack-pr-${{ github.event.pull_request.number }}
@@ -214,7 +214,7 @@ jobs:
               if: steps.slack_msg.outputs.found == 'true'
               continue-on-error: true # already_reacted is expected on multi-approval PRs
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: reactions.add
                   token: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -228,7 +228,7 @@ jobs:
               if: steps.slack_msg.outputs.found == 'true'
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.update
                   token: ${{ secrets.SLACK_BOT_TOKEN }}

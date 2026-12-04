@@ -75,7 +75,7 @@ Replay vision runs only on PostHog Cloud and in local development. A scan needs 
 - `backend/embeddings.py` — the embedding identity shared by the write and search sides.
 - `backend/search.py` + `backend/search_rerank.py` — observation search: embedding rank, access-scoped hydration, and the decision-model rerank of the head.
 - `backend/impact.py` — affected sessions and users per scanner, exportable as a static cohort.
-- `backend/watch_themes.py`: example searches for the Search tab's empty state.
+- `backend/highlight_themes.py`: example searches for the Search tab's empty state.
   The embedding consumer clusters each scanner's issue observations into themes.
   A small model names a theme when it reaches 5 members and again each time it doubles, and the Search tab shows the largest active themes.
 - `backend/tags.py` — tag slug normalization for classifiers.

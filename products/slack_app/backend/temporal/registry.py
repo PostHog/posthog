@@ -15,6 +15,7 @@ from products.slack_app.backend.temporal.slack_app_unfurl_charts import SlackApp
 from products.slack_app.backend.temporal.slack_app_work_focus import (
     SlackAppDailyFocusAgentWorkflow,
     SlackAppDailyFocusSweepWorkflow,
+    SlackAppWorkFocusAgentWorkflow,
     SlackAppWorkFocusWorkflow,
 )
 
@@ -32,6 +33,7 @@ WORKFLOWS = [
     SlackAppWorkFocusWorkflow,
     SlackAppDailyFocusSweepWorkflow,
     SlackAppDailyFocusAgentWorkflow,
+    SlackAppWorkFocusAgentWorkflow,
 ]
 
 ACTIVITIES: list[ActivityDefinition] = [*SLACK_APP_ACTIVITIES]

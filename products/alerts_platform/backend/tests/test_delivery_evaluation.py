@@ -39,6 +39,8 @@ from products.alerts_platform.backend.delivery.transport import (
     DeliveryError,
     DestinationMisconfigured,
     DestinationRefused,
+    DestinationUnavailable,
+    FailedAtDestinations,
     MessageHandle,
     RefusedEverywhere,
 )
@@ -164,6 +166,13 @@ class TimingOutTransport(RecordingTransport):
 
     def deliver(self, **kwargs: Any) -> MessageHandle | None:
         raise DeliveryError("The webhook destination could not be reached: ConnectTimeout")
+
+
+class UnavailableTransport(RecordingTransport):
+    provider = "webhook"
+
+    def deliver(self, **kwargs: Any) -> MessageHandle | None:
+        raise DestinationUnavailable("The webhook destination refused the message with status 503.")
 
 
 class HeldTransport(RecordingTransport):
@@ -577,12 +586,13 @@ class TestDeliverEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("every_failure_is_a_refusal_the_owner_must_fix", OwnerRefusingTransport, True),
-            ("a_refusal_beside_a_timeout_is_retried", TimingOutTransport, False),
+            ("every_failure_is_a_refusal_the_owner_must_fix", OwnerRefusingTransport, RefusedEverywhere),
+            ("a_refusal_beside_a_timeout_is_retried", TimingOutTransport, DeliveryError),
+            ("a_refusal_beside_an_unavailable_destination", UnavailableTransport, FailedAtDestinations),
         ]
     )
     def test_a_delivery_is_retried_only_when_a_retry_can_get_through(
-        self, _name: str, webhook_transport: type[RecordingTransport], permanent: bool
+        self, _name: str, webhook_transport: type[RecordingTransport], expected: type[DeliveryError]
     ) -> None:
         with pytest.raises(DeliveryError) as raised:
             self._run(
@@ -591,7 +601,7 @@ class TestDeliverEvaluation(APIBaseTest):
                 transports={DestinationType.WEBHOOK: webhook_transport, DestinationType.TEAMS: OwnerRefusingTransport},
             )
 
-        assert isinstance(raised.value, RefusedEverywhere) is permanent
+        assert type(raised.value) is expected
         assert "not_in_channel" in str(raised.value)
         assert [channel for channel, _ in RecordingTransport.sends] == ["C-1"]
 

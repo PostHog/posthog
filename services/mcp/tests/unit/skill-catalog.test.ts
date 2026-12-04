@@ -139,6 +139,64 @@ describe('SkillCatalog and exec learn', () => {
         }
     })
 
+    it('serves a skill under its aliases in learn, names it by its own name, and never lists or searches an alias', async () => {
+        const aliased = (name: string, aliases: string, body: string): string =>
+            `---\nname: ${name}\ndescription: ${body}.\nmetadata:\n  aliases: ${aliases}\n---\n\n# ${body}`
+        const catalog = SkillCatalog.fromZip(
+            makeArchive({
+                'creating-experiments/SKILL.md': aliased(
+                    'creating-experiments',
+                    'instrument-experiments, Bad Name',
+                    'Experiments'
+                ),
+                'retention-analysis/SKILL.md': aliased(
+                    'retention-analysis',
+                    'instrument-experiments, funnels',
+                    'Retention'
+                ),
+                'funnels/SKILL.md': makeSkill('funnels', 'Funnels.', '# Funnels'),
+            })
+        ).withOverlay(
+            SkillCatalog.fromZip(
+                makeArchive({
+                    'instrument-logs/SKILL.md': aliased('instrument-logs', 'retention-analysis, logs', 'Logs'),
+                })
+            )
+        )
+        const invocations: unknown[] = []
+        const learn = new ExecLearnCatalog([], { posthog: catalog }, (inv) => invocations.push(inv))
+
+        expect(
+            ['instrument-experiments', 'funnels', 'retention-analysis', 'logs', 'bad name'].map((name) =>
+                catalog.resolve(name)
+            )
+        ).toEqual(['creating-experiments', 'funnels', 'retention-analysis', 'instrument-logs', undefined])
+        expect(await learn.execute('posthog:instrument-experiments')).toBe(
+            await learn.execute('posthog:creating-experiments')
+        )
+        expect(await learn.execute('-d posthog:logs')).toBe('posthog:instrument-logs: Logs.')
+        expect(invocations).toEqual([
+            {
+                source: 'posthog',
+                skill: 'creating-experiments',
+                path: undefined,
+                readKind: 'skill',
+                requestedAlias: 'instrument-experiments',
+            },
+            { source: 'posthog', skill: 'creating-experiments', path: undefined, readKind: 'skill' },
+        ])
+        expect(catalog.listNames()).toEqual([
+            'creating-experiments',
+            'funnels',
+            'instrument-logs',
+            'retention-analysis',
+        ])
+        expect(catalog.searchResults('instrument experiments').map((result) => result.identifier)).not.toContain(
+            'instrument-experiments'
+        )
+        expect(catalog.filter((name) => name !== 'instrument-logs').has('logs')).toBe(false)
+    })
+
     it('scores an omnibus instrument skill by its entry point only, never its references', () => {
         const catalog = SkillCatalog.fromZip(
             makeArchive({
