@@ -106,7 +106,7 @@ class TestMigrationReplay:
         assert all("text_embedding_3_small_256" not in sql for sql in statements)
 
     @parameterized.expand(["", "US", "EU", "DEV"])
-    def test_migration_0401_replaces_the_union_view_without_dropping_it(self, cloud_deployment):
+    def test_migration_0404_replaces_the_union_view_without_dropping_it(self, cloud_deployment):
         statements = _migration_statements(MIGRATION_0404, cloud_deployment)
         assert not any(re.search(r"DROP VIEW", sql) for sql in statements)
         view_sql = [sql for sql in statements if "posthog_document_embeddings_union_view" in sql]
@@ -115,7 +115,7 @@ class TestMigrationReplay:
         for table in [*EMBEDDING_TABLES_1, *EMBEDDING_TABLES_2]:
             assert f"FROM {table.distributed_table_name()}" in view_sql[0]
 
-    def test_migration_0401_resumes_the_buffer_from_the_msk_kafka_table_outside_cloud(self):
+    def test_migration_0404_resumes_the_buffer_from_the_msk_kafka_table_outside_cloud(self):
         statements = _migration_statements(MIGRATION_0404, "")
         model_mv_positions = [
             position
@@ -134,7 +134,7 @@ class TestMigrationReplay:
         assert not any("posthog_document_embeddings_ws_mv" in sql for sql in statements)
 
     @parameterized.expand(["US", "EU", "DEV"])
-    def test_migration_0401_leaves_deployed_cloud_ingestion_running(self, cloud_deployment):
+    def test_migration_0404_leaves_deployed_cloud_ingestion_running(self, cloud_deployment):
         operations = _migration_operations(MIGRATION_0404, cloud_deployment)
         assert operations
         assert [op._sql for op in operations if op._node_roles != [NodeRole.DATA]] == []
