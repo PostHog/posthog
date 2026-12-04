@@ -351,6 +351,10 @@ export class KafkaConsumer {
         return this.rdKafkaConsumer.isConnected() ? this.rdKafkaConsumer.assignments() : []
     }
 
+    public hasFailed(): boolean {
+        return this.fatalError !== undefined
+    }
+
     public offsetsStore(topicPartitionOffsets: TopicPartitionOffset[]): void {
         if (this.fatalError) {
             throw new Error('Refusing to store offsets after a background task failed', { cause: this.fatalError })

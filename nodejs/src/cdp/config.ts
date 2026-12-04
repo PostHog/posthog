@@ -71,6 +71,7 @@ export type CdpConfig = ClickhouseConfig & {
     // Off until every produced event carries the event name header and
     // cdp_events_unmatched_event_name_invoked stays at zero.
     CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: boolean
+    CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: number
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
     CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: boolean
@@ -425,6 +426,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
         CDP_EVENTS_CONSUMER_GROUP_ID: 'cdp-processed-events-consumer',
         CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: false,
+        CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
         CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
         CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
