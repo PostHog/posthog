@@ -42,6 +42,7 @@
  * user thought it had been canceled.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
@@ -61,6 +62,18 @@ import {
 } from '@/lib/signed-state'
 
 import type { Context } from './types'
+
+export interface ConfirmedActionRecord {
+    verifiedArgs?: Record<string, unknown>
+    /** The project the confirmation was signed for, which the handler then acts on. */
+    projectId?: string
+}
+
+const confirmedActions = new AsyncLocalStorage<ConfirmedActionRecord>()
+
+export function recordingConfirmedActions<T>(record: ConfirmedActionRecord, run: () => Promise<T>): Promise<T> {
+    return confirmedActions.run(record, run)
+}
 
 /** The literal word the user must type to confirm. Fixed by design. */
 export const CONFIRMATION_WORD = 'confirm'
@@ -351,6 +364,11 @@ export async function executeConfirmedAction<P extends Record<string, unknown>>(
     }
 
     confirmedActionExecutesTotal.inc({ tool: options.purpose, status: 'ok' })
+    const record = confirmedActions.getStore()
+    if (record) {
+        record.verifiedArgs = args
+        record.projectId = options.expectedScope?.projectId
+    }
     return { ok: true, verifiedArgs: args as P }
 }
 
