@@ -6,6 +6,7 @@ import posthog from 'posthog-js'
 import { toast } from '@posthog/quill'
 
 import api from 'lib/api'
+import { ConcurrencyController } from 'lib/utils/concurrencyController'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
@@ -321,6 +322,9 @@ async function findEntry(target: ShareToSpaceTarget): Promise<FileSystemEntry | 
 }
 
 /** Moves an item into a space, or back to personal, so the people in that space find it from the Analytics pane. */
+// A bulk move costs one lookup and one write per item, so they go a few at a time.
+const BULK_MOVE_CONCURRENCY = 10
+
 export const analyticsShareLogic = kea<analyticsShareLogicType>([
     path(['scenes', 'analytics', 'analyticsShareLogic']),
     connect(() => ({
@@ -470,7 +474,6 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
                 moveItem: () => true,
                 moveItems: () => true,
                 shareToSpaceDone: () => false,
-                closeShareToSpace: () => false,
             },
         ],
         browsePath: [
@@ -656,7 +659,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         openShareToSpace: async ({ target }, breakpoint) => {
             // The collections and their counts change behind this dialog, so each open reads them again.
             actions.loadSpaces()
@@ -766,17 +769,36 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             actions.shareToSpaceDone()
         },
         moveItems: async ({ targets, destination }) => {
+            if (cache.movesInFlight) {
+                return
+            }
             const moved: ShareToSpaceTarget[] = []
             let firstError: string | null = null
-            // One item that can't move, such as a private canvas, must not stop the rest.
-            for (const target of targets) {
-                try {
-                    await moveTarget(target, destination, null)
-                    moved.push(target)
-                    actions.itemSpaceLoaded(shareTargetKey(target), analyticsSpaceOfPath(destination.path))
-                } catch (error) {
-                    firstError ??= error instanceof Error ? error.message : 'Couldn’t move this item.'
-                }
+            cache.movesInFlight = true
+            // Each move costs a lookup and a write, so they run a few at a time rather than one after another.
+            const moves = new ConcurrencyController(BULK_MOVE_CONCURRENCY)
+            try {
+                // One item that can't move, such as a private canvas, must not stop the rest.
+                await Promise.all(
+                    targets.map((target) =>
+                        moves.run({
+                            fn: async () => {
+                                try {
+                                    await moveTarget(target, destination, null)
+                                    moved.push(target)
+                                    actions.itemSpaceLoaded(
+                                        shareTargetKey(target),
+                                        analyticsSpaceOfPath(destination.path)
+                                    )
+                                } catch (error) {
+                                    firstError ??= error instanceof Error ? error.message : 'Couldn’t move this item.'
+                                }
+                            },
+                        })
+                    )
+                )
+            } finally {
+                cache.movesInFlight = false
             }
             const failed = targets.length - moved.length
             if (!failed) {
