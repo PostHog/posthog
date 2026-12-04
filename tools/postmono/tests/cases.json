@@ -1,0 +1,1022 @@
+{
+    "alpha_code_chooser_disabled_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "disabled",
+                "reason": "switched off for this run"
+            }
+        }
+    },
+    "alpha_code_chooser_failed_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "failed",
+                "reason": "durations missing",
+                "sees_cascades": false
+            }
+        }
+    },
+    "alpha_code_chooser_not_run_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "not_run",
+                "reason": "no file the chooser reads changed"
+            }
+        }
+    },
+    "alpha_code_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/api.py"]
+    },
+    "alpha_model_local": {
+        "stage": "local",
+        "diff": ["M\tapps/alpha/models.py"]
+    },
+    "alpha_tests_beside_docs_and_web_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py", "M\tdocs/README.md", "M\tapps/gamma/web/style.css"],
+        "evidence": {
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/alpha/GUIDE.md",
+                        "target": "docs/README.md"
+                    }
+                ]
+            }
+        }
+    },
+    "alpha_tests_beside_gamma_internal_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py", "A\tapps/gamma/impl.py"]
+    },
+    "alpha_tests_beside_owners_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py", "M\tapps/beta/owners.yaml"]
+    },
+    "alpha_tests_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py"]
+    },
+    "alpha_web_module_deleted_beside_gamma_contract_review": {
+        "stage": "review",
+        "diff": ["D\tapps/alpha/web/views/helper.py", "M\tapps/gamma/api.py"]
+    },
+    "alpha_web_module_deleted_beside_gamma_internal_review": {
+        "stage": "review",
+        "diff": ["D\tapps/alpha/web/views/helper.py", "A\tapps/gamma/internal.py"]
+    },
+    "beta_linked_docs_beside_data_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/catalog/items.json", "M\tdocs/README.md"],
+        "evidence": {
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/beta/GUIDE.md",
+                        "target": "docs/README.md"
+                    }
+                ]
+            }
+        }
+    },
+    "beta_linked_docs_beside_shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "M\tdocs/README.md"],
+        "evidence": {
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/beta/GUIDE.md",
+                        "target": "docs/README.md"
+                    }
+                ]
+            }
+        }
+    },
+    "chooser_blind_alpha_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": false,
+                "subset": {
+                    "fast": ["shared/test_core.py"]
+                }
+            }
+        }
+    },
+    "chooser_full_run_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "sees_cascades": true,
+                "subset": {
+                    "fast": ["shared/test_core.py"]
+                },
+                "units": []
+            }
+        }
+    },
+    "chooser_not_run_blind_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "not_run",
+                "reason": "no file the chooser reads changed",
+                "sees_cascades": false
+            }
+        }
+    },
+    "chooser_not_run_full_run_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "not_run",
+                "reason": "no file the chooser reads changed",
+                "full_run": ["conftest changed"]
+            }
+        }
+    },
+    "chooser_not_run_subset_list_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "not_run",
+                "reason": "no file the chooser reads changed",
+                "subset": []
+            }
+        }
+    },
+    "chooser_not_run_units_null_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "not_run",
+                "reason": "no file the chooser reads changed",
+                "units": null
+            }
+        }
+    },
+    "chooser_subset_empty_path_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {
+                    "fast": [""]
+                }
+            }
+        }
+    },
+    "chooser_subset_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "sees_cascades": true,
+                "units": []
+            }
+        }
+    },
+    "chooser_subset_string_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {
+                    "fast": "shared/test_core.py"
+                }
+            }
+        }
+    },
+    "chooser_units_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "sees_cascades": true,
+                "subset": {
+                    "fast": ["shared/test_core.py"]
+                }
+            }
+        }
+    },
+    "chooser_unknown_unit_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "sees_cascades": true,
+                "subset": {
+                    "fast": ["shared/test_core.py"]
+                },
+                "units": ["alpha", "omega"]
+            }
+        }
+    },
+    "chooser_unknown_variant_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {
+                    "wrong": ["shared/test_core.py"]
+                }
+            }
+        }
+    },
+    "core_skipped_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": false,
+            "skips": {
+                "core": "quarantined"
+            },
+            "stage_source": "label"
+        },
+        "diff": ["M\tshared/core.py"]
+    },
+    "data_input_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/catalog/items.yaml"]
+    },
+    "delta_contract_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/api.py"]
+    },
+    "delta_contract_with_shared_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/api.py", "M\tshared/core.py"]
+    },
+    "delta_deleted_file_review": {
+        "stage": "review",
+        "diff": ["D\tlibs/delta/old.py"]
+    },
+    "delta_internal_with_shared_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/internal.py", "M\tshared/core.py"]
+    },
+    "docs_only_review": {
+        "stage": "review",
+        "diff": ["M\tdocs/README.md", "M\tapps/alpha/README.md"]
+    },
+    "gamma_contract_skipped_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": false,
+            "skips": {
+                "gamma": "quarantined"
+            },
+            "stage_source": "label"
+        },
+        "diff": ["M\tapps/gamma/api.py"]
+    },
+    "gamma_deleted_test_review": {
+        "stage": "review",
+        "diff": ["D\tapps/gamma/tests/test_x.py"]
+    },
+    "gamma_internal_review": {
+        "stage": "review",
+        "diff": ["A\tapps/gamma/internal.py"]
+    },
+    "gamma_vendor_beside_alpha_tests_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/test_api.py", "M\tapps/gamma/vendor/notes.md"]
+    },
+    "gamma_vendor_beside_shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "M\tapps/gamma/vendor/client.py"]
+    },
+    "gamma_vendor_deleted_beside_shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "D\tapps/gamma/vendor/client.py"]
+    },
+    "gamma_vendor_fixture_beside_shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "M\tapps/gamma/vendor/fixtures/rows.json"]
+    },
+    "gamma_vendor_only_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/vendor/client.py"]
+    },
+    "gamma_vendor_schema_beside_shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "M\tapps/gamma/vendor/schemas/item.json"]
+    },
+    "gamma_vendor_schema_copy_beside_beta_code_review": {
+        "stage": "review",
+        "diff": ["M\tapps/beta/views.py", "M\tapps/gamma/vendor/fixtures/schema.json"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true,
+                "targets": ["delta"]
+            }
+        }
+    },
+    "gamma_watched_test_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/test_api_contract.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": ["apps/gamma/api.py", "apps/gamma/test_api_contract.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "gamma_web_files_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/web/style.css", "M\tapps/gamma/web/view.py"]
+    },
+    "graph_covers_omitted_review": {
+        "stage": "review",
+        "diff": ["D\tapps/alpha/old.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": []
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_imports_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": ["apps/gamma/api.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                }
+            }
+        }
+    },
+    "graph_incomplete_gate": {
+        "stage": "gate",
+        "diff": ["M\tapps/gamma/api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": false,
+                "covers": ["**/*.py"],
+                "units": {},
+                "imports": {}
+            }
+        }
+    },
+    "graph_incomplete_link_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/impl.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": false,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": ["apps/gamma/api.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            },
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/gamma/vendor",
+                        "target": "libs/delta"
+                    }
+                ]
+            }
+        }
+    },
+    "graph_isolated_omitted_review": {
+        "stage": "review",
+        "diff": ["D\tapps/gamma/tests/test_x.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "watched": ["apps/gamma/api.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_isolated_watched_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_missing_review": {
+        "stage": "review",
+        "diff": ["M\tapps/beta/api.py"],
+        "evidence": {
+            "graph.json": null
+        }
+    },
+    "graph_units_omitted_review": {
+        "stage": "review",
+        "diff": ["D\tapps/gamma/tests/test_x.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_unknown_import_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": ["apps/gamma/api.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["deltaa"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_unlisted_unit_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/test_api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "graph_watched_string_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/api.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": "apps/gamma/api.py"
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            }
+        }
+    },
+    "link_into_isolated_unit_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/impl.py"],
+        "evidence": {
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/gamma/vendor",
+                        "target": "libs/delta"
+                    }
+                ]
+            }
+        }
+    },
+    "link_to_data_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/catalog/items.json"],
+        "evidence": {
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/alpha/catalog/current.json",
+                        "target": "apps/alpha/catalog/items.json"
+                    }
+                ]
+            }
+        }
+    },
+    "links_missing_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/catalog/items.json"],
+        "evidence": {
+            "links.json": null
+        }
+    },
+    "links_omitted_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/impl.py"],
+        "evidence": {
+            "links.json": {
+                "format": 1
+            }
+        }
+    },
+    "nightly_no_diff": {
+        "stage": "nightly",
+        "diff": []
+    },
+    "owners_beside_gamma_vendor_review": {
+        "stage": "review",
+        "diff": ["M\tapps/beta/owners.yaml", "M\tapps/gamma/vendor/client.py"]
+    },
+    "owners_only_review": {
+        "stage": "review",
+        "diff": ["M\tapps/beta/owners.yaml"]
+    },
+    "run_all_local": {
+        "stage": "local",
+        "diff": ["M\tbuild.lock"]
+    },
+    "runtime_prompt_review": {
+        "stage": "review",
+        "diff": ["M\tapps/gamma/prompts/system.md"]
+    },
+    "runtime_template_review": {
+        "stage": "review",
+        "diff": ["M\ttemplates/home.md"]
+    },
+    "schema_reach_complete_without_targets_review": {
+        "stage": "review",
+        "diff": ["M\tshared/schema.json"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true
+            }
+        }
+    },
+    "schema_reach_malformed_review": {
+        "stage": "review",
+        "diff": ["M\tshared/schema.json"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true,
+                "targets": 5
+            }
+        }
+    },
+    "schema_reach_missing_review": {
+        "stage": "review",
+        "diff": ["M\tshared/schema.json"]
+    },
+    "schema_reach_review": {
+        "stage": "review",
+        "diff": ["M\tshared/schema.json"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true,
+                "targets": ["core", "gamma"]
+            }
+        }
+    },
+    "schema_with_alpha_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tshared/schema.json", "M\tapps/alpha/api.py"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true,
+                "targets": ["core"]
+            }
+        }
+    },
+    "schema_with_alpha_tests_review": {
+        "stage": "review",
+        "diff": ["M\tshared/schema.json", "M\tapps/alpha/test_api.py"],
+        "evidence": {
+            "schema-reach.json": {
+                "format": 1,
+                "complete": true,
+                "targets": ["core"]
+            }
+        }
+    },
+    "shared_chooser_failed_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "failed",
+                "reason": "durations missing",
+                "sees_cascades": false
+            }
+        }
+    },
+    "shared_chooser_missing_local": {
+        "stage": "local",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": null
+        }
+    },
+    "shared_empty_ok_beside_owners_review": {
+        "stage": "review",
+        "diff": ["M\tshared/scripts/tool.py", "M\tshared/owners.yaml"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {}
+            }
+        }
+    },
+    "shared_empty_ok_deleted_review": {
+        "stage": "review",
+        "diff": ["D\tshared/scripts/tool.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {}
+            }
+        }
+    },
+    "shared_empty_ok_review": {
+        "stage": "review",
+        "diff": ["M\tshared/scripts/tool.py", "M\tapps/gamma/internal.py", "M\tdocs/README.md"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {}
+            }
+        }
+    },
+    "shared_empty_selection_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py", "M\tshared/scripts/tool.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {}
+            }
+        }
+    },
+    "shared_full_run_full_pass_review": {
+        "facts": {
+            "stage": "review",
+            "full_pass": true,
+            "skips": {},
+            "stage_source": "history"
+        },
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "units": [],
+                "sees_cascades": true,
+                "full_run": ["shared/core.py is a high fan-out file"],
+                "subset": {
+                    "fast": ["shared/test_core.py"],
+                    "slow": ["shared/test_slow.py"]
+                }
+            }
+        }
+    },
+    "shared_graph_missing_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "graph.json": null
+        }
+    },
+    "shared_review": {
+        "stage": "review",
+        "diff": ["M\tshared/core.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "sees_cascades": true,
+                "subset": {
+                    "fast": ["shared/test_core.py"]
+                },
+                "units": ["beta"]
+            }
+        }
+    },
+    "unclaimed_review": {
+        "stage": "review",
+        "diff": ["M\tapps/loose.py"]
+    },
+    "watched_link_into_isolated_unit_review": {
+        "stage": "review",
+        "diff": ["M\tlibs/delta/impl.py"],
+        "evidence": {
+            "graph.json": {
+                "format": 1,
+                "complete": true,
+                "covers": ["**/*.py"],
+                "units": {
+                    "alpha": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "beta": {
+                        "isolated": false,
+                        "watched": []
+                    },
+                    "gamma": {
+                        "isolated": true,
+                        "watched": ["apps/gamma/api.py", "apps/gamma/vendor/impl.py"]
+                    },
+                    "delta": {
+                        "isolated": true,
+                        "watched": ["libs/delta/api.py"]
+                    }
+                },
+                "imports": {
+                    "alpha": ["delta"],
+                    "beta": ["alpha", "gamma"]
+                }
+            },
+            "links.json": {
+                "format": 1,
+                "links": [
+                    {
+                        "link": "apps/gamma/vendor",
+                        "target": "libs/delta"
+                    }
+                ]
+            }
+        }
+    }
+}

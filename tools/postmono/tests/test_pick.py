@@ -16,8 +16,11 @@ from postmono.inputs import ChangeReader, ChangeSet
 
 TESTS = Path(__file__).parent
 MODEL_REPO = TESTS / "model_monorepo"
-CASES = sorted((TESTS / "cases").glob("*.json"))
-EXPECTED = TESTS / "expected"
+CASES_FILE = TESTS / "cases.json"
+EXPECTED_FILE = TESTS / "expected.json"
+CASES: dict[str, dict[str, Any]] = json.loads(CASES_FILE.read_text())
+# The repo's JSON formatter owns expected.json's layout, so the update mode runs it and a rerun writes the same bytes.
+OXFMT = TESTS.parents[2] / "node_modules" / ".bin" / "oxfmt"
 CORE = TESTS.parent / "postmono"
 
 # A case names only the evidence it changes. Every other file takes this default, and null removes it.
@@ -47,8 +50,8 @@ DEFAULT_EVIDENCE: dict[str, Any] = {
 
 
 class CaseRun:
-    def __init__(self, case_path: Path, workdir: Path, config: Path = MODEL_REPO / "postmono.toml") -> None:
-        self.case = json.loads(case_path.read_text())
+    def __init__(self, case: dict[str, Any], workdir: Path, config: Path = MODEL_REPO / "postmono.toml") -> None:
+        self.case = case
         self.workdir = workdir
         self.config = config
         workdir.mkdir(parents=True, exist_ok=True)
@@ -83,18 +86,24 @@ def stages() -> list[dict[str, Any]]:
     return tomllib.loads((MODEL_REPO / "postmono.toml").read_text())["stages"]
 
 
-@pytest.mark.parametrize("case_path", CASES, ids=[path.stem for path in CASES])
-def test_case_matches_reviewed_plan(case_path: Path, tmp_path: Path) -> None:
-    plan, raw = CaseRun(case_path, tmp_path).pick()
-    expected = EXPECTED / case_path.name
+def update_expected(name: str, plan: dict[str, Any]) -> None:
+    expected = json.loads(EXPECTED_FILE.read_text())
+    expected[name] = plan
+    EXPECTED_FILE.write_text(json.dumps(dict(sorted(expected.items())), indent=4) + "\n")
+    subprocess.run([str(OXFMT), str(EXPECTED_FILE)], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_case_matches_reviewed_plan(name: str, tmp_path: Path) -> None:
+    plan, _ = CaseRun(CASES[name], tmp_path).pick()
     if os.environ.get("POSTMONO_UPDATE_EXPECTED") == "1":
-        expected.write_bytes(raw)
-    assert plan == json.loads(expected.read_text())
+        update_expected(name, plan)
+    assert plan == json.loads(EXPECTED_FILE.read_text())[name]
 
 
-@pytest.mark.parametrize("case_path", CASES, ids=[path.stem for path in CASES])
-def test_invariants_hold_on_every_stage(case_path: Path, tmp_path: Path) -> None:
-    run = CaseRun(case_path, tmp_path)
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_invariants_hold_on_every_stage(name: str, tmp_path: Path) -> None:
+    run = CaseRun(CASES[name], tmp_path)
     by_stage = {stage["name"]: stage for stage in stages()}
     plans = {
         (name, full_pass): run.pick(stage=name, full_pass=full_pass) for name in by_stage for full_pass in (False, True)
@@ -131,8 +140,7 @@ def test_shared_selector_answers_each_suite_only_for_its_own_variants(tmp_path: 
     text = text.replace('groups = ["core"]', 'groups = ["core", "edge"]')
     config = tmp_path / "postmono.toml"
     config.write_text(text + '\n[suites.edge]\nvariants = ["wide"]\nsubset_from = "chooser"\n')
-    case = tmp_path / "case.json"
-    case.write_text(json.dumps({"stage": "review", "diff": ["M\tshared/core.py"]}))
+    case = {"stage": "review", "diff": ["M\tshared/core.py"]}
     plan, _ = CaseRun(case, tmp_path / "run", config).pick()
     assert plan["targets"]["edge"]["variants"] == {"wide": {"run": "full"}}
 
@@ -151,11 +159,8 @@ def test_shared_selector_answers_each_suite_only_for_its_own_variants(tmp_path: 
     ids=["empty", "absolute", "trailing-slash", "dot", "dot-dot", "double-slash", "dot-in-link"],
 )
 def test_unnormalized_link_path_widens_every_target(link: str, target: str, tmp_path: Path) -> None:
-    case = tmp_path / "case.json"
     links = {"format": 1, "links": [{"link": link, "target": target}]}
-    case.write_text(
-        json.dumps({"stage": "review", "diff": ["M\tlibs/delta/impl.py"], "evidence": {"links.json": links}})
-    )
+    case = {"stage": "review", "diff": ["M\tlibs/delta/impl.py"], "evidence": {"links.json": links}}
     plan, _ = CaseRun(case, tmp_path / "run").pick()
     assert plan["evidence"]["links"]["present"] is False
     assert all(entry["verdict"] == "run" for entry in plan["targets"].values())
