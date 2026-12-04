@@ -266,6 +266,7 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     FLAG_SHARED = "flag_shared"
     STALE_EXPERIMENT = "stale_experiment"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
+    PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
 
 
 class ExperimentHealthMetricCompileErrorKind(LabeledStrEnum):
@@ -344,6 +345,7 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     EVENTS_BILLING_LIMIT = "events_billing_limit"
     FEATURE_FLAGS_BILLING_LIMIT = "feature_flags_billing_limit"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
+    PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
 
 
 @frozen
@@ -375,9 +377,9 @@ class ExperimentHealthCheckStatus(LabeledStrEnum):
 
 class ExperimentHealthValueKey(LabeledStrEnum):
     # API callers read these keys in a check's `values` and its `rule`. The suffix gives the unit: `_count` is a
-    # count, `_percentage` is on the 0-100 scale, `_hours` is hours and `_at` is an ISO 8601 time in UTC. A key without a
-    # unit suffix is a setting or a state, as a string or a boolean, and in a row also an object. A key means the same
-    # thing in every check, so two values that differ in meaning get two keys.
+    # count, `_percentage` is on the 0-100 scale, `_hours` is hours, `_days` is days and `_at` is an ISO 8601 time in
+    # UTC. A key without a unit suffix is a setting or a state, as a string or a boolean, and in a row also an object. A
+    # key means the same thing in every check, so two values that differ in meaning get two keys.
     EXPOSED_COUNT = (
         "exposed_count",
         "Users or groups exposed since launch, as the exposure criteria count them, including those exposed to "
@@ -601,6 +603,25 @@ class ExperimentHealthValueKey(LabeledStrEnum):
         "empty_id_row_count",
         "Rows of the warehouse-native exposure query whose entity_id is empty",
     )
+    PRE_EXPOSURE_DAYS = (
+        "pre_exposure_days",
+        "Days before each user's first exposure that the CUPED adjustment reads the primary metric in",
+    )
+    PRE_EXPOSURE_DIFFERENCE_PERCENTAGE = (
+        "pre_exposure_difference_percentage",
+        "A variant's difference from the control on the primary metric in the pre_exposure_days before each user's "
+        "first exposure, relative to the control, with its sign",
+    )
+    PRE_EXPOSURE_P_VALUE = (
+        "pre_exposure_p_value",
+        "P-value of Welch's test that a variant and the control had the same mean of the primary metric before "
+        "exposure. In the check's values, the smallest across the variants",
+    )
+    CUPED_SHIFT_PERCENTAGE = (
+        "cuped_shift_percentage",
+        "Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary "
+        "metric, with its sign",
+    )
 
 
 ExperimentHealthValue = str | int | float | bool | None
@@ -614,6 +635,7 @@ class ExperimentHealthRuleSide(LabeledStrEnum):
 
 class ExperimentHealthRuleTest(LabeledStrEnum):
     CHI_SQUARED = "chi_squared", "Chi-squared goodness-of-fit test"
+    WELCH = "welch", "Welch's test of two means"
 
 
 @frozen
