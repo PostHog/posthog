@@ -715,7 +715,10 @@ export type ErrorTrackingPlatformAlertFiltersApiPropertiesItem = { [key: string]
  * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
  */
 export interface ErrorTrackingPlatformAlertFiltersApi {
-    /** Property filters on the exception event. Every filter must match. */
+    /**
+     * Property filters on the exception event. Every filter must match. At most 20 filters.
+     * @maxItems 20
+     */
     properties?: ErrorTrackingPlatformAlertFiltersApiPropertiesItem[]
 }
 
@@ -2925,6 +2928,26 @@ export interface PlatformAlertGroupSnoozeApi {
      * @nullable
      */
     snooze_until: string | null
+}
+
+export interface PlatformAlertSourceKindFacetValueApi {
+    /** The source kind, as `source_kind` takes it.
+     *
+     * * `logs` - Logs
+     * * `insight` - Insight
+     * * `warehouse_source` - Warehouse source
+     * * `warehouse_destination` - Warehouse destination
+     * * `metrics` - Metrics
+     * * `traces` - Traces
+     * * `error_tracking` - Error tracking */
+    value: PlatformAlertConfigurationSourceKindEnumApi
+    /** How many alerts are of this source kind. */
+    count: number
+}
+
+export interface PlatformAlertFacetsApi {
+    /** Each source kind with at least one alert. */
+    source_kinds: PlatformAlertSourceKindFacetValueApi[]
 }
 
 export type PlatformAlertsListParams = {

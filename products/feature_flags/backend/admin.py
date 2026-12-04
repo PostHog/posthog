@@ -18,7 +18,9 @@ class FeatureFlagAdmin(admin.ModelAdmin):
     list_select_related = ("team", "team__organization")
     search_fields = ("id", "key", "team__name", "team__organization__name")
     autocomplete_fields = ("team", "created_by", "last_modified_by")
-    readonly_fields = ("usage_dashboard",)
+    # condition_ids too: the admin form turns an empty field into [] instead of NULL, which marks the flag as a
+    # replication source.
+    readonly_fields = ("usage_dashboard", "replica_of", "condition_ids")
     ordering = ("-created_at",)
 
     def get_queryset(self, request):

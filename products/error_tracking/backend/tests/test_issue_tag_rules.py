@@ -4,7 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -34,6 +34,8 @@ from products.error_tracking.backend.logic.issue_tags.enabled import (
     enabled_issue_tag_definitions,
     readable_issue_tag_keys,
 )
+from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
+from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
 from products.error_tracking.backend.logic.issue_tags.sync import sync_issue_tag_to_clickhouse
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
@@ -52,6 +54,8 @@ from products.error_tracking.backend.temporal.lifecycle.issue_created.types impo
     IssueCreatedWorkflowInputs,
 )
 from products.event_definitions.backend.models import PropertyDefinition, PropertyType
+from products.ml_inference.backend.facade.contracts import DecisionQuestion, DecisionResult, NoulAnswer
+from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 Source = ErrorTrackingIssueTag.Source
 
@@ -78,6 +82,15 @@ BIG_UNHANDLED_ORDER_WITH_TRACE: dict[str, object] = {
     ],
 }
 
+JEV_TAG = IssueTagDefinition(
+    key="cause_in_trace",
+    label="Cause in trace",
+    description="",
+    question_version=1,
+    enabled_flag=ISSUE_TAGS_FLAG,
+    taggers=(JevTaggerConfig(instructions="Is the cause in the trace?", yes_at=0.7, no_at=0.3),),
+)
+
 
 def _program(source: str) -> list[Any]:
     return create_bytecode(parse_program(source)).bytecode
@@ -95,14 +108,17 @@ def _event_filter(key: str, operator: str, value: Any) -> dict[str, Any]:
 class _IssueTagRuleTest(BaseTest):
     def setUp(self) -> None:
         super().setUp()
-        for name, property_type in (("revenue", PropertyType.Numeric), ("$exception_handled", PropertyType.Boolean)):
+        for name, property_type in (
+            ("revenue", PropertyType.Numeric),
+            ("$exception_handled", PropertyType.Boolean),
+        ):
             PropertyDefinition.objects.create(
                 team=self.team, name=name, type=PropertyDefinition.Type.EVENT, property_type=property_type
             )
         self.big_order = self._rule("Big order", _event_filter("revenue", "gt", 10), order_key=1, version=2)
         self.unhandled = self._rule("Unhandled", _event_filter("$exception_handled", "exact", ["false"]), order_key=2)
 
-    def _restrict_revenue_for_the_member(self) -> None:
+    def _restrict_for_the_member(self, property_name: str) -> None:
         self.organization.available_product_features = [
             {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
         ]
@@ -111,10 +127,21 @@ class _IssueTagRuleTest(BaseTest):
             team_id=self.team.id,
             created_by_id=self.user.id,
             input=UpsertPropertyAccessControlInput(
-                property_definition_id=str(PropertyDefinition.objects.get(team=self.team, name="revenue").id),
+                property_definition_id=str(PropertyDefinition.objects.get(team=self.team, name=property_name).id),
                 access_level=PropertyAccessLevel.NONE,
                 organization_member_id=self.organization_membership.id,
             ),
+        )
+
+    def _card_declined_rule(self) -> ErrorTrackingIssueTagRule:
+        return ErrorTrackingIssueTagRule.objects.for_team(self.team.id).create(
+            team=self.team,
+            label="Card declined",
+            kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL,
+            question="Did the payment provider decline the card?",
+            filters={"type": "AND", "values": []},
+            bytecode=[],
+            order_key=3,
         )
 
     def _rule(
@@ -136,6 +163,7 @@ class _IssueTagRuleTest(BaseTest):
         )
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestIssueTagRules(_IssueTagRuleTest):
     @parameterized.expand(
@@ -224,28 +252,42 @@ class TestIssueTagRules(_IssueTagRuleTest):
                 other_team.id, other_issue.id, self.big_order.key, applied=True, user=self.user, was_impersonated=False
             )
 
-    def test_hides_a_rule_label_from_a_member_who_may_not_read_its_property(self) -> None:
+    @parameterized.expand(
+        [
+            ("of_a_property_rule_that_filters_on_it", "revenue", "big_order"),
+            ("of_a_decision_model_rule_when_the_model_reads_it", "$current_url", "card_declined"),
+        ]
+    )
+    def test_hides_a_rule_label_from_a_member_who_may_not_read_its_property(
+        self, _name: str, restricted_property: str, hidden_rule: str
+    ) -> None:
+        self.card_declined = self._card_declined_rule()
+        PropertyDefinition.objects.create(
+            team=self.team, name="$current_url", type=PropertyDefinition.Type.EVENT, property_type=PropertyType.String
+        )
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER)
+        ErrorTrackingIssueTag.objects.for_team(self.team.id).create(
+            team=self.team, issue=issue, key=self.card_declined.key, value=True, source=Source.JEV, question_version=1
+        )
         other = User.objects.create_and_join(self.organization, "other@example.com", "password")
         outsider = User.objects.create(email="outsider@example.com")
-        self._restrict_revenue_for_the_member()
+        self._restrict_for_the_member(restricted_property)
         code_keys = {definition.key for definition in registry.ISSUE_TAG_DEFINITIONS}
+        hidden = getattr(self, hidden_rule).key
+        every = {self.big_order.key, self.unhandled.key, self.card_declined.key}
 
         def visible(user: User) -> tuple[set[str], set[str]]:
             tags = issue_facade.get_issue(issue.id, self.team.id, with_tags_for=user).tags or []
             listed = issue_facade.list_issue_tag_definitions(self.team.id, user)
             return {tag.key for tag in tags}, {definition.key for definition in listed} - code_keys
 
-        assert visible(self.user) == ({self.unhandled.key}, {self.unhandled.key})
-        both = {self.big_order.key, self.unhandled.key}
-        assert visible(other) == (both, both)
+        assert visible(self.user) == (every - {hidden}, every - {hidden})
+        assert visible(other) == (every, every)
         assert visible(outsider) == (set(), set())
         for user in (self.user, outsider):
             with self.assertRaises(UnknownIssueTagError):
-                correct_issue_tag(
-                    self.team.id, issue.id, self.big_order.key, applied=False, user=user, was_impersonated=False
-                )
+                correct_issue_tag(self.team.id, issue.id, hidden, applied=False, user=user, was_impersonated=False)
 
     @parameterized.expand(
         [
@@ -376,19 +418,105 @@ class TestIssueTagRules(_IssueTagRuleTest):
         )
 
 
+@patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
+class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.card_declined = self._card_declined_rule()
+
+    @parameterized.expand(
+        [
+            ("yes_at_the_threshold", 0.7, True),
+            ("unsure_below_the_threshold", 0.69, False),
+        ]
+    )
+    def test_each_rule_is_answered_by_the_tagger_of_its_kind_from_one_event_read(
+        self, _name: str, probability: float, applied: bool
+    ) -> None:
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+        load_event_properties = MagicMock(return_value=BIG_UNHANDLED_ORDER_WITH_TRACE)
+
+        with patch(DECIDE, return_value=self._answer(probability)) as decide:
+            result = run_issue_taggers(self.team.id, issue.id, load_event_properties)
+
+        assert result == (TaggerRun(source=Source.RULE), TaggerRun(source=Source.JEV))
+        load_event_properties.assert_called_once()
+        assert decide.call_args.args[0].questions == {
+            self.card_declined.key: DecisionQuestion(
+                type=DecisionQuestionType.NOUL, instructions="Did the payment provider decline the card?"
+            )
+        }
+        rows = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue)
+        jev_row = {(self.card_declined.key, True, Source.JEV, probability)} if applied else set()
+        assert set(rows.values_list("key", "value", "source", "probability")) == {
+            (self.big_order.key, True, Source.RULE, None),
+            (self.unhandled.key, True, Source.RULE, None),
+            *jev_row,
+        }
+        self.card_declined.refresh_from_db()
+        assert self.card_declined.disabled_data is None
+
+    def test_asks_no_model_with_the_jev_flag_off_and_still_runs_the_property_rules(self) -> None:
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+
+        with (
+            patch.object(
+                team_flags, "feature_enabled_or_false", new=lambda flag, *args, **kwargs: flag == ISSUE_TAGS_FLAG
+            ),
+            patch(DECIDE) as decide,
+        ):
+            result = run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER_WITH_TRACE)
+
+        assert result == (TaggerRun(source=Source.RULE),)
+        decide.assert_not_called()
+        rows = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue)
+        assert set(rows.values_list("key", flat=True)) == {self.big_order.key, self.unhandled.key}
+
+    def test_a_yes_from_the_model_does_not_replace_a_manual_removal(self) -> None:
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+        correct_issue_tag(
+            self.team.id, issue.id, self.card_declined.key, applied=False, user=self.user, was_impersonated=False
+        )
+
+        with patch(DECIDE, return_value=self._answer(0.95)) as decide:
+            result = run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER_WITH_TRACE)
+
+        assert result == (TaggerRun(source=Source.RULE), TaggerRun(source=Source.JEV))
+        decide.assert_called_once()
+        tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue, key=self.card_declined.key)
+        assert (tag.source, tag.value) == (Source.MANUAL, False)
+
+    def _answer(self, probability: float) -> DecisionResult:
+        return DecisionResult(
+            model="jev-model", answers={self.card_declined.key: NoulAnswer(probability=probability)}, input_tokens=1
+        )
+
+
 class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
     @parameterized.expand(
         [
-            ("restricted_member", True, True, {"code_tag", "unhandled"}),
-            ("member_without_restrictions", False, True, {"code_tag", "big_order", "unhandled", "deleted_rule"}),
-            ("issue_tags_off", True, False, {"code_tag"}),
+            ("restricted_member", (JEV_TAG,), True, True, {"code_tag", "unhandled"}),
+            (
+                "member_without_restrictions",
+                (JEV_TAG,),
+                False,
+                True,
+                {"code_tag", "big_order", "unhandled", "deleted_rule"},
+            ),
+            ("issue_tags_off", (JEV_TAG,), True, False, {"code_tag"}),
+            ("issue_tags_off_without_a_code_tag", (), True, False, set()),
         ]
     )
     def test_hides_the_rows_of_a_rule_from_a_member_who_may_not_read_its_property(
-        self, _name: str, restricted: bool, issue_tags_on: bool, expected: set[str]
+        self,
+        _name: str,
+        code_tags: tuple[IssueTagDefinition, ...],
+        restricted: bool,
+        issue_tags_on: bool,
+        expected: set[str],
     ) -> None:
         keys = {
-            "code_tag": registry.ISSUE_TAG_DEFINITIONS[0].key,
+            "code_tag": JEV_TAG.key,
             "big_order": self.big_order.key,
             "unhandled": self.unhandled.key,
             "deleted_rule": f"rule_{uuid4().hex}",
@@ -398,14 +526,17 @@ class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
             sync_issue_tag_to_clickhouse(
                 team_id=self.team.pk, issue_id=issue_id, key=key, value=True, updated_at=datetime.now(UTC)
             )
-        self._restrict_revenue_for_the_member()
+        self._restrict_for_the_member("revenue")
         member = (
             self.user
             if restricted
             else User.objects.create_and_join(self.organization, "other@example.com", "password")
         )
 
-        with patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on):
+        with (
+            patch.object(registry, "ISSUE_TAG_DEFINITIONS", code_tags),
+            patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on),
+        ):
             response = execute_hogql_query(
                 "SELECT key FROM posthog.raw_error_tracking_issue_tags", self.team, user=member
             )
