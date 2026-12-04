@@ -12,13 +12,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.errors import (
-    BaseHogQLError,
-    ImpossibleASTError,
-    QueryError,
-    ServerConfigurationQueryError,
-    TransientQueryError,
-)
+from posthog.hogql.errors import BaseHogQLError, ImpossibleASTError, ServerConfigurationQueryError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
@@ -115,8 +109,10 @@ def _with_row_limit(query: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQu
             select.limit = ast.Constant(value=_CHECK_ROWS)
         if select.limit_by is not None and not _within_row_limit(select.limit_by.n):
             select.limit_by.n = ast.Constant(value=_CHECK_ROWS)
-        # WITH TIES returns every row tied at the limit, so the limit would bound nothing.
+        # WITH TIES returns every row tied at the limit, and a percent sign makes the limit a share of the rows. The
+        # limit would then not bound the result.
         select.limit_with_ties = None
+        select.limit_percent = None
     return limited
 
 
@@ -127,16 +123,16 @@ def check_definition(team: Team, database: Database, definition: str) -> Definit
     """
     try:
         query = parse_select(definition)
-        # The resolution that a person's query gets before it prints for ClickHouse. The HogQL dialect sends no query
-        # to ClickHouse, so a definition that does not resolve never reaches ClickHouse.
-        resolution = HogQLContext(team_id=team.id, enable_select_queries=True, database=database)
-        resolved = prepare_ast_for_printing(node=clone_expr(query), context=resolution, dialect="hogql")
-        # The HogQL dialect records an unknown column as an error and goes on, where the ClickHouse dialect raises.
-        if resolution.errors:
-            raise QueryError(resolution.errors[0].message)
-        # The check needs no answer from a model, so it runs no definition that calls one. The resolved query also
-        # holds the body of each saved view that the definition reads.
-        if resolved is not None and _calls_a_model(resolved):
+        # The resolution that saving a metric uses. It raises for an unknown table or column. It also expands the saved
+        # views and the saved expressions that the definition reads, and their bodies can hold a call to a model.
+        resolved = prepare_ast_for_printing(
+            node=clone_expr(query),
+            context=HogQLContext(team_id=team.id, enable_select_queries=True, database=database),
+            dialect="clickhouse",
+        )
+        # The check needs no answer from a model, so it runs no definition that calls one. Only the printer calls the
+        # model of ``embedText``, and nothing is printed yet.
+        if resolved is None or _calls_a_model(resolved):
             return DefinitionCheck(outcome=CheckOutcome.PASSED)
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
             execute_hogql_query(
