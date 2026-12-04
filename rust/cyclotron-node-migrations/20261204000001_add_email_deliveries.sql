@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS cyclotron_email_deliveries (
+CREATE TABLE cyclotron_email_deliveries (
     message_id UUID PRIMARY KEY,
     team_id INT NOT NULL,
     job_id UUID,
@@ -14,5 +14,5 @@ CREATE TABLE IF NOT EXISTS cyclotron_email_deliveries (
     expires_at TIMESTAMPTZ NOT NULL
 ) WITH (fillfactor = 90);
 
-CREATE INDEX IF NOT EXISTS idx_cyclotron_email_deliveries_expires_at
+CREATE INDEX idx_cyclotron_email_deliveries_expires_at
     ON cyclotron_email_deliveries (expires_at);
