@@ -22,6 +22,8 @@ export interface CredentialAccountSelectorProps {
     integrationField?: string
     /** Data warehouse source type used to route the listing endpoint, e.g. "AppleSearchAds". */
     sourceType: string
+    /** Plural noun for what the picker lists, e.g. "databases". Defaults to "accounts". */
+    itemLabel?: string
     placeholder?: string
     /** Optional format guidance rendered under the field label. */
     caption?: string
@@ -94,6 +96,7 @@ function CredentialAccountSelectorInner({
     ...props
 }: CredentialAccountSelectorProps & { formLogic: any; formKey: string }): JSX.Element {
     const { sourceType, credentialFields, integrationField, fieldName, fieldLabel, placeholder, caption } = props
+    const items = props.itemLabel || 'accounts'
     const values = useValues(formLogic) as Record<string, any> | null
     const payload = values?.[formKey]?.payload
     // A connected account answers the same listing, and the two branches are never both filled in,
@@ -158,22 +161,22 @@ function CredentialAccountSelectorInner({
                         onChange={onChange}
                         suggestions={suggestions}
                         suggestionsLoading={accountsLoading}
-                        searchPlaceholder="Filter accounts…"
+                        searchPlaceholder={`Filter ${items}…`}
                         emptyMessage={
                             credentials
-                                ? "Couldn't load your accounts. Type the value in above."
+                                ? `Couldn't load your ${items}. Type the value in above.`
                                 : integrationField
-                                  ? 'Connect your account above to list accounts.'
-                                  : 'Fill in the credentials above to list accounts.'
+                                  ? `Connect your account above to list ${items}.`
+                                  : `Fill in the credentials above to list ${items}.`
                         }
-                        noMatchMessage={() => 'No accounts match your filter.'}
-                        loadingMessage="Loading accounts…"
+                        noMatchMessage={() => `No ${items} match your filter.`}
+                        loadingMessage={`Loading ${items}…`}
                     />
                     {accountsError && <p className="m-0 text-xs text-warning">{accountsError}</p>}
                     {accountsLoaded && !accountsLoading && !accountsError && accounts.length === 0 && (
                         <p className="m-0 text-xs text-warning">
-                            These credentials can't read any {fieldLabel} yet. Check the API user's role, or enter the
-                            value above if you know it.
+                            These credentials can't read any {props.itemLabel || fieldLabel} yet. Check the API user's
+                            role, or enter the value above if you know it.
                         </p>
                     )}
                 </div>

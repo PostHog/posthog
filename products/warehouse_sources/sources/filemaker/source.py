@@ -76,6 +76,7 @@ def _database_picker(credential_fields: list[str]) -> SourceFieldCredentialAccou
         placeholder="Contacts",
         caption="Pick a database, or type its name if the list is empty.",
         credentialFields=["host", *credential_fields],
+        itemLabel="databases",
     )
 
 

@@ -470,6 +470,12 @@ def incremental_fields_for(table: FileMakerTable) -> list[IncrementalField]:
     candidates.append(_candidate(ROWID, IncrementalFieldType.Integer, False))
 
     ranked = rank_incremental_fields(candidates)
+    for field in ranked:
+        if field["field"] == ROWID:
+            field["notes"] = [
+                *field.get("notes", []),
+                "ROWID only picks up new records, not edits. It restarts when the records are imported into a new file.",
+            ]
     version_fields = {column.name for column in table.columns if column.is_version_id}
     leading = next((field for field in ranked if field["field"] in version_fields), None)
     if leading is None:
