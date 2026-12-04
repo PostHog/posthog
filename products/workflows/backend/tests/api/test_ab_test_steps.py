@@ -71,6 +71,21 @@ def _graph(trigger_type: str = "event") -> dict[str, Any]:
     }
 
 
+def _chained_tests(count: int) -> dict[str, Any]:
+    graph = _graph()
+    ids = [STEP_ID, *(f"ab_chained_{n}" for n in range(1, count))]
+    graph["actions"] += [{**deepcopy(graph["actions"][1]), "id": step_id} for step_id in ids[1:]]
+    graph["edges"] = [graph["edges"][0]] + [
+        edge
+        for step_id, next_id in zip(ids, [*ids[1:], "exit_a"])
+        for edge in (
+            {"from": step_id, "to": next_id, "type": "branch", "index": 0},
+            {"from": step_id, "to": "exit_b", "type": "branch", "index": 1},
+        )
+    ]
+    return graph
+
+
 def _with(change) -> dict[str, Any]:
     graph = _graph()
     change(graph, graph["actions"][1]["config"])
@@ -347,6 +362,7 @@ class TestABTestSteps(APIBaseTest):
                 "fix index 2",
             ),
             ("personless_trigger", _graph("schedule"), "always have a person"),
+            ("more_tests_than_the_cap", _chained_tests(6), "at most 5 A/B test steps"),
         ]
     )
     def test_publishing_refuses_a_graph_that_could_not_split_people(self, _name: str, graph: dict, error: str):

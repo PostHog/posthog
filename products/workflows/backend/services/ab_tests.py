@@ -111,6 +111,9 @@ def ab_test_trigger_has_person(trigger: dict[str, Any]) -> bool:
     return trigger.get("type") in ("event", "cohort")
 
 
+_MAX_AB_TEST_STEPS: Final = 5
+
+
 def validate_ab_test_flow(
     actions: list[dict[str, Any]],
     edges: list[dict[str, Any]],
@@ -120,6 +123,11 @@ def validate_ab_test_flow(
     steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
     if not steps:
         return
+    # Each step launches an experiment and a live flag in the publish, so a workflow takes only a few.
+    if len(steps) > _MAX_AB_TEST_STEPS:
+        raise serializers.ValidationError(
+            {"actions": f"A workflow can have at most {_MAX_AB_TEST_STEPS} A/B test steps."}
+        )
     step_ids = {action.get("id") for action in actions}
     branches = [edge for edge in edges if edge.get("type") == "branch"]
     wired = Counter((edge.get("from"), edge.get("index")) for edge in branches)
