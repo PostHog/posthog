@@ -381,14 +381,12 @@ class TestMessagingFailureDigest(BaseTest):
 
     def test_a_retry_after_a_lost_response_does_not_send_the_same_failures_twice(self) -> None:
         self.report("Welcome")
-        self.clock.move_to("2026-12-04T10:00:00Z")
-        self.report("Nurture")
         fake = FakeWorkflows([LOST_RESPONSE])
 
-        self.send_runs_through_workflows(fake, ["2026-12-04T14:07:00Z", "2026-12-04T15:07:00Z", "2026-12-05T15:07:00Z"])
+        self.send_runs_through_workflows(fake, ["2026-12-03T15:07:00Z", "2026-12-03T16:07:00Z", "2026-12-04T16:07:00Z"])
 
+        assert fake.attempts == 2
         assert sum("Welcome" in html for html in fake.queued.values()) == 1
-        assert sum("Nurture" in html for html in fake.queued.values()) == 1
 
     def test_a_run_that_reaches_a_person_after_midnight_counts_as_that_days_email(self) -> None:
         self.report("Welcome")

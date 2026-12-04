@@ -1,9 +1,8 @@
 """Sends each person's daily email of the messaging failures they were notified about."""
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time
 from urllib.parse import urlencode
 
-from django.core.cache import caches
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -27,8 +26,6 @@ from products.workflows.backend.services.proposal_notifications import defanged
 logger = structlog.get_logger(__name__)
 
 TEMPLATE_NAME = "messaging_failure_digest"
-# As long as Workflows keeps an idempotency key, so a retry after a lost response sends the same batch under the same key.
-BATCH_HELD_FOR = timedelta(days=7)
 
 
 def send_due_digests(now: datetime) -> int:
@@ -43,7 +40,6 @@ def send_due_digests(now: datetime) -> int:
         .distinct()
         .order_by()
     ):
-        batch_key = f"{TEMPLATE_NAME}_batch_{user_id}"
         try:
             with transaction.atomic():
                 # Locks in date order, as a report does, so a report that is still adding an entry finishes first and
@@ -62,23 +58,15 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                # Workflows may have queued an earlier attempt whose response was lost. Sending that batch again keeps
-                # its campaign key, so Workflows replays it instead of sending its failures a second time.
-                held = set(caches["messaging_failure_digest"].get(batch_key) or ())
-                digests = [digest for digest in digests if str(digest.id) in held] or digests
-                caches["messaging_failure_digest"].set(
-                    batch_key, [str(digest.id) for digest in digests], timeout=int(BATCH_HELD_FOR.total_seconds())
-                )
                 # Claimed before the send, so the only write after the provider takes the email is the commit.
                 MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
                     sent_at=claimed_at
                 )
                 if _send_digest(user_id, digests):
                     sent += 1
-            caches["messaging_failure_digest"].delete(batch_key)
         except Exception:
-            # The claim rolls back, so the next run tries these digests again. A retry reuses the campaign key, whose
-            # idempotency key stops Workflows from sending an email it already took.
+            # The claim rolls back, so the next run tries these digests again. A retry of the same digests reuses the
+            # campaign key, whose idempotency key stops Workflows from sending an email it already took.
             capture_exception()
             logger.exception("messaging_failure_digest_send_failed", user_id=user_id)
     return sent
