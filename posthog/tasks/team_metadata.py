@@ -59,12 +59,13 @@ def update_team_metadata_cache_task(team_id: int) -> None:
 
 # The task retries because a fan-out lost to a dropped Postgres connection leaves the old organization
 # or project name in every team's cache until the hourly verification job rewrites the entry.
-# The backoff spans several minutes so that the retries outlast a pgbouncer restart.
+# The backoff starts at 5 seconds because Celery jitters each delay down to a random fraction.
+# With a 1-second start, all ten retries can finish inside a five-minute pgbouncer restart.
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,
     autoretry_for=(OperationalError, InterfaceError),
-    retry_backoff=True,
+    retry_backoff=5,
     retry_backoff_max=900,
     max_retries=10,
 )
