@@ -184,7 +184,7 @@ class TestOauthIntegrationModel(BaseTest):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("salesforce", token="pkce_state_token", next="/projects/test")
             params = {k: v[0] for k, v in parse_qs(url.partition("?")[2]).items()}
-            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")["verifier"]
+            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")
             assert verifier
             expected_challenge = (
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -306,7 +306,7 @@ class TestOauthIntegrationModel(BaseTest):
                 user_id=self.user.id,
             )
             challenge = parse_qs(url.partition("?")[2])["code_challenge"][0]
-            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")["verifier"]
+            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")
 
             OauthIntegration.integration_from_oauth_response(
                 "salesforce",
@@ -322,6 +322,7 @@ class TestOauthIntegrationModel(BaseTest):
                 == challenge
             )
             assert cache.get("oauth_pkce_verifier/exchange_state_token") is None
+            assert cache.get("oauth_pkce_owner/exchange_state_token") is None
 
     @parameterized.expand([("another user", "user"), ("another project", "team")])
     @patch("posthog.models.integration.oauth.requests.post")
@@ -347,7 +348,7 @@ class TestOauthIntegrationModel(BaseTest):
 
             mock_post.assert_not_called()
             # A refused attempt must not burn the verifier the initiating user still needs.
-            assert cache.get("oauth_pkce_verifier/bound_state_token")["verifier"]
+            assert cache.get("oauth_pkce_verifier/bound_state_token")
 
     def test_slack_code_exchange_is_recorded_by_the_slack_transport(self):
         labels = {

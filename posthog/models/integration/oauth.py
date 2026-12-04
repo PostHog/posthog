@@ -41,14 +41,13 @@ logger = structlog.get_logger(__name__)
 OAUTH_STATE_MAX_AGE_SECONDS = 60 * 30
 
 
-def _pending_pkce_verifier(pending: Any, *, team_id: int, user_id: int) -> str | None:
-    # Flows started before the binding shipped cached the bare verifier string.
-    if not isinstance(pending, dict):
-        return pending
+def _check_pkce_flow_owner(owner: Any, *, team_id: int, user_id: int) -> None:
+    # A flow started on a worker without the owner key has no binding to check.
+    if not isinstance(owner, dict):
+        return
     for key, expected in (("user_id", user_id), ("team_id", team_id)):
-        if pending.get(key) is not None and pending[key] != expected:
+        if owner.get(key) is not None and owner[key] != expected:
             raise ValidationError("This connection was started by another user or project. Please start it again.")
-    return pending.get("verifier")
 
 
 def _extract_oauth_error_message(res: requests.Response) -> str | None:
@@ -1185,11 +1184,13 @@ class OauthIntegration:
                 )
                 query_params["code_challenge"] = code_challenge
                 query_params["code_challenge_method"] = "S256"
-                # The user and team that started the flow are stored with the verifier, so a callback
-                # someone else obtains cannot be redeemed under their account or project.
-                cache.set(
-                    f"oauth_pkce_verifier/{token}",
-                    {"verifier": code_verifier, "user_id": user_id, "team_id": team_id},
+                # The owner sits under its own key so the verifier keeps its plain-string format,
+                # which a worker on the previous release still reads during a deploy or rollback.
+                cache.set_many(
+                    {
+                        f"oauth_pkce_verifier/{token}": code_verifier,
+                        f"oauth_pkce_owner/{token}": {"user_id": user_id, "team_id": team_id},
+                    },
                     timeout=OAUTH_STATE_MAX_AGE_SECONDS,
                 )
 
@@ -1213,11 +1214,12 @@ class OauthIntegration:
             state_token = parse_qs(params.get("state", "")).get("token", [""])[0]
             if state_token:
                 verifier_cache_key = f"oauth_pkce_verifier/{state_token}"
-                # Check the binding before consuming, so a refused attempt cannot burn the verifier.
-                code_verifier = _pending_pkce_verifier(
-                    cache.get(verifier_cache_key), team_id=team_id, user_id=created_by.id
-                )
-                cache.delete(verifier_cache_key)  # single-use, per RFC 7636
+                owner_cache_key = f"oauth_pkce_owner/{state_token}"
+                pending = cache.get_many([verifier_cache_key, owner_cache_key])
+                # Check the owner before consuming, so a refused attempt cannot burn the verifier.
+                _check_pkce_flow_owner(pending.get(owner_cache_key), team_id=team_id, user_id=created_by.id)
+                code_verifier = pending.get(verifier_cache_key)
+                cache.delete_many([verifier_cache_key, owner_cache_key])  # single-use, per RFC 7636
             # Missing verifier still exchanges without PKCE (Salesforce accepts that until it
             # requires PKCE). Log it so the gap is visible before we enforce PKCE provider-side.
             if not code_verifier:
