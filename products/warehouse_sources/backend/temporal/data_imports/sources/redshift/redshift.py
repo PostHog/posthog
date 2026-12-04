@@ -662,20 +662,18 @@ _MAX_SETUP_CONNECTION_DROP_ATTEMPTS = 3
 # failed: ... server closed the connection unexpectedly"). "consuming input failed" is libpq's
 # wrapper when the drop is detected while reading a query's response (e.g. `get_table_metadata`'s
 # `information_schema.columns` lookup) rather than at connect time — it also prefixes "ssl syscall
-# error", the socket-level form of a TLS drop (handshake or read EOF). "server sent an error
-# response during SSL exchange" is libpq's own opaque stand-in for the real cause (its source
-# deliberately skips parsing the server's error text at this pre-auth stage) when the cluster
-# answers the SSL probe with 'E' instead of 'S'/'N', for example a transient failure to fork a
-# backend process. All are the same transient class, a network blip or a cluster pause/resize,
-# and recover by reconnecting. Mirrors the equivalent Postgres source's
-# `_CONNECTION_DROPPED_ERROR_SUBSTRINGS`. Keep this narrow so a permanent failure such as
-# "password authentication failed" is never retried in-process.
+# error", the socket-level form of a TLS drop (handshake or read EOF). All are the same transient
+# class — a network blip or a cluster pause/resize — and recover by reconnecting. Mirrors the
+# equivalent Postgres source's `_CONNECTION_DROPPED_ERROR_SUBSTRINGS`. Keep this narrow so a
+# permanent failure such as "password authentication failed" is never retried in-process. The
+# SSL-exchange error response (`_SSL_EXCHANGE_ERROR` in `source.py`) stays out of this list on
+# purpose: Redshift always accepts SSL, so that response means the host and port point at
+# something else, and `get_non_retryable_errors` disables the sync instead of retrying it.
 _TRANSIENT_CONNECTION_DROP_SUBSTRINGS = (
     "the connection is lost",
     "server closed the connection unexpectedly",
     "consuming input failed",
     "ssl syscall error",
-    "server sent an error response during ssl exchange",
 )
 
 
