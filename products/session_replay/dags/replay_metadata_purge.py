@@ -44,8 +44,8 @@ from posthog.dags.deletes import _mutation_reuse_floor
 from posthog.dataclasses import frozen
 from posthog.models.deletion_targets import DeletionTarget
 
-from products.session_replay.backend.facade.clickhouse import SESSION_REPLAY_EVENTS_DATA_TABLE
 from products.session_replay.backend.sql.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
+from products.session_replay.backend.sql.session_replay_event_sql import SESSION_REPLAY_EVENTS_DATA_TABLE
 
 SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE = "session_replay_events"
 
