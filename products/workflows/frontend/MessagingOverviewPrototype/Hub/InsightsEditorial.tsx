@@ -113,11 +113,11 @@ function ReplayOutcomes(): JSX.Element {
                         Replay Vision watched {SCANNED_SESSIONS[timeframe]} sessions that started from a click in the{' '}
                         {TIMEFRAME_LABEL[timeframe]}.
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2">
                         {THEMES.map((theme) => {
                             const example = MESSAGES.find((m) => m.id === theme.examples[0])
                             return (
-                                <div key={theme.id} className="flex flex-col gap-1.5 rounded-lg border p-3">
+                                <div key={theme.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg border p-3">
                                     <div className="flex items-baseline gap-2">
                                         <span
                                             className="text-2xl font-bold tabular-nums"
@@ -134,7 +134,7 @@ function ReplayOutcomes(): JSX.Element {
                                         />
                                     </div>
                                     <div className="text-sm leading-snug">{theme.label}</div>
-                                    <div className="mt-auto flex items-center gap-2">
+                                    <div className="mt-auto flex flex-wrap items-center gap-2">
                                         {example && (
                                             <Link
                                                 onClick={() => openPeek(example.id)}

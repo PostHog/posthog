@@ -26,7 +26,7 @@ function HealthFront({ onChannels }: { onChannels: () => void }): JSX.Element {
     const used = EMAIL_LIMIT.usedToday / EMAIL_LIMIT.dailyLimit
     return (
         <div className="flex h-full flex-col gap-3 p-4">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
                 <h3 className="m-0 text-sm font-semibold">Messaging health</h3>
                 {health.status === 'healthy' ? (
                     <LemonTag type="success" size="small" icon={<IconCheckCircle />}>
