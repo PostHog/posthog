@@ -46,6 +46,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     _NoRedirectSession,
     format_datetime,
+    frozen,
     incremental_field,
     make_tracked_adapter,
     parse_datetime_value,
@@ -102,7 +103,7 @@ class FileMakerAuth:
         return tuple(value for value in (self.password, self.api_key) if value)
 
 
-@dataclasses.dataclass
+@frozen
 class FileMakerResumeConfig:
     """Keyset position after the last page the pipeline received."""
 
