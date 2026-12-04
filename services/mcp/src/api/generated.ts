@@ -160701,7 +160701,7 @@ export namespace Schemas {
 
     export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string;
     /**

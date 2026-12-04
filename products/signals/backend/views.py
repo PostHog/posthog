@@ -275,6 +275,7 @@ from products.signals.backend.report_read_state import (
 )
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
+    DEFAULT_CREATED_AFTER_DAYS as REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS,
     search_enabled as report_search_enabled,
     search_reports,
 )
@@ -2333,9 +2334,10 @@ class SignalReportViewSet(
         summary="Search inbox reports",
         description=(
             "Rank the project's inbox reports by how well they match a query, best match first. A hybrid search "
-            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports "
-            "older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no "
-            "pages: rephrase the query for different results."
+            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers "
+            "reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 "
+            "months can match on keywords only. Returns at most 25 results, with no total count and no pages: "
+            "rephrase the query for different results."
         ),
         operation_id="signals_reports_search",
     )
@@ -2354,9 +2356,10 @@ class SignalReportViewSet(
         if trial_store_for_request(request, self.team_id) is not None:
             raise exceptions.PermissionDenied("Private scout trials cannot search inbox reports.")
         query = request.validated_query_data
-        reports = self.get_queryset()
-        if query.get("created_after") is not None:
-            reports = reports.filter(created_at__gte=query["created_after"])
+        created_after = query.get("created_after") or timezone.now() - timedelta(
+            days=REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS
+        )
+        reports = self.get_queryset().filter(created_at__gte=created_after)
         try:
             result = search_reports(
                 self.team,
