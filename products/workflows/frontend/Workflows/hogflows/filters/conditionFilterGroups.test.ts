@@ -85,6 +85,7 @@ describe('conditionFilterGroups', () => {
             },
             expected: [],
         },
+        { case: 'nothing when an event trigger has no filters', trigger: { type: 'event' }, expected: [] },
         { case: 'nothing for a schedule trigger', trigger: { type: 'schedule' }, expected: [] },
         { case: 'nothing when no trigger is set', trigger: undefined, expected: [] },
     ])('scopes condition event properties to $case', ({ trigger, expected }) => {

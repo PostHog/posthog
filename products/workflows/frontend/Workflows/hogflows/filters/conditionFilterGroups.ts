@@ -36,11 +36,13 @@ export function fromConditionFilterGroups(groups: ConditionFilterGroups): AnyPro
 
 // A condition reads the event that started the run. Without a fixed set of stored trigger events,
 // returns nothing so the property list stays unscoped.
-export function conditionTriggerEventNames(trigger: HogFlow['trigger']): string[] {
+export function conditionTriggerEventNames(trigger: HogFlow['trigger'] | null | undefined): string[] {
     if (trigger?.type !== 'event') {
         return []
     }
-    const { events = [], actions = [] } = trigger.filters
+    // Drafts saved over the API can store an event trigger without filters.
+    const events = trigger.filters?.events ?? []
+    const actions = trigger.filters?.actions ?? []
     if (actions.length > 0 || events.length === 0 || events.some((event) => !event?.id)) {
         return []
     }

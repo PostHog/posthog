@@ -39,8 +39,8 @@ export function HogFlowConditionFilters({
     setFilters,
 }: HogFlowConditionFiltersProps): JSX.Element {
     const filterGroupsEnabled = useFeatureFlag('WORKFLOWS_CONDITION_FILTER_GROUPS')
-    const { workflow } = useValues(workflowLogic)
-    const eventNames = useMemo(() => conditionTriggerEventNames(workflow?.trigger), [workflow?.trigger])
+    const { triggerAction } = useValues(workflowLogic)
+    const eventNames = useMemo(() => conditionTriggerEventNames(triggerAction?.config), [triggerAction?.config])
     const properties = filters?.properties as AnyPropertyFilter[] | ConditionFilterGroups | undefined
 
     // A condition saved with groups keeps the group editor when the flag is off, because the flat

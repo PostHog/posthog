@@ -5,6 +5,8 @@ import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
 import { recentTaxonomicFiltersLogic } from 'lib/components/TaxonomicFilter/recentTaxonomicFiltersLogic'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { MockResolverInfo } from '~/mocks/utils'
@@ -14,7 +16,7 @@ import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
 import { initKeaTests } from '~/test/init'
 import { mockActionDefinition, mockGetEventDefinitions, mockGetPropertyDefinitions } from '~/test/mocks'
 
-import { workflowLogic } from '../../workflowLogic'
+import { TRIGGER_NODE_ID, workflowLogic } from '../../workflowLogic'
 import { HogFlowConditionFilters } from './HogFlowConditionFilters'
 
 jest.mock('lib/components/AutoSizer', () => ({
@@ -52,11 +54,9 @@ describe('HogFlowConditionFilters', () => {
         const logic = workflowLogic({ id: 'new' })
         unmountWorkflowLogic = logic.mount()
         await expectLogic(logic).toFinishAllListeners()
-        logic.actions.setWorkflowInfo({
-            trigger: {
-                type: 'event',
-                filters: { events: [{ id: 'order placed', name: 'Order placed', type: 'events' }] },
-            },
+        logic.actions.setWorkflowActionConfig(TRIGGER_NODE_ID, {
+            type: 'event',
+            filters: { events: [{ id: 'order placed', name: 'Order placed', type: 'events' }] },
         })
     })
 
@@ -66,25 +66,40 @@ describe('HogFlowConditionFilters', () => {
         cleanup()
     })
 
-    it('lists the properties of the trigger event when adding a branch filter', async () => {
-        render(
-            <Provider>
-                <HogFlowConditionFilters filtersKey="trigger-scope" filters={{}} setFilters={jest.fn()} />
-            </Provider>
-        )
+    it.each([
+        {
+            editor: 'flat editor',
+            filterGroups: false,
+            openTestId: 'new-prop-filter-HogFlowPropertyFilters.trigger-scope',
+        },
+        { editor: 'filter group editor', filterGroups: true, openTestId: 'property-select-toggle-0' },
+    ])(
+        'lists the properties of the trigger event when adding a filter in the $editor',
+        async ({ filterGroups, openTestId }) => {
+            if (filterGroups) {
+                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_CONDITION_FILTER_GROUPS], {
+                    [FEATURE_FLAGS.WORKFLOWS_CONDITION_FILTER_GROUPS]: true,
+                })
+            }
+            render(
+                <Provider>
+                    <HogFlowConditionFilters filtersKey="trigger-scope" filters={{}} setFilters={jest.fn()} />
+                </Provider>
+            )
 
-        fireEvent.click(screen.getByTestId('new-prop-filter-HogFlowPropertyFilters.trigger-scope'))
-        fireEvent.click(await screen.findByTestId('taxonomic-category-dropdown-trigger-pill'))
-        fireEvent.click(await screen.findByTestId('taxonomic-category-dropdown-item-event_properties'))
+            fireEvent.click(await screen.findByTestId(openTestId))
+            fireEvent.click(await screen.findByTestId('taxonomic-category-dropdown-trigger-pill'))
+            fireEvent.click(await screen.findByTestId('taxonomic-category-dropdown-item-event_properties'))
 
-        await waitFor(() => {
-            expect(
-                propertyDefinitionUrls.some(
-                    (url) =>
-                        url.searchParams.get('filter_by_event_names') === 'true' &&
-                        url.searchParams.get('event_names') === JSON.stringify(['order placed'])
-                )
-            ).toBe(true)
-        })
-    })
+            await waitFor(() => {
+                expect(
+                    propertyDefinitionUrls.some(
+                        (url) =>
+                            url.searchParams.get('filter_by_event_names') === 'true' &&
+                            url.searchParams.get('event_names') === JSON.stringify(['order placed'])
+                    )
+                ).toBe(true)
+            })
+        }
+    )
 })
