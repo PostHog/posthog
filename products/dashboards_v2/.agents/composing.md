@@ -267,7 +267,7 @@ createChartPanel({
 })
 ```
 
-The `edit` entry opens the panel beside the dashboard where a person changes the kind of chart and its options. A host that removes `chart-type` or `chart-options` removes `edit` too, since the panel offers both.
+A chart tile also has an Edit button beside its menu button. It opens the panel beside the dashboard where a person changes the kind of chart and its options. It is not a menu entry, so `tileActions` cannot remove it. It is disabled when `disabledReasonFor('setPanelConfig')` gives a reason.
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 

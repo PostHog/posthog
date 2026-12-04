@@ -37,7 +37,7 @@ export type PanelDefinition<Config, Type extends string = string> = PanelSpec<Co
     /** Controls in the tile's header, beside the title, such as an interval picker or an "Open as insight" button. */
     HeaderExtra?: ComponentType<{ panel: ContentPanel<Config> }>
     Footer?: ComponentType<{ panel: ContentPanel<Config> }>
-    /** Shown in the panel beside the dashboard that the tile's Edit entry opens. Without it, the tile has no Edit entry. */
+    /** Shown in the panel beside the dashboard that the tile's Edit button opens. Without it, the tile has no Edit button. */
     Editor?: ComponentType<PanelEditorProps<Config>>
     /**
      * Receives the tile's own built-in actions and returns the list to show. Use it to add entries, such as a chart's

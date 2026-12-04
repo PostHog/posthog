@@ -27,22 +27,9 @@ import { backgroundColorAction, colorThemeAction, showAction } from './appearanc
  * options. It is the whole menu of a tile shown outside a dashboard.
  */
 export function useContentTileActions(id: string, panel: SavedPanel): MenuAction[] {
-    const { panels, disabledReasonFor, onEdit, tileActions, refreshTile, showEditor } = useDashboard()
+    const { panels, disabledReasonFor, onEdit, tileActions, refreshTile } = useDashboard()
     const definition = findPanel(panels, panel.type)
     const actions = useTileImageActions(id)
-    if (definition?.Editor) {
-        actions.unshift({
-            key: 'edit',
-            label: 'Edit',
-            dataAttr: 'dashboard-v2-tile-edit',
-            disabledReason: disabledReasonFor('setPanelConfig'),
-            onSelect: () => {
-                // pinned: analytics event and property names. Renaming them breaks the insights that read them.
-                posthog.capture('dashboard v2 tile editor opened', { panel_type: panel.type })
-                showEditor(id)
-            },
-        })
-    }
     if (definition?.refreshable(panel)) {
         actions.unshift({
             key: 'refresh',

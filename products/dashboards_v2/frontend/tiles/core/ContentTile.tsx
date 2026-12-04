@@ -27,6 +27,7 @@ import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
 import { DescriptionIcon } from './DescriptionIcon'
+import { EditTileButton, type TileEditControl } from './EditTileButton'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
 import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
@@ -88,6 +89,7 @@ export function ContentTile({
     actions = NO_ACTIONS,
     placementActions = NO_ACTIONS,
     editable = false,
+    editControl,
     setConfig,
 }: {
     panel: SavedPanel
@@ -98,6 +100,8 @@ export function ContentTile({
     /** What a person can do to where the tile sits, such as move or remove it. Left out on a tile outside a dashboard. */
     placementActions?: MenuAction[]
     editable?: boolean
+    /** Adds an Edit button beside the menu button. Left out on a tile whose panel type has no editor. */
+    editControl?: TileEditControl
     /** Lets a panel that edits in place, such as text, save its config. Left out, the panel is read-only. */
     setConfig?: (config: unknown) => void
 }): JSX.Element {
@@ -180,18 +184,23 @@ export function ContentTile({
                                     {description}
                                 </CardDescription>
                             )}
-                            {(HeaderExtra || hasMenu) && (
+                            {(HeaderExtra || hasMenu || editControl) && (
                                 <TileActions menu={hasMenu}>
                                     {HeaderExtra && (
                                         <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
                                             <HeaderExtra panel={panel} />
                                         </ErrorBoundary>
                                     )}
+                                    {editControl && <EditTileButton control={editControl} />}
                                 </TileActions>
                             )}
                         </CardHeader>
                     )}
-                    {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
+                    {!showHeader && (hasMenu || editControl) && (
+                        <TileActions menu={hasMenu} className="dash-ContentTile__float-toolbar">
+                            {editControl && <EditTileButton control={editControl} />}
+                        </TileActions>
+                    )}
                     <CardContent className="dash-ContentTile__body">
                         <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
                             {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
