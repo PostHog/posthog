@@ -3,7 +3,6 @@ import uuid
 import importlib.util
 from itertools import product
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from posthog.test.base import APIBaseTest
 
@@ -16,8 +15,6 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog import urls
-from posthog.api.github_callback.state import load_authorize_state, parse_github_authorize_state_param
-from posthog.api.github_callback.types import FlowKind
 from posthog.api.playwright_setup import delete_events
 from posthog.frontend_views import (
     home,
@@ -25,9 +22,6 @@ from posthog.frontend_views import (
     public_page_metadata_context,
     region_host_from_current_instance,
 )
-from posthog.models.organization import Organization
-from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
-from posthog.models.team import Team
 from posthog.models.user import User, UserType
 from posthog.temporal.codec_server import decode_payloads
 from posthog.views import handler500, metrics_view
@@ -124,51 +118,6 @@ class TestUrls(APIBaseTest):
     def test_integration_connect_redirect_rejects_bad_connect_from(self):
         response = self.client.get(f"/integrations/connect/github/?project_id={self.team.id}&connect_from=evil")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-
-    @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123", SITE_URL="https://us.posthog.com")
-    def test_integration_connect_redirect_discover_starts_github_sign_in(self) -> None:
-        response = self.client.get(
-            f"/integrations/connect/github/?project_id={self.team.id}&connect_from=oauth_setup_step&discover=1",
-            follow=False,
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
-        location = urlparse(response["Location"])
-        self.assertEqual((location.netloc, location.path), ("github.com", "/login/oauth/authorize"))
-        query = parse_qs(location.query)
-        self.assertEqual(query["prompt"], ["select_account"])
-        token, _ = parse_github_authorize_state_param(query["state"][0])
-        assert token is not None
-        stored = load_authorize_state(token, user_id=self.user.id)
-        assert stored is not None
-        assert stored.flow == FlowKind.OAUTH_DISCOVER
-        assert stored.next_url == (
-            "/account-connected/github-integration"
-            f"?provider=github&project_id={self.team.id}&connect_from=oauth_setup_step"
-        )
-
-    def test_integration_connect_redirect_discover_refuses_a_project_outside_the_users_organizations(self) -> None:
-        other_team = Team.objects.create(organization=Organization.objects.create(name="Another company"))
-
-        response = self.client.get(
-            f"/integrations/connect/github/?project_id={other_team.id}&connect_from=oauth_setup_step&discover=1"
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-
-    def test_integration_connect_redirect_discover_enforces_ip_restrictions(self) -> None:
-        OrganizationIPRestrictions.objects.create(organization=self.organization, ip_restrictions=["203.0.113.0/24"])
-        selected, _, selected_team = Organization.objects.bootstrap(self.user, name="Other organization")
-        self.user.current_organization = selected
-        self.user.current_team = selected_team
-        self.user.save(update_fields=["current_organization", "current_team"])
-
-        response = self.client.get(
-            f"/integrations/connect/github/?project_id={self.team.id}&connect_from=oauth_setup_step&discover=1",
-            REMOTE_ADDR="198.51.100.7",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_unauthenticated_routes_get_loaded_on_the_frontend(self):
         self.client.logout()

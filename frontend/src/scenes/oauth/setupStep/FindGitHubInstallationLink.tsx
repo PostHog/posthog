@@ -5,10 +5,10 @@ import { Link } from 'lib/lemon-ui/Link'
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 export function FindGitHubInstallationLink(): JSX.Element | null {
-    const { findGitHubInstallationUrl, showFindGitHubInstallation } = useValues(setupStepGitHubLogic)
-    const { gitHubFindOpened } = useActions(setupStepGitHubLogic)
+    const { showFindGitHubInstallation, findingGitHubInstallation } = useValues(setupStepGitHubLogic)
+    const { findGitHubInstallation } = useActions(setupStepGitHubLogic)
 
-    if (!showFindGitHubInstallation || !findGitHubInstallationUrl) {
+    if (!showFindGitHubInstallation) {
         return null
     }
 
@@ -16,10 +16,8 @@ export function FindGitHubInstallationLink(): JSX.Element | null {
         <span className="text-xs text-secondary">
             <span>Already installed the PostHog GitHub App?</span>{' '}
             <Link
-                to={findGitHubInstallationUrl}
-                target="_blank"
-                disableClientSideRouting
-                onClick={() => gitHubFindOpened()}
+                onClick={() => findGitHubInstallation()}
+                disabled={findingGitHubInstallation}
                 data-attr="oauth-setup-step-find-github-installation"
             >
                 Find your installation

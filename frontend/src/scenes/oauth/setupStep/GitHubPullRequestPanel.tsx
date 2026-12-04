@@ -26,8 +26,14 @@ export function GitHubPullRequestPanel(): JSX.Element {
         pullRequestRunLoading,
         pullRequestError,
     } = useValues(setupStepGitHubLogic)
-    const { loadGitHubIntegrations, gitHubConnectOpened, setRepository, startPullRequest, retryPullRequest } =
-        useActions(setupStepGitHubLogic)
+    const {
+        loadGitHubIntegrations,
+        refreshGitHub,
+        gitHubConnectOpened,
+        setRepository,
+        startPullRequest,
+        retryPullRequest,
+    } = useActions(setupStepGitHubLogic)
 
     return (
         <>
@@ -114,7 +120,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
                             <LemonButton
                                 type="tertiary"
                                 size="xsmall"
-                                onClick={() => loadGitHubIntegrations()}
+                                onClick={() => refreshGitHub()}
                                 loading={githubIntegrationsLoading}
                                 data-attr="oauth-setup-step-check-github"
                             >

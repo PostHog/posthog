@@ -3,6 +3,8 @@ import { MOCK_DEFAULT_USER, MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.m
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
+import { dayjs } from 'lib/dayjs'
 import { userLogic } from 'scenes/userLogic'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
@@ -32,6 +34,16 @@ const GITHUB_INTEGRATION = {
 
 const STARTED_RUN = { run_id: '0189c5a2-0000-0000-0000-000000000001', status: 'created', url: '/project/1/wizard/runs' }
 
+const EXISTING_INSTALLATION = {
+    installation_id: '777',
+    account_name: 'example',
+    account_type: 'Organization',
+    source_team_id: null,
+    source_team_name: null,
+}
+
+const GITHUB_SIGN_IN_URL = 'https://github.com/login/oauth/authorize?state=synthetic'
+
 const capturedProperties = (event: string): unknown[] =>
     jest
         .mocked(posthog.capture)
@@ -45,7 +57,9 @@ describe('setupStepGitHubLogic', () => {
     let installResponse: [number, Record<string, unknown>]
     let installRequests: { projectId: string; body: Record<string, unknown> }[]
     let availableInstallations: Record<string, unknown>[]
+    let availableInstallationsStatus: number
     let availableInstallationLookups: number
+    let startRequests: Record<string, unknown>[]
     let linkResponse: [number, Record<string, unknown>]
     let linkRequests: { projectId: string; body: Record<string, unknown> }[]
 
@@ -55,7 +69,9 @@ describe('setupStepGitHubLogic', () => {
         installResponse = [201, STARTED_RUN]
         installRequests = []
         availableInstallations = []
+        availableInstallationsStatus = 200
         availableInstallationLookups = 0
+        startRequests = []
         linkResponse = [200, GITHUB_INTEGRATION]
         linkRequests = []
         useMocks({
@@ -67,7 +83,7 @@ describe('setupStepGitHubLogic', () => {
                 '/api/projects/:team_id/integrations/github/available_installations/': () => {
                     availableInstallationLookups += 1
                     return [
-                        200,
+                        availableInstallationsStatus,
                         {
                             installations: availableInstallations,
                             personal_github_connected: true,
@@ -80,6 +96,10 @@ describe('setupStepGitHubLogic', () => {
                 },
             },
             post: {
+                '/api/users/@me/integrations/github/start/': async ({ request }) => {
+                    startRequests.push((await request.json()) as Record<string, unknown>)
+                    return [200, { install_url: GITHUB_SIGN_IN_URL, connect_flow: 'oauth_discover' }]
+                },
                 '/api/projects/:team_id/integrations/github/link_existing/': async ({ params, request }) => {
                     linkRequests.push({
                         projectId: String(params.team_id),
@@ -153,9 +173,6 @@ describe('setupStepGitHubLogic', () => {
         expect(logic.values.connectGitHubUrl).toBe(
             `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}`
         )
-        expect(logic.values.findGitHubInstallationUrl).toBe(
-            `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}&discover=1`
-        )
 
         integrations = [GITHUB_INTEGRATION]
         await expectLogic(logic, () => logic.actions.loadGitHubIntegrations()).toDispatchActions([
@@ -180,15 +197,7 @@ describe('setupStepGitHubLogic', () => {
     })
 
     it('looks up existing installations only once GitHub is chosen, then links one to the granted project', async () => {
-        availableInstallations = [
-            {
-                installation_id: '777',
-                account_name: 'example',
-                account_type: 'Organization',
-                source_team_id: null,
-                source_team_name: null,
-            },
-        ]
+        availableInstallations = [EXISTING_INSTALLATION]
         await mountLogic()
         expect(availableInstallationLookups).toBe(0)
 
@@ -215,15 +224,7 @@ describe('setupStepGitHubLogic', () => {
 
     it('stays ready to connect another way when linking an existing installation is refused', async () => {
         silenceKeaLoadersErrors()
-        availableInstallations = [
-            {
-                installation_id: '777',
-                account_name: 'example',
-                account_type: 'Organization',
-                source_team_id: null,
-                source_team_name: null,
-            },
-        ]
+        availableInstallations = [EXISTING_INSTALLATION]
         linkResponse = [400, { type: 'validation_error', code: 'github_adoption_admin_required', detail: 'Refused' }]
         await mountLogic()
         await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
@@ -234,6 +235,74 @@ describe('setupStepGitHubLogic', () => {
             .toDispatchActions(['linkGitHubInstallationFailure'])
             .toMatchValues({ panelState: 'connect', waitingForGitHub: false })
         expect(capturedProperties('oauth_setup_step_github_connected')).toHaveLength(0)
+    })
+
+    it('looks for installations again from Check again, and keeps what it found when a lookup fails', async () => {
+        availableInstallationsStatus = 500
+        await mountLogic()
+        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+            'setGitHubAvailableInstallations',
+        ])
+        expect(logic.values.gitHubInstallationsToLink).toEqual([])
+
+        availableInstallationsStatus = 200
+        availableInstallations = [EXISTING_INSTALLATION]
+        await expectLogic(logic, () => logic.actions.refreshGitHub()).toDispatchActions([
+            'setGitHubAvailableInstallations',
+        ])
+        expect(logic.values.gitHubInstallationsToLink.map((installation) => installation.installation_id)).toEqual([
+            '777',
+        ])
+
+        availableInstallationsStatus = 500
+        await expectLogic(logic, () => logic.actions.refreshGitHub()).toDispatchActions([
+            'setGitHubAvailableInstallations',
+        ])
+        expect(logic.values.gitHubInstallationsToLink.map((installation) => installation.installation_id)).toEqual([
+            '777',
+        ])
+    })
+
+    it('opens GitHub sign-in for the granted project in a tab it opens during the click', async () => {
+        const gitHubTab = { opener: window as Window | null, location: { href: '' }, close: jest.fn() }
+        const open = jest.spyOn(window, 'open').mockReturnValue(gitHubTab as unknown as Window)
+        await mountLogic()
+
+        await expectLogic(logic, () => logic.actions.findGitHubInstallation())
+            .toDispatchActions(['gitHubFindOpened'])
+            .toMatchValues({ waitingForGitHub: true, findingGitHubInstallation: false })
+
+        expect(startRequests).toEqual([
+            {
+                team_id: GRANTED_PROJECT.id,
+                discover: true,
+                next: `/account-connected/github-integration?provider=github&project_id=${GRANTED_PROJECT.id}&connect_from=oauth_setup_step`,
+            },
+        ])
+        expect(gitHubTab.location.href).toBe(GITHUB_SIGN_IN_URL)
+        expect(gitHubTab.opener).toBeNull()
+        open.mockRestore()
+    })
+
+    it('asks the person to sign in again before opening GitHub when their sign-in is about to expire', async () => {
+        const open = jest.spyOn(window, 'open')
+        timeSensitiveAuthenticationLogic.mount()
+        userLogic.actions.loadUserSuccess({
+            ...MOCK_DEFAULT_USER,
+            organizations: [...MOCK_DEFAULT_USER.organizations, OTHER_ORGANIZATION],
+            sensitive_session_expires_at: dayjs().add(1, 'minute').toISOString(),
+        })
+        await mountLogic()
+
+        await expectLogic(logic, () => logic.actions.findGitHubInstallation()).toDispatchActions([
+            'findGitHubInstallationFailure',
+        ])
+
+        expect(timeSensitiveAuthenticationLogic.values.showAuthenticationModal).toBe(true)
+        expect(open).not.toHaveBeenCalled()
+        expect(startRequests).toEqual([])
+        open.mockRestore()
+        timeSensitiveAuthenticationLogic.unmount()
     })
 
     it('loads the GitHub connection when the project list arrives after the step opened', async () => {
