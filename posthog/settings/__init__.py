@@ -167,6 +167,11 @@ HOGQL_MATERIALIZED_CTE_SUPPORTED: bool = get_from_env("HOGQL_MATERIALIZED_CTE_SU
 
 HOGQL_INCREASED_MAX_EXECUTION_TIME: int = get_from_env("HOGQL_INCREASED_MAX_EXECUTION_TIME", 600, type_cast=int)
 
+# How a HogQL database build reads a team's warehouse rows. "off" fetches them on every build.
+# "shadow" also fetches on every build, and compares the fetch with the fingerprint-checked cache.
+# "on" serves them from that cache while their Postgres fingerprint is unchanged.
+HOGQL_WAREHOUSE_ROWS_CACHE_MODE: str = get_from_env("HOGQL_WAREHOUSE_ROWS_CACHE_MODE", "off")
+
 HOGQL_EXECUTE_THROUGH_REQUEST: bool = TEST and get_from_env(
     "HOGQL_EXECUTE_THROUGH_REQUEST", False, type_cast=str_to_bool
 )

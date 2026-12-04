@@ -7,6 +7,7 @@ import threading
 import dataclasses
 from collections.abc import Callable, Collection
 from contextlib import suppress
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Literal, Optional, cast
 
@@ -21,6 +22,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
 from parameterized import param, parameterized
+from prometheus_client import REGISTRY
 from pydantic import BaseModel
 
 from posthog.schema import (
@@ -34,6 +36,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database import warehouse_rows_cache
 from posthog.hogql.database.database import (
     _CATALOG_PICKLE_MODULE_PREFIXES,
     _CATALOG_PICKLE_MODULES,
@@ -72,6 +75,7 @@ from posthog.hogql.database.postgres_table import PostgresTable
 from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
 from posthog.hogql.database.schema.sessions_v2 import RawSessionsTableV2
+from posthog.hogql.database.schema.sessions_v3 import SessionsTableV3
 from posthog.hogql.database.schema.traffic_type import (
     create_is_bot_field,
     create_traffic_type_field,
@@ -85,6 +89,11 @@ from posthog.hogql.database.sources_cache import (
     get_or_fetch_sources,
 )
 from posthog.hogql.database.utils import _cached_join_field_chain, get_join_field_chain
+from posthog.hogql.database.warehouse_rows_cache import (
+    WarehouseRowsCacheMode,
+    clear_warehouse_rows_cache,
+    get_warehouse_rows,
+)
 from posthog.hogql.errors import ExposedHogQLError, QueryError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
@@ -92,6 +101,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types_from_table
 from posthog.hogql.test.utils import pretty_print_in_tests
+from posthog.hogql.timings import HogQLTimings
 
 from posthog.constants import AvailableFeature
 from posthog.models.group_type_mapping import get_group_types_for_project, invalidate_group_types_cache
@@ -107,7 +117,7 @@ from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
-from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_modeling.backend.facade.models import DataWarehouseManagedViewSet, DataWarehouseSavedQuery
 from products.data_tools.backend.models.expression import DataWarehouseExpression
 from products.data_tools.backend.models.join import DataWarehouseJoin
 from products.event_definitions.backend.models import PropertyDefinition
@@ -123,7 +133,7 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
 )
-from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
+from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind, ExternalDataSourceType
 
 
 def _collect_mutable_object_ids(obj: Any, ids: set[int]) -> None:
@@ -5615,6 +5625,256 @@ class TestCachedTeamFlag(TestCase):
                 thread.join()
 
         assert errors == []
+
+
+def _warehouse_rows_cache_events(mode: str, result: str) -> float:
+    return (
+        REGISTRY.get_sample_value("hogql_database_warehouse_rows_cache_total", {"mode": mode, "result": result}) or 0.0
+    )
+
+
+def _rename_view_with_queryset_update(test: "TestWarehouseRowsCache") -> None:
+    DataWarehouseSavedQuery.objects.filter(team_id=test.team.pk, name="cached_view").update(name="renamed_view")
+
+
+def _set_team_modifiers_with_raw_sql(test: "TestWarehouseRowsCache") -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"UPDATE {Team._meta.db_table} SET modifiers = %s WHERE id = %s",
+            [json.dumps({"sessionTableVersion": "v3"}), test.team.pk],
+        )
+
+
+def _rename_table_with_bulk_update(test: "TestWarehouseRowsCache") -> None:
+    table = DataWarehouseTable.raw_objects.get(team_id=test.team.pk, name="cached_table")
+    table.name = "bulk_renamed_table"
+    DataWarehouseTable.raw_objects.bulk_update([table], ["name"])
+
+
+def _hard_delete_join(test: "TestWarehouseRowsCache") -> None:
+    DataWarehouseJoin.objects.filter(team_id=test.team.pk, field_name="cached_join").delete()
+
+
+def _soft_delete_table(test: "TestWarehouseRowsCache") -> None:
+    DataWarehouseTable.raw_objects.filter(team_id=test.team.pk, name="cached_table").update(deleted=True)
+
+
+def _undelete_table(test: "TestWarehouseRowsCache") -> None:
+    DataWarehouseTable.raw_objects.filter(team_id=test.team.pk, name="cached_table").update(deleted=False)
+
+
+def _insert_expression(test: "TestWarehouseRowsCache") -> None:
+    with team_scope(test.team.pk, canonical=True):
+        DataWarehouseExpression.objects.create(
+            team=test.team, table_name="events", field_name="doubled_event", expression="concat(event, event)"
+        )
+
+
+@override_settings(HOGQL_WAREHOUSE_ROWS_CACHE_MODE="on")
+class TestWarehouseRowsCache(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(clear_warehouse_rows_cache)
+
+    def build(self, team_id: int | None = None) -> Database:
+        # By id, so each build reads the team row as it is now.
+        return Database.create_for(team_id=team_id or self.team.pk, user=self.user)
+
+    def _create_catalog(self) -> None:
+        credential = DataWarehouseCredential.objects.create(access_key="key", access_secret="secret", team=self.team)
+        DataWarehouseTable.objects.create(
+            name="cached_table", team=self.team, columns={"id": "String"}, credential=credential, url_pattern=""
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="cached_view",
+            query={"query": "SELECT id FROM cached_table"},
+            columns={"id": "String"},
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="event",
+            joining_table_name="cached_table",
+            joining_table_key="id",
+            field_name="cached_join",
+            configuration={"experiments_optimized": False},
+        )
+
+    @parameterized.expand(
+        [
+            param(
+                "queryset_update_of_saved_query",
+                write=_rename_view_with_queryset_update,
+                shows_write=lambda db: db.has_table("renamed_view"),
+            ),
+            param(
+                "raw_sql_update_of_team_modifiers",
+                write=_set_team_modifiers_with_raw_sql,
+                shows_write=lambda db: isinstance(db.get_table("sessions"), SessionsTableV3),
+            ),
+            param(
+                "bulk_update_of_table",
+                write=_rename_table_with_bulk_update,
+                shows_write=lambda db: db.has_table("bulk_renamed_table"),
+            ),
+            param(
+                "hard_delete_of_join",
+                write=_hard_delete_join,
+                shows_write=lambda db: "cached_join" not in db.get_table("events").fields,
+            ),
+            param(
+                "soft_delete_of_table",
+                write=_soft_delete_table,
+                shows_write=lambda db: not db.has_table("cached_table"),
+            ),
+            param(
+                "undelete_of_table",
+                prepare=_soft_delete_table,
+                write=_undelete_table,
+                shows_write=lambda db: db.has_table("cached_table"),
+            ),
+            param(
+                "insert_of_expression",
+                write=_insert_expression,
+                shows_write=lambda db: "doubled_event" in db.get_table("events").fields,
+            ),
+        ]
+    )
+    def test_build_sees_a_write_made_after_the_rows_were_cached(
+        self,
+        _name: str,
+        write: Callable[["TestWarehouseRowsCache"], None],
+        shows_write: Callable[[Database], bool],
+        prepare: Callable[["TestWarehouseRowsCache"], None] | None = None,
+    ) -> None:
+        self._create_catalog()
+        if prepare is not None:
+            prepare(self)
+        before = self.build()
+        hits = _warehouse_rows_cache_events("on", "hit")
+        assert not shows_write(self.build())
+        assert _warehouse_rows_cache_events("on", "hit") == hits + 1
+
+        write(self)
+
+        assert not shows_write(before)
+        assert shows_write(self.build())
+
+    def test_expression_written_under_the_parent_team_reaches_a_child_environment(self) -> None:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        assert "doubled_event" not in self.build(child.pk).get_table("events").fields
+
+        _insert_expression(self)
+
+        assert "doubled_event" in self.build(child.pk).get_table("events").fields
+
+    def test_managed_viewsets_flag_decides_which_cached_saved_queries_the_build_exposes(self) -> None:
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="managed_view",
+            managed_viewset=DataWarehouseManagedViewSet.objects.create(
+                team=self.team, kind=DataWarehouseManagedViewSetKind.REVENUE_ANALYTICS
+            ),
+            query={"query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+
+        with patch("posthog.hogql.database.database._is_managed_viewset_enabled", return_value=False):
+            flag_off = self.build()
+        hits = _warehouse_rows_cache_events("on", "hit")
+        with patch("posthog.hogql.database.database._is_managed_viewset_enabled", return_value=True):
+            flag_on = self.build()
+
+        assert _warehouse_rows_cache_events("on", "hit") == hits + 1
+        assert not flag_off.has_table("managed_view")
+        assert flag_on.has_table("managed_view")
+
+    def test_rows_fetched_while_a_write_lands_are_not_served_later(self) -> None:
+        fetch = Database._fetch_warehouse_rows
+
+        def fetch_then_write(team: Team, **kwargs: Any) -> Any:
+            rows = fetch(team, **kwargs)
+            DataWarehouseTable.objects.create(
+                name="late_table", team=self.team, columns={"id": "String"}, url_pattern=""
+            )
+            return rows
+
+        with patch.object(Database, "_fetch_warehouse_rows", side_effect=fetch_then_write):
+            during_write = self.build()
+
+        assert not during_write.has_table("late_table")
+        assert self.build().has_table("late_table")
+
+    def test_cache_hit_runs_no_warehouse_queries(self) -> None:
+        self._create_catalog()
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="acme",
+            connection_id="acme",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.HUBSPOT,
+            prefix="acme",
+        )
+        synced_table = DataWarehouseTable.objects.create(
+            name="acme_hubspot_contacts",
+            team=self.team,
+            columns={"id": "String", "company_id": "String"},
+            credential=DataWarehouseCredential.objects.get(team=self.team),
+            url_pattern="",
+            external_data_source=source,
+        )
+        ExternalDataSchema.objects.create(team=self.team, name="contacts", source=source, table=synced_table)
+        Database._fetch_sources(team=self.team, user=self.user)
+
+        with self.assertNumQueries(1):  # the fingerprint statement
+            result = get_warehouse_rows(
+                self.team,
+                partial(Database._fetch_warehouse_rows, self.team, timings=HogQLTimings()),
+                mode=WarehouseRowsCacheMode.ON,
+            )
+        sources = Database._fetch_sources(team=self.team, user=self.user)
+
+        with self.assertNumQueries(0):
+            database = Database._build_from_sources(sources)
+            for name in database.get_warehouse_table_names() + database.get_view_names():
+                database.get_table(name)
+
+        assert result.shared
+        assert database.has_table("cached_view")
+
+    def test_builds_from_one_cached_entry_do_not_share_state(self) -> None:
+        self._create_catalog()
+        first = self.build()
+        second = self.build()
+
+        first.get_table("cached_table").fields["injected"] = StringDatabaseField(name="injected")
+        first_join = cast(LazyJoin, first.get_table("events").fields["cached_join"])
+        first_join.resolver_params["configuration"]["experiments_optimized"] = True
+
+        second_join = cast(LazyJoin, second.get_table("events").fields["cached_join"])
+        assert "injected" not in second.get_table("cached_table").fields
+        assert second_join.resolver_params["configuration"] == {"experiments_optimized": False}
+        assert "injected" not in self.build().get_table("cached_table").fields
+
+    @parameterized.expand([("unchanged_team", False, "hit_match"), ("corrupted_cache", True, "hit_mismatch")])
+    @override_settings(HOGQL_WAREHOUSE_ROWS_CACHE_MODE="shadow")
+    def test_shadow_mode_compares_the_cache_with_a_fresh_fetch(
+        self, _name: str, corrupt_cache: bool, expected_result: str
+    ) -> None:
+        self._create_catalog()
+        self.build()
+        if corrupt_cache:
+            (entry,) = warehouse_rows_cache._cache.values()
+            entry.rows.tables[0].name = "corrupted"
+        expected = _warehouse_rows_cache_events("shadow", expected_result)
+
+        database = self.build()
+
+        assert _warehouse_rows_cache_events("shadow", expected_result) == expected + 1
+        # Shadow mode builds from the fresh fetch, never from the cache.
+        assert database.has_table("cached_table")
 
 
 class TestSourcesCacheConcurrency(TestCase):
