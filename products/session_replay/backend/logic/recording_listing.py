@@ -18,8 +18,11 @@ from posthog.models.comment import Comment
 from posthog.models.person.util import get_persons_mapped_by_distinct_id
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 
+from products.session_replay.backend.facade.contracts import RecordingsPage
+from products.session_replay.backend.logic.recording_contracts import recording_from_model
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.queries.combine_session_ids_for_filtering import combine_session_id_filters
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 tracer = trace.get_tracer(__name__)
@@ -61,6 +64,11 @@ def get_session_ids_from_comment_search(team: Team, comment_filter: RecordingPro
         raise ValidationError("Unsupported operator for comment search: " + str(operator))
 
     return list(base_query.values_list("item_id", flat=True).distinct())
+
+
+def commented_session_ids(team: Team, query: RecordingsQuery) -> list[str] | None:
+    """The query's session ids narrowed to sessions with a comment matching its comment filter."""
+    return combine_session_id_filters(get_session_ids_from_comment_search(team, query.comment_text), query.session_ids)
 
 
 @frozen
@@ -328,4 +336,28 @@ def _viewed_session_ids_to_exclude(
         queryset.values_list("session_id", flat=True)
         .distinct()
         .order_by("session_id")[:MAX_VIEWED_SESSION_IDS_TO_EXCLUDE]
+    )
+
+
+def list_recordings(
+    query: RecordingsQuery,
+    user: User | None,
+    team: Team,
+    allow_event_property_expansion: bool = False,
+    bypass_date_window_for_session_ids: bool = False,
+    allow_combined_event_filters: bool = False,
+) -> RecordingsPage:
+    result = list_recordings_from_query(
+        query=query,
+        user=user,
+        team=team,
+        allow_event_property_expansion=allow_event_property_expansion,
+        bypass_date_window_for_session_ids=bypass_date_window_for_session_ids,
+        allow_combined_event_filters=allow_combined_event_filters,
+    )
+    return RecordingsPage(
+        recordings=[recording_from_model(recording) for recording in result.recordings],
+        has_next=result.more_recordings_available,
+        next_cursor=result.next_cursor,
+        timings_header=result.timings_header,
     )

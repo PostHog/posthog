@@ -1,5 +1,6 @@
 """What other products ask of session replay's recordings and playlists, behind the facade."""
 
+import dataclasses
 from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal
@@ -19,7 +20,13 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
-from products.session_replay.backend.facade.contracts import RecordingBlock, SavedFilterViews
+from products.session_replay.backend.facade.contracts import (
+    Recording,
+    RecordingBlock,
+    RecordingViewers,
+    SavedFilterViews,
+)
+from products.session_replay.backend.logic.recording_contracts import recording_from_model, recording_person
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (
@@ -210,7 +217,7 @@ def shared_recording_data(
         if found is None:
             return None
         recording = found
-    return SessionRecordingSerializer(recording, context=dict(serializer_context)).data
+    return SessionRecordingSerializer(recording_from_model(recording), context=dict(serializer_context)).data
 
 
 def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:
@@ -219,6 +226,44 @@ def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQ
     )
 
     return run_recordings_list_query(query=query, user=user, team=team, allow_event_property_expansion=False)
+
+
+def get_recording(team: Team, session_id: str) -> Recording:
+    return recording_from_model(SessionRecording.get_or_build(session_id=session_id, team=team))
+
+
+def recording_with_metadata(team: Team, recording: Recording) -> Recording | None:
+    # Only the session and team pick the metadata, and loading it sets every field the row holds.
+    model = SessionRecording(id=recording.id, session_id=recording.session_id, team=team)
+    if not model.load_metadata():
+        return None
+    return recording_from_model(model)
+
+
+def recording_with_person_and_viewers(team: Team, user: User | None, recording: Recording) -> Recording:
+    model = SessionRecording(
+        id=recording.id, session_id=recording.session_id, team=team, distinct_id=recording.distinct_id
+    )
+    model.load_person()
+    person = recording_person(model._person)
+    if user is None:
+        return dataclasses.replace(recording, person=person)
+    viewers = recording_viewers(team, user, recording.session_id)
+    return dataclasses.replace(recording, person=person, viewed=viewers.viewed, viewers=viewers.other_viewers)
+
+
+def recording_viewers(team: Team, user: User, session_id: str) -> RecordingViewers:
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        recording_listing,
+    )
+
+    viewed = recording_listing.current_user_viewed([session_id], user, team)
+    other_viewers = recording_listing.other_users_viewed([session_id], user, team)
+    return RecordingViewers(viewed=session_id in viewed, other_viewers=other_viewers.get(session_id, []))
+
+
+def mark_recording_viewed(team: Team, user: User, session_id: str) -> None:
+    SessionRecordingViewed.objects.get_or_create(team=team, user=user, session_id=session_id)
 
 
 def mark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
