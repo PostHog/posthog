@@ -294,8 +294,12 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         if requested is not None and requested.sessionTableVersion not in (None, SessionTableVersion.AUTO):
             return requested
         stored = self._team.modifiers.get("sessionTableVersion") if isinstance(self._team.modifiers, dict) else None
-        if stored not in (None, SessionTableVersion.AUTO.value) or self._references_sessions_v2_only_field():
+        if stored not in (None, SessionTableVersion.AUTO.value):
             return requested
+        if self._references_sessions_v2_only_field():
+            return (requested or HogQLQueryModifiers()).model_copy(
+                update={"sessionTableVersion": SessionTableVersion.V2}
+            )
         coverage_start = _sessions_v3_coverage_start()
         if coverage_start is None or not self._sessions_v3_flag_enabled():
             return requested

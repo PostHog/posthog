@@ -1,4 +1,7 @@
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional, overload
+
+from django.conf import settings
 
 from posthog.cloud_utils import is_cloud
 from posthog.schema_enums import (
@@ -19,6 +22,12 @@ if TYPE_CHECKING:
     from posthog.schema import HogQLQueryModifiers
 
     from posthog.models import Team, User
+
+
+SESSIONS_V3_NEW_ORGS_FLAG = "sessions-v3-new-orgs"
+
+# A fixed date, not a rolling window, so that an organization never moves back to v2 as it ages.
+SESSIONS_V3_NEW_ORGS_CUTOFF = datetime(2026, 11, 3, tzinfo=UTC)
 
 
 @overload
@@ -145,7 +154,7 @@ def create_default_modifiers_for_team(
     return modifiers
 
 
-def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team"):
+def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") -> None:
     if modifiers.personsOnEventsMode is None:
         modifiers.personsOnEventsMode = team.person_on_events_mode_flag_based_default
 
@@ -170,8 +179,10 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team"):
     if modifiers.bounceRatePageViewMode is None:
         modifiers.bounceRatePageViewMode = BounceRatePageViewMode.COUNT_PAGEVIEWS
 
-    if modifiers.sessionTableVersion is None:
-        modifiers.sessionTableVersion = SessionTableVersion.AUTO
+    if modifiers.sessionTableVersion is None or modifiers.sessionTableVersion == SessionTableVersion.AUTO:
+        modifiers.sessionTableVersion = (
+            SessionTableVersion.V3 if _team_defaults_to_sessions_v3(team) else SessionTableVersion.AUTO
+        )
 
     if modifiers.sessionsV2JoinMode is None:
         modifiers.sessionsV2JoinMode = SessionsV2JoinMode.UUID
@@ -193,6 +204,41 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team"):
 
     if modifiers.sessionPropertyPreAggregation is None:
         modifiers.sessionPropertyPreAggregation = False
+
+
+def _team_defaults_to_sessions_v3(team: "Team") -> bool:
+    # raw_sessions_v3 is complete only from the region's coverage start, so only an organization created on or
+    # after that day is sure to find all of its sessions in v3. The check uses the organization's creation date,
+    # not the team's, so that every project of an organization reads the same table.
+    if not is_cloud():
+        return False
+
+    from posthog.hogql.database.schema.sessions_v3 import (  # noqa: PLC0415 -- the schema module imports this one
+        SESSIONS_V3_COVERAGE_START_BY_REGION,
+    )
+
+    coverage_start = SESSIONS_V3_COVERAGE_START_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper())
+    if coverage_start is None:
+        return False
+
+    from posthog.ph_client import (
+        feature_enabled_or_false,  # noqa: PLC0415 -- keeps the analytics client off django.setup's import path
+    )
+
+    if not feature_enabled_or_false(
+        SESSIONS_V3_NEW_ORGS_FLAG,
+        str(team.uuid),
+        groups={"organization": str(team.organization_id), "project": str(team.id)},
+        group_properties={
+            "organization": {"id": str(team.organization_id)},
+            "project": {"id": str(team.id)},
+        },
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    ):
+        return False
+
+    return team.organization.created_at >= max(coverage_start, SESSIONS_V3_NEW_ORGS_CUTOFF)
 
 
 def set_default_in_cohort_via(modifiers: "HogQLQueryModifiers") -> "HogQLQueryModifiers":

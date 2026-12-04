@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from posthog.test.base import BaseTest
@@ -85,6 +86,49 @@ class TestModifiers(BaseTest):
         ):
             modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(**{modifier: explicit}))
         assert getattr(modifiers, modifier) is expected
+
+    @parameterized.expand(
+        [
+            ("new_org", datetime(2026, 11, 3, tzinfo=UTC), True, "US", True, None, None, "v3"),
+            ("new_org_stored_auto", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "auto", None, "v3"),
+            ("org_before_cutoff", datetime(2026, 11, 2, tzinfo=UTC), True, "US", True, None, None, "auto"),
+            ("team_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", None, "v2"),
+            ("query_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, None, "v2", "v2"),
+            ("flag_off", datetime(2026, 12, 1, tzinfo=UTC), False, "US", True, None, None, "auto"),
+            ("region_without_coverage", datetime(2026, 12, 1, tzinfo=UTC), True, "EU", True, None, None, "auto"),
+            ("self_hosted", datetime(2026, 12, 1, tzinfo=UTC), True, None, False, None, None, "auto"),
+        ]
+    )
+    def test_auto_session_table_version_resolves_to_v3_for_new_orgs(
+        self,
+        _name: str,
+        org_created_at: datetime,
+        flag_on: bool,
+        region: str | None,
+        cloud: bool,
+        team_version: str | None,
+        query_version: str | None,
+        expected: str,
+    ) -> None:
+        self.organization.created_at = org_created_at
+        self.organization.save()
+        if team_version:
+            self.team.modifiers = {"sessionTableVersion": team_version}
+            self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=cloud),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-new-orgs" and flag_on,
+            ),
+            override_settings(CLOUD_DEPLOYMENT=region),
+        ):
+            modifiers = create_default_modifiers_for_team(
+                self.team, HogQLQueryModifiers(sessionTableVersion=query_version)
+            )
+
+        assert modifiers.sessionTableVersion == expected
 
     @override_settings(PERSON_ON_EVENTS_OVERRIDE=False, PERSON_ON_EVENTS_V2_OVERRIDE=False)
     def test_team_modifiers_override(self):
