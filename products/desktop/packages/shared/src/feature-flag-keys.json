@@ -14,6 +14,7 @@
   "DESKTOP_HOME_FLAG": "desktop-home-flag",
   "DESKTOP_WORK_LAYOUT_FLAG": "desktop-work-layout",
   "DISCOVERY_RUN_FLAG": "posthog-code-discovery-run",
+  "ERGO_MODEL_FLAG": "tasks-ergo",
   "FAST_MODE_FLAG": "posthog-desktop-fast-mode",
   "GITLAB_INTEGRATION_FLAG": "posthog-desktop-gitlab-integration",
   "LOCAL_MCP_IMPORT_FLAG": "posthog-code-local-mcp-import",
