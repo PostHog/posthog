@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
@@ -319,25 +320,31 @@ class AuthorizeConfirmView(APIView):
             return Response({"error": "missing_callback"}, status=400)
 
         success_properties: dict[str, object] = {}
-        if paying_partner is not None:
-            # Resolved only once every check above has passed, so a refused confirm leaves no
-            # organization behind.
-            try:
-                team, created = get_or_create_partner_organization_team(
-                    user,
-                    paying_partner,
-                    approved_organization_id=request.data.get("partner_organization_id"),
-                    authorize_organization=lambda organization: enforce_ip_restrictions(
-                        request, user, request.successful_authenticator, organization_id=str(organization.id)
-                    ),
-                )
-            except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
-                return _partner_team_refused_response(confirm_partner, refused)
-            success_properties["partner_organization"] = "created" if created else "reused"
+        try:
+            # The claim runs inside this transaction, so a confirm that loses the pending state to
+            # another tab, an expiry or a newer consent commits no organization or project.
+            with transaction.atomic():
+                if paying_partner is not None:
+                    # Resolved only once every check above has passed, so a refused confirm leaves no
+                    # organization behind.
+                    team, created = get_or_create_partner_organization_team(
+                        user,
+                        paying_partner,
+                        approved_organization_id=request.data.get("partner_organization_id"),
+                        authorize_organization=lambda organization: enforce_ip_restrictions(
+                            request, user, request.successful_authenticator, organization_id=str(organization.id)
+                        ),
+                    )
+                    success_properties["partner_organization"] = "created" if created else "reused"
 
-        code = _claim_pending_auth_code(
-            pending, pending_key, user_id=user.id, org_id=str(team.organization_id), team_id=team.id
-        )
+                code = _claim_pending_auth_code(
+                    pending, pending_key, user_id=user.id, org_id=str(team.organization_id), team_id=team.id
+                )
+                if code is None:
+                    transaction.set_rollback(True)
+        except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
+            return _partner_team_refused_response(confirm_partner, refused)
+
         if code is None:
             capture_provisioning_event("authorize_confirm", "expired_state")
             return Response({"error": "expired_or_invalid_state"}, status=400)

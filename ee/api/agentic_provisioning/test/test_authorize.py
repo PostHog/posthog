@@ -565,16 +565,20 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         self._confirm("state_consume", self.team.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_consume") is None
 
-    def test_confirm_that_loses_a_concurrent_confirm_keeps_no_code(self):
+    @parameterized.expand([("user_picks_the_project", False), ("partner_pays_for_a_new_organization", True)])
+    def test_confirm_that_loses_a_concurrent_confirm_keeps_no_code(self, _name: str, pays_for_customers: bool) -> None:
+        self.partner.update_provisioning(pays_for_customers=pays_for_customers)
         self._set_pending_auth("state_raced", self.user.email)
+        shown = self._pending("state_raced")
+        organization_count, team_count = Organization.objects.count(), Team.objects.count()
         with (
             patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
             patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
         ):
-            res = self._confirm("state_raced", self.team.id)
-        assert res.status_code == 400
-        assert res.json()["error"] == "expired_or_invalid_state"
+            res = self._confirm_as_shown("state_raced", self.team.id, shown=shown)
+        assert (res.status_code, res.json()) == (400, {"error": "expired_or_invalid_state"})
         assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+        assert (Organization.objects.count(), Team.objects.count()) == (organization_count, team_count)
 
     @patch("ee.api.agentic_provisioning.views.authorize.capture_provisioning_event")
     def test_confirm_success_attributes_partner(self, mock_capture_event):
