@@ -354,7 +354,6 @@ class SecondaryMetric:
     # The current stored result, as for `PrimaryMetric.result`. None when no completed result is stored for the metric,
     # which also happens for a while during a recalculation.
     result: MetricResultStats | None
-    # As for `PrimaryMetric.result_from_earlier_settings`.
     result_from_earlier_settings: bool = False
 
 
