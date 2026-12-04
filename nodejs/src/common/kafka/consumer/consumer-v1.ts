@@ -357,6 +357,10 @@ export class KafkaConsumer {
         return this.fatalError !== undefined
     }
 
+    public holdsBatchOnDependencyError(): boolean {
+        return false
+    }
+
     public offsetsStore(topicPartitionOffsets: TopicPartitionOffset[]): void {
         if (this.fatalError) {
             throw new Error('Refusing to store offsets after a background task failed', { cause: this.fatalError })

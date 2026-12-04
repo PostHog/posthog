@@ -459,10 +459,10 @@ export class CdpEventsConsumer<
                     // twice, and a billable invocation would be billed twice.
                     this.deadLetterService.discardPending()
                     this.hogFunctionMonitoringService.discardQueued()
-                    // The consumer holds a batch that fails on a dependency and keeps running, so the
-                    // fence stops the enqueue retries only for an error that ends the consumer. The
-                    // fence never resets, and one aborted on a hold would stop every later retry.
-                    if (!isDependencyError(error)) {
+                    // A consumer that holds a batch on a dependency error keeps running, so the fence
+                    // stops the enqueue retries only for an error that ends the consumer. The fence
+                    // never resets, and one aborted on a hold would stop every later retry.
+                    if (!isDependencyError(error) || !this.kafkaConsumer.holdsBatchOnDependencyError()) {
                         this.retryFence.abort(error)
                     }
                     throw error

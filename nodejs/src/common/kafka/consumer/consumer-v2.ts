@@ -297,6 +297,10 @@ export class KafkaConsumerV2 {
         return this.fatalError !== undefined
     }
 
+    public holdsBatchOnDependencyError(): boolean {
+        return this.config.holdOnDependencyError === true
+    }
+
     public offsetsStore(offsets: TopicPartitionOffset[]): void {
         // Manual offset path used by SessionRecording. Storing offsets after the consumer
         // has revoked the partitions is harmless — librdkafka will reject the store internally.

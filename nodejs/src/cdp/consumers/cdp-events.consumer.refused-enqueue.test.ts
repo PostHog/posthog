@@ -269,6 +269,19 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             },
         },
         {
+            name: 'a later batch failed on a dependency the Kafka consumer does not hold for',
+            retryBudgetMs: LONG_BUDGET_MS,
+            atRefusal: 2,
+            failure: { message: 'Postgres is down' },
+            stop: (consumer: CdpEventsConsumer) => {
+                kafkaConsumerOf(consumer).holdsBatchOnDependencyError.mockReturnValue(false)
+                jest.spyOn(consumer, '_parseKafkaBatch').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                void Promise.resolve(batchHandlerOf(consumer)([])).catch(() => {})
+            },
+        },
+        {
             name: 'the consumer is stopping',
             retryBudgetMs: LONG_BUDGET_MS,
             atRefusal: 2,
