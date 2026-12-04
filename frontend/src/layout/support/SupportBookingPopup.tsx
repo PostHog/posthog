@@ -1,8 +1,6 @@
 import { useValues } from 'kea'
 import { useEffect, useRef, useState } from 'react'
 
-import { LemonModal } from '@posthog/lemon-ui'
-
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
@@ -10,7 +8,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { supportBookingPopupClaimCreate } from 'products/growth/frontend/generated/api'
 
-import { LemonSupportBookingCard, SUPPORT_BOOKING_TITLE } from './SupportBookingCard'
+import { SupportBookingDialog } from './SupportBookingDialog'
 
 export function SupportBookingPopup(): JSX.Element | null {
     const { user } = useValues(userLogic)
@@ -54,15 +52,5 @@ function OrganizationBookingPopup({ organizationId }: { organizationId: string }
         }
     }, [organizationId])
 
-    return (
-        <LemonModal
-            isOpen={open}
-            onClose={() => setOpen(false)}
-            title={SUPPORT_BOOKING_TITLE}
-            width={400}
-            data-attr="onboarding-booking-popup"
-        >
-            {open && <LemonSupportBookingCard placement="popup" />}
-        </LemonModal>
-    )
+    return <SupportBookingDialog open={open} onClose={() => setOpen(false)} />
 }

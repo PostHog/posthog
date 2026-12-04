@@ -1,13 +1,12 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import type { Decorator, Meta, StoryObj } from '@storybook/react'
-import { useActions } from 'kea'
+import { useState } from 'react'
+
+import { LemonButton } from '@posthog/lemon-ui'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { App } from 'scenes/App'
-import { sceneLogic } from 'scenes/sceneLogic'
-import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import {
@@ -31,7 +30,7 @@ import { getTodayHighlightsRetrieveUrl, getTodayPulsePinsRetrieveUrl } from 'pro
 import type { HighlightsApi } from 'products/today/frontend/generated/api.schemas'
 
 import { LemonSupportBookingCard } from './SupportBookingCard'
-import { SupportBookingPopup } from './SupportBookingPopup'
+import { SupportBookingDialog } from './SupportBookingDialog'
 
 const bookingLinkSelector = '[data-attr="onboarding-booking-link"]'
 const popupSelector = '[data-attr="onboarding-booking-popup"]'
@@ -91,9 +90,13 @@ const withHomeUser: Decorator = function HomeUser(Story, { globals }) {
 }
 
 function StandalonePopup(): JSX.Element {
-    const { setScene } = useActions(sceneLogic)
-    useOnMountEffect(() => setScene(Scene.ProjectHomepage, undefined, { params: {}, searchParams: {}, hashParams: {} }))
-    return <SupportBookingPopup />
+    const [open, setOpen] = useState(true)
+    return (
+        <div className="flex min-h-screen items-center justify-center">
+            {!open && <LemonButton onClick={() => setOpen(true)}>Show booking popup</LemonButton>}
+            <SupportBookingDialog open={open} onClose={() => setOpen(false)} />
+        </div>
+    )
 }
 
 const meta = {
@@ -117,7 +120,6 @@ export const SidebarCard: Story = {
 }
 
 export const Popup: Story = {
-    decorators: [eligibleOrganization],
     parameters: {
         layout: 'fullscreen',
         testOptions: { waitForSelector: popupSelector },
