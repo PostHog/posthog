@@ -64,15 +64,17 @@ const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(va
 
 export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
     const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
-    const customText = hasCustomText(inputs.text?.value, inputsSchema)
+    const text = inputs.text?.value
     return inputsSchema
         .filter(({ key, default: defaultValue }) => {
             const value = inputs[key]?.value
-            return (
-                !SHARED_INPUT_KEYS.includes(key) &&
-                isSet(value) &&
-                (!objectsEqual(value, defaultValue) || (key === 'blocks' && customText))
-            )
+            if (SHARED_INPUT_KEYS.includes(key)) {
+                return false
+            }
+            if (key === 'blocks' && hasValue(text) && Array.isArray(value)) {
+                return !objectsEqual(value, hasCustomText(text, inputsSchema) ? [] : defaultValue)
+            }
+            return isSet(value) && !objectsEqual(value, defaultValue)
         })
         .map(({ label }) => label)
 }

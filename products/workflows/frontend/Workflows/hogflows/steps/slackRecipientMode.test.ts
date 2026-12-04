@@ -168,6 +168,18 @@ describe('droppedSlackSettings', () => {
         expect(droppedSlackSettings(stepWith('template-slack', inputs), [...CHANNEL_SCHEMA])).toEqual([])
     })
 
+    it.each([
+        ['saved', []],
+        ['cleared in the editor and not yet saved', '[]'],
+    ])(
+        'names Blocks %s as empty under the default message, since a switch back seeds the default ones',
+        (_, blocks) => {
+            const step = stepWith('template-slack', { slack_workspace: 7, blocks, text: 'Hi' })
+
+            expect(droppedSlackSettings(step, [...CHANNEL_SCHEMA])).toEqual(['Blocks'])
+        }
+    )
+
     it('names Blocks edited in the editor and not yet saved', () => {
         const step = stepWith('template-slack', { blocks: '[{"type": "divider"}]' })
 
