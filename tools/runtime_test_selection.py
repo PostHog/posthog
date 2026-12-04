@@ -268,6 +268,8 @@ class RuntimeTestMap:
         self.unit_ids = {unit: index for index, unit in enumerate(self.units)}
         self.test_files: list[str] = sorted(record["test_files"])
         self.global_unit_ids = frozenset(record["global"])
+        self.source_commit: str | None = record.get("source_commit")
+        self.recorded_at: str | None = record.get("recorded_at")
         self.code_unit_ids_by_file: dict[str, list[int]] = defaultdict(list)
         for index, unit in enumerate(self.units):
             path, _, name = unit.partition("::")
@@ -470,12 +472,14 @@ def main() -> None:
 
     os.chdir(REPO_ROOT)
     map_path = Path(args.map)
-    selector = RuntimeSelector(RuntimeTestMap.load(map_path), ImportGraph.build(REPO_ROOT))
+    test_map = RuntimeTestMap.load(map_path)
+    selector = RuntimeSelector(test_map, ImportGraph.build(REPO_ROOT))
     runtime = selector.select(args.base_ref, args.head_ref, changed_paths(args.base_ref, args.head_ref))
     snob = None
     if args.snob_selection and Path(args.snob_selection).is_file():
         snob = SnobSelection.from_output(json.loads(Path(args.snob_selection).read_text()))
     output = selection_output(runtime, snob, map_path)
+    output["runtime"] |= {"map_source_commit": test_map.source_commit, "map_recorded_at": test_map.recorded_at}
     sys.stdout.write(json.dumps(output, indent=2 if args.pretty else None, sort_keys=True) + "\n")
 
 

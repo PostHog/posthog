@@ -23,6 +23,7 @@ import sys
 import gzip
 import json
 import argparse
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,14 +39,24 @@ def normalized_unit(unit: str) -> str:
 
 
 def write_record(
-    path: Path, *, units: list[str], global_units: set[int], units_by_test_file: dict[str, set[int]]
+    path: Path,
+    *,
+    units: list[str],
+    global_units: set[int],
+    units_by_test_file: dict[str, set[int]],
+    source_commit: str | None = None,
+    recorded_at: str | None = None,
 ) -> None:
-    payload = {
+    payload: dict[str, Any] = {
         "version": FORMAT_VERSION,
         "units": units,
         "global": sorted(global_units),
         "test_files": {test_file: sorted(ids) for test_file, ids in sorted(units_by_test_file.items())},
     }
+    if source_commit is not None:
+        payload["source_commit"] = source_commit
+    if recorded_at is not None:
+        payload["recorded_at"] = recorded_at
     with gzip.open(path, "wt", encoding="utf-8") as handle:
         json.dump(payload, handle, separators=(",", ":"))
 
@@ -76,7 +87,7 @@ class RecordMerger:
         for test_file, ids in record["test_files"].items():
             self.units_by_test_file.setdefault(test_file, set()).update(remap[unit] for unit in ids)
 
-    def write(self, path: Path) -> None:
+    def write(self, path: Path, *, source_commit: str | None = None, recorded_at: str | None = None) -> None:
         if len(self.versions) > 1:
             raise ValueError(f"records mix format versions {sorted(self.versions)}")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +96,8 @@ class RecordMerger:
             units=sorted(self.unit_ids, key=self.unit_ids.__getitem__),
             global_units=self.global_units,
             units_by_test_file=self.units_by_test_file,
+            source_commit=source_commit,
+            recorded_at=recorded_at,
         )
 
 
@@ -108,7 +121,11 @@ def merge_command(args: argparse.Namespace) -> None:
     if args.durations:
         expected = test_files_in_durations(Path(args.durations))
         summary["coverage"] = round(len(expected & merger.units_by_test_file.keys()) / max(len(expected), 1), 4)
-    merger.write(Path(args.output))
+    merger.write(
+        Path(args.output),
+        source_commit=args.source_commit,
+        recorded_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
     sys.stdout.write(json.dumps(summary) + "\n")
     if summary.get("coverage", 1.0) < args.min_coverage:
         raise SystemExit(f"the records cover {summary['coverage']:.1%} of the timed test files")
@@ -123,6 +140,7 @@ def main() -> None:
     merge.add_argument(
         "--durations", help="A .test_durations file; exit nonzero after writing a map that misses too many of its files"
     )
+    merge.add_argument("--source-commit", help="Commit the records were recorded on, stored in the map")
     merge.add_argument("--min-coverage", type=float, default=0.95, help="Share of timed test files the map must hold")
     merge.set_defaults(handler=merge_command)
     args = parser.parse_args()

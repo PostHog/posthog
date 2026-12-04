@@ -5317,6 +5317,7 @@ jobs:
                   python3 tools/runtime_test_map.py merge \
                       --input /tmp/runtime-test-map-records/ \
                       --durations /tmp/test-durations/.test_durations \
+                      --source-commit "$GITHUB_SHA" \
                       --output /tmp/runtime-test-map/map.json.gz
 
             - name: Upload runtime test map
@@ -5511,7 +5512,7 @@ jobs:
                       --event-path /tmp/verdict/runtime/event.json \
                       > /tmp/verdict/runtime/verdict.json
                   jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
-                      '. + {map_key: $map_key, used_snob: $selection[0].runtime.used_snob, unread_files: $selection[0].runtime.unread_files[:20]}' \
+                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20]}' \
                       /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
 
             - name: Upload verdict

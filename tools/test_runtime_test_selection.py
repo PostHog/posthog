@@ -5,6 +5,7 @@ import sys
 import gzip
 import json
 import argparse
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -186,7 +187,13 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
     durations.write_text(json.dumps({f"{test_file}::test_a": 1.0 for test_file in timed_files}))
     output = tmp_path / "map.json.gz"
     merge_command(
-        argparse.Namespace(input=str(records_dir), output=str(output), durations=str(durations), min_coverage=0.95)
+        argparse.Namespace(
+            input=str(records_dir),
+            output=str(output),
+            durations=str(durations),
+            min_coverage=0.95,
+            source_commit="0123abcd",
+        )
     )
     return output
 
@@ -201,6 +208,9 @@ def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
         "t2.py": {"a.py::f"},
     }
     assert {units[unit] for unit in merged["global"]} == {"b.py::g"}
+    test_map = RuntimeTestMap.load(tmp_path / "map.json.gz")
+    assert test_map.source_commit == "0123abcd"
+    assert test_map.recorded_at is not None and datetime.strptime(test_map.recorded_at, "%Y-%m-%dT%H:%M:%SZ")
 
 
 @pytest.mark.parametrize(
