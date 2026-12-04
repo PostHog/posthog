@@ -253,7 +253,6 @@ export type PostHogToolMeta = {
     outputFormat?: 'optimized' | 'json'
     /** Per-kind `outputFormat` for a tool that runs several query kinds, keyed on the call's `query.kind`. */
     outputFormatByKind?: Record<string, 'optimized' | 'json'>
-    /** The query kinds the tool runs. */
     queryKinds?: string[]
     /** The argument that holds the query. Without it, the query's fields are the tool's own arguments. */
     queryArgument?: 'query'

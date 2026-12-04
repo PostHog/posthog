@@ -15,7 +15,6 @@ export function queryToolFor<T extends RosterTool>(tools: readonly T[], kind: st
     return runners.find((tool) => !tool._meta?.[POSTHOG_META_KEY]?.queryArgument) ?? runners[0]
 }
 
-/** The arguments that make `tool` run `query` as `kind`. */
 export function queryToolArgs(tool: RosterTool, kind: string, query: Record<string, unknown>): Record<string, unknown> {
     const argument = tool._meta?.[POSTHOG_META_KEY]?.queryArgument
     return argument ? { [argument]: { ...query, kind } } : query

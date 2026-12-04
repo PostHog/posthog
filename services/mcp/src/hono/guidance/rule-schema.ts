@@ -19,7 +19,6 @@ export type GuidanceCondition = (input: {
     call: GuidanceCall
     productState: GuidanceProductState
 }) => boolean | Promise<boolean>
-/** `queryTools` maps each of the rule's `requiresQueryKind` to the roster tool that runs it. */
 type GuidanceText = (call: GuidanceCall, queryTools: Record<string, string>) => string
 type ExperimentText = (hint: { copy: MessagingCtaCopy; attemptId: string }) => string
 
