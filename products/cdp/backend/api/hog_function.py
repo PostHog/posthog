@@ -1181,7 +1181,10 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         ]
         for part in parts:
             # Validation writes into the input items it reads, which can be the stored row's own.
-            validated = CanonicalConfigSerializer(data=deepcopy(part), context={**self.context})
+            # Normalizing needs no liquid check, and the save's own validation already ran it once.
+            validated = CanonicalConfigSerializer(
+                data=deepcopy(part), context={**self.context, "skip_liquid_validation": True}
+            )
             if validated.is_valid():
                 config.update({key: validated.validated_data.get(key) for key in part})
         # The worker evaluates an input with its own templating, not the schema's that validation copies onto it.
