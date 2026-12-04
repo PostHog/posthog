@@ -455,6 +455,9 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
+    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
+    # same transient dead-socket class as "the connection is lost" above, so recover by reconnecting.
+    "connection socket closed",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -534,6 +537,9 @@ _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "max clients reached in session mode",
     "max client connections reached",
     "no more connections allowed (max_client_conn)",
+    # Odyssey's per-user pool limit: "too many active clients for user (pool_size for user <u>
+    # reached <n>)". Match the stable phrase and leave out the volatile user and pool_size number.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
