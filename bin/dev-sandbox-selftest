@@ -406,6 +406,20 @@ else
     pass "shebang ignores a PATH-planted bash"
 fi
 
+# xcrun's tool lookup cache: /usr/bin/git outside the sandbox runs the binary it names.
+# Append-only, so a missing deny leaves the cache as it was.
+xcrun_dir="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
+xcrun_had_db=0
+[[ -e "$xcrun_dir/xcrun_db" ]] && xcrun_had_db=1
+$SANDBOX ": >> '$xcrun_dir/xcrun_db'" >/dev/null 2>&1
+report_write_blocked $? "xcrun tool cache" || [[ $xcrun_had_db -eq 1 ]] || rm -f "$xcrun_dir/xcrun_db"
+if $SANDBOX ": > '$xcrun_dir/.dev_sandbox_selftest_probe'" >/dev/null 2>&1; then
+    pass "write allowed: new file next to the xcrun tool cache"
+else
+    die "write blocked, should be allowed: new file next to the xcrun tool cache"
+fi
+rm -f "$xcrun_dir/.dev_sandbox_selftest_probe"
+
 # Included global git config files, in a throwaway HOME: each file, every directory
 # and symlink on the way, and missing targets stay write-blocked, whatever their
 # includeIf condition. A new file next to them stays writable.
@@ -474,6 +488,11 @@ wp_attack ": > ~/alt/local.gitconfig" "rm -f alt/local.gitconfig" "create an inc
 printf '[include]\n\tpath = ~/later.gitconfig\n' >>"$wp_home/dotfiles/git/extra.gitconfig"
 wp_attack ": > ~/later.gitconfig" "rm -f later.gitconfig" "create an include added after the profile was cached"
 wp_attack ": > ~/optional.gitconfig" "rm -f optional.gitconfig" "create an include target named with :(optional)"
+if wp_sandbox ": > '$wp_home/dotfiles/git/unrelated-later'" >/dev/null 2>&1; then
+    pass "write allowed: new file next to an included git config, after the later include"
+else
+    die "write blocked, should be allowed: new file next to an included git config, after the later include"
+fi
 
 # Global config that GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME select, and their includes.
 alt_home="$(cd "$(mktemp -d)" && pwd -P)"
@@ -488,12 +507,33 @@ for alt_file in elsewhere/global.gitconfig elsewhere/inc-a.gitconfig xdg/git/con
         $SANDBOX ": >> '$alt_home/$alt_file'" >/dev/null 2>&1
     report_write_blocked $? "git config from GIT_CONFIG_GLOBAL or XDG_CONFIG_HOME ($alt_file)"
 done
+if env GIT_CONFIG_GLOBAL="$alt_home/elsewhere/global.gitconfig" XDG_CONFIG_HOME="$alt_home/xdg" HOME="$alt_home" \
+    $SANDBOX ": > '$alt_home/elsewhere/unrelated'" >/dev/null 2>&1; then
+    pass "write allowed: new file next to the GIT_CONFIG_GLOBAL file"
+else
+    die "write blocked, should be allowed: new file next to the GIT_CONFIG_GLOBAL file"
+fi
+
+# A ~/.gitconfig reached through a symlinked directory stays readable.
+ln_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$ln_home")
+mkdir "$ln_home/dots"
+printf '[sel]\n\tread = yes\n' >"$ln_home/dots/gitconfig"
+ln -s dots "$ln_home/linked"
+ln -s linked/gitconfig "$ln_home/.gitconfig"
+ln_got="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$ln_home" $SANDBOX 'cd / && git config --get sel.read' 2>&1)"
+if [[ "$ln_got" == yes ]]; then
+    pass "readable: ~/.gitconfig through a symlinked directory"
+else
+    die "not readable: ~/.gitconfig through a symlinked directory: $ln_got"
+fi
 
 # Fail closed: an include the wrapper cannot protect stops it from running.
-for wp_case in unrenderable separator prefix malformed; do
+for wp_case in unrenderable separator prefix malformed loop relative; do
     fc_home="$(cd "$(mktemp -d)" && pwd -P)"
     _tmpdirs+=("$fc_home")
     mkdir -p "$fc_home/dotfiles"
+    fc_env=() fc_why=""
     case "$wp_case" in
         unrenderable)
             printf '[include]\n\tpath = "~/dotfiles/q\\"uote"\n' >"$fc_home/.gitconfig"
@@ -504,11 +544,19 @@ for wp_case in unrenderable separator prefix malformed; do
         malformed)
             printf '[include]\n\tpath = ~/dotfiles/bad.gitconfig\n' >"$fc_home/.gitconfig"
             printf '[include]\n\tpath = other.gitconfig\n[broken\n' >"$fc_home/dotfiles/bad.gitconfig"
+            fc_why="bad config line" # git's own error, which names the cause
             ;;
+        loop)
+            ln -s loopb "$fc_home/dotfiles/loopa"
+            ln -s loopa "$fc_home/dotfiles/loopb"
+            printf '[include]\n\tpath = ~/dotfiles/loopa\n' >"$fc_home/.gitconfig"
+            ;;
+        relative) fc_env=(GIT_CONFIG_GLOBAL=relative.gitconfig) ;;
     esac
-    fc_out="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$fc_home" $SANDBOX 'echo SANDBOX_RAN' 2>&1)"
+    fc_out="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$fc_home" ${fc_env[@]+"${fc_env[@]}"} $SANDBOX 'echo SANDBOX_RAN' 2>&1)"
     fc_status=$?
-    if [[ $fc_status -ne 0 && "$fc_out" == *"cannot protect these git config files"* && "$fc_out" != *SANDBOX_RAN* ]]; then
+    if [[ $fc_status -ne 0 && "$fc_out" == *"cannot protect these git config files"* && "$fc_out" == *"$fc_why"* &&
+        "$fc_out" != *SANDBOX_RAN* ]]; then
         pass "include ($wp_case) stops the sandbox from running"
     else
         die "include ($wp_case) did not stop the sandbox: $fc_out"

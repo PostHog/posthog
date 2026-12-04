@@ -18,6 +18,8 @@
 # Failure policy:
 #   - non-macOS / sandbox-exec missing / profile missing / render fails -> passthrough
 #   - sandbox-exec cannot initialize the profile -> fail OPEN, loud warning
+#   - a global git config file or include it cannot write-protect -> fail CLOSED: exit 1
+#     with the opt-out, since sandboxed code could rewrite it
 #     (a working sandbox that merely *denies* a path is left to surface normally)
 
 set -euo pipefail
@@ -65,6 +67,12 @@ fi
 # the physical path Seatbelt enforces against (/var/folders -> /private/var/...).
 tmpdir="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P || echo "${TMPDIR:-/tmp}")"
 
+# xcrun keeps its tool lookup cache, xcrun_db, in the per-user temp dir whatever $TMPDIR
+# says. /usr/bin/git is an xcrun shim that runs the binary this cache names, also outside
+# the sandbox, so the render write-denies the cache and the two folders above it.
+xcrun_dir="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+[[ -z "$xcrun_dir" ]] || xcrun_dir="$(cd "$xcrun_dir" 2>/dev/null && pwd -P || true)"
+
 # Held in variables because matching a literal backslash in a `case` pattern
 # otherwise needs a shellcheck pragma (SC1003).
 _dq='"' _bs=$'\\'
@@ -78,7 +86,7 @@ _dq='"' _bs=$'\\'
 # are legal in filenames and render correctly, so they are not rejected. Empty means
 # a cd/pwd -P failed upstream, leaving nothing to protect.
 unrenderable_path() { # $1 = path
-    case "$1" in "" | *"$_dq"* | *"$_bs"* | *$'\x1e'* | *$'\x1f'*) return 0 ;; esac # \x1e, \x1f: seen-list separators
+    case "$1" in "" | *"$_dq"* | *"$_bs"*) return 0 ;; esac
     return 1
 }
 
@@ -136,7 +144,8 @@ protect_gitcfg() { # $1 = path as git opens it, $2 = 1 to read-allow
     local node status=0
     walk_path "$1" || status=$?
     for node in ${_walk_nodes[@]+"${_walk_nodes[@]}"}; do
-        if unrenderable_path "$node"; then
+        # \x1e and \x1f separate entries in the seen-lists, so a path cannot hold them.
+        if unrenderable_path "$node" || [[ "$node" == *$'\x1e'* || "$node" == *$'\x1f'* ]]; then
             status=2
             continue
         fi
@@ -158,10 +167,16 @@ protect_gitcfg() { # $1 = path as git opens it, $2 = 1 to read-allow
     done
 }
 
-# Reads the include paths in config file $1 into gitcfg_inc_list. Git runs from /
-# with the system and global config off, so neither the current repo nor a broken
-# global config hides an include. Fails unless git exits 0. Nothing is written to
-# $TMPDIR, which sandboxed code can write while this runs.
+# Runs git config on file $1 alone. Git runs from / with the system and global config
+# off, so neither the current repo nor a broken global config hides an include.
+git_config_file() { # $1 = config file, $2... = git config options
+    (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        /usr/bin/git config --file "$@")
+}
+
+# Reads the include paths in config file $1 into gitcfg_inc_list. Fails unless git
+# exits 0. Nothing is written to $TMPDIR, which sandboxed code can write while this runs.
 list_gitcfg_includes() { # $1 = config file
     local entry ok=0
     gitcfg_inc_list=()
@@ -171,9 +186,7 @@ list_gitcfg_includes() { # $1 = config file
         case "${entry%%$'\n'*}" in
             include.path | includeif.*.path) gitcfg_inc_list+=("${entry#*$'\n'}") ;;
         esac
-    done < <(cd / && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
-        GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        /usr/bin/git config --file "$1" --null --list 2>/dev/null && printf '__ok__\0')
+    done < <(git_config_file "$1" --null --list 2>/dev/null && printf '__ok__\0')
     [[ $ok -eq 1 ]]
 }
 
@@ -200,13 +213,16 @@ while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
     for _cfg in "${gitcfg_queue[@]}"; do
         /usr/bin/grep -qi 'include' "$_cfg" 2>/dev/null || continue
         if ! list_gitcfg_includes "$_cfg"; then
-            gitcfg_unprotected+="$_cfg (git cannot read it)"$'\n'
+            # Git's own first error line, since the cause can be git rather than the file.
+            _err="$(git_config_file "$_cfg" --list 2>&1 >/dev/null | /usr/bin/head -n 1)" || true
+            gitcfg_unprotected+="$_cfg (git cannot read it${_err:+: $_err})"$'\n'
             continue
         fi
         _incs=()
         for _inc in ${gitcfg_inc_list[@]+"${gitcfg_inc_list[@]}"}; do
             _incs+=("$_inc")
-            # Git reads this path literally; the path after the prefix is denied too.
+            # Git reads this path literally (:(optional) applies to pathname values, not
+            # includes). The path after the prefix is denied too, in case that changes.
             [[ "$_inc" != ':(optional)'* ]] || _incs+=("${_inc#":(optional)"}")
         done
         for _inc in ${_incs[@]+"${_incs[@]}"}; do
@@ -265,7 +281,7 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
 done
 
-cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
+cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" "$xcrun_dir" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
 rendered="$tmpdir/posthog-dev-sandbox-$cache_key.sb"
 stamp="$rendered.ok" # touched once the rendered profile passes the init preflight
 
@@ -299,9 +315,9 @@ render_profile() {
     # These paths carry the read-allows the stack needs, so unlike a single git-dir
     # deny they cannot be dropped individually — fail the render and run without a
     # sandbox, loudly, rather than emit a profile missing part of what it grants.
-    # The git config paths are not checked here: protect_gitcfg already dropped the
-    # unrenderable ones.
-    for _a in "${ancestors[@]}" "$rendered" "$stamp"; do
+    # The git config paths are not checked here: an unrenderable one stops the
+    # wrapper before it renders (see gitcfg_unprotected).
+    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${xcrun_dir:+"$xcrun_dir"}; do
         if unrenderable_path "$_a"; then
             echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
             return 1
@@ -335,6 +351,7 @@ render_profile() {
         # render nor preflight. The legit render here runs outside the sandbox, so
         # it is unaffected. Literals are canonical (TMPDIR resolved above).
         emit_rule 'deny file-write*' "$rendered" "$stamp"
+        [[ -z "$xcrun_dir" ]] || emit_rule 'deny file-write*' "$xcrun_dir/xcrun_db" "$xcrun_dir" "${xcrun_dir%/*}"
     } >"$tmp" 2>/dev/null && mv -f "$tmp" "$rendered"; then
         rm -f "$stamp" # new contents: force a fresh init preflight
         return 0
