@@ -1,3 +1,5 @@
+import sys
+from collections import defaultdict
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, cast
@@ -18,6 +20,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_TRACES_LIMIT_EXPORT, LimitContext
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -46,6 +49,8 @@ logger = structlog.get_logger(__name__)
 # Recency-ordered cap on the filtered candidate set: matches beyond it drop on deep
 # pages or when a group filter (not pushed into the subquery) discards most candidates.
 SEARCH_CANDIDATE_TRACE_LIMIT = 100_000
+
+TraceEventRow = tuple[UUID, str, datetime, str]
 
 
 def _escape_like_pattern(term: str) -> str:
@@ -182,7 +187,7 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
 
             return TraceIdsResult(trace_ids=trace_ids, min_timestamp=min_timestamp, max_timestamp=max_timestamp)
 
-    def _calculate(self):
+    def _calculate(self) -> TracesQueryResponse:
         # First, get the trace IDs and time range
         trace_ids_result = self._get_trace_ids()
 
@@ -237,7 +242,11 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
 
         # `paginator.results` drops the extra row the paginator fetches to compute `hasMore`,
         # so the response never carries more traces than the caller asked for.
-        results = self._map_results(columns, self.paginator.results, sentiment_lookup)
+        rows = [dict(zip(columns, value)) for value in self.paginator.results]
+        events_by_trace = self._get_events_by_trace(
+            trace_ids=[row["id"] for row in rows], date_range=narrowed_date_range
+        )
+        results = self._map_results(rows, events_by_trace, sentiment_lookup)
 
         return TracesQueryResponse(
             columns=columns,
@@ -328,14 +337,6 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                           event IN ('$ai_generation', '$ai_embedding')
                     ), 10
                 ) AS total_cost,
-                arrayDistinct(
-                    arraySort(x -> x.3,
-                        groupArrayIf(
-                            tuple(uuid, event, timestamp, properties),
-                            event IN ('$ai_metric', '$ai_feedback') OR toString(properties.$ai_parent_id) = toString(properties.$ai_trace_id)
-                        )
-                    )
-                ) AS events,
                 argMinIf(properties.$ai_input_state,
                          timestamp, event = '$ai_trace'
                 ) AS input_state,
@@ -399,6 +400,65 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
 
         return query
 
+    def _build_events_query(self, trace_ids: list[str], date_range: TracesQueryDateRange | None) -> ast.SelectQuery:
+        return cast(
+            ast.SelectQuery,
+            parse_select(
+                """
+                SELECT properties.$ai_trace_id AS trace_id, uuid, event, timestamp, properties
+                FROM events
+                WHERE event IN (
+                    '$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback', '$ai_trace'
+                )
+                  AND (
+                    event IN ('$ai_metric', '$ai_feedback')
+                    OR toString(properties.$ai_parent_id) = toString(properties.$ai_trace_id)
+                  )
+                  AND {filter_conditions}
+                  AND properties.$ai_trace_id IN {trace_ids}
+                ORDER BY timestamp
+                LIMIT {limit}
+                """,
+                placeholders={
+                    "filter_conditions": self._get_where_clause(date_range=date_range),
+                    "trace_ids": ast.Tuple(exprs=[ast.Constant(value=tid) for tid in trace_ids]),
+                    "limit": ast.Constant(value=sys.maxsize),
+                },
+            ),
+        )
+
+    def _get_events_by_trace(
+        self, *, trace_ids: list[str], date_range: TracesQueryDateRange | None
+    ) -> dict[str, list[TraceEventRow]]:
+        """The metric, feedback and root-level events of each trace, oldest first.
+
+        They come back as plain rows instead of one array per trace, because an aggregate over the
+        whole properties column makes the JSON events table rebuild the document of every row.
+        """
+        if not trace_ids:
+            return {}
+
+        with self.timings.measure("traces_query_events_execute"), tags_context(product=Product.LLM_ANALYTICS):
+            events_result = execute_hogql_query(
+                query_type="TracesQuery_Events",
+                query=self._build_events_query(trace_ids, date_range),
+                team=self.team,
+                user=self.user,
+                timings=self.timings,
+                modifiers=self.modifiers,
+                limit_context=self.limit_context,
+                workload=self.workload,
+                # The trace IDs of the page bound this read, so it has no row limit of its own. The
+                # limit context caps the rows of a top-level select, which would drop events of the page.
+                context=HogQLContext(team_id=self.team.pk, user=self.user, limit_top_select=False),
+            )
+
+        events_by_trace: dict[str, list[TraceEventRow]] = defaultdict(list)
+        for trace_id, event_uuid, event_name, timestamp, properties in events_result.results:
+            events_by_trace[trace_id].append((event_uuid, event_name, timestamp, properties))
+        # Unmerged parts of the events table can return the same event twice.
+        return {trace_id: list(dict.fromkeys(events)) for trace_id, events in events_by_trace.items()}
+
     def get_cache_payload(self):
         return {
             **super().get_cache_payload(),
@@ -433,15 +493,17 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
         return narrowed_range
 
     def _map_results(
-        self, columns: list[str], query_results: list, sentiment_lookup: SentimentEvaluationLookup
+        self,
+        rows: list[dict[str, Any]],
+        events_by_trace: dict[str, list[TraceEventRow]],
+        sentiment_lookup: SentimentEvaluationLookup,
     ) -> list[LLMTrace]:
-        mapped_results = [dict(zip(columns, value)) for value in query_results]
         traces = []
 
         date_from = self._date_range.date_from_for_filtering()
         date_to = self._date_range.date_to_for_filtering()
 
-        for result in mapped_results:
+        for result in rows:
             # Overlap semantics: match sessions list behavior where a trace
             # is counted if ANY of its events fall in the date window.
             first_timestamp = cast(datetime, result["first_timestamp"])
@@ -449,12 +511,17 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
             if first_timestamp > date_to or last_timestamp < date_from:
                 continue
 
-            traces.append(self._map_trace(result, first_timestamp, sentiment_lookup))
+            events = events_by_trace.get(result["id"], [])
+            traces.append(self._map_trace(result, first_timestamp, events, sentiment_lookup))
 
         return traces
 
     def _map_trace(
-        self, result: dict[str, Any], created_at: datetime, sentiment_lookup: SentimentEvaluationLookup
+        self,
+        result: dict[str, Any],
+        created_at: datetime,
+        events: list[TraceEventRow],
+        sentiment_lookup: SentimentEvaluationLookup,
     ) -> LLMTrace:
         TRACE_FIELDS_MAPPING = {
             "id": "id",
@@ -480,7 +547,7 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
         }
 
         generations = []
-        for uuid, event_name, timestamp, properties in result["events"]:
+        for uuid, event_name, timestamp, properties in events:
             generations.append(self._map_event(uuid, event_name, timestamp, properties, sentiment_lookup))
 
         trace_dict = {
