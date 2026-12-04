@@ -20,7 +20,7 @@ from posthog.integrations import IntegrationManager, IntegrationNotFound, Integr
 from posthog.models.integration import SlackIntegration
 from posthog.models.team.team import Team
 from posthog.redis import get_client
-from posthog.slack.channels import is_shared_channel
+from posthog.slack.channels import context_block, is_shared_channel
 from posthog.slack.formatting import channel_id_from_target, escape_slack_mrkdwn
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_block
 
@@ -576,43 +576,23 @@ def build_scout_report_note_slack_message(
     report link, because the message it replies to already shows both."""
     scout_name = _scout_name(run)
     header = _report_header(report)
-    note_text = strip_chart_references(note.strip())
-    rendered_note = prepare_slack_markdown(note_text)
+    scout_label = f"*Scout · {escape_slack_mrkdwn(scout_name)}*"
+    blocks: list[dict] = []
     if in_thread:
-        reply_blocks: list[dict] = [
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* · Update to {escape_slack_mrkdwn(header)}",
-                    }
-                ],
-            }
-        ]
-        if rendered_note:
-            reply_blocks.append(slack_markdown_block(rendered_note))
-        fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: update to {escape_slack_mrkdwn(header[:200])}"
-        return reply_blocks, fallback
+        blocks.append(context_block(f"{scout_label} · Update to {escape_slack_mrkdwn(header)}"))
+    else:
+        blocks.append(context_block(f"{scout_label} posted an update on an existing report"))
+        blocks.append({"type": "header", "text": {"type": "plain_text", "text": header}})
 
-    blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* posted an update on an existing report",
-                }
-            ],
-        },
-        {"type": "header", "text": {"type": "plain_text", "text": header}},
-    ]
-
+    rendered_note = prepare_slack_markdown(strip_chart_references(note.strip()))
     if rendered_note:
         blocks.append(slack_markdown_block(rendered_note))
 
-    blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on: {escape_slack_mrkdwn(header[:200])}"
+    if in_thread:
+        fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: update to {escape_slack_mrkdwn(header[:200])}"
+    else:
+        blocks.append(_report_link_block(report))
+        fallback = f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on: {escape_slack_mrkdwn(header[:200])}"
     return blocks, fallback
 
 
@@ -902,49 +882,41 @@ def post_scout_report_to_slack(
         slack_workspace_id=integration.integration_id or "",
         target=channel_id,
     )
-    note_parent = existing if edit_note is not None else None
-    if edit_note is not None:
-        existing = None
     try:
         _ensure_dm_recipient_eligible(slack, channel_id)
         response = None
-        if note_parent is not None and edit_note is not None:
-            reply_blocks, reply_fallback = build_scout_report_note_slack_message(report, run, edit_note, in_thread=True)
-            try:
-                response = _post_scout_report_lead_message(
-                    client,
-                    channel_id=note_parent.channel,
-                    delivery_id=delivery_id,
-                    blocks=reply_blocks,
-                    fallback=reply_fallback,
-                    thread_ts=note_parent.thread_ts,
-                )
-            except SlackApiError as exc:
-                if slack_api_error_code(exc) not in _STALE_THREAD_ERROR_CODES:
-                    raise
-                logger.info(
-                    "signals_scout.slack_report_note_thread_gone",
-                    report_id=str(report.id),
-                    error_code=slack_api_error_code(exc),
-                )
-                note_parent = None
         if existing is not None:
             try:
-                response = _post_scout_report_lead_message(
-                    client,
-                    channel_id=existing.channel,
-                    delivery_id=delivery_id,
-                    blocks=lead_blocks,
-                    fallback=messages.fallback,
-                    update_ts=existing.thread_ts,
-                )
+                if edit_note is None:
+                    response = _post_scout_report_lead_message(
+                        client,
+                        channel_id=existing.channel,
+                        delivery_id=delivery_id,
+                        blocks=lead_blocks,
+                        fallback=messages.fallback,
+                        update_ts=existing.thread_ts,
+                    )
+                else:
+                    reply_blocks, reply_fallback = build_scout_report_note_slack_message(
+                        report, run, edit_note, in_thread=True
+                    )
+                    response = _post_scout_report_lead_message(
+                        client,
+                        channel_id=existing.channel,
+                        delivery_id=delivery_id,
+                        blocks=reply_blocks,
+                        fallback=reply_fallback,
+                        thread_ts=existing.thread_ts,
+                    )
             except SlackApiError as exc:
-                if slack_api_error_code(exc) not in _STALE_MESSAGE_ERROR_CODES:
+                stale_codes = _STALE_MESSAGE_ERROR_CODES if edit_note is None else _STALE_THREAD_ERROR_CODES
+                if slack_api_error_code(exc) not in stale_codes:
                     raise
                 logger.info(
                     "signals_scout.slack_report_update_target_gone",
                     report_id=str(report.id),
                     error_code=slack_api_error_code(exc),
+                    note_only=edit_note is not None,
                 )
                 existing = None
         if response is None:
@@ -968,12 +940,12 @@ def post_scout_report_to_slack(
         "signals_scout.slack_report_delivered",
         report_id=str(report.id),
         delivery_id=delivery_id,
-        updated_in_place=existing is not None,
-        note_in_thread=note_parent is not None,
+        updated_in_place=existing is not None and edit_note is None,
+        note_in_thread=existing is not None and edit_note is not None,
     )
 
     # The reply lives in the report's recorded thread, which already resolves back to the report.
-    if note_parent is not None:
+    if existing is not None and edit_note is not None:
         return
 
     if existing is not None:
