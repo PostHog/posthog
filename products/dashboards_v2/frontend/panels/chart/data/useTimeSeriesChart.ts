@@ -92,7 +92,9 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
     zoomClassName: string
 } {
     const theme = useResolvedChartTheme()
-    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const host = useContext(PanelHostContext)
+    const timezone = host.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const syncTooltips = !!host.syncTooltips
     // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
     const ownSlots = useRef(new Map<string, number>())
     const slots = useAppearance().slots ?? ownSlots.current
@@ -104,9 +106,9 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
             xAxis: { allDays: data.labels, timezone },
             yAxis: yAxisFor(data.axes, data.series),
             legend: { show: !isPreview && data.series.length > 1, position: 'bottom' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
+            tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
         }),
-        [data, timezone, isPreview]
+        [data, timezone, isPreview, syncTooltips]
     )
     const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
     return {
