@@ -22,7 +22,7 @@ import argparse
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -691,11 +691,19 @@ def select_send(args: argparse.Namespace, sends: list[dict[str, Any]]) -> dict[s
     return send
 
 
-def acceptances_for(message_id: str | None, subject: str) -> list[dict[str, Any]]:
+def acceptances_for(
+    message_id: str | None, subject: str, since: str | None, until: str | None = None
+) -> list[dict[str, Any]]:
     records = standin_records()
     if message_id:
         return [record for record in records if record["message_id"] == message_id]
-    matches = [record for record in records if record["subject"] == subject]
+    matches = [
+        record
+        for record in records
+        if record["subject"] == subject
+        and (since is None or record["received_at"] >= since)
+        and (until is None or record["received_at"] <= until)
+    ]
     if len(matches) > 1:
         raise ControlError(
             f"{len(matches)} SES acceptances share the subject '{subject}': give each send a unique subject"
@@ -710,17 +718,15 @@ def cmd_check(args: argparse.Namespace) -> int:
     send = None if args.subject is not None else select_send(args, state.get("sends", []))
     sent = send or {}
     subject = sent.get("subject", args.subject)
-    message_id = sent.get("message_id")
+    message_id, since = sent.get("message_id"), sent.get("sent_at")
     rejected = 400 <= (sent.get("status") or 0) < 500
-    if send and not message_id and not rejected:
-        raise ControlError(
-            f"send {send['send']} got no SES message id from the API, so its mail cannot be matched: "
-            f"run `control check --subject {subject!r}` if no other send used that subject, or send again"
-        )
+    until = (
+        (datetime.fromisoformat(since) + timedelta(seconds=INVOCATION_TIMEOUT_S + 10)).isoformat() if since else None
+    )
 
     deadline = time.monotonic() + args.wait
     while True:
-        accepted = [] if rejected else acceptances_for(message_id, subject)
+        accepted = [] if rejected else acceptances_for(message_id, subject, since, until)
         message_ids = {record["message_id"] for record in accepted if record["relayed"]}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or rejected or time.monotonic() >= deadline:
