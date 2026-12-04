@@ -135,10 +135,10 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             return
         with personhog_caller_tag("replay/recordings-query-emails"):
             persons = get_persons_mapped_by_distinct_id(self.team.pk, distinct_ids)
-        for recording in results:
+        for i, recording in enumerate(results):
             person = persons.get(recording.distinct_id) if recording.distinct_id else None
             email = person.properties.get("email") if person and person.properties else None
-            recording.email = email if isinstance(email, str) else None
+            results[i] = recording.model_copy(update={"email": email if isinstance(email, str) else None})
 
     def to_query(self):
         return self._listing().get_query()
