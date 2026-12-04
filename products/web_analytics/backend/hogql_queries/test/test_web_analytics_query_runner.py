@@ -145,7 +145,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_path_breakdown_query",
+                "stats_table_no_join_simple_breakdown_query",
             ),
             (
                 "preaggregated_entry_bounce",
@@ -153,7 +153,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 True,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_entry_bounce_query",
+                "stats_table_entry_bounce_query",
             ),
             (
                 "preaggregated_generic",
@@ -161,7 +161,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_query",
+                "stats_table_channel_type_query",
             ),
         ]
     )
@@ -183,10 +183,19 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
         )
         runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
 
-        if modifiers and modifiers.useWebAnalyticsPreAggregatedTables:
-            self.team.web_analytics_pre_aggregated_tables_version = "v2"
-
         self.assertEqual(runner.clickhouse_query_type(), expected_query_type)
+
+    def test_team_with_legacy_pre_aggregated_setting_is_not_served_from_legacy_tables(self) -> None:
+        self.team.modifiers = {"useWebAnalyticsPreAggregatedTables": True}
+        self.team.save()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"),
+            properties=[],
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+        )
+        runner = WebStatsTableQueryRunner(team=self.team, query=query)
+
+        self.assertEqual(runner.clickhouse_query_type(), "stats_table_channel_type_query")
 
     def test_bypass_run_does_not_share_cache_or_single_flight_with_user_run(self) -> None:
         query = WebOverviewQuery(dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"), properties=[])
@@ -554,14 +563,19 @@ class TestWebAnalyticsQueryExecutedEvent(ClickhouseTestMixin, APIBaseTest):
 class TestSessionRestrictionPays(SimpleTestCase):
     @parameterized.expand(
         [
-            ("sessions_mostly_without_web_events", 5_000_000, 77_000_000, True),
-            ("selective_filter", 100_000, 4_000_000, True),
-            ("events_match_most_sessions", 1_000_000, 1_600_000, False),
-            ("too_few_sessions_to_save_work", 50_000, 1_500_000, False),
-            ("id_set_too_large_to_ship", 12_000_000, 100_000_000, False),
-            ("empty_range", 0, 0, False),
-            ("failed_count", None, 10_000_000, False),
+            ("sessions_mostly_without_web_events", 5_000_000, 77_000_000, False, True),
+            ("selective_filter", 100_000, 4_000_000, False, True),
+            ("events_match_most_sessions", 1_000_000, 1_600_000, False, False),
+            ("too_few_sessions_to_save_work", 50_000, 1_500_000, False, False),
+            ("id_set_too_large_to_ship", 12_000_000, 100_000_000, False, False),
+            ("fresh_count_just_under_the_cap", 9_900_000, 100_000_000, False, True),
+            ("cached_count_just_under_the_cap", 9_900_000, 100_000_000, True, False),
+            ("cached_count_well_under_the_cap", 5_000_000, 77_000_000, True, True),
+            ("empty_range", 0, 0, False, False),
+            ("failed_count", None, 10_000_000, False, False),
         ]
     )
-    def test_decision(self, _name: str, matching: Optional[int], in_range: Optional[int], expected: bool) -> None:
-        assert session_restriction_pays(matching, in_range) is expected
+    def test_decision(
+        self, _name: str, matching: Optional[int], in_range: Optional[int], cached: bool, expected: bool
+    ) -> None:
+        assert session_restriction_pays(matching, in_range, cached=cached) is expected

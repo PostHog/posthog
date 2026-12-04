@@ -1,3 +1,5 @@
+import './MenuActionList.css'
+
 import clsx from 'clsx'
 import { useState } from 'react'
 
@@ -58,21 +60,29 @@ export const DROPDOWN_PARTS: MenuParts = {
 
 /** A disabled entry says why under its label, since a tooltip never shows on a touch screen. */
 function EntryLabel({ action }: { action: MenuAction }): JSX.Element {
+    if (action.icon) {
+        return (
+            <span className="MenuActionList__icon-label">
+                <span className="MenuActionList__icon">{action.icon}</span>
+                <EntryLabel action={{ ...action, icon: undefined }} />
+            </span>
+        )
+    }
     if (!action.disabledReason) {
         return <>{action.label}</>
     }
     if (action.loading) {
         return (
-            <span className="flex items-center gap-2">
+            <span className="MenuActionList__loading-label">
                 {action.label}
                 <Spinner aria-label={action.disabledReason} />
             </span>
         )
     }
     return (
-        <span className="flex flex-col items-start text-left">
+        <span className="MenuActionList__reason-label">
             <span>{action.label}</span>
-            <span className="text-xs text-muted-foreground">{action.disabledReason}</span>
+            <span className="MenuActionList__reason">{action.disabledReason}</span>
         </span>
     )
 }
@@ -112,9 +122,10 @@ function RadioChoices({ choices, parts }: { choices: MenuAction[]; parts: MenuPa
     )
 }
 
+// The cursor, centering and ring override the menu item's own utilities, so they stay utilities too.
 function swatchClass(on: boolean): string {
     return clsx(
-        'relative size-[22px] shrink-0 cursor-pointer justify-center rounded-md border border-black/10 p-0',
+        'MenuActionList__swatch cursor-pointer justify-center',
         on
             ? 'outline-2 outline-offset-2 outline-foreground'
             : 'hover:outline-2 hover:outline-offset-2 hover:outline-border'
@@ -146,7 +157,7 @@ function SwatchRow({
     return (
         <Group>
             <Label>{action.label}</Label>
-            <div className="flex flex-wrap gap-1.5 px-2 pt-1 pb-2">
+            <div className="MenuActionList__swatches">
                 {choices.map((choice) => (
                     <Item
                         key={choice.key}
@@ -160,8 +171,7 @@ function SwatchRow({
                         title={choice.label}
                         className={clsx(
                             swatchClass(!!choice.checked),
-                            choice.swatch === null &&
-                                'bg-card bg-[linear-gradient(135deg,transparent_45%,var(--muted-foreground)_45%,var(--muted-foreground)_55%,transparent_55%)]'
+                            choice.swatch === null && 'MenuActionList__swatch--none'
                         )}
                         style={choice.swatch ? { background: choice.swatch } : undefined}
                     />
@@ -185,7 +195,7 @@ function SwatchRow({
             </div>
             {custom && draft !== null && (
                 <form
-                    className="flex items-center gap-1.5 px-2 pb-2"
+                    className="MenuActionList__custom-color"
                     // The menu reads letters as a jump to an entry, so typing a hex code stays in the field.
                     onKeyDown={(event) => event.stopPropagation()}
                     onSubmit={(event) => {
@@ -196,14 +206,14 @@ function SwatchRow({
                     <input
                         type="color"
                         aria-label="Pick a color"
-                        className="size-7 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-0.5"
+                        className="MenuActionList__color-input"
                         value={validDraft ? draft : '#000000'}
                         onChange={(event) => setDraft(event.target.value)}
                     />
                     <Input
                         size="sm"
                         aria-label="Hex color"
-                        className="min-w-0 flex-1 font-mono"
+                        className="MenuActionList__hex-input"
                         value={draft}
                         onChange={(event) => setDraft(event.target.value)}
                     />
@@ -233,7 +243,12 @@ function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }):
                     <EntryLabel action={action} />
                 </SubTrigger>
                 <SubContent>
-                    <RadioChoices choices={action.submenu} parts={parts} />
+                    {sectionsOf(action.submenu).map((section, index) => (
+                        <Group key={section.label ?? index}>
+                            {section.label && <Label>{section.label}</Label>}
+                            <RadioChoices choices={section.actions} parts={parts} />
+                        </Group>
+                    ))}
                 </SubContent>
             </Sub>
         )

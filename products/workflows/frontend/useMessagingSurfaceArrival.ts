@@ -6,7 +6,7 @@ import { Scene } from 'scenes/sceneTypes'
 
 import { messagingSurfaceArrivalLogic } from './messagingSurfaceArrivalLogic'
 
-export function useMessagingSurfaceArrival(sceneId: Scene, tab: string | null): void {
+export function useMessagingSurfaceArrival(sceneId: Scene, tab: string): void {
     useMountedLogic(messagingSurfaceArrivalLogic)
     const { showScene } = useActions(messagingSurfaceArrivalLogic)
     const { sceneParams } = useValues(sceneLogic)

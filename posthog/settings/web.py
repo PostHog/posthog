@@ -54,6 +54,7 @@ PRODUCTS_APPS = [
     "products.stamphog.backend.apps.StamphogConfig",
     "products.knowledge_writer.backend.apps.KnowledgeWriterConfig",
     "products.highlights.backend.apps.HighlightsConfig",
+    "products.board_specs.backend.apps.BoardSpecsConfig",
     "products.today.backend.apps.TodayConfig",
     "products.ui_customization.backend.apps.UiCustomizationConfig",
     "products.links.backend.apps.LinksConfig",
@@ -123,7 +124,7 @@ PRODUCTS_APPS = [
     "products.batch_exports.backend.apps.BatchExportsConfig",
     "products.engineering_analytics.backend.apps.EngineeringAnalyticsConfig",
     "products.managed_migrations.backend.apps.ManagedMigrationsConfig",
-    "products.replay.backend.apps.ReplayConfig",
+    "products.session_replay.backend.apps.ReplayConfig",
     "products.cohorts.backend.apps.CohortsConfig",
     "products.growth.backend.apps.GrowthConfig",
     "products.reminders.backend.apps.RemindersConfig",
@@ -687,7 +688,7 @@ SPECTACULAR_SETTINGS = {
             # Matches Subscription frequency (daily/weekly/monthly).
             "RecurrenceIntervalEnum": "products.reminders.backend.models.reminder.Reminder.RecurrenceInterval",
             # Matches the messaging email channel setup provider list.
-            "ScannerProviderEnum": "products.replay_vision.backend.models.replay_scanner.ScannerProvider",
+            "ScannerProviderEnum": "products.replay_vision.backend.facade.enums.ScannerProvider.choices",
             # Matches replay_vision's VisionAlertState.
             "LogsAlertConfigurationStateEnum": "products.logs.backend.models.LogsAlertConfiguration.State",
             # Matches the shared alerts skeleton's PlatformAlert.State.
@@ -698,6 +699,14 @@ SPECTACULAR_SETTINGS = {
             # Dashboard filters and data catalog metric runs both take the query schema's IntervalType,
             # a plain enum no class can carry.
             "IntervalTypeEnum": ["second", "minute", "hour", "day", "week", "month", "quarter", "year"],
+            # HogFunctionFilters and the workflows' HogFlowFilters subclass share this plain choice list.
+            "HogFunctionFiltersSourceEnum": [
+                "events",
+                "internal-events",
+                "person-updates",
+                "data-warehouse-table",
+                "data-warehouse-view",
+            ],
             # The AEO prompt and keyword suggestion jobs share this status class, and another class has the same pairs.
             "AEOSuggestionJobStatusEnum": "products.aeo.backend.facade.contracts.SuggestionJobStatus.choices",
             # AutoresearchRun.Status and AutoresearchTrainingRun.Status share this set.
@@ -1571,6 +1580,10 @@ try:
 except ValueError:
     MCP_STORE_INTERNAL_ALLOWED_URLS_BY_TEAM = {}
 
+MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER = get_from_env(
+    "MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER", "true"
+).strip().lower() not in ("0", "f", "false", "n", "no", "off")
+
 # The catalog sync probes every catalog server over the network, so CI jobs that start a
 # Celery worker turn it off to keep test runs from reaching third-party hosts.
 MCP_CATALOG_SYNC_ON_WORKER_READY: bool = get_from_env("MCP_CATALOG_SYNC_ON_WORKER_READY", True, type_cast=str_to_bool)
@@ -1579,7 +1592,6 @@ AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.
 AEO_SETUP_MODEL = get_from_env("AEO_SETUP_MODEL", "claude-haiku-5-5")
 AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
-AEO_PERPLEXITY_MODEL = get_from_env("AEO_PERPLEXITY_MODEL", "posthog/perplexity/sonar")
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.
 AEO_MAX_PROMPTS_PER_RUN = get_from_env("AEO_MAX_PROMPTS_PER_RUN", 2000, type_cast=int)
 AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)
@@ -1587,10 +1599,6 @@ AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)
 # since the boundary is not due until the next one, so the catch-up dispatches that follow a
 # killed run only pick up the prompts it missed, however late the previous day's run finished.
 AEO_RUN_DAY_START_UTC_HOUR = get_from_env("AEO_RUN_DAY_START_UTC_HOUR", 7, type_cast=int)
-EXA_API_KEY = get_from_env("EXA_API_KEY", "")
-# The Perplexity engine also needs the AI gateway. It stays off until legal confirms which
-# Perplexity terms cover the stored web_search output.
-AEO_PERPLEXITY_ENABLED = get_from_env("AEO_PERPLEXITY_ENABLED", False, type_cast=str_to_bool)
 CONTENT_AUTOPILOT_MODEL = get_from_env("CONTENT_AUTOPILOT_MODEL", "claude-sonnet-5")
 CONTENT_AUTOPILOT_SAFETY_MODEL = get_from_env("CONTENT_AUTOPILOT_SAFETY_MODEL", "claude-haiku-4-5")
 
@@ -1715,5 +1723,16 @@ WEB_ANALYTICS_SESSION_ID_SET_TEAM_IDS: list[int] = [
 # header, so those consumers must reconnect from their onerror handler.
 # 0 rejects every stream (emergency lever).
 SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env("SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS", 500, type_cast=int)
+# The maximum number of AI blob downloads one worker process streams concurrently, and how many
+# of them one project may hold. Above either limit, the endpoint returns 503 with a Retry-After.
+AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env(
+    "AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS", 64, type_cast=int
+)
+AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT = get_from_env(
+    "AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT", 16, type_cast=int
+)
+# Threads that read and close AI blob streams. They are separate from the event loop's default
+# executor, so slow blob reads cannot starve other sync_to_async work in the process.
+AI_BLOB_STREAM_THREADS = get_from_env("AI_BLOB_STREAM_THREADS", 16, type_cast=int)
 
 CONTEXT_SELECTION_TIMEOUT_SECONDS = 8.0

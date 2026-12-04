@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional, cast
@@ -56,15 +57,21 @@ from posthog.hogql.errors import ExposedHogQLError, ImpossibleASTError, QueryErr
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast, to_printed_hogql
+from posthog.hogql.printer.clickhouse import (
+    PRINTED_SQL_TOO_LARGE_ERROR,
+    SUBSTITUTED_SQL_TOO_LARGE_ERROR,
+    ClickHousePrinter,
+)
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document
 
+from posthog.clickhouse.client.escape import substitute_params, substituted_size
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.events_json import TEMPORARY_PROPERTIES_JSON_TYPE
 from posthog.clickhouse.kafka_engine import json_extract_trim_quotes
-from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE
+from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
 from posthog.models.exchange_rate.sql import EXCHANGE_RATE_DICTIONARY_NAME
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.team.team import WeekStartDay
@@ -209,6 +216,12 @@ class TestPrinter(BaseTest):
             pretty=True,
         )
         return printed
+
+    def _select_column_names(self, query: str) -> list[str]:
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        prepared = prepare_ast_for_printing(parse_select(query), context=context, dialect="clickhouse")
+        assert isinstance(prepared, ast.SelectQuery)
+        return ClickHousePrinter(context=context, stack=[prepared]).select_column_names(prepared)
 
     def _print(
         self,
@@ -1464,11 +1477,11 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            (expression, properties, expected)
-            for expression in [
-                "properties",
-                "toJSONString(properties)",
-                "JSONExtractString(toJSONString(tuple(properties)), 1)",
+            (expression, quoted, properties, expected)
+            for expression, quoted in [
+                ("properties", False),
+                ("toJSONString(properties)", True),
+                ("JSONExtractString(toJSONString(tuple(properties)), 1)", False),
             ]
             for properties, expected in [
                 ({}, {}),
@@ -1483,7 +1496,7 @@ class TestPrinter(BaseTest):
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
     def test_new_events_schema_to_json_string_strips_empty_values(
-        self, expression: str, properties: dict[str, object], expected: dict[str, object]
+        self, expression: str, quoted: bool, properties: dict[str, object], expected: dict[str, object]
     ) -> None:
         printed = self._expr(expression)
         [(serialized,)] = sync_execute(
@@ -1496,7 +1509,99 @@ class TestPrinter(BaseTest):
                 "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
             },
         )
-        self.assertEqual(json.loads(serialized), expected)
+        document = json.loads(serialized) if quoted else serialized
+        self.assertEqual(json.loads(document), expected)
+
+    @parameterized.expand(
+        [
+            ("value", "%FREE tier%", {0}, True),
+            ("value_after_escaped_newline", "%second%", {1}, True),
+            ("value_inside_array", "%A-17%", {3}, True),
+            ("temporary_property", "%stack trace%", {3}, True),
+            ("dotted_name", "%customer.tier%", {1}, True),
+            ("declared_name_only_where_set", "%$browser%", {1}, True),
+            ("declared_map_name", "%$feature_flags%", set(), True),
+            ("flag_name", "%$feature/new-checkout%", {2}, True),
+            ("flag_variant", "%blue%", {2}, True),
+            ("flag_sentinel", "%$false%", set(), True),
+            ("active_flags_name", "%$active_feature_flags%", {2}, True),
+            ("wildcard_inside_name", "%new_checkout%", {2}, True),
+            ("wildcard_not_for_escaped_quote", "%free_trial%", set(), True),
+            ("wildcard_for_escaping_backslash", "%first_nsecond%", {1}, True),
+            ("wildcard_for_quote_inside_array_text", "% _red%", {3}, True),
+            ("name_and_value", '%"plan":"free%', {0}, False),
+            ("colon_before_number", "%:57%", {0}, False),
+            ("brace_after_number", "%57}%", {0}, False),
+            ("wildcard_for_quote", "%seats_:57%", {0}, False),
+            ("bracket_of_active_flags", "%[%", {2, 3}, False),
+            ("escaped_line_separator", "%up\u2028down%", set(), False),
+            ("two_texts", "%free%seats%", {0}, False),
+            ("anchored", "free tier%", set(), False),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    def test_new_events_schema_document_search_matches_rebuilt_document(
+        self, _name: str, pattern: str, expected: set[int], searches_members: bool
+    ) -> None:
+        documents: list[tuple[dict[str, object], dict[str, object]]] = [
+            ({"label": 'free"trial', "plan": "free tier", "seats": 57}, {}),
+            ({"customer.tier": "pro", "$browser": "Chrome", "note": "first\nsecond"}, {}),
+            ({"$feature_flags": {"new-checkout": "$false", "button": "blue"}}, {}),
+            (
+                {"items": [{"sku": "A-17"}], "tags": '["green", "red"]', "memo": "up\u2028down"},
+                {"$exception_list": "stack trace"},
+            ),
+        ]
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        search = self._expr(f"toString(properties) ILIKE '{pattern}'", context)
+        negated = self._expr(f"properties NOT ILIKE '{pattern}'", context)
+        rebuilt = self._expr(f"concat(toString(properties), '') ILIKE '{pattern}'", context)
+        rows = sync_execute(
+            f"SELECT index, {search}, {negated}, {rebuilt} FROM (SELECT document.1 AS index, "
+            "CAST(document.2, %(json_type)s) AS properties, CAST(document.3, %(temporary_type)s) AS temporary_properties "
+            "FROM (SELECT arrayJoin(%(documents)s) AS document)) AS events",
+            {
+                **context.values,
+                "documents": [
+                    (index, native_stored_document(json.dumps(sent)), json.dumps(temporary))
+                    for index, (sent, temporary) in enumerate(documents)
+                ],
+                "json_type": EVENTS_PROPERTIES_JSON_TYPE(),
+                "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
+            },
+            settings={"json_type_escape_dots_in_keys": 1, "output_format_json_escape_forward_slashes": 0},
+        )
+
+        self.assertEqual({index for index, found, _, _ in rows if found}, expected)
+        self.assertEqual({index for index, _, not_found, _ in rows if not not_found}, expected)
+        self.assertEqual({index for index, _, _, found in rows if found}, expected)
+        self.assertEqual("JSONExtractKeysAndValuesRaw" not in search, searches_members)
+
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    def test_new_events_schema_person_document_search_skips_unset_declared_names(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            modifiers=HogQLQueryModifiers(
+                personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS
+            ),
+        )
+        searches = [
+            self._expr(f"toString(person.properties) LIKE '{pattern}'", context)
+            for pattern in ("%$browser%", "%a@example.com%")
+        ]
+        for search in searches:
+            self.assertNotIn("JSONExtractKeysAndValuesRaw", search)
+        rows = sync_execute(
+            f"SELECT {', '.join(searches)} FROM (SELECT CAST(arrayJoin(%(documents)s), %(json_type)s) AS person_properties) "
+            "AS events",
+            {
+                **context.values,
+                "documents": ['{"email": "a@example.com"}', '{"$browser": "Chrome"}'],
+                "json_type": PERSON_PROPERTIES_JSON_TYPE(),
+            },
+        )
+        self.assertEqual(rows, [(0, 1), (1, 0)])
 
     @parameterized.expand(
         [
@@ -4554,10 +4659,10 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(coalesce(%(hogql_val_0)s, ''), 'source')) , "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
+                "(coalesce(%(hogql_val_0)s, ''), 'source')), "
                 f"dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source'))) AS source "
+                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source')))) AS source "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000 SETTINGS "
                 "readonly=2, max_execution_time=10, allow_experimental_object_type=1, "
                 "max_ast_elements=4000000, "
@@ -4573,8 +4678,8 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(coalesce(%(hogql_val_0)s, ''), 'medium')) AS medium "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
+                "(coalesce(%(hogql_val_0)s, ''), 'medium'))) AS medium "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS} SETTINGS "
                 f"readonly=2, max_execution_time=10, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0{self._native_read_settings_suffix()}"
             )
@@ -4588,10 +4693,10 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
                 "(coalesce(%(hogql_val_0)s, ''), 'source')), "
                 f"dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
-                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source'))) AS source "
+                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source')))) AS source "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000 SETTINGS "
                 "readonly=2, max_execution_time=10, allow_experimental_object_type=1, "
                 "max_ast_elements=4000000, "
@@ -4607,13 +4712,129 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
-                "(coalesce(%(hogql_val_0)s, ''), 'medium')) AS medium "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
+                "(coalesce(%(hogql_val_0)s, ''), 'medium'))) AS medium "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS} SETTINGS "
                 f"readonly=2, max_execution_time=10, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0{self._native_read_settings_suffix()}"
             )
             == printed
         )
+
+    @parameterized.expand(
+        [
+            ("convert_currency_amount", "convertCurrency('USD', 'EUR', {})", "1"),
+            ("convert_currency_from_currency", "convertCurrency({}, 'EUR', 1)", "event"),
+            ("channel_source_lookup", "lookupPaidSourceType({})", "event"),
+            ("channel_medium_lookup", "lookupOrganicMediumType({})", "event"),
+            ("nullable_comparison", "({} = properties.b)", "properties.a"),
+        ]
+    )
+    def test_nesting_that_multiplies_printed_sql_is_rejected(self, _name: str, template: str, innermost: str):
+        def nested(depth: int) -> str:
+            expr = innermost
+            for _ in range(depth):
+                expr = template.format(expr)
+            return f"select {expr} from events"
+
+        with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", 100_000):
+            self._print(nested(2))
+            with self.assertRaises(QueryError) as context:
+                self._print(nested(12))
+
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+
+    @parameterized.expand([("wide",), ("deep",), ("unaliased_column_names",)])
+    def test_large_query_is_rejected_before_its_printed_sql_is_built(self, shape: str):
+        child = "event"
+        for _ in range(6):
+            child = f"convertCurrency({child}, 'EUR', 1)"
+        budget = 1_000_000
+        assert budget // 2 < len(self._print(f"select {child} AS c from events")) < budget
+
+        if shape == "wide":
+            query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
+        elif shape == "unaliased_column_names":
+            query = f"select {', '.join(f'{child} + {i}' for i in range(40))} from events"
+        else:
+            nested = "event"
+            for _ in range(40):
+                nested = f"concat({child}, {nested})"
+            query = f"select {nested} AS c from events"
+
+        tracemalloc.start()
+        try:
+            with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", budget):
+                with self.assertRaises(QueryError) as context:
+                    if shape == "unaliased_column_names":
+                        self._select_column_names(query)
+                    else:
+                        self._print(query)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+        assert peak < 20 * budget
+
+    @staticmethod
+    def _nested_comparison(depth: int, value: str) -> str:
+        expr = f"concat('{value}', properties.a)"
+        for _ in range(depth):
+            expr = f"({expr} = properties.b)"
+        return expr
+
+    @parameterized.expand([("query",), ("expression",), ("unaliased_column_names",)])
+    def test_query_that_inlines_a_value_too_often_is_rejected(self, shape: str):
+        def run(exprs: list[str], context: HogQLContext) -> str:
+            if shape == "query":
+                return self._print(f"select {', '.join(exprs)} from events", context=context)
+            if shape == "expression":
+                return self._expr(f"tuple({', '.join(exprs)})", context=context)
+            return ", ".join(self._select_column_names(f"select {', '.join(exprs)} from events"))
+
+        nested = self._nested_comparison(2, "x" * 1_000)
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        small_size = substituted_size(run([nested], context), context.values)
+        # The value repeats once per nested comparison, so the inlined SQL is several times its placeholder form.
+        assert small_size > 4_000
+
+        with patch("posthog.hogql.printer.clickhouse.MAX_SUBSTITUTED_SQL_BYTES", small_size * 3 // 2):
+            run([nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+            with self.assertRaises(QueryError) as error:
+                run([nested, nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+
+        assert str(error.exception) == SUBSTITUTED_SQL_TOO_LARGE_ERROR
+
+    def test_printed_sql_bound_counts_non_ascii_output_in_utf8_bytes(self):
+        columns = ", ".join(f"{n} AS `{n}{'🦄' * 100}`" for n in range(40))
+        query = f"select {columns} from events"
+        printed = self._print(query)
+        # Each unicorn is one character but four UTF-8 bytes, so a character count stays well under the bound.
+        bound = len(printed.encode("utf-8")) // 2
+        assert len(printed) < bound
+
+        with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", bound):
+            with self.assertRaises(QueryError) as error:
+                self._print(query)
+
+        assert str(error.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+
+    def test_unaliased_column_name_escapes_only_the_values_it_reads(self):
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        prepared = prepare_ast_for_printing(
+            parse_select(f"select {self._nested_comparison(1, 'read')} from events where event = 'not read'"),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert isinstance(prepared, ast.SelectQuery)
+        print_prepared_ast(prepared, context=context, dialect="clickhouse")
+        assert "not read" in context.values.values()
+
+        with patch("posthog.hogql.printer.clickhouse.substitute_params", wraps=substitute_params) as substitute:
+            ClickHousePrinter(context=context, stack=[prepared]).select_column_names(prepared)
+
+        assert substitute.call_count == 1
+        assert "not read" not in substitute.call_args.args[1].values()
 
     def test_currency_conversion(self):
         printed = self._print(

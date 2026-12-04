@@ -7,7 +7,8 @@ from posthog.models.user import User
 
 
 @receiver(post_delete, sender=User)
-def delete_seasonal_progress_for_deleted_user(sender: type[User], instance: User, **kwargs: Any) -> None:
-    from products.today.backend.logic.seasonal_progress import delete_for_user  # noqa: PLC0415
+def delete_today_data_for_deleted_user(sender: type[User], instance: User, **kwargs: Any) -> None:
+    from products.today.backend.logic import places, seasonal_progress  # noqa: PLC0415
 
-    delete_for_user(instance.id)
+    seasonal_progress.delete_for_user(instance.id)
+    places.delete_for_user(instance.id)

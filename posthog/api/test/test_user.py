@@ -116,6 +116,7 @@ class TestUserAPI(APIBaseTest):
         response_data = response.json()
 
         self.assertEqual(response_data["uuid"], str(self.user.uuid))
+        self.assertEqual(response_data["type"], UserType.HUMAN)
         self.assertEqual(response_data["distinct_id"], self.user.distinct_id)
         self.assertEqual(response_data["first_name"], self.user.first_name)
         self.assertEqual(response_data["email"], self.user.email)
@@ -2752,6 +2753,7 @@ class TestUserAPI(APIBaseTest):
             "uuid": str(uuid.uuid4()),
             "distinct_id": "distinct_id",
             "pending_email": "changed@example.com",
+            "type": UserType.SERVICE_ACCOUNT,
             "is_email_verified": True,
         }
 

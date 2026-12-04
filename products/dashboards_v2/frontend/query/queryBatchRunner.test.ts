@@ -129,6 +129,23 @@ describe('createQueryBatchRunner', () => {
         await expect(first).rejects.toThrow('Query timed out')
     })
 
+    it("sends the compare filter as the target's compareFilter", async () => {
+        const runQuery = createQueryBatchRunner(7)
+        void runQuery(TRENDS).catch(() => {})
+        void runQuery({ ...TRENDS, filters: [{ id: 'compare', type: 'compare', config: {}, value: '-1w' }] }).catch(
+            () => {}
+        )
+        await flush()
+
+        expect(streams[0].body.queries.map((query: any) => JSON.parse(query.target.query))).toEqual([
+            { kind: 'TrendsQuery', series: [] },
+            {
+                query: { kind: 'TrendsQuery', series: [] },
+                filters: { compareFilter: { compare: true, compare_to: '-1w' } },
+            },
+        ])
+    })
+
     it("sends a query that names another project to that project's endpoint, in its own stream", async () => {
         const runQuery = createQueryBatchRunner(7, { allowsProject: (project) => project === 9 })
         const own = runQuery(SQL)
@@ -368,16 +385,6 @@ describe('createQueryBatchRunner', () => {
         await flush()
 
         expect(streams.map((stream) => stream.body.queries.length)).toEqual([500, 500, 100])
-    })
-
-    it('sends two charts as one stream', async () => {
-        const runQuery = createQueryBatchRunner(7)
-        void runQuery(SQL).catch(() => {})
-        void runQuery(TRENDS).catch(() => {})
-        await flush()
-
-        expect(streams).toHaveLength(1)
-        expect(streams[0].body.queries).toHaveLength(2)
     })
 
     it('asks once more for a query answered busy, a second after the stream ends, even when another stream is free', async () => {

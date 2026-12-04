@@ -5,7 +5,7 @@ import { waitFor, within } from '@testing-library/dom'
 import { useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
+import { OrganizationMembershipLevel } from 'lib/constants'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -59,6 +59,7 @@ const meta: Meta<typeof AddIntegrationButton> = {
                             AppleSearchAds: 'apple_search_ads.png',
                             OpenAIAds: 'openai_ads.svg',
                             AmazonAds: 'amazon_ads.png',
+                            RoktAds: 'rokt_ads.png',
                             TwitterAds: 'twitter_ads.png',
                             BigQuery: 'bigquery.png',
                             AmazonS3: 'aws-s3.png',
@@ -76,12 +77,6 @@ const meta: Meta<typeof AddIntegrationButton> = {
         }),
     ],
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
-        ],
         testOptions: { viewport: { width: 520, height: 1024 } },
     },
 }
@@ -141,17 +136,5 @@ export const DismissedEverywhere: Story = {
         expect(body.queryAllByText(/^new$/i)).toHaveLength(0)
         await userEvent.click(canvas.getByText('Setup'))
         await waitFor(() => expect(body.queryByText('Native integrations')).not.toBeInTheDocument())
-    },
-}
-
-export const SourcesDisabled: Story = {
-    parameters: { featureFlags: [] },
-    play: async ({ canvasElement }) => {
-        const canvas = within(canvasElement)
-        await userEvent.click((await canvas.findAllByText('Add source'))[0])
-        const body = within(canvasElement.ownerDocument.body)
-        await body.findByText('Native integrations')
-        expect(body.queryByText('Apple Ads')).not.toBeInTheDocument()
-        expect(body.queryAllByText(/^new$/i)).toHaveLength(0)
     },
 }

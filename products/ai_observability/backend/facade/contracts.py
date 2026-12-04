@@ -574,6 +574,7 @@ class TraceListCounts(Contract):
     total: int = Field(description="How many traces the selection holds, ignoring its quick filter.")
     errors: int = Field(description="How many of them have an error.")
     feedback: int = Field(description="How many of them have user feedback.")
+    needs_review: int = Field(description="How many of them have an error and have no saved human review.")
 
 
 class TraceList(Contract):
@@ -875,6 +876,8 @@ class TraceExportFile(Contract):
 
 
 AttentionReason = Literal["errored", "silent", "worse"]
+# `any` matches an evaluation with at least one reason.
+AttentionFilter = Literal["any", "errored", "silent", "worse"]
 BucketStatus = Literal["none", "dip", "normal"]
 Interval = Literal["hour", "day"]
 ChangeUnit = Literal["pp", "points"]
@@ -980,6 +983,10 @@ class EvaluationResult(Contract):
         description="Each bucket against the previous period. A bucket with too few graded runs to judge is never a dip."
     )
     tracked_category: str | None = Field(description="Key of the category a categorical evaluation's trend follows.")
+    urgency_rank: int = Field(
+        description="Position in the default urgency order: errored, then worse by how much worse, then silent, "
+        "then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent."
+    )
 
 
 class PeriodComparison(Contract):
@@ -1020,6 +1027,15 @@ class OverviewTotals(Contract):
     sentiment: OverviewSentiment | None
 
 
+class AttentionCounts(Contract):
+    """How many evaluations in the scope need attention, before the attention filter applies."""
+
+    needs_attention: int = Field(description="Evaluations with at least one attention reason.")
+    errored: int
+    silent: int
+    worse: int
+
+
 class OverviewPeriodFields(Contract):
     start: datetime = Field(description="Start of the period, in the project's timezone.")
     end: datetime = Field(description="End of the period, exclusive.")
@@ -1036,21 +1052,28 @@ class EvaluationsOverview(OverviewPeriodFields):
         description="Start of each bucket, in the project's timezone. Every series is aligned with it. The first "
         "bucket can start before `start`."
     )
-    evaluations: list[EvaluationResult]
+    evaluations: list[EvaluationResult] = Field(
+        description="The evaluations in the scope, only those that match the attention filter when one is set."
+    )
     totals: OverviewTotals = Field(
-        description="Totals over every evaluation's results in the period, paused ones included."
+        description="Totals over the listed evaluations' results in the period, paused ones included."
     )
     pass_rate_overview: PassRateOverview
+    attention_counts: AttentionCounts
 
 
 class EvaluationRun(Contract):
     timestamp: datetime
-    outcome: Literal["passed", "failed"] | None = Field(
-        description="Null when the evaluation has no passing rule, or the run was not graded by it."
+    outcome: Literal["passed", "failed", "not_applicable"] | None = Field(
+        description="not_applicable when the evaluator found the run does not apply. Null when the evaluation has no "
+        "passing rule, or the run was not graded by it."
     )
     reasoning: str | None = Field(description="The evaluator's reasoning, cut to about 1,000 characters.")
     target_event_id: str | None = Field(description="The generation the run graded. Null for trace and session runs.")
     trace_id: str | None
+    score: float | None = Field(description="The score a numeric run gave. Null for other runs.")
+    categories: list[str] = Field(description="The category keys a categorical run chose. Empty for other runs.")
+    sentiment: str | None = Field(description="The label a sentiment run gave. Null for other runs.")
 
 
 class EvaluationRuns(Contract):
@@ -1312,6 +1335,11 @@ class TraceMetricTile(Contract):
     )
 
 
+LAST_BUCKET_PARTIAL_DESCRIPTION: Final = (
+    "Whether the last bucket ends after the date range or after now, so its counts cover only part of it."
+)
+
+
 class TraceMetrics(Contract):
     date_from: datetime = Field(description="The start of the date range.")
     date_to: datetime = Field(description="The end of the date range.")
@@ -1322,6 +1350,7 @@ class TraceMetrics(Contract):
         description="The start of each hour or day of the date range in the project's time zone, oldest first, with "
         "no gaps."
     )
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     tiles: list[TraceMetricTile] = Field(description="One tile for each metric.")
 
 
