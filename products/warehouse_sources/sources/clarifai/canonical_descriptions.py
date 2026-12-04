@@ -306,4 +306,31 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "modified_at": "Time when the deployment was last modified.",
         },
     },
+    "label_orders": {
+        "description": "Orders for outsourced labeling of inputs in the selected Clarifai app.",
+        "docs_url": "https://docs.clarifai.com/resources/api-overview/",
+        "columns": {
+            "id": "Label order identifier.",
+            "name": "Name of the label order.",
+            "status": "Status of the label order, such as pending, in progress, ready for release, or released.",
+            "auto_release": "Whether the labels are released when they pass Clarifai review.",
+            "allow_empty_tag": "Whether inputs without a tag are allowed.",
+            "desired_fulfill_time": "Time when the user wants the order done.",
+            "estimate_fulfill_time": "Time when Clarifai estimates the order will be done.",
+            "task": "Labeling task of the label order.",
+            "created_at": "Time when the label order was created.",
+            "modified_at": "Time when the label order was last modified.",
+        },
+    },
+    "status_codes": {
+        "description": "Catalog of Clarifai API status codes, to look up the codes on other tables.",
+        "docs_url": "https://docs.clarifai.com/resources/api-overview/",
+        "columns": {
+            "code": "Numeric status code.",
+            "description": "Short description of the status.",
+            "details": "More details about the status.",
+            "developer_notes": "Technical notes on how to interpret the status.",
+            "http_status_code": "HTTP status code that goes with the status.",
+        },
+    },
 }

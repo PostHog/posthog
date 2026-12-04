@@ -41,7 +41,7 @@ class Tagger(Protocol):
         Do not return any other tag. This includes a tag that the tagger answered with no. A lower-ranked tagger
         cannot replace the row of this tagger, so a false row stops that tagger from applying the label.
 
-        All tags come in one call so that a tagger can answer them together. The Jev tagger asks every tag question
+        All tags come in one call so that a tagger can answer them together. The Jev tagger asks its tag questions
         in one decision request, which holds at most `MAX_QUESTIONS_PER_REQUEST` questions.
         """
         ...

@@ -17,7 +17,7 @@ from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIS
 from posthog.redis import get_client
 
 from products.session_replay.backend.api.session_recording_api import list_recordings_from_query
-from products.session_replay.backend.api.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.playlist_filters import (
     DEFAULT_RECORDING_FILTERS,

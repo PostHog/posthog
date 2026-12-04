@@ -502,8 +502,7 @@ export class ApiClient {
 
         const result = await this.fetchJson<T>(url, fetchOptions, {
             idempotent: opts.idempotent,
-            timeoutMs: opts.timeoutMs,
-        })
+            timeoutMs: opts.timeoutMs })
 
         if (!result.success) {
             // Re-throw the original error instance so callers can instanceof-check

@@ -40,9 +40,8 @@ export class PersonEventProcessor {
         if (personFromMerge && needsPersonUpdate) {
             // Try to shortcut if we have the person from identify or alias
             try {
-                const [updatedPerson, updateKafkaAck] =
-                    await this.propertyService.updatePersonProperties(personFromMerge)
-                return ok(updatedPerson, [identifyOrAliasKafkaAck, updateKafkaAck])
+                const updatedPerson = await this.propertyService.updatePersonProperties(personFromMerge)
+                return ok(updatedPerson, [identifyOrAliasKafkaAck])
             } catch (error) {
                 // Shortcut didn't work, swallow the error and try normal retry loop below
                 logger.debug('🔁', `failed update after adding distinct IDs, retrying`, { error })
@@ -54,8 +53,8 @@ export class PersonEventProcessor {
         }
 
         // Handle regular property updates
-        const [updatedPerson, updateKafkaAck] = await this.propertyService.handleUpdate()
-        return ok(updatedPerson, [identifyOrAliasKafkaAck, updateKafkaAck])
+        const updatedPerson = await this.propertyService.handleUpdate()
+        return ok(updatedPerson, [identifyOrAliasKafkaAck])
     }
 
     getContext(): PersonContext {
@@ -89,10 +88,9 @@ export class PersonEventProcessor {
                     })
                     return dlq('Merge limit exceeded', error)
                 case 'SYNC':
-                    // Postgres moves are unbounded in SYNC mode, so only the
-                    // personhog saga's move limit produces this here. DLQ
-                    // rather than drop or throw: the payload stays replayable,
-                    // and a throw would only redeliver into the same limit.
+                    // The saga's move limit produces this. DLQ rather than
+                    // drop or throw: the payload stays replayable, and a
+                    // throw would only redeliver into the same limit.
                     logger.error('Merge limit exceeded in SYNC mode; routing the event to the DLQ', {
                         team_id: event.team_id,
                         distinct_id: event.distinct_id,
