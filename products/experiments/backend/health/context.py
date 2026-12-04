@@ -328,6 +328,9 @@ class PrimaryMetric:
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
+    # Whether `result` used earlier settings, such as another confidence level, because no result under the current
+    # settings is stored yet.
+    result_from_earlier_settings: bool = False
 
     @property
     def data_until(self) -> datetime | None:
@@ -348,9 +351,11 @@ class PrimaryMetric:
 @frozen
 class SecondaryMetric:
     name: str
-    # The current stored result, as for `PrimaryMetric.result`. None when no completed result is stored under the
-    # metric's current calculation key, which also happens for a while during a recalculation.
+    # The current stored result, as for `PrimaryMetric.result`. None when no completed result is stored for the metric,
+    # which also happens for a while during a recalculation.
     result: MetricResultStats | None
+    # As for `PrimaryMetric.result_from_earlier_settings`.
+    result_from_earlier_settings: bool = False
 
 
 @frozen

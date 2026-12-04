@@ -2,6 +2,7 @@ from posthog.schema import ExperimentQueryResponse
 
 from posthog.exceptions_capture import capture_exception
 
+from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
 from products.experiments.backend.health.context import PrimaryMetric
 from products.experiments.backend.health.metric_windows import window_seconds_of
 from products.experiments.backend.logic.result_stats import MetricResultStats
@@ -35,7 +36,8 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
         return None
     metric_type = calculation_config.definition.get("metric_type")
     store = MetricResultStore(experiment_id=experiment.id)
-    response = store.current_response(calculation_config)
+    stored = store.current_stored_response(calculation_config)
+    response = stored.response if stored is not None else None
     return PrimaryMetric(
         name=calculation_metric_name(experiment, calculation_config),
         is_funnel=metric_type == "funnel",
@@ -49,6 +51,8 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
         window_seconds=window_seconds_of(calculation_config.definition) or 0,
         exposures=_exposures(response),
         significance=store.significance_history(calculation_config) if response is not None else None,
+        result_from_earlier_settings=stored is not None
+        and stored.configuration_status == ExperimentResultConfigurationStatus.PREVIOUS,
     )
 
 

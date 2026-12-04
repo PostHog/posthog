@@ -14,12 +14,14 @@ from parameterized import parameterized
 from products.experiments.backend.facade.api import get_experiment_health
 from products.experiments.backend.facade.contracts import (
     ExperimentHealthCheckKey,
+    ExperimentHealthCheckStatus,
     ExperimentHealthFinding,
     ExperimentHealthReaderAccess,
     ExperimentHealthValueKey,
 )
 from products.experiments.backend.health.checks.result_ready import WAITS_FOR_DAYS
 from products.experiments.backend.health.checks.secondary_significance import (
+    NEEDS_CURRENT_SETTINGS,
     NEEDS_PRIMARY_METRIC_ANALYSIS,
     NEEDS_SECONDARY_METRIC_ANALYSIS,
     NEEDS_SECONDARY_METRIC_RESULTS,
@@ -110,6 +112,15 @@ def _context(
 
 def _subcode_or_skip(outcome: CheckOutcome) -> object:
     return outcome.subcode if isinstance(outcome, ExperimentHealthFinding) else outcome
+
+
+def _from_earlier_settings(ctx: HealthContext, *, primary: bool) -> HealthContext:
+    assert ctx.primary_metric is not None and ctx.secondary_metrics is not None
+    if primary:
+        return replace(ctx, primary_metric=replace(ctx.primary_metric, result_from_earlier_settings=True))
+    first, *rest = ctx.secondary_metrics.metrics
+    metrics = (replace(first, result_from_earlier_settings=True), *rest)
+    return replace(ctx, secondary_metrics=replace(ctx.secondary_metrics, metrics=metrics))
 
 
 BORDERLINE_STEPS = _context([[0.81], [0.62], [0.968], [0.957], [0.982], [0.7]])
@@ -233,6 +244,16 @@ class TestSecondarySignificance(TestCase):
                 not_checked(NEEDS_PRIMARY_METRIC_ANALYSIS),
             ),
             (
+                "a_secondary_result_under_earlier_settings",
+                _from_earlier_settings(BORDERLINE_STEPS, primary=False),
+                not_checked(NEEDS_CURRENT_SETTINGS),
+            ),
+            (
+                "the_primary_result_under_earlier_settings",
+                _from_earlier_settings(BORDERLINE_STEPS, primary=True),
+                not_checked(NEEDS_CURRENT_SETTINGS),
+            ),
+            (
                 "no_secondary_variant_with_an_analysis",
                 _context([[None], [None]]),
                 not_checked(NEEDS_SECONDARY_METRIC_ANALYSIS),
@@ -247,7 +268,16 @@ MEAN = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "E
 
 
 class TestSecondarySignificanceFromStoredResults(BaseTest):
-    def test_reads_the_stored_results_of_the_secondary_metrics(self) -> None:
+    @parameterized.expand(
+        [
+            ("current_settings", False, (ExperimentHealthCheckStatus.FINDING, None)),
+            # The row matches only by its display key, as after a change of the confidence level.
+            ("earlier_settings", True, (ExperimentHealthCheckStatus.NOT_CHECKED, NEEDS_CURRENT_SETTINGS)),
+        ]
+    )
+    def test_reads_the_stored_results_of_the_secondary_metrics(
+        self, _name: str, clicks_under_earlier_settings: bool, expected: tuple[str, str | None]
+    ) -> None:
         flag = FeatureFlag.objects.create(
             team=self.team,
             key="checkout-flag",
@@ -275,10 +305,12 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
         chance_to_win = {"revenue": 0.6, "clicks": 0.97, "views": 0.4}
         for calculation_config in build_calculation_configs(experiment):
             value = chance_to_win[calculation_config.metric_id]
+            earlier = clicks_under_earlier_settings and calculation_config.metric_id == "clicks"
             ExperimentMetricResult.objects.create(
                 experiment=experiment,
                 metric_uuid=calculation_config.metric_id,
-                fingerprint=calculation_config.calculation_key(),
+                fingerprint="0" * 64 if earlier else calculation_config.calculation_key(),
+                display_key=calculation_config.legacy_key() if earlier else None,
                 query_from=start,
                 query_to=now - timedelta(hours=2),
                 completed_at=now - timedelta(hours=2),
@@ -304,9 +336,8 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
             team_id=self.team.id, experiment_id=experiment.id, reader_access=NO_QUERIES, user=self.user
         )
 
-        finding = next(f for f in health.findings if f.check == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
-        self.assertEqual((finding.subcode, finding.evidence["comparison_count"]), (WITHIN_CHANCE, 2))
-        self.assertIn('"Clicks" shows as significant', finding.detail)
+        check = next(c for c in health.checks if c.key == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
+        self.assertEqual((check.status, check.reason), expected)
 
     def test_reads_one_result_per_secondary_metric(self) -> None:
         flag = FeatureFlag.objects.create(

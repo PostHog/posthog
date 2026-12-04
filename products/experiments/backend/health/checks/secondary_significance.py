@@ -49,6 +49,9 @@ SECONDARY_METRICS_UNREADABLE = "Couldn't read the results of the secondary metri
 NEEDS_SECONDARY_METRIC_RESULTS = "Runs once every secondary metric has results"
 NEEDS_PRIMARY_METRIC_ANALYSIS = "Runs once the primary metric has results for every variant"
 NEEDS_SECONDARY_METRIC_ANALYSIS = "Runs once a secondary metric has results for a variant"
+# A result under earlier settings marks its variants significant at its own level, which the text and the cutoff of
+# the check don't use.
+NEEDS_CURRENT_SETTINGS = "Runs once the results are recalculated with the current settings"
 
 
 @frozen
@@ -111,6 +114,8 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
     secondary_results = tuple(metric.result for metric in secondary.metrics if metric.result is not None)
     if len(secondary_results) < len(secondary.metrics):
         return not_checked(NEEDS_SECONDARY_METRIC_RESULTS)
+    if primary.result_from_earlier_settings or any(metric.result_from_earlier_settings for metric in secondary.metrics):
+        return not_checked(NEEDS_CURRENT_SETTINGS)
     return _Readout(
         primary=primary, primary_result=primary.result, secondary=secondary, secondary_results=secondary_results
     )

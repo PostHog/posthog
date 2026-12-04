@@ -2,13 +2,16 @@ from django.db.models import prefetch_related_objects
 
 from posthog.exceptions_capture import capture_exception
 
+from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
 from products.experiments.backend.health.context import SecondaryMetric, SecondaryMetrics
 from products.experiments.backend.hogql_queries.utils import BayesianSettings
+from products.experiments.backend.logic.result_stats import MetricResultStats
 from products.experiments.backend.metric_calculation.config import (
     ExperimentCalculationSettings,
+    MetricCalculationConfig,
     calculation_metric_name,
 )
-from products.experiments.backend.metric_calculation.results import MetricResultStore
+from products.experiments.backend.metric_calculation.results import MetricResultStore, StoredResponse
 from products.experiments.backend.metric_resolution import get_metrics_for_calculation
 from products.experiments.backend.models.experiment import Experiment, metric_display_rank
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
@@ -46,9 +49,23 @@ def _load_secondary_metrics(experiment: Experiment, team_config: TeamExperiments
     stats = settings.stats
     return SecondaryMetrics(
         metrics=tuple(
-            SecondaryMetric(name=calculation_metric_name(experiment, config), result=store.current_result(config))
+            _secondary_metric(experiment, config, store.current_stored_response(config))
             for config in calculation_configs
         ),
         method=settings.stats_method,
         confidence_level=stats.ci_level if isinstance(stats, BayesianSettings) else 1 - stats.alpha,
+    )
+
+
+def _secondary_metric(
+    experiment: Experiment, config: MetricCalculationConfig, stored: StoredResponse | None
+) -> SecondaryMetric:
+    is_quantile = config.definition.get("metric_type") == "quantile"
+    return SecondaryMetric(
+        name=calculation_metric_name(experiment, config),
+        result=MetricResultStats.from_response(stored.response, is_quantile=is_quantile)
+        if stored is not None
+        else None,
+        result_from_earlier_settings=stored is not None
+        and stored.configuration_status == ExperimentResultConfigurationStatus.PREVIOUS,
     )
