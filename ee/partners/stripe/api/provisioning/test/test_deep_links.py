@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -32,6 +33,12 @@ class TestDeepLinks(StripeProvisioningTestBase):
             },
             timeout=600,
         )
+
+    def test_bearer_without_a_live_connection_mints_no_link(self):
+        token = self._get_bearer_token()
+        OAuthRefreshToken.objects.filter(user=self.user, application=self.stripe_app).update(revoked=timezone.now())
+        res = self._post_signed_with_bearer(DEEP_LINKS_URL, data={"purpose": "dashboard"}, token=token)
+        assert res.status_code == 401
 
     @parameterized.expand([("reconnect", False), ("refresh", True)])
     def test_link_logs_in_only_while_the_connection_that_minted_it_lives(self, change: str, logs_in: bool) -> None:

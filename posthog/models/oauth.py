@@ -950,12 +950,18 @@ def live_oauth_refresh_tokens(user: "User") -> models.QuerySet[OAuthRefreshToken
 def oauth_connection_family(access_token: OAuthAccessToken) -> uuid.UUID | None:
     """Refresh carries a connection's family forward and a disconnect deletes it, so state bound to the family
     outlives a refresh but not a disconnect and reconnect."""
+    if access_token.user_id is None or access_token.application_id is None:
+        return None
     refresh_tokens = OAuthRefreshToken.objects.using(router.db_for_write(OAuthRefreshToken)).filter(
         access_token=access_token, revoked__isnull=True
     )
-    # A refresh token without a family gets one here, so every connection has a family to bind to.
-    refresh_tokens.filter(token_family__isnull=True).update(token_family=uuid.uuid4())
-    return refresh_tokens.values_list("token_family", flat=True).first()
+    with transaction.atomic():
+        # A refresh copies the family from the token it reads under this lock, so a family assigned here either
+        # reaches the rotated token or finds the token already rotated away.
+        lock_oauth_connection(user_id=access_token.user_id, application_id=access_token.application_id)
+        # A refresh token without a family gets one here, so every connection has a family to bind to.
+        refresh_tokens.filter(token_family__isnull=True).update(token_family=uuid.uuid4())
+        return refresh_tokens.values_list("token_family", flat=True).first()
 
 
 def has_live_oauth_connection(user: "User", application_id: object, token_family: object) -> bool:
@@ -1032,11 +1038,16 @@ def login_with_live_oauth_connection(
     except ValueError:
         return False
     with transaction.atomic():
-        # A disconnect revokes the app's tokens under this lock, so the session exists before it or not at all.
+        # A disconnect revokes the app's tokens under the connection lock, and an app-wide revoke updates the
+        # app row before its sweep. Holding both locks means the session exists before either revoke or not at all.
         lock_oauth_connection(user_id=user.id, application_id=app_uuid)
+        OAuthApplication.objects.using(router.db_for_write(OAuthApplication)).select_for_update().filter(
+            pk=app_uuid
+        ).values_list("pk", flat=True).first()
         if not has_live_oauth_connection(user, app_uuid, token_family):
             return False
         auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+        request.session.save()
     return True
 
 

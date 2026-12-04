@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.db import router
 from django.test import override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -66,6 +67,12 @@ class TestDeepLinks(ProvisioningTestBase):
         partner = success_calls[0].kwargs["partner"]
         assert partner is not None
         assert partner.name == "Test Provisioning Partner"
+
+    def test_bearer_without_a_live_connection_mints_no_link(self):
+        token = self._get_bearer_token()
+        OAuthRefreshToken.objects.filter(user=self.user, application=self.partner).update(revoked=timezone.now())
+        res = self._post_with_bearer("/api/agentic/provisioning/deep_links", data={"purpose": "dashboard"}, token=token)
+        assert res.status_code == 401
 
     def test_deep_link_missing_bearer_returns_401(self):
         res = self._post_api("/api/agentic/provisioning/deep_links", data={"purpose": "dashboard"})

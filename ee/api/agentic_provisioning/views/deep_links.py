@@ -109,6 +109,13 @@ class DeepLinksView(BearerResourceAPIView):
 
         host = current_region_host()
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise ProvisioningError(
+                "invalid_token", "This access token no longer belongs to a live connection.", status=401
+            )
+
         token = secrets.token_urlsafe(32)
         cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
         provisioning_cache.set(
@@ -116,7 +123,7 @@ class DeepLinksView(BearerResourceAPIView):
             {
                 "user_id": access_token.user_id,
                 "application_id": str(access_token.application_id),
-                "token_family": str(oauth_connection_family(access_token)),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,
