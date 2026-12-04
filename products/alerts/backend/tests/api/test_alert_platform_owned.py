@@ -578,10 +578,12 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
         listed = self.client.get(url)
         retrieved = self.client.get(f"{url}{self.copy_id}/")
         events = self.client.get(f"{url}{self.copy_id}/events/")
+        facets = self.client.get(f"{url}facets/")
 
         assert listed.status_code == status.HTTP_200_OK, listed.json()
         assert [row["id"] for row in listed.json()["results"]] == ([str(self.copy_id)] if shown else [])
         assert listed.json()["count"] == (1 if shown else 0)
+        assert facets.json()["source_kinds"] == ([{"value": "insight", "count": 1}] if shown else []), facets.json()
         expected = status.HTTP_200_OK if shown else status.HTTP_404_NOT_FOUND
         assert (retrieved.status_code, events.status_code) == (expected, expected), retrieved.json()
 
