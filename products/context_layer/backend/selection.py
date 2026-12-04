@@ -276,14 +276,27 @@ def selection_flag(run: TaskRun, actor: User) -> FlagDecision:
     return FlagDecision(mode=result.variant, model=payload_model(result.payload))
 
 
-def posthog_skills_flag(run: TaskRun, actor: User) -> bool:
+def served_posthog_skills(run: TaskRun, actor: User) -> tuple[PostHogSkill, ...]:
+    """The skills `learn` serves this run. A skill's own flag is read on the user with the organization and project
+    groups, as the MCP server reads it, so a suggested skill is one `learn` returns."""
     try:
-        return bool(
-            posthoganalytics.feature_enabled(POSTHOG_SKILLS_FLAG, str(run.task_id), **flag_targeting(run, actor))
-        )
+        if not posthoganalytics.feature_enabled(POSTHOG_SKILLS_FLAG, str(run.task_id), **flag_targeting(run, actor)):
+            return ()
+        skills = [s for s in posthog_skills() if not s.consumers or run.task.origin_product in s.consumers]
+        keys = sorted({s.feature_flag for s in skills if s.feature_flag})
+        flags = (
+            posthoganalytics.get_all_flags(
+                str(actor.distinct_id),
+                groups={"organization": str(run.team.organization_id), "project": str(run.team.uuid)},
+                flag_keys_to_evaluate=keys,
+            )
+            if keys
+            else None
+        ) or {}
     except Exception:
         logger.warning("context_selection_posthog_skills_flag_unavailable", exc_info=True)
-        return False
+        return ()
+    return tuple(s for s in skills if s.feature_flag is None or flags.get(s.feature_flag) is True)
 
 
 def payload_model(payload: object) -> str:
@@ -321,7 +334,7 @@ class ContextSelector:
         self.mode = "disabled"
         self.model = DEFAULT_DECISION_MODEL
         self.explicit: frozenset[str] = frozenset()
-        self.posthog_skills = False
+        self.posthog_skills: tuple[PostHogSkill, ...] = ()
         self.request = selection.prompt
         self.thread = ""
         if run.task.origin_product == Task.OriginProduct.SLACK:
@@ -536,11 +549,7 @@ class ContextSelector:
         ranked = [
             self.posthog_skill_candidate(
                 skill,
-                {
-                    "description": skill.description,
-                    "matches": skill.matches(self.query),
-                    "start": skill.body[:MAX_SKILL_START_CHARS],
-                },
+                {"description": skill.description, "start": skill.body[:MAX_SKILL_START_CHARS]},
             )
             for skill in skills
         ]
@@ -552,9 +561,7 @@ class ContextSelector:
         ]
 
     def start_posthog_skills(self, deadline: float) -> list[Future[list[tuple[Candidate, float]]]]:
-        if not self.posthog_skills:
-            return []
-        skills = posthog_skills()
+        skills = self.posthog_skills
         return [
             _SKILL_WORKERS.submit(self.rank_posthog_skills, skills[start : start + GATEWAY_MAX_QUESTIONS], deadline)
             for start in range(0, len(skills), GATEWAY_MAX_QUESTIONS)
@@ -653,8 +660,7 @@ class ContextSelector:
                 "error_type": error_type,
                 "gate_probability": None if self.gate_probability is None else round(self.gate_probability, 4),
                 "candidate_count": len(scored),
-                "posthog_skills": self.posthog_skills,
-                "posthog_skill_count": len(posthog_skills()) if self.posthog_skills else 0,
+                "posthog_skill_count": len(self.posthog_skills),
                 "excluded_count": self.excluded_count,
                 "budget_ms": round(settings.CONTEXT_SELECTION_TIMEOUT_SECONDS * 1000),
                 "duration_ms": self.duration_ms(),
@@ -740,7 +746,7 @@ class ContextSelector:
                 return self.finish("ai_consent_required")
             if not self.admit():
                 return self.finish("rate_limited")
-            self.posthog_skills = posthog_skills_flag(self.run, self.actor)
+            self.posthog_skills = served_posthog_skills(self.run, self.actor)
             return self.select(deadline)
         except Exception as error:
             error_type = type(error).__name__

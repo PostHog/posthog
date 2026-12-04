@@ -51,6 +51,7 @@ from products.context_layer.backend.selection import (
     mentioned_names,
     prepare_context_selection,
     selection_flag,
+    served_posthog_skills,
 )
 from products.tasks.backend.models import Task, TaskRun
 
@@ -603,7 +604,7 @@ class TestSelection(SimpleTestCase):
         self.assertIn("skill-get: skill_name=activation-guide", result.context)
         self.assertEqual("learn posthog:how-to-07" in result.context, enabled and not fails)
         self.assertNotIn("BODY-07", result.context)
-        self.assertEqual(properties["posthog_skills"], enabled)
+        self.assertEqual(properties["posthog_skill_count"], 40 if enabled else 0)
         self.assertEqual(properties["source_errors"].get("posthog_skill"), "TimeoutError" if fails else None)
         self.assertEqual(
             [c["ref"] for c in properties["candidates"] if c["kind"] == "posthog_skill"],
@@ -612,14 +613,54 @@ class TestSelection(SimpleTestCase):
         if enabled and not fails:
             self.assertEqual(len(ranked), 40)
             self.assertTrue(any("BODY-07" in c["text"] for c in ranked))
-            self.assertEqual(properties["posthog_skill_count"], 40)
 
-    def test_only_skills_served_to_every_customer_are_in_the_posthog_catalog(self) -> None:
+    @parameterized.expand(
+        [
+            ("flag_off", "posthog_ai", {}, ["open"]),
+            ("flag_on", "posthog_ai", {"some-flag": True}, ["flagged", "open"]),
+            ("flag_variant", "posthog_ai", {"some-flag": "test"}, ["open"]),
+            ("slack_run", "slack", {}, ["open", "slack-only"]),
+            ("flag_service_down", "posthog_ai", RuntimeError("down"), []),
+        ]
+    )
+    def test_a_run_is_offered_only_the_skills_learn_serves_it(
+        self, _name: str, origin: str, flags: object, expected: list[str]
+    ) -> None:
+        self.skills_flag.return_value = True
+        self.run_record.task.origin_product = origin
+        catalog = (
+            PostHogSkill(name="flagged", description="", body="", feature_flag="some-flag"),
+            PostHogSkill(name="open", description="", body=""),
+            PostHogSkill(name="slack-only", description="", body="", consumers=("slack",)),
+        )
+        with (
+            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
+            patch(
+                "products.context_layer.backend.selection.posthoganalytics.get_all_flags",
+                side_effect=flags if isinstance(flags, Exception) else None,
+                return_value=flags,
+            ) as get_all_flags,
+        ):
+            served = served_posthog_skills(self.run_record, self.selector.actor)
+        self.assertEqual([skill.name for skill in served], expected)
+        self.assertEqual(get_all_flags.call_args.args, ("actor",))
+        self.assertEqual(
+            get_all_flags.call_args.kwargs,
+            {
+                "groups": {
+                    "organization": str(self.run_record.team.organization_id),
+                    "project": str(self.run_record.team.uuid),
+                },
+                "flag_keys_to_evaluate": ["some-flag"],
+            },
+        )
+
+    def test_the_posthog_catalog_holds_customer_skills_with_their_limits(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             headers = {
                 "served": "audience: customer",
                 "flagged": "audience: customer\n  feature_flag: some-flag",
-                "one-consumer": "audience: customer\n  consumers: slack",
+                "one-consumer": "audience: customer\n  consumers: slack, posthog_ai",
                 "internal": "audience: internal",
             }
             for name, metadata in headers.items():
@@ -632,8 +673,11 @@ class TestSelection(SimpleTestCase):
             self.addCleanup(posthog_skills.cache_clear)
             with patch.object(posthog_skills_module, "_PRODUCTS_DIR", Path(root)):
                 catalog = posthog_skills()
-        self.assertEqual([(skill.name, skill.description) for skill in catalog], [("served", "Does things")])
-        self.assertEqual(catalog[0].body.strip(), "# Body")
+        self.assertEqual(
+            [(skill.name, skill.feature_flag, skill.consumers) for skill in catalog],
+            [("flagged", "some-flag", ()), ("one-consumer", None, ("slack", "posthog_ai")), ("served", None, ())],
+        )
+        self.assertEqual((catalog[2].description, catalog[2].body.strip()), ("Does things", "# Body"))
 
     def test_render_enforces_budget_deduplication_and_untrusted_delimiters(self) -> None:
         record = Candidate(
