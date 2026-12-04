@@ -28,6 +28,15 @@ jest.mock('./providers', () => {
                 'google-ai-studio-priority': { prompt_token: 0.0000009, completion_token: 0.0000054 },
             },
         },
+        // Mirror the synced book's real gpt-5 rows: a dotted minor version sits beside its base model.
+        'openai/gpt-5': {
+            model: 'openai/gpt-5',
+            cost: { default: { prompt_token: 0.00000125, completion_token: 0.00001 } },
+        },
+        'openai/gpt-5.2': {
+            model: 'openai/gpt-5.2',
+            cost: { default: { prompt_token: 0.00000175, completion_token: 0.000014 } },
+        },
         // Mirrors the synced book's real gpt-5-mini row.
         'openai/gpt-5-mini': {
             model: 'openai/gpt-5-mini',
@@ -309,6 +318,19 @@ describe('findCostFromModel()', () => {
             expect(result!.cost.model).toBe('anthropic/claude-3.5-sonnet')
             expect(result!.cost.provider).toBe('anthropic')
             expect(result!.source).toBe(CostModelSource.OpenRouter)
+        })
+
+        // What follows the known name decides the match: a digit continues the version, anything else does not.
+        it.each([
+            ['nothing follows', 'gpt-5', 'openai/gpt-5'],
+            ['a separator and a date follow', 'gpt-5-2025-08-07', 'openai/gpt-5'],
+            ['a compact date follows', 'gpt-5-20250807', 'openai/gpt-5'],
+            ['a dotted version has its own row', 'gpt-5.2-2025-12-11', 'openai/gpt-5.2'],
+            ['a letter follows', 'gpt-4o', 'openai/gpt-4'],
+        ])('resolves a model when %s: %s -> %s', (_case, model, expected) => {
+            const result = findCostFromModel(model, { $ai_provider: 'openai' })
+
+            expect(result!.cost.model).toBe(expected)
         })
 
         it('does not match manual costs by substring', () => {

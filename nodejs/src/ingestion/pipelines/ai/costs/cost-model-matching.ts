@@ -144,6 +144,20 @@ const getModelMatchVariants = (model: string): string[] => {
     return Array.from(variants).filter((variant) => variant.length > 0)
 }
 
+// Containment that rejects a match continued by a digit, so the normalized `gpt-5-2` (from `gpt-5.2`)
+// is not found inside the dated `gpt-5-2025-08-07`. Letters may still follow (`gpt-4` in `gpt-4o`).
+const containsNotFollowedByDigit = (model: string, name: string): boolean => {
+    for (let at = model.indexOf(name); at !== -1; at = model.indexOf(name, at + 1)) {
+        const next = model[at + name.length]
+
+        if (next === undefined || !/[0-9]/.test(next)) {
+            return true
+        }
+    }
+
+    return false
+}
+
 const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRow>): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
 
@@ -166,7 +180,7 @@ const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRo
 
         for (const entryVariant of entryVariants) {
             for (const modelVariant of modelVariants) {
-                if (modelVariant.includes(entryVariant)) {
+                if (containsNotFollowedByDigit(modelVariant, entryVariant)) {
                     if (entryVariant.length > longestMatchLength) {
                         longestMatchLength = entryVariant.length
 
