@@ -112,19 +112,20 @@ def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[s
         return set()
     entry_team_by_project = {team.project_id: team.id for team in live.values()}
     # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
-    # nosemgrep: environment-model-scoped-by-project -- the workflow can run in any environment of the entry's project.
-    workflows = (
-        HogFlow.objects.filter(team__project_id__in=entry_team_by_project, id__in=workflow_ids)
-        .select_related("team__organization")
-        .only("id", "created_by_id", "team")
-    )
+    environments = Team.objects.filter(project_id__in=entry_team_by_project).values_list("id", "project_id")
     wanted = set()
     with authorization.authorization_session():
-        for workflow in workflows:
-            if notices_enabled(workflow.team) and users_who_can_view_workflow(
-                workflow.team, str(workflow.id), workflow.created_by_id, [user]
-            ):
-                wanted.add((entry_team_by_project[workflow.team.project_id], str(workflow.id)))
+        for environment_id, project_id in environments:
+            workflows = (
+                HogFlow.objects.filter(team_id=environment_id, id__in=workflow_ids)
+                .select_related("team__organization")
+                .only("id", "created_by_id", "team")
+            )
+            for workflow in workflows:
+                if notices_enabled(workflow.team) and users_who_can_view_workflow(
+                    workflow.team, str(workflow.id), workflow.created_by_id, [user]
+                ):
+                    wanted.add((entry_team_by_project[project_id], str(workflow.id)))
     return wanted
 
 

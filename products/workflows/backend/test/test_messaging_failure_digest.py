@@ -139,16 +139,19 @@ class TestMessagingFailureDigest(BaseTest):
 
         assert self.emails_to_admin() == []
 
-    def test_a_failure_in_an_environment_with_the_flag_on_is_emailed(self) -> None:
+    def test_each_failure_is_checked_against_its_own_environment(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
-        self.flag_only_for = str(environment.uuid)
+        sibling = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
         self.report("Welcome", team=environment)
+        self.report("Nurture", team=sibling)
+        self.flag_only_for = str(environment.uuid)
 
         self.clock.move_to("2026-12-03T15:07:00Z")
         send_due_digests(timezone.now())
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
+        assert "Nurture" not in body
 
     def test_a_creator_denied_the_workflow_in_its_environment_gets_no_email(self) -> None:
         self.organization.available_product_features = [
