@@ -138,7 +138,7 @@ from posthog.permissions import (
     credential_admits_team,
     get_authenticator_scoped_team_ids,
     get_request_reachable_organization_ids,
-    organization_refuses_personal_api_key,
+    organization_refuses_human_member_api_key,
 )
 from posthog.rate_limit import (
     OnboardingSkipThrottle,
@@ -1019,7 +1019,7 @@ class UserSerializer(serializers.ModelSerializer):
             if organization_id not in organization_admits:
                 organization_admits[organization_id] = not (
                     OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
-                    or organization_refuses_personal_api_key(request, team.organization)
+                    or organization_refuses_human_member_api_key(request, team.organization)
                 )
             if (
                 not organization_admits[organization_id]

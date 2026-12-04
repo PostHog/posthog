@@ -286,11 +286,6 @@ This read-only check does not start or wait for materialization jobs.
 
 ## Apple Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-apple-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `campaigns` and `campaign_report` to include Apple Ads in Marketing analytics.
 Sync `ad_groups` and `ad_group_report` to enable the ad group breakdown.
 Apple Ads does not provide an ad-level report through this connector.
@@ -300,11 +295,6 @@ Spend uses the currency in Apple's `localSpend` object and the reporting date to
 Apple does not report conversion revenue through these reports, so reported conversion value is zero.
 
 ## OpenAI Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-openai-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `campaigns` and `campaign_insights` to include OpenAI Ads campaign delivery in Marketing analytics.
 Spend is already in major currency units; the importer adds `currency_code` from the account metadata so reports can convert spend at each bucket date.
@@ -328,11 +318,6 @@ Query execution errors still appear on the affected dashboard tile or table.
 
 ## Amazon Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-amazon-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `sp_campaigns` and `sp_campaign_reports` to include Sponsored Products campaigns in Marketing analytics.
 Spend uses `cost`, with currency conversion at each report date using `campaign_budget_currency_code`.
 Reported conversions and revenue use the 14-day purchase and sales metrics; the other attribution windows are not added to these totals.
@@ -341,11 +326,6 @@ Sponsored Brands, Sponsored Display, ad groups, and individual ads are not inclu
 Monetary tiles require the report date and currency columns; reports without currency can still supply impressions and clicks.
 
 ## Rokt Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-rokt-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `CampaignPerformance` to include Rokt Ads in Marketing analytics.
 The report provides campaign identity and daily metrics in one table, so the integration aggregates it without joining the report to itself.

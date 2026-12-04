@@ -39,12 +39,6 @@ from posthog.models.team.team import CURRENCY_CODE_CHOICES, DEFAULT_CURRENCY
 from posthog.models.team.team_caching import set_team_in_cache
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import get_instance_region, get_ip_address, get_week_start_for_country_code
 
@@ -64,6 +58,12 @@ from products.feature_flags.backend.facade.flags import (
 )
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.session_recording_links import locked_replay_gate_write
+from products.session_replay.backend.facade.api import (
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import (
     conversations_settings,
@@ -114,16 +114,16 @@ class RealtimeCohortsAccess(models.TextChoices):
 class TeamRealtimeCohortsSerializer(serializers.Serializer):
     access = serializers.ChoiceField(
         choices=RealtimeCohortsAccess.choices,
-        help_text="`serving` when the request's user sees realtime cohorts in this project: whether feature flags "
-        "can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.",
+        help_text="`serving` when the request's user sees real-time cohorts in this project: whether feature flags "
+        "can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.",
     )
     cohorts_used = serializers.IntegerField(
         allow_null=True,
-        help_text="How many cohorts in this project have realtime on. Null when `access` is `off`.",
+        help_text="How many cohorts in this project have real-time on. Null when `access` is `off`.",
     )
     max_cohorts = serializers.IntegerField(
         allow_null=True,
-        help_text="How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, "
+        help_text="How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, "
         "or when the plan sets no limit.",
     )
 
@@ -152,7 +152,7 @@ AVAILABLE_ERROR_TRACKING_AI_FEATURES_FIELD_SCHEMA = serializers.ListField(
 
 
 REALTIME_COHORTS_FIELD_SCHEMA = TeamRealtimeCohortsSerializer(
-    help_text="Realtime cohorts as the request's user sees them in this project."
+    help_text="Real-time cohorts as the request's user sees them in this project."
 )
 
 

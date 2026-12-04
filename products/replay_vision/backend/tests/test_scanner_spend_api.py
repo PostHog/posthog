@@ -41,8 +41,11 @@ from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
     make_scanner,
+    mark_edited_and_swept,
     snapshot_for as _snapshot_for,
 )
+
+RECENT_RECORDINGS_PROBE = "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
 
 
 @frozen
@@ -496,8 +499,10 @@ class TestScannerSpend(_VisionAPITestCase):
         ReplayScanner.objects.filter(pk=free.pk).update(free_only=True)
         self._succeeded_observation(capped, "capped-spend")
 
-        resp = self.client.get(self.scanners_url)
+        with patch(RECENT_RECORDINGS_PROBE) as recent_recordings_probe:
+            resp = self.client.get(self.scanners_url)
         self.assertEqual(resp.status_code, 200, resp.json())
+        recent_recordings_probe.assert_not_called()
         by_name = {row["name"]: row for row in resp.json()["results"]}
         self.assertIs(by_name["capped"]["limit_reached"], True)
         self.assertIs(by_name["uncapped"]["limit_reached"], False)
@@ -507,6 +512,114 @@ class TestScannerSpend(_VisionAPITestCase):
             {name: row["limit_from_free_credits"] for name, row in by_name.items()},
             {"capped": False, "uncapped": False, "free": True},
         )
+        # Replay is off for the test team, which outranks every scanner's own status.
+        self.assertEqual({row["status"] for row in by_name.values()}, {"replay_off"})
+
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+        self.assertEqual(
+            {name: (row["status"], row["status_reason"]) for name, row in by_name.items()},
+            {"capped": ("limit_reached", "credit_limit"), "uncapped": ("starting", None), "free": ("starting", None)},
+        )
+
+    @parameterized.expand(
+        [
+            ("never matched", False, None, "never_matched"),
+            ("matched before the last change", True, None, "no_matches_since_change"),
+            ("an old-version backfill still running after the edit", True, 1, "no_matches_since_change"),
+            ("a non-integer snapshot version after the edit", True, "2.0", "no_matches_since_change"),
+        ]
+    )
+    def test_a_scanner_that_matched_nothing_for_a_day_reports_no_matches(
+        self, _name: str, matched_before: bool, version_after_edit: int | str | None, reason: str
+    ) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        quiet = self._create_scanner(name="matching")
+        edited = mark_edited_and_swept(scanner, quiet)
+        if matched_before:
+            self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
+        if version_after_edit is not None:
+            after_edit = self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
+            ReplayObservation.objects.filter(pk=after_edit.pk).update(
+                scanner_snapshot={**after_edit.scanner_snapshot, "scanner_version": version_after_edit}
+            )
+        self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
+        # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+
+        self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
+        self.assertEqual(by_name["matching"]["status"], "running")
+
+    def test_a_never_edited_scanner_that_matched_nothing_reports_never_matched(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("no_matches", "never_matched"))
+
+    def test_an_edited_scanner_with_no_version_change_date_is_never_checked_for_matches(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None, scanner_version=2)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True), CaptureQueriesContext(connection) as queries:
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("running", None))
+        self.assertFalse([q for q in queries if "jsonb_typeof" in q["sql"]])
+
+    @parameterized.expand(
+        [
+            (f"{state} for {caller}", opt_in, recent, status, caller)
+            for state, opt_in, recent, status in [
+                ("replay off", False, True, "replay_off"),
+                ("no recent recordings", True, False, "no_recordings"),
+                ("no matches", True, True, "no_matches"),
+            ]
+            for caller in ("member denied recordings", "key without the recordings scope")
+        ]
+    )
+    def test_a_caller_who_cannot_read_recordings_learns_nothing_about_them(
+        self, _name: str, opt_in: bool, recent: bool, status: str, caller: str
+    ) -> None:
+        self.team.session_recording_opt_in = opt_in
+        self.team.save()
+        mark_edited_and_swept(self._create_scanner(name="quiet"))
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
+        )
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=recent):
+            self.assertEqual(self.client.get(self.scanners_url).json()["results"][0]["status"], status)
+            if caller == "member denied recordings":
+                AccessControl.objects.create(
+                    team=self.team, resource="session_recording", resource_id=None, access_level="none"
+                )
+                resp = self.client.get(self.scanners_url)
+            else:
+                # The key's owner can read recordings, so only the key's own scopes deny it.
+                resp = self.client.get(self.scanners_url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["results"][0]["status"], "running")
 
     def test_limit_below_one_observation_reports_reached_before_any_spend(self) -> None:
         # `limit_reached` answers "can this scanner run again", not "has it spent its limit". A cap
@@ -525,15 +638,20 @@ class TestScannerSpend(_VisionAPITestCase):
         # Both spend figures are computed once per page and cached on the shared serializer context.
         # Asserting the count rather than matching SQL text keeps this from breaking on a query refactor
         # that preserves the property, and from passing on an N+1 that happens to be shaped differently.
-        one = self._create_scanner(name="scanner-0")
-        ReplayScanner.objects.filter(pk=one.pk).update(credit_limit=10_000)
+        def settled_scanner(name: str) -> ReplayScanner:
+            # Old and swept since its last edit, so the batched no-matches lookup covers it too.
+            scanner = self._create_scanner(name=name)
+            ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=10_000)
+            mark_edited_and_swept(scanner)
+            return scanner
+
+        one = settled_scanner("scanner-0")
         self._succeeded_observation(one, "seed-0")
         with CaptureQueriesContext(connection) as single_page:
             self.assertEqual(self.client.get(self.scanners_url).status_code, 200)
 
         for i in range(1, 5):
-            extra = self._create_scanner(name=f"scanner-{i}")
-            ReplayScanner.objects.filter(pk=extra.pk).update(credit_limit=10_000)
+            extra = settled_scanner(f"scanner-{i}")
             self._succeeded_observation(extra, f"seed-{i}")
         with CaptureQueriesContext(connection) as five_page:
             self.assertEqual(self.client.get(self.scanners_url).status_code, 200)

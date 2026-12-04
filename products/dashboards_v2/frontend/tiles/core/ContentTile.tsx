@@ -18,6 +18,7 @@ import {
 
 import { ActionContextMenu, hasMenuActions } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
+import { AppearanceScope } from '../../panels/core/appearance'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
 import { type SavedPanel, shownDescription } from '../../panels/core/panelSchema'
@@ -25,12 +26,10 @@ import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
-import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './DescriptionIcon'
+import { DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
-import { hasPart, isPartShown, showsPart } from './tileParts'
-
-export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
+import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
 
 const NO_ACTIONS: MenuAction[] = []
 
@@ -133,82 +132,86 @@ export function ContentTile({
 
     return (
         <ActionContextMenu actions={menu}>
-            <Card
-                size="sm"
-                // A tile without a header has no title bar, so the whole tile is what it is dragged by.
-                className={clsx(
-                    'dash-ContentTile',
-                    look.className,
-                    editable && !showHeader && 'TileGrid__handle',
-                    definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
-                )}
-                style={look.style}
-            >
-                {hasHeader && (showHeader || headerMounted) && (
-                    <CardHeader
-                        className={clsx(
-                            editable && showHeader && 'TileGrid__handle',
-                            headerEntering && 'dash-ContentTile__header--entering',
-                            !showHeader && 'dash-ContentTile__header--hidden'
-                        )}
-                        onTransitionEnd={(event) => {
-                            if (
-                                !showHeader &&
-                                event.target === event.currentTarget &&
-                                event.propertyName === 'height'
-                            ) {
-                                setHeaderMounted(false)
-                                setHeaderEntering(false)
-                            }
-                        }}
-                    >
-                        <CardTitle className="dash-ContentTile__title">
-                            <span className="dash-ContentTile__title-text TileGrid__text">{panel.title}</span>
-                            {description && descriptionMode === 'icon' && <DescriptionIcon description={description} />}
-                            {warning && <WarningIcon warning={warning} />}
-                        </CardTitle>
-                        {description && (
-                            <CardDescription
-                                className={clsx(
-                                    'dash-ContentTile__description TileGrid__text',
-                                    descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
+            <AppearanceScope themeId={panel.appearance?.colorTheme}>
+                <Card
+                    size="sm"
+                    // A tile without a header has no title bar, so the whole tile is what it is dragged by.
+                    className={clsx(
+                        'dash-ContentTile',
+                        look.className,
+                        editable && !showHeader && 'TileGrid__handle',
+                        definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
+                    )}
+                    style={look.style}
+                >
+                    {hasHeader && (showHeader || headerMounted) && (
+                        <CardHeader
+                            className={clsx(
+                                editable && showHeader && 'TileGrid__handle',
+                                headerEntering && 'dash-ContentTile__header--entering',
+                                !showHeader && 'dash-ContentTile__header--hidden'
+                            )}
+                            onTransitionEnd={(event) => {
+                                if (
+                                    !showHeader &&
+                                    event.target === event.currentTarget &&
+                                    event.propertyName === 'height'
+                                ) {
+                                    setHeaderMounted(false)
+                                    setHeaderEntering(false)
+                                }
+                            }}
+                        >
+                            <CardTitle className="dash-ContentTile__title">
+                                <span className="dash-ContentTile__title-text TileGrid__text">{panel.title}</span>
+                                {description && descriptionMode === 'icon' && (
+                                    <DescriptionIcon description={description} />
                                 )}
-                                title={description}
-                            >
-                                {description}
-                            </CardDescription>
-                        )}
-                        {(HeaderExtra || hasMenu) && (
-                            <TileActions menu={hasMenu}>
-                                {HeaderExtra && (
-                                    <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
-                                        <HeaderExtra panel={panel} />
-                                    </ErrorBoundary>
-                                )}
-                            </TileActions>
-                        )}
-                    </CardHeader>
-                )}
-                {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
-                <CardContent className="dash-ContentTile__body">
-                    <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
-                        {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
-                        <TileWarningContext.Provider value={showHeader ? setWarning : null}>
-                            <PanelView panel={panel} definition={definition} setConfig={setConfig} />
-                        </TileWarningContext.Provider>
-                    </TileBackgroundContext.Provider>
-                </CardContent>
-                {showFooter && (
-                    // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
-                    <CardFooter className="dash-ContentTile__footer">
-                        {Footer && (
-                            <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
-                                <Footer panel={panel} />
-                            </ErrorBoundary>
-                        )}
-                    </CardFooter>
-                )}
-            </Card>
+                                {warning && <WarningIcon warning={warning} />}
+                            </CardTitle>
+                            {description && (
+                                <CardDescription
+                                    className={clsx(
+                                        'dash-ContentTile__description TileGrid__text',
+                                        descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
+                                    )}
+                                    title={description}
+                                >
+                                    {description}
+                                </CardDescription>
+                            )}
+                            {(HeaderExtra || hasMenu) && (
+                                <TileActions menu={hasMenu}>
+                                    {HeaderExtra && (
+                                        <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
+                                            <HeaderExtra panel={panel} />
+                                        </ErrorBoundary>
+                                    )}
+                                </TileActions>
+                            )}
+                        </CardHeader>
+                    )}
+                    {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
+                    <CardContent className="dash-ContentTile__body">
+                        <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
+                            {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
+                            <TileWarningContext.Provider value={showHeader ? setWarning : null}>
+                                <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                            </TileWarningContext.Provider>
+                        </TileBackgroundContext.Provider>
+                    </CardContent>
+                    {showFooter && (
+                        // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
+                        <CardFooter className="dash-ContentTile__footer">
+                            {Footer && (
+                                <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
+                                    <Footer panel={panel} />
+                                </ErrorBoundary>
+                            )}
+                        </CardFooter>
+                    )}
+                </Card>
+            </AppearanceScope>
         </ActionContextMenu>
     )
 }

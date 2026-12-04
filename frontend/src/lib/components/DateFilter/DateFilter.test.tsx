@@ -4,6 +4,8 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { dateMapping } from 'lib/utils/dateFilters'
 
 import { initKeaTests } from '~/test/init'
@@ -76,6 +78,23 @@ describe('DateFilter', () => {
         await userEvent.click(rollingLabel)
 
         await waitFor(() => expect(onChange).toHaveBeenCalledWith('-5d', null, false))
+    })
+
+    it.each([
+        { quill: undefined, lemon: false },
+        { quill: false, lemon: true },
+    ])('on today-rail-nav with quill $quill renders the Lemon button: $lemon', ({ quill, lemon }) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.TODAY_RAIL_NAV], {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+        })
+        rerender(
+            <Provider>
+                <DateFilter onChange={onChange} dateOptions={dateMapping} quill={quill} />
+            </Provider>
+        )
+
+        expect(screen.getByTestId('date-filter').classList.contains('LemonButton')).toBe(lemon)
     })
 })
 

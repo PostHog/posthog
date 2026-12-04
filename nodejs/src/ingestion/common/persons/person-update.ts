@@ -1,11 +1,7 @@
 import { DateTime } from 'luxon'
 
 import { personProfileIgnoredPropertiesCounter, personProfileUpdateOutcomeCounter } from '~/common/persons/metrics'
-import {
-    eventToPersonProperties,
-    initialEventToPersonProperties,
-    isFilteredPersonUpdateProperty,
-} from '~/common/persons/person-property-utils'
+import { isFilteredPersonUpdateProperty } from '~/common/persons/person-property-utils'
 import { logger } from '~/common/utils/logger'
 import { cloneObject } from '~/common/utils/utils'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
@@ -29,8 +25,7 @@ export interface PropertyUpdates {
  * What one event asks of a person, extracted without consulting person
  * state: the ops as the event stated them. Interpretation of the event
  * (denylist, force semantics) happens here; what the ops mean given
- * current state is each store's concern. The Postgres store refines them
- * against its snapshot; the personhog store writes them for the leader to
+ * current state is the store's concern: it writes them for the leader to
  * resolve authoritatively.
  */
 export interface EventOps {
@@ -56,21 +51,6 @@ export interface EventOps {
 // because there is no ordering guaranteed across them with other person updates
 const NO_PERSON_UPDATE_EVENTS = new Set(['$exception', '$$heatmap'])
 const PERSON_EVENTS = new Set(['$identify', '$create_alias', '$merge_dangerously', '$set'])
-
-// For tracking what property keys cause us to update persons
-// tracking all properties we add from the event, 'geoip' for '$geoip_*' or '$initial_geoip_*' and 'other' for anything outside of those
-export function getMetricKey(key: string): string {
-    if (key.startsWith('$geoip_') || key.startsWith('$initial_geoip_')) {
-        return 'geoIP'
-    }
-    if (eventToPersonProperties.has(key)) {
-        return key
-    }
-    if (initialEventToPersonProperties.has(key)) {
-        return key
-    }
-    return 'other'
-}
 
 /**
  * Extracts what an event asks of a person, without consulting person state.
@@ -114,14 +94,6 @@ export function extractEventOps(event: PluginEvent, updateAllProperties: boolean
 }
 
 /**
- * Refines extracted ops against a person-properties snapshot into the
- * Postgres write shape: set_once resolves locally (only absent keys
- * survive, as sets), sets are filtered to values that differ, unsets to
- * keys that exist, and the ignored-property rules decide whether the
- * surviving changes deserve a write. The personhog flush path never
- * calls this; the leader refines authoritatively on its side.
- */
-/**
  * The scalar half of an op against current person state: identity ORs
  * (never reverts) and last-seen max-advances, the same merge the leader
  * performs. Returns only the fields that change, so callers can both
@@ -142,6 +114,14 @@ export function computeOpsScalarUpdates(ops: EventOps, person: InternalPerson): 
     return updates
 }
 
+/**
+ * Refines extracted ops against a person-properties snapshot: set_once
+ * resolves locally (only absent keys survive, as sets), sets are filtered
+ * to values that differ, unsets to keys that exist, and the
+ * ignored-property rules decide whether the surviving changes deserve a
+ * write. The flush path never calls this; the leader refines
+ * authoritatively on its side.
+ */
 export function refineEventOps(
     ops: EventOps,
     personProperties: Properties,

@@ -72,6 +72,7 @@ class ScorerScanner(BaseScanner, frozen=True):
 
     def prompt_context(self) -> dict[str, Any]:
         return {
+            **super().prompt_context(),
             "scale_min": self.scale.min,
             "scale_max": self.scale.max,
             "scale_label": self.scale.label,

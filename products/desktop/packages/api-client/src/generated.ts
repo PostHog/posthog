@@ -2301,6 +2301,7 @@ export namespace Schemas {
         | "dashboard"
         | "project"
         | "organization";
+    export type AnnotationsStyle = "markers" | "lines" | "hover";
     export type Curve = "linear" | "smooth";
     export type SeriesColorMode = "palette" | "opacity";
     export type ChartStyle = Partial<{
@@ -2386,6 +2387,7 @@ export namespace Schemas {
         aggregationAxisPostfix: string | null;
         aggregationAxisPrefix: string | null;
         annotationsScope: AnnotationScope | null;
+        annotationsStyle: AnnotationsStyle | null;
         breakdown_histogram_bin_count: number | null;
         chartStyle: ChartStyle | null;
         confidenceLevel: number | null;
@@ -4631,6 +4633,10 @@ export namespace Schemas {
         tags: QueryLogTags | null;
         version: number | null;
     }>;
+    export type AiHandoffReasonEnum =
+        | "reply_ready"
+        | "question_ready"
+        | "needs_answer";
     export type Alias = { label: string; value?: (string | null) | undefined };
     /**
      * * `first_touch` - First Touch
@@ -6033,6 +6039,7 @@ export namespace Schemas {
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
      * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum =
         | "history_over_limit"
@@ -6042,10 +6049,11 @@ export namespace Schemas {
         | "includes_non_realtime_cohort"
         | "members_over_limit"
         | "test_account_filter"
-        | "unsupported_time_range";
+        | "unsupported_time_range"
+        | "negated_criteria";
     export type CohortRealtimeReadiness = {
         /**
-         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be realtime, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
+         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
          *
          * * `static` - Static
          * * `person_properties` - Person properties
@@ -6066,7 +6074,7 @@ export namespace Schemas {
          */
         build: CohortHistoryBuild | null;
         /**
-         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. `history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
          *
          * * `history_over_limit` - History over limit
          * * `too_large_to_build` - Too large to build
@@ -6076,10 +6084,11 @@ export namespace Schemas {
          * * `members_over_limit` - Members over limit
          * * `test_account_filter` - Test account filter
          * * `unsupported_time_range` - Unsupported time range
+         * * `negated_criteria` - Negated criteria
          */
         reason: CohortRealtimeUnavailableReasonEnum | NullEnum;
         /**
-         * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
+         * The most days real-time cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
          */
         history_limit_days: number | null;
     };
@@ -6117,7 +6126,7 @@ export namespace Schemas {
          */
         condition_type: CohortConditionTypeFlags | null;
         /**
-         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
+         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
          */
         realtime: CohortRealtimeReadiness | null;
         realtime_enabled?: boolean | undefined;
@@ -6142,6 +6151,14 @@ export namespace Schemas {
          * Deep link that opens the mirrored Slack thread.
          */
         url: string;
+        /**
+         * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
+         */
+        can_unlink: boolean;
+        /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         */
+        linked_at: string | null;
     };
     export type Comment = {
         id: string;
@@ -7581,6 +7598,7 @@ export namespace Schemas {
         | "s3-compatible"
         | "snowflake"
         | "motherduck"
+        | "notion"
         | "youtube-analytics"
         | "twitter-ads";
     export type ErrorTrackingExternalReferenceIntegration = {
@@ -10629,9 +10647,11 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10663,9 +10683,11 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "flag_shared"
         | "stale_experiment"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10687,6 +10709,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum =
         | "open_feature_flag"
@@ -10699,7 +10722,8 @@ export namespace Schemas {
         | "edit_release_conditions"
         | "end_experiment"
         | "freeze_exposure"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     /**
      * * `flag_state` - Flag State
      * * `flag_shared` - Flag Shared
@@ -10721,6 +10745,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10731,6 +10756,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10753,6 +10779,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "stale_experiment"
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
@@ -10762,7 +10789,8 @@ export namespace Schemas {
         | "multiple_variants_share"
         | "events_billing_limit"
         | "feature_flags_billing_limit"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10796,9 +10824,11 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10860,6 +10890,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10870,6 +10901,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -10899,6 +10931,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10958,6 +10993,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum =
         | "exposed_count"
@@ -10974,6 +11013,9 @@ export namespace Schemas {
         | "only_count_matured_users"
         | "primary_metric_count"
         | "secondary_metric_count"
+        | "significant_secondary_metric_count"
+        | "stats_method"
+        | "confidence_level_percentage"
         | "waiting_metric_count"
         | "metric_count"
         | "completed_metric_count"
@@ -11032,7 +11074,11 @@ export namespace Schemas {
         | "filters_test_accounts"
         | "left_out_row_count"
         | "unknown_variant_row_count"
-        | "empty_id_row_count";
+        | "empty_id_row_count"
+        | "pre_exposure_days"
+        | "pre_exposure_difference_percentage"
+        | "pre_exposure_p_value"
+        | "cuped_shift_percentage";
     /**
      * * `above` - Finding above the threshold
      * * `below` - Finding below the threshold
@@ -11040,8 +11086,9 @@ export namespace Schemas {
     export type ExperimentHealthRuleSideEnum = "above" | "below";
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
-    export type ExperimentHealthRuleTestEnum = "chi_squared";
+    export type ExperimentHealthRuleTestEnum = "chi_squared" | "welch";
     export type ExperimentHealthRuleMinimum = {
         /**
          * The key in `values` that must reach the threshold before the check judges.
@@ -11060,6 +11107,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11119,6 +11169,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11144,6 +11198,9 @@ export namespace Schemas {
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
          * * `primary_metric_count` - Primary metrics of the experiment
          * * `secondary_metric_count` - Secondary metrics of the experiment
+         * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+         * * `stats_method` - The statistics method of the results: bayesian or frequentist
+         * * `confidence_level_percentage` - The confidence level of the results
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11203,6 +11260,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11220,6 +11281,7 @@ export namespace Schemas {
          * The statistical test that computes the value, for example chi_squared. Null for a count or a share.
          *
          * * `chi_squared` - Chi-squared goodness-of-fit test
+         * * `welch` - Welch's test of two means
          */
         test: ExperimentHealthRuleTestEnum | NullEnum;
         /**
@@ -11251,6 +11313,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -11261,6 +11324,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
@@ -11915,7 +11979,8 @@ export namespace Schemas {
         | "edit_exposure_criteria"
         | "adjust_distribution"
         | "use_first_seen_variant"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     export type ExperimentExposureHealthFindingCode =
         | "zero_exposures"
         | "srm"
@@ -12673,6 +12738,9 @@ export namespace Schemas {
          * Mixin for serializers to add user access control fields
          */
         created_via?: (ExternalDataSourceCreatedViaEnum | NullEnum) | undefined;
+        /**
+         * Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule.
+         */
         status: string;
         client_secret: string;
         account_id: string;
@@ -12680,6 +12748,9 @@ export namespace Schemas {
          * The source type (e.g. 'Postgres', 'Stripe').
          */
         source_type: string;
+        /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         */
         latest_error: string | null;
         /**
          * Mixin for serializers to add user access control fields
@@ -13946,6 +14017,11 @@ export namespace Schemas {
          */
         needs_webhook_reconnect: boolean | null;
     };
+    export type LastMessageFromEnum =
+        | "customer"
+        | "teammate"
+        | "ai"
+        | "workflow";
     /**
      * * `burst` - burst
      * * `sustained` - sustained
@@ -17813,18 +17889,18 @@ export namespace Schemas {
     export type RealtimeCohortsAccessEnum = "off" | "serving";
     export type TeamRealtimeCohorts = {
         /**
-         * `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+         * `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
          *
          * * `off` - Off
          * * `serving` - Serving
          */
         access: RealtimeCohortsAccessEnum;
         /**
-         * How many cohorts in this project have realtime on. Null when `access` is `off`.
+         * How many cohorts in this project have real-time on. Null when `access` is `off`.
          */
         cohorts_used: number | null;
         /**
-         * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+         * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
          */
         max_cohorts: number | null;
     };
@@ -18344,7 +18420,7 @@ export namespace Schemas {
         user_access_level: string | null;
         managed_viewsets: Record<string, boolean>;
         /**
-         * Realtime cohorts as the request's user sees them in this project.
+         * Real-time cohorts as the request's user sees them in this project.
          */
         realtime_cohorts: TeamRealtimeCohorts & unknown;
         /**
@@ -19712,6 +19788,22 @@ export namespace Schemas {
         message_count: number;
         last_message_at: string | null;
         last_message_text: string | null;
+        /**
+         * Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages.
+         */
+        last_message_from: LastMessageFromEnum | NullEnum;
+        /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         */
+        last_message_author_id: number | null;
+        /**
+         * What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer.
+         */
+        ai_handoff_reason: AiHandoffReasonEnum | NullEnum;
+        /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         */
+        ai_note_preview: string | null;
         unread_team_count: number;
         unread_customer_count: number;
         session_id: string | null;
@@ -20064,6 +20156,9 @@ export namespace Endpoints {
         };
         responses: { 200: Schemas.Ticket };
     };
+    /**
+     * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+     */
     export type patch_Conversations_tickets_partial_update = {
         method: "PATCH";
         path: "/api/projects/{project_id}/conversations/tickets/{id}/";

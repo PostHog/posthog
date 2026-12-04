@@ -12,7 +12,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isKeyOf } from 'lib/utils/guards'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
-import { reportOnboardingCompleted } from 'scenes/onboarding/onboardingUsage'
+import { ONBOARDING_EVENT_PROPS, reportOnboardingCompleted } from 'scenes/onboarding/onboardingUsage'
 import { availableOnboardingProducts } from 'scenes/onboarding/shared/utils'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { Scene } from 'scenes/sceneTypes'
@@ -935,10 +935,25 @@ export const onboardingLogic = kea<onboardingLogicType>([
             actions.completeOnboarding()
         },
         goToPreviousStep: () => {
+            const { currentFlowStep, productKey } = values
+            if (values.isCompleting || !currentFlowStep || !productKey) {
+                return
+            }
+            posthog.capture('onboarding step back', {
+                step_key: currentFlowStep.stepKey,
+                product_key: currentFlowStep.productKey,
+                ...ONBOARDING_EVENT_PROPS,
+            })
             const prev = values.flow[values.flowIndex - 1]
             if (prev) {
                 actions.setStepId(prev.id)
+                return
             }
+            router.actions.replace(urls.onboarding(), {
+                with: [productKey, ...values.secondaryProductKeys].join(','),
+                next: values.onCompleteOnboardingRedirectUrlOverride ?? router.values.searchParams.next,
+                source: router.values.searchParams.source,
+            })
         },
     })),
     actionToUrl(({ values, actions }) => ({

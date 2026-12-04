@@ -3161,7 +3161,7 @@
               },
               "engine": {
                   "chain": null,
-                  "description": "Answer engine: claude-web-search, openai-web-search, or exa-answer.",
+                  "description": "Answer engine: claude-web-search or openai-web-search. Older checks may hold exa-answer or perplexity-web-search.",
                   "fields": null,
                   "hogql_value": "engine",
                   "id": null,
@@ -6994,7 +6994,7 @@
               },
               "status": {
                   "chain": null,
-                  "description": "Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+                  "description": "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Matches the status the source API reports.",
                   "fields": null,
                   "hogql_value": "status",
                   "id": null,
@@ -7236,6 +7236,71 @@
           },
           "id": "system.data_warehouse_tables",
           "name": "system.data_warehouse_tables",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.event_definition_usage": {
+          "certification": null,
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days. An event with no row has no recorded query in that time, but it can still be in use: experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.event_definitions` on `name`.",
+          "fields": {
+              "name": {
+                  "chain": null,
+                  "description": "Event name; joins to `system.event_definitions.name`.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "queries": {
+                  "chain": null,
+                  "description": "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs.",
+                  "fields": null,
+                  "hogql_value": "queries",
+                  "id": null,
+                  "name": "queries",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.event_definition_usage",
+          "name": "system.event_definition_usage",
           "row_count": null,
           "type": "system"
       },
@@ -14307,6 +14372,93 @@
           },
           "id": "system.session_recording_playlists",
           "name": "system.session_recording_playlists",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.property_definition_usage": {
+          "certification": null,
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a missing row means 'no recorded query' only if the oldest and the newest row of the table span the period you look at. As for events, experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "fields": {
+              "name": {
+                  "chain": null,
+                  "description": "Property name; joins to `system.property_definitions.name` together with `type`.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "type": {
+                  "chain": null,
+                  "description": "What the property describes: 'event', 'person', 'group', or 'session'; same values as `system.property_definitions.type`.",
+                  "fields": null,
+                  "hogql_value": "type",
+                  "id": null,
+                  "name": "type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_type_index": {
+                  "chain": null,
+                  "description": "Group type index (0-4) for group properties; NULL for other types. NULL never equals NULL in a join, so compare it as `ifNull(u.group_type_index, -1) = ifNull(d.group_type_index, -1)`.",
+                  "fields": null,
+                  "hogql_value": "group_type_index",
+                  "id": null,
+                  "name": "group_type_index",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "queries": {
+                  "chain": null,
+                  "description": "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs.",
+                  "fields": null,
+                  "hogql_value": "queries",
+                  "id": null,
+                  "name": "queries",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.property_definition_usage",
+          "name": "system.property_definition_usage",
           "row_count": null,
           "type": "system"
       },
@@ -20936,7 +21088,7 @@
               },
               "engine": {
                   "chain": null,
-                  "description": "Answer engine: claude-web-search, openai-web-search, or exa-answer.",
+                  "description": "Answer engine: claude-web-search or openai-web-search. Older checks may hold exa-answer or perplexity-web-search.",
                   "fields": null,
                   "hogql_value": "engine",
                   "id": null,
@@ -24769,7 +24921,7 @@
               },
               "status": {
                   "chain": null,
-                  "description": "Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+                  "description": "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Matches the status the source API reports.",
                   "fields": null,
                   "hogql_value": "status",
                   "id": null,
@@ -25011,6 +25163,71 @@
           },
           "id": "system.data_warehouse_tables",
           "name": "system.data_warehouse_tables",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.event_definition_usage": {
+          "certification": null,
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days. An event with no row has no recorded query in that time, but it can still be in use: experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.event_definitions` on `name`.",
+          "fields": {
+              "name": {
+                  "chain": null,
+                  "description": "Event name; joins to `system.event_definitions.name`.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "queries": {
+                  "chain": null,
+                  "description": "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs.",
+                  "fields": null,
+                  "hogql_value": "queries",
+                  "id": null,
+                  "name": "queries",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.event_definition_usage",
+          "name": "system.event_definition_usage",
           "row_count": null,
           "type": "system"
       },
@@ -32082,6 +32299,93 @@
           },
           "id": "system.session_recording_playlists",
           "name": "system.session_recording_playlists",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.property_definition_usage": {
+          "certification": null,
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a missing row means 'no recorded query' only if the oldest and the newest row of the table span the period you look at. As for events, experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "fields": {
+              "name": {
+                  "chain": null,
+                  "description": "Property name; joins to `system.property_definitions.name` together with `type`.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "type": {
+                  "chain": null,
+                  "description": "What the property describes: 'event', 'person', 'group', or 'session'; same values as `system.property_definitions.type`.",
+                  "fields": null,
+                  "hogql_value": "type",
+                  "id": null,
+                  "name": "type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_type_index": {
+                  "chain": null,
+                  "description": "Group type index (0-4) for group properties; NULL for other types. NULL never equals NULL in a join, so compare it as `ifNull(u.group_type_index, -1) = ifNull(d.group_type_index, -1)`.",
+                  "fields": null,
+                  "hogql_value": "group_type_index",
+                  "id": null,
+                  "name": "group_type_index",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "queries": {
+                  "chain": null,
+                  "description": "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs.",
+                  "fields": null,
+                  "hogql_value": "queries",
+                  "id": null,
+                  "name": "queries",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.property_definition_usage",
+          "name": "system.property_definition_usage",
           "row_count": null,
           "type": "system"
       },

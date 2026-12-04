@@ -166,22 +166,21 @@ Django must be up at that moment.
 > `slack-app-onboarding` Temporal workflow, which posts a person's onboarding thread in the PostHog DM
 > once. It needs the Temporal worker running. The thread checks each step again before it shows it,
 > so a person who already linked their account or chose a model sees that step as already set.
-> The onboarding, work focus, tool connect and Slack MCP flags decide for the PostHog user linked to the Slack account,
+> The onboarding and work focus flags decide for the PostHog user linked to the Slack account,
 > so a rule on `email` targets one tester once they linked. Before the link they fall back to the workspace.
 > To see the thread again in a dev workspace, clear the `onboarding` field of your row in
 > `slack_app_slacksettings`. That also lets the work focus DM run again the next time you link your account. With
-> the `slack-app-daily-work-focus` flag on, linking sends that first work focus DM, which also turns on a daily one; with
-> the flag off, no work focus DM is sent at all. To run it without
+> the `slack-app-daily-focus-agent` flag on and a working Slack MCP for your Slack account, linking starts an agent that reads your Slack through that Slack MCP and sends the first work focus DM, which also turns on a daily one.
+> With the flag off or without a Slack MCP, no work focus DM is sent at all.
+> The agent runs in a task sandbox, so it needs the Temporal worker and the tasks stack. To run it without
 > waiting for the next workday, set `next_run_at` on your row in `slack_app_slackdailyfocus` to a past time. The
-> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. With the `slack-app-daily-summary` flag on,
-> the daily DM opens with what moved in the channels you share with the bot, read with the bot's `channels:read`
-> and `channels:history` scopes (private channels need `groups:read` and `groups:history` too). The
-> Sign in with Slack (OpenID Connect) flow needs `user` scopes `openid` + `email` + `profile` and
-> the second redirect URL (`/complete/slack-link/`). With the `slack-app-link-search-scopes` flag on, the
-> link asks for the `search:read.*` and `users:read*` user scopes at `oauth.v2.authorize` instead, so the
-> manifest must declare them first. Slack refuses an authorize request for an undeclared scope. With the
-> `slack-app-slack-mcp` flag on and the Slack MCP available to the team in the MCP store, the link asks for exactly
-> the Slack MCP template's scopes instead, and the same token connects the person's Slack MCP.
+> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. With the
+> `slack-app-daily-focus-posthog-context` flag on as well, the agent also reads your PostHog activity summary and the
+> feature flags you own, and can offer to check a partial rollout or clean up a flag rolled out to everyone. The
+> account link needs the second redirect URL (`/complete/slack-link/`). It asks for the `search:read.*` and
+> `users:read*` user scopes at `oauth.v2.authorize`, so the manifest must declare them first. Slack refuses an
+> authorize request for an undeclared scope. When the Slack MCP is available to the team in the MCP store, the link
+> asks for exactly the Slack MCP template's scopes instead, and the same token connects the person's Slack MCP.
 > The token must hold nothing outside the template's scopes. A person who clears an optional private search scope on the consent screen is still connected, without that search.
 > Drop those if you don't want either feature
 > locally. Neither is behind a feature flag: the App Home tab renders for every install, and the

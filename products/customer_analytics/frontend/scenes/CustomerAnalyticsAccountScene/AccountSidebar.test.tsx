@@ -118,6 +118,7 @@ describe('AccountSidebar', () => {
         const definition: CustomPropertyDefinitionApi = {
             id: 'property-1',
             name: 'Plan',
+            key: null,
             display_type: 'text',
             target_type: 'account',
             is_canonical: false,
@@ -240,6 +241,7 @@ describe('AccountSidebar', () => {
             const definition: CustomPropertyDefinitionApi = {
                 id: 'property-1',
                 name: 'Plan',
+                key: null,
                 display_type: 'text',
                 target_type: 'account',
                 is_canonical: false,

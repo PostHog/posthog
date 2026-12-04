@@ -56,8 +56,9 @@ from products.alerts_platform.backend.delivery.transport import (
     DeliveryError,
     DeliveryTransport,
     DestinationMisconfigured,
-    RefusedEverywhere,
     RootImageEditor,
+    at_destination,
+    delivery_failure,
 )
 from products.alerts_platform.backend.delivery.webhook import WebhookTransport
 from products.alerts_platform.backend.facade.contracts import (
@@ -76,7 +77,7 @@ from products.alerts_platform.backend.facade.contracts import (
     MessageLink,
     StoredAlertDestination,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner
 from products.alerts_platform.backend.logic import delivery_holds, source_configs
 from products.alerts_platform.backend.logic.alert_destinations import (
     INCIDENT_DESTINATION_TYPES,
@@ -163,7 +164,10 @@ class _WebhookTransports:
         return self._transport
 
     def _legacy_body(self) -> Callable[[AlertMessage], dict[str, Any]] | None:
-        if legacy_webhook.body_for(self._request.source) is None:
+        if (
+            legacy_webhook.body_for(self._request.source) is None
+            or self._request.alert_kind != PlatformAlertKind.THRESHOLD
+        ):
             return None
         try:
             keeps_legacy_body = legacy_webhook.keeps_legacy_webhook_body(self._team)
@@ -296,6 +300,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
     failures: list[str] = []
     first_refusal: DeliveryError | None = None
     retryable = False
+    at_destinations_only = True
     # Per subscription rather than per destination. A destination subscribes to some of the
     # kinds an alert can announce, so one that asked for firings must not be handed the resolve
     # that another group produced in the same evaluation.
@@ -363,6 +368,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 failures.append(str(error))
                 first_refusal = first_refusal or error
                 retryable = True
+                at_destinations_only = False
                 continue
             try:
                 deliver(
@@ -394,9 +400,11 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 failures.append(str(error))
                 first_refusal = first_refusal or error
                 retryable = retryable or not isinstance(error, DestinationMisconfigured)
+                at_destinations_only = at_destinations_only and at_destination(error)
             except Exception as error:
                 failures.append(type(error).__name__)
                 retryable = True
+                at_destinations_only = False
             else:
                 sent += 1
     # Emitted last and only without a held thread, because the workflow runs a held delivery again
@@ -435,6 +443,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 )
                 failures.append(f"legacy events: {type(error).__name__}")
                 retryable = True
+                at_destinations_only = False
                 _count_emissions(request, "failed", len(emissions))
             else:
                 thread_store.delivered(emission, None)
@@ -447,7 +456,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
         # The failures ride along, so a wait that ends still says which destinations refused.
         raise ThreadBusy("; ".join([*busy, *failures]))
     if failures:
-        failed = DeliveryError if retryable else RefusedEverywhere
+        failed = delivery_failure(retryable=retryable, at_destinations_only=at_destinations_only)
         raise failed(f"{len(failures)} destination(s) failed: " + "; ".join(failures)) from first_refusal
     return DeliveryOutcome(
         live=True,
@@ -578,7 +587,7 @@ def _split_by_path(
     paths, so nothing is sent twice. A row that copies a live HogFunction is skipped, so that
     HogFunction alone sends.
     """
-    if delivery_paths.emitter_for(request.source) is None:
+    if request.alert_kind != PlatformAlertKind.THRESHOLD or delivery_paths.emitter_for(request.source) is None:
         return announced, ()
     if platform_destinations.owns_destinations:
         return announced, _emissions(request, announced.transitions)

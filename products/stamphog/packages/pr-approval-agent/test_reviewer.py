@@ -200,7 +200,7 @@ _COMPLETED_REVIEW = {
         ),
         pytest.param(
             {"head_approvals": [], "head_commented": 0, "unresolved_threads": 0, "every_file_proven": True},
-            "Assurance: a pinned CI check proved every changed file",
+            "Assurance: every changed file is covered by a pinned proof",
             id="pinned-proof-of-a-bot-pr",
         ),
     ],
@@ -548,6 +548,10 @@ def test_prompt_omits_the_invocation_line_without_a_trigger() -> None:
             {"admitted_bot": "renovate[bot]"},
             "Provenance: the author renovate[bot] is a bot that the repo policy admits",
         ),
+        (
+            {"admitted_bot": "renovate[bot]", "assurance": {"every_file_proven": True}},
+            "The proof owns the content of those files, so do not judge it again",
+        ),
     ],
 )
 def test_prompt_provenance_renders_only_for_a_verified_machine_author(provenance: dict, expected: str) -> None:
@@ -574,6 +578,8 @@ def test_prompt_provenance_renders_only_for_a_verified_machine_author(provenance
 
     machine_author_prompt = prompt_with(provenance)
     assert expected in machine_author_prompt
+    narrowed = bool((provenance.get("assurance") or {}).get("every_file_proven"))
+    assert ("do not judge it again" in machine_author_prompt) is narrowed
     # The block is trust guidance, not trust itself — it must sit in the TRUSTED region, above the
     # untrusted PR content. rindex: the anti-injection notice at the top of the prompt also quotes
     # the marker text, so the real delimiter is the last occurrence.

@@ -68,21 +68,17 @@ x-instance-config: &instance-config
     GROWTH_RESCORE_WEBHOOK_SECRET: ${GROWTH_RESCORE_WEBHOOK_SECRET:-}
     REDIRECT_APP_TO_US: ${REDIRECT_APP_TO_US:-}
 
+# Where Django sends events it submits on a customer's behalf. The defaults point at a dev proxy that hobby does not run.
+x-internal-capture: &internal-capture
+    CAPTURE_INTERNAL_URL: http://capture:3000
+    CAPTURE_AI_INTERNAL_URL: http://capture-ai:3000
+    CAPTURE_REPLAY_INTERNAL_URL: http://replay-capture:3000
+
 # The Node consumers default to a short fetch.wait.max.ms, so on an idle install Redpanda spends its
 # CPU answering empty fetches. A fetch still returns as soon as data arrives, because fetch.min.bytes
 # stays at 1, so a longer wait only cuts the polling while there is nothing to read.
 x-slow-idle-kafka-fetch: &slow-idle-kafka-fetch
     KAFKA_CONSUMER_FETCH_WAIT_MAX_MS: '1000'
-
-# The PersonHog services default to shadow-mode validation tables. Hobby has no shadow
-# mode, so identity and the publisher name the real tables.
-x-personhog-tables: &personhog-tables
-    PERSON_TABLE: 'posthog_person'
-    PERSON_DISTINCT_ID_TABLE: 'posthog_persondistinctid'
-    FF_HASH_KEY_OVERRIDE_TABLE: 'posthog_featureflaghashkeyoverride'
-    LIFECYCLE_OP_TABLE: 'lifecycle_op'
-    LIFECYCLE_OP_PERSON_TABLE: 'lifecycle_op_person'
-    PERSON_PUBLISH_OUTBOX_TABLE: 'person_publish_outbox'
 
 services:
     db:
@@ -193,13 +189,15 @@ services:
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
             POSTHOG_SKIP_MIGRATION_CHECKS: '1'
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
             BROWSERLESS_CDP_URL: 'ws://browserless:3000'
             BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            <<: [*single-temporal-queue, *batch-exports, *instance-config]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -286,8 +284,10 @@ services:
             CSP_REPORT_ENDPOINT: ${CSP_REPORT_ENDPOINT:-}
             DEPLOYMENT: 'hobby'
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -326,6 +326,9 @@ services:
         logging: *default-logging
         environment:
             <<: *slow-idle-kafka-fetch
+            # CDP sends Hog and workflow events here. The default is a cloud-only host.
+            CAPTURE_INTERNAL_URL: http://capture:3000/capture
+            CAPTURE_AI_INTERNAL_URL: http://capture-ai:3000
             SITE_URL: https://$DOMAIN
             SECRET_KEY: $POSTHOG_SECRET
             # Django's TEMPORAL_SECRET_KEY defaults to SECRET_KEY, so the evaluation scheduler must encrypt with the same value.
@@ -399,10 +402,164 @@ services:
             db:
                 condition: service_healthy
 
-    ingestion-general:
+    ingestion-analytics-processor:
         extends:
             file: docker-compose.base.yml
-            service: ingestion-general
+            service: ingestion-analytics-processor
+        restart: unless-stopped
+        image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
+        logging: *default-logging
+        environment:
+            ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share:ro
+        depends_on:
+            db:
+                condition: service_started
+            redis7:
+                condition: service_started
+            clickhouse:
+                condition: service_started
+            kafka:
+                condition: service_started
+            personhog-router-leader:
+                condition: service_started
+            personhog-leader:
+                condition: service_started
+            personhog-identity:
+                condition: service_started
+            # This service reads Django's tables at startup and exits when one is missing. The gate
+            # only waits for tables a fresh install lacks; on an upgrade it passes at once.
+            personhog-tables-ready:
+                condition: service_completed_successfully
+
+    ingestion-heatmaps-processor:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-heatmaps-processor
+        restart: unless-stopped
+        image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
+        logging: *default-logging
+        environment:
+            ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
+        depends_on:
+            db:
+                condition: service_started
+            redis7:
+                condition: service_started
+            clickhouse:
+                condition: service_started
+            kafka:
+                condition: service_started
+            personhog-tables-ready:
+                condition: service_completed_successfully
+
+    ingestion-clientwarnings-processor:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-clientwarnings-processor
+        restart: unless-stopped
+        image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
+        logging: *default-logging
+        environment:
+            ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
+        depends_on:
+            db:
+                condition: service_started
+            redis7:
+                condition: service_started
+            clickhouse:
+                condition: service_started
+            kafka:
+                condition: service_started
+            personhog-tables-ready:
+                condition: service_completed_successfully
+
+    ingestion-analytics-main-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-main-consumer
+        restart: unless-stopped
+        build:
+            context: ./posthog/rust
+        logging: *default-logging
+        environment:
+            <<: *slow-idle-kafka-fetch
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_started
+
+    ingestion-analytics-historical-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-historical-consumer
+        restart: unless-stopped
+        build:
+            context: ./posthog/rust
+        logging: *default-logging
+        environment:
+            <<: *slow-idle-kafka-fetch
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_started
+
+    ingestion-analytics-overflow-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-overflow-consumer
+        restart: unless-stopped
+        build:
+            context: ./posthog/rust
+        logging: *default-logging
+        environment:
+            <<: *slow-idle-kafka-fetch
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_started
+
+    ingestion-heatmaps-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-heatmaps-consumer
+        restart: unless-stopped
+        build:
+            context: ./posthog/rust
+        logging: *default-logging
+        environment:
+            <<: *slow-idle-kafka-fetch
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-heatmaps-processor:
+                condition: service_started
+
+    ingestion-clientwarnings-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-clientwarnings-consumer
+        restart: unless-stopped
+        build:
+            context: ./posthog/rust
+        logging: *default-logging
+        environment:
+            <<: *slow-idle-kafka-fetch
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-clientwarnings-processor:
+                condition: service_started
+
+    ingestion-ai:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-ai
         restart: unless-stopped
         image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
         logging: *default-logging
@@ -414,7 +571,6 @@ services:
             # The base service sets the dev keys for AI blob offload to objectstorage.
             AI_BLOB_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             AI_BLOB_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-            # The combined-mode AI consumer reads persons through PersonHog
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
         # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
@@ -429,7 +585,7 @@ services:
                 condition: service_started
             kafka:
                 condition: service_started
-            # The combined AI consumer's blob store healthchecks the ai-blobs bucket at startup
+            # The blob store healthchecks the ai-blobs bucket at startup
             objectstorage:
                 condition: service_started
             personhog-router:
@@ -732,8 +888,10 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             PERSONHOG_ADDR: 'personhog-router:50052'
+            PERSONHOG_WRITE_PATH: 'leader'
+            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
             # The worker imports only the data warehouse sources that this install has, because
             # importing every source's vendor SDK costs memory that a small host needs.
             TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
@@ -879,9 +1037,6 @@ services:
             file: docker-compose.base.yml
             service: personhog-router-leader
         logging: *default-logging
-        environment:
-            IDENTITY_ENABLED: 'true'
-            IDENTITY_URL: 'http://personhog-identity:50055'
         depends_on:
             etcd:
                 condition: service_healthy
@@ -898,7 +1053,6 @@ services:
         logging: *default-logging
         environment:
             FALLBACK_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            FALLBACK_TABLE: 'posthog_person'
         depends_on:
             db:
                 condition: service_healthy
@@ -919,7 +1073,6 @@ services:
         logging: *default-logging
         environment:
             DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            PG_TARGET_TABLE: 'posthog_person'
         depends_on:
             db:
                 condition: service_healthy
@@ -937,9 +1090,7 @@ services:
             service: personhog-identity
         logging: *default-logging
         environment:
-            <<: *personhog-tables
             PRIMARY_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            LIFECYCLE_OUTBOX_ENABLED: 'true'
         depends_on:
             db:
                 condition: service_healthy
@@ -949,19 +1100,15 @@ services:
                 condition: service_completed_successfully
 
     personhog-publisher:
-        image: ghcr.io/posthog/posthog/personhog-publisher:master
+        restart: unless-stopped
         build:
             context: ./posthog/rust
-            args:
-                BIN: personhog-publisher
-        restart: unless-stopped
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-publisher
         logging: *default-logging
         environment:
-            <<: *personhog-tables
             PRIMARY_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            KAFKA_HOSTS: 'kafka:9092'
-            PERSON_DISTINCT_ID_TOPIC: 'clickhouse_person_distinct_id'
-            RUST_LOG: 'info'
         depends_on:
             db:
                 condition: service_healthy
@@ -969,19 +1116,13 @@ services:
                 condition: service_completed_successfully
 
     personhog-changelog-relay:
-        image: ghcr.io/posthog/posthog/personhog-changelog-relay:master
+        restart: unless-stopped
         build:
             context: ./posthog/rust
-            args:
-                BIN: personhog-changelog-relay
-        restart: unless-stopped
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-changelog-relay
         logging: *default-logging
-        environment:
-            KAFKA_HOSTS: 'kafka:9092'
-            OUTPUT_KAFKA_HOSTS: 'kafka:9092'
-            ETCD_ENDPOINTS: 'http://etcd:2379'
-            ETCD_PREFIX: '/personhog/'
-            RUST_LOG: 'info'
         depends_on:
             kafka-init:
                 condition: service_completed_successfully
@@ -1005,21 +1146,11 @@ services:
             timeout: 5s
             retries: 10
 
-    # Seeds the changelog config the PersonHog services read at boot. One partition matches
-    # the personhog_updates topic kafka-init creates, and the relay's group must be listed
-    # in retire_groups or the relay refuses to start.
     personhog-etcd-init:
-        image: quay.io/coreos/etcd:v3.6.8
-        restart: 'no'
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-etcd-init
         logging: *default-logging
-        entrypoint:
-            [
-                'etcdctl',
-                '--endpoints=http://etcd:2379',
-                'put',
-                '/personhog/config/changelog',
-                '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}',
-            ]
         depends_on:
             etcd:
                 condition: service_healthy
@@ -1128,7 +1259,7 @@ services:
                 # Note: $$ escapes $ for docker-compose variable substitution
                 # The PersonHog changelog's partition count must equal the one in
                 # personhog-etcd-init's seed, or the leader refuses to start.
-                TOPICS="$$(grep -vE '^[[:space:]]*#|^[[:space:]]*$$' /topics.txt) personhog_updates personhog_changelog_relay_dlq"
+                TOPICS="$$(grep -vE '^[[:space:]]*#|^[[:space:]]*$$' /topics.txt)"
                 for topic in $$TOPICS; do
                     if rpk topic create "$$topic" --brokers kafka:9092 -p 1 -r 1 2>&1; then
                         echo "Topic $$topic created successfully"

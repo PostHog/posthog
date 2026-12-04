@@ -23,9 +23,14 @@ import { DataVisualizationNode, NodeKind } from '~/queries/schema/schema-general
 
 import type { AccountApi } from '../../generated/api.schemas'
 import { accountPropertyDataLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountPropertyDataLogic'
+import { accountSidebarConfigLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarConfigLogic'
+import type { AvailableDefinitions } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarConfigLogic'
+import type { AccountSidebarPropertyData } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarProperties'
 import {
     ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME,
     createAccountSqlVisualizationNode,
+    areCustomPropertyPlaceholdersEnabled,
+    createCustomPropertyPlaceholders,
     getAccountSqlQuery,
     getAccountSqlQueryConnectionError,
     getAccountSqlQueryConnectionEngine,
@@ -45,6 +50,9 @@ export interface accountSqlQueryEditorLogicValues {
     account: AccountApi | null // accountPropertyDataLogic
     accountLoadFailed: boolean // accountPropertyDataLogic
     accountLoading: boolean // accountPropertyDataLogic
+    propertyData: AccountSidebarPropertyData | null // accountPropertyDataLogic
+    propertyDataLoading: boolean // accountPropertyDataLogic
+    availableDefinitions: AvailableDefinitions | null // accountSidebarConfigLogic
     queryInput: string | null // sqlEditorLogic
     config: AccountViewTileConfig
     previewConfig: AccountViewTileConfig | null
@@ -61,6 +69,21 @@ export interface accountSqlQueryEditorLogicActions {
         account: AccountApi
         payload?: void | undefined
     } // accountPropertyDataLogic
+    loadPropertyData: (_?: void | undefined) => void // accountPropertyDataLogic
+    loadPropertyDataSuccess: (
+        propertyData: AccountSidebarPropertyData,
+        payload?: void | undefined
+    ) => {
+        payload?: void | undefined
+        propertyData: AccountSidebarPropertyData
+    } // accountPropertyDataLogic
+    loadAvailableDefinitionsSuccess: (
+        availableDefinitions: AvailableDefinitions,
+        payload?: any
+    ) => {
+        availableDefinitions: AvailableDefinitions
+        payload?: any
+    } // accountSidebarConfigLogic
     setPlaceholders: (placeholders: SQLEditorPlaceholder[]) => {
         placeholders: SQLEditorPlaceholder[]
     } // sqlEditorLogic
@@ -70,13 +93,13 @@ export interface accountSqlQueryEditorLogicActions {
     setSourceQuery: (sourceQuery: DataVisualizationNode) => {
         sourceQuery: DataVisualizationNode
     } // sqlEditorLogic
+    refreshPlaceholders: () => {
+        value: true
+    }
     restoreEditor: () => {
         value: true
     }
     runPreview: () => {
-        value: true
-    }
-    setAccountPlaceholder: () => {
         value: true
     }
     setConfig: (config: AccountViewTileConfig) => {
@@ -117,7 +140,9 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
                 }),
                 ['queryInput'],
                 accountPropertyDataLogic({ projectId, accountId }),
-                ['account', 'accountLoading', 'accountLoadFailed'],
+                ['account', 'accountLoading', 'accountLoadFailed', 'propertyData', 'propertyDataLoading'],
+                accountSidebarConfigLogic({ projectId }),
+                ['availableDefinitions'],
             ],
             actions: [
                 sqlEditorLogic({
@@ -128,14 +153,16 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
                 }),
                 ['setQueryInput', 'setSourceQuery', 'setPlaceholders'],
                 accountPropertyDataLogic({ projectId, accountId }),
-                ['loadAccount', 'loadAccountSuccess'],
+                ['loadAccount', 'loadAccountSuccess', 'loadPropertyData', 'loadPropertyDataSuccess'],
+                accountSidebarConfigLogic({ projectId }),
+                ['loadAvailableDefinitionsSuccess'],
             ],
         })),
         actions({
             runPreview: true,
             setVisualization: (query: DataVisualizationNode) => ({ query }),
             setPreviewConfig: (config: AccountViewTileConfig) => ({ config }),
-            setAccountPlaceholder: true,
+            refreshPlaceholders: true,
             setConfig: (config: AccountViewTileConfig) => ({ config }),
             restoreEditor: true,
         }),
@@ -224,16 +251,24 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
                     actions.setPreviewConfig({ ...values.previewConfig, visualization })
                 }
             },
-            setAccountPlaceholder: () => {
+            refreshPlaceholders: () => {
                 actions.setPlaceholders([
                     {
                         name: ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME,
                         description: 'The current account',
                         previewValue: values.account?.external_id ?? '',
                     },
+                    ...(areCustomPropertyPlaceholdersEnabled()
+                        ? createCustomPropertyPlaceholders(
+                              values.availableDefinitions?.customProperties ?? [],
+                              values.propertyData?.customValues ?? []
+                          )
+                        : []),
                 ])
             },
-            loadAccountSuccess: () => actions.setAccountPlaceholder(),
+            loadAccountSuccess: () => actions.refreshPlaceholders(),
+            loadPropertyDataSuccess: () => actions.refreshPlaceholders(),
+            loadAvailableDefinitionsSuccess: () => actions.refreshPlaceholders(),
             restoreEditor: () => {
                 const query = getAccountSqlQuery(values.config)
                 const connectionId = getAccountSqlQueryConnectionError(values.config.connectionId)
@@ -255,9 +290,12 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
         afterMount(({ actions, values, cache }) => {
             cache.connectionId = values.config.connectionId
             actions.restoreEditor()
-            actions.setAccountPlaceholder()
+            actions.refreshPlaceholders()
             if (!values.account && !values.accountLoading) {
                 actions.loadAccount()
+            }
+            if (!values.propertyData && !values.propertyDataLoading) {
+                actions.loadPropertyData()
             }
         }),
         propsChanged(({ actions, props, values, cache }, oldProps) => {
