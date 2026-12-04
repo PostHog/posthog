@@ -4,9 +4,8 @@ import { router, useGlobalSearchParams, usePathname } from 'expo-router'
 import { AppState } from 'react-native'
 
 import { type StoredAccount, useAuthStore } from '@/auth/authStore'
-import { useSnoozeStore } from '@/features/snooze/snoozeStore'
+import { useSnoozeStore, waitForSnoozes } from '@/features/snooze/snoozeStore'
 import { setAnalyticsClient } from '@/lib/analytics'
-import { waitForPersist } from '@/lib/persistHydration'
 import { foregroundNotificationBehavior, setViewedNotificationTask } from './foregroundNotifications'
 import { acknowledgeNotificationTap, getPendingNotificationTap } from './notificationIntents'
 import { findTask } from './taskLookup'
@@ -73,7 +72,7 @@ afterEach(() => {
 })
 
 beforeEach(async () => {
-    await waitForPersist(useSnoozeStore)
+    await waitForSnoozes()
     useSnoozeStore.setState({ accounts: {}, legacy: null, reminderOwners: {} })
     jest.clearAllMocks()
     jest.mocked(Notifications.getLastNotificationResponse).mockReturnValue(null)

@@ -344,23 +344,29 @@ export async function releaseRegistration(next: AccountRef): Promise<void> {
     )
 }
 
-/** The inactive sign-out task: removes what the account owes while its slot still holds its tokens. */
+function owes(account: string): boolean {
+    return usePushStore.getState().owed.some((removal) => removal.account === account)
+}
+
+/**
+ * The inactive sign-out task: removes what the account owes while its slot still holds its tokens. A removal still owed
+ * afterwards throws, so the sign out keeps the account, its credentials and the record for a retry.
+ */
 export async function settleBeforeSignOut(account: AccountRef): Promise<void> {
-    await waitAtMost(waitForPushHydration(), CLEANUP_WAIT_MS)
-    if (!usePushStore.getState().owed.some((removal) => removal.account === account.key)) {
+    await waitForPushHydration()
+    if (!owes(account.key)) {
         return
     }
-    await waitAtMost(
-        enqueue(async () => {
-            await waitForPushHydration()
-            for (const removal of usePushStore.getState().owed) {
-                if (removal.account === account.key) {
-                    await removeOwed(removal).catch(() => undefined)
-                }
+    await enqueue(async () => {
+        for (const removal of usePushStore.getState().owed) {
+            if (removal.account === account.key) {
+                await removeOwed(removal).catch(() => undefined)
             }
-        }),
-        CLEANUP_WAIT_MS
-    )
+        }
+    })
+    if (owes(account.key)) {
+        throw new Error("Couldn't stop push notifications for this account. Check your connection and try again.")
+    }
 }
 
 /** The account-removed task. The account's credentials are gone, so nothing it owes can be removed any more. */

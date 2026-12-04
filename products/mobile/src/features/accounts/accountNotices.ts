@@ -6,7 +6,11 @@ import { type AuthState, useAuthStore } from '@/auth/authStore'
 import { accountLabel } from './accountLabel'
 
 /** What just happened to the active account. Home names neither the account nor the project, so a toast does. */
-export type AccountNotice = { kind: 'switched' } | { kind: 'added' } | { kind: 'signed_out'; left: string }
+export type AccountNotice =
+    | { kind: 'switched' }
+    | { kind: 'added' }
+    | { kind: 'signed_out'; left: string }
+    | { kind: 'switch_failed'; target: string }
 
 interface PostedNotice {
     notice: AccountNotice
@@ -49,6 +53,8 @@ export function accountNoticeText(
             return { text: `Added ${label}`, detail: state.projectName }
         case 'signed_out':
             return { text: `Signed out of ${notice.left}`, detail: `Now using ${label}` }
+        case 'switch_failed':
+            return { text: `Couldn't switch to ${notice.target}`, detail: `Still using ${label}` }
     }
 }
 

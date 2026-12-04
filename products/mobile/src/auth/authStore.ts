@@ -34,6 +34,7 @@ import {
 import {
     activateAccountSession,
     clearSession,
+    type ForgetResult,
     forgetAccountSlot,
     getSessionAccountKey,
     getSessionIdentity,
@@ -201,8 +202,8 @@ export function addAccountSwitchTask(task: AccountSwitchTask): () => void {
 
 /**
  * Registers work that runs before an account that is not the session signs out, while its slot still holds its tokens.
- * The task reads that account's credentials itself, from its own slot. The sign out awaits the task and ignores its
- * failure, so the task must bound its own time.
+ * The task reads that account's credentials itself, from its own slot, which the sign out refreshed first when they had
+ * expired. A thrown error stops the sign out and keeps the account and its credentials, so the user can try again.
  */
 export function addInactiveSignOutTask(task: InactiveSignOutTask): () => void {
     return register(inactiveSignOutTasks, task)
@@ -218,6 +219,12 @@ export function addSwitchRollbackTask(task: SwitchRollbackTask): () => void {
 
 async function runTasks<A extends unknown[]>(tasks: Set<(...args: A) => unknown>, ...args: A): Promise<void> {
     await Promise.allSettled([...tasks].map(async (task) => task(...args)))
+}
+
+async function runTasksOrThrow<A extends unknown[]>(tasks: Set<(...args: A) => unknown>, ...args: A): Promise<void> {
+    for (const task of tasks) {
+        await task(...args)
+    }
 }
 
 const SIGNED_OUT_ACCOUNT = {
@@ -512,10 +519,12 @@ export const useAuthStore = create<AuthState>()(
                 void queryClient.resetQueries()
             }
 
-            const forgetSlot = async (key: string): Promise<void> => {
-                if (!(await forgetAccountSlot(key))) {
+            const forgetSlot = async (key: string): Promise<ForgetResult> => {
+                const result = await forgetAccountSlot(key)
+                if (result !== 'removed') {
                     set((state) => ({ pendingSlotRemovals: [...without(state.pendingSlotRemovals, key), key] }))
                 }
+                return result
             }
 
             /** Gives the session back to the account that a failed switch started to leave. */
@@ -775,10 +784,40 @@ export const useAuthStore = create<AuthState>()(
                 }
             }
 
-            const signOutInactive = async (account: StoredAccount): Promise<void> => {
-                await runTasks(inactiveSignOutTasks, refOf(account))
+            /**
+             * What must succeed before an inactive account leaves: a fresh token when its access token has expired,
+             * then the inactive sign-out tasks. A failure throws and keeps the account, as for the active account.
+             */
+            const prepareInactiveSignOut = async (account: StoredAccount): Promise<void> => {
+                if (!account.needsSignIn) {
+                    // Inside the session transition no switch refreshes this slot, so the refresh cannot race one.
+                    // A refused or unreadable session leaves nothing the tasks could authenticate with.
+                    await preflight(account).catch((error: unknown) => {
+                        if (!(error instanceof AccountNeedsSignInError || error instanceof AccountUnavailableError)) {
+                            throw error
+                        }
+                    })
+                }
+                await runTasksOrThrow(inactiveSignOutTasks, refOf(account))
+            }
+
+            const signOutInactive = async (account: StoredAccount, prepared = false): Promise<void> => {
+                if (!prepared) {
+                    await prepareInactiveSignOut(account)
+                }
                 await settleAccountRefresh(account.key)
                 const read = await readAccountSession(account.key)
+                // Before the revocation: while the index still names the slot, a reinstall on iOS would restore the
+                // account, so it must stay with credentials that work.
+                const forgotten = await forgetAccountSlot(account.key)
+                if (forgotten === 'failed') {
+                    throw new Error("Couldn't remove this account from the phone. Try again.")
+                }
+                if (forgotten === 'unlisted') {
+                    set((state) => ({
+                        pendingSlotRemovals: [...without(state.pendingSlotRemovals, account.key), account.key],
+                    }))
+                }
                 if (read.kind === 'ok') {
                     const { tokens, identity } = read.session
                     if (tokens.kind === 'oauth' && tokens.refreshToken && identity.clientId) {
@@ -789,7 +828,6 @@ export const useAuthStore = create<AuthState>()(
                         })
                     }
                 }
-                await forgetSlot(account.key)
                 set((state) => ({
                     accounts: state.accounts.filter((candidate) => candidate.key !== account.key),
                     unreadableAccountKeys: without(state.unreadableAccountKeys, account.key),
@@ -839,11 +877,21 @@ export const useAuthStore = create<AuthState>()(
                     ) {
                         throw new AccountAlreadyAddedError(key, account.user.email, host, browser)
                     }
+                    // A launch that could not read storage kept the single-account app's metadata in the session fields,
+                    // and its data waits for an owner. Signing in to the account they describe proves who that is.
+                    const legacyOwner =
+                        restoreIncomplete &&
+                        state.accounts.length === 0 &&
+                        state.host === host &&
+                        state.user?.uuid === account.user.uuid
                     await settleAccountRefresh(key)
                     const identity: SessionIdentity = { host, clientId, method, userUuid: account.user.uuid }
                     const region = regionForHost(host)
                     const slot = await writeAccountSlot(key, tokens, identity)
-                    const projectId = pickProjectId(account.projects, [existing?.projectId, account.webTeamId])
+                    const projectId = pickProjectId(account.projects, [
+                        legacyOwner ? state.projectId : existing?.projectId,
+                        account.webTeamId,
+                    ])
                     let entered = false
                     try {
                         entered = await enterAccount({
@@ -862,7 +910,7 @@ export const useAuthStore = create<AuthState>()(
                                 recentProjectIds: recentProjectIds(
                                     account.projects,
                                     projectId,
-                                    existing?.recentProjectIds ?? []
+                                    legacyOwner ? state.recentProjectIds : (existing?.recentProjectIds ?? [])
                                 ),
                                 needsSignIn: false,
                                 lastUsedAt: Date.now(),
@@ -883,6 +931,10 @@ export const useAuthStore = create<AuthState>()(
                         pendingSlotRemovals: without(current.pendingSlotRemovals, key),
                     }))
                     track('mobile_signed_in', { method, region })
+                    // Another account leaves the earlier data waiting for a launch that reads storage.
+                    if (legacyOwner) {
+                        settleLaunch({ key, host, userUuid: account.user.uuid })
+                    }
                     if (!existing) {
                         track('mobile_account_added', { account_count: get().accounts.length, region })
                     }
@@ -1197,9 +1249,14 @@ export const useAuthStore = create<AuthState>()(
                 signOutAll: async () => {
                     ++signInIntent
                     await serializeSessionTransition(async () => {
+                        // What can fail runs first, so a failure leaves every account signed in.
+                        const inactive = get().accounts.filter((account) => account.key !== get().activeAccountKey)
+                        for (const account of inactive) {
+                            await prepareInactiveSignOut(account)
+                        }
                         await signOutActive(false)
                         for (const account of get().accounts) {
-                            await signOutInactive(account)
+                            await signOutInactive(account, true)
                         }
                     })
                 },
@@ -1251,7 +1308,7 @@ function waitForHydration(): Promise<void> {
 async function finishSlotRemovals(): Promise<void> {
     for (const key of useAuthStore.getState().pendingSlotRemovals) {
         const read = await readAccountSession(key)
-        if (!(await forgetAccountSlot(key))) {
+        if ((await forgetAccountSlot(key)) !== 'removed') {
             continue
         }
         if (read.kind === 'ok') {
@@ -1301,7 +1358,7 @@ async function endActiveSession(
     refreshing = null
     clearSession()
     const ended = sessionGeneration()
-    const forgotten = key ? await forgetAccountSlot(key) : true
+    const forgotten = key ? (await forgetAccountSlot(key)) === 'removed' : true
     queryClient.clear()
     resetAnalytics()
     await runTasks(sessionEndTasks)
@@ -1346,7 +1403,7 @@ async function expireCredentials(key: string, failed: SessionTokens, session: nu
         }
         const read = await readAccountSession(key)
         if (read.kind === 'ok' && sameCredentials(read.session.tokens, failed)) {
-            const forgotten = await forgetAccountSlot(key)
+            const forgotten = (await forgetAccountSlot(key)) === 'removed'
             const account = useAuthStore.getState().accounts.find((candidate) => candidate.key === key)
             useAuthStore.setState((current) => ({
                 accounts: markNeedsSignIn(current.accounts, key),

@@ -14,14 +14,13 @@ import { sessionGeneration } from '@/auth/tokens'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { useDemoMode } from '@/demo/demoMode'
 import { captureError, track } from '@/lib/analytics'
-import { waitForPersist } from '@/lib/persistHydration'
 import { type AsyncAction, useAsyncAction } from '@/lib/useAsyncAction'
 import { displayTitle } from '@/model/adapters/text'
 import type { SnoozeChoice } from '@/model/types'
 
 import { cancelSnoozeReminder, scheduleSnoozeReminder } from './reminders'
 import { type SnoozeEntry, snoozeKey } from './snoozeEntries'
-import { NO_SNOOZES, useSnoozeStore } from './snoozeStore'
+import { NO_SNOOZES, useSnoozeStore, waitForSnoozes } from './snoozeStore'
 import { snoozeLabels } from './snoozeTimes'
 
 let cleanupGeneration = 0
@@ -42,7 +41,7 @@ addAccountRemovedTask(async (account) => {
     await cancelReminders(useSnoozeStore.getState().removeAccount(account.key))
 })
 
-void Promise.all([launchAccount(), waitForPersist(useSnoozeStore)]).then(([account]) =>
+void Promise.all([launchAccount(), waitForSnoozes()]).then(([account]) =>
     cancelReminders(useSnoozeStore.getState().adoptLegacy(account))
 )
 

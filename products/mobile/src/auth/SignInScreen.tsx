@@ -32,7 +32,7 @@ export function SignInScreen(): ReactElement {
     const ended = adding ? null : sessionEndedAccount({ accounts, expiredAccountKey, status })
 
     if (ended) {
-        return <SessionEndedView account={ended} onSignInAgain={() => setLocalReauth(ended.key)} />
+        return <SessionEndedView account={ended} onSignInAgain={(target) => setLocalReauth(target.key)} />
     }
 
     const cancel = (): void => {

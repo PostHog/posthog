@@ -798,6 +798,29 @@ describe('several accounts on one device', () => {
         expect(useAuthStore.getState().accounts.some((account) => account.key === ada)).toBe(false)
     })
 
+    test('a sign out that cannot update the account index keeps the account and its slot', async () => {
+        const ada = await signIn(US, 'ada')
+        await signIn(EU, 'bob')
+        const write = jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => {
+            if (key === 'posthog_mobile_accounts') {
+                throw new Error('Storage unavailable')
+            }
+            mockSecureItems.set(key, value)
+        })
+
+        try {
+            await expect(useAuthStore.getState().signOutAccount(ada)).rejects.toThrow(
+                "Couldn't remove this account from the phone."
+            )
+        } finally {
+            write.mockRestore()
+        }
+
+        expect(useAuthStore.getState().accounts.some((account) => account.key === ada)).toBe(true)
+        expect(JSON.parse(mockSecureItems.get('posthog_mobile_accounts') ?? '{}').keys).toContain(ada)
+        expect(slot(ada)).not.toBeNull()
+    })
+
     test('an expired active account keeps only its name, activates no other account, and its sign out clears the notice', async () => {
         const ada = await signIn(US, 'ada')
         const adaRefresh = getSessionTokens()?.refreshToken

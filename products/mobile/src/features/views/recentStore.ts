@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 
 import { legacyEntriesFor } from '@/auth/accountKey'
 import { addAccountRemovedTask, launchAccount } from '@/auth/authStore'
-import { waitForPersist } from '@/lib/persistHydration'
+import { persistGate } from '@/lib/persistHydration'
 import type { DeviceRecentEntry } from '@/model/views'
 
 /**
@@ -32,6 +32,11 @@ interface RecentState {
     record: (account: string, projectKey: string, entry: DeviceRecentEntry) => void
     removeAccount: (account: string) => void
 }
+
+const hydration = persistGate<RecentState>()
+
+/** Resolves once the saved recent views are read, or failed to read. */
+export const waitForDeviceRecent = hydration.wait
 
 export const useDeviceRecent = create<RecentState>()(
     persist<RecentState, [], [], Pick<RecentState, 'accounts' | 'legacy'>>(
@@ -67,13 +72,14 @@ export const useDeviceRecent = create<RecentState>()(
                 const entries = (persisted as { entries?: ProjectRecents } | null)?.entries
                 return { accounts: {}, legacy: version === 0 && entries ? entries : null }
             },
+            onRehydrateStorage: hydration.onRehydrateStorage,
         }
     )
 )
 
 addAccountRemovedTask((account) => useDeviceRecent.getState().removeAccount(account.key))
 
-void Promise.all([launchAccount(), waitForPersist(useDeviceRecent)]).then(([account]) => {
+void Promise.all([launchAccount(), waitForDeviceRecent()]).then(([account]) => {
     const { legacy } = useDeviceRecent.getState()
     if (!legacy) {
         return

@@ -27,6 +27,7 @@ jest.mock('@/demo/demoMode', () => ({
         getState: () => ({ enabled: false }),
     }),
 }))
+jest.mock('@/features/accountDataTasks', () => ({}))
 jest.mock('@/features/chat/draftPersistence', () => ({}))
 jest.mock('@/features/hedgehog/useHedgehogWidgetSync', () => ({ useHedgehogWidgetSync: jest.fn() }))
 jest.mock('@/features/widgets/useChartWidgetSync', () => ({ useChartWidgetSync: jest.fn() }))

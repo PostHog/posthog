@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AccountNeedsSignInError, type AccountSwitchSource, useAuthStore } from '@/auth/authStore'
 import { track } from '@/lib/analytics'
 
+import { accountLabel } from './accountLabel'
 import { postAccountNotice } from './accountNotices'
 
 export interface AccountSwitchTarget {
@@ -26,6 +27,13 @@ export function useAccountSwitch(from: AccountSwitchSource): AccountSwitch {
     const [pending, setPending] = useState<AccountSwitchTarget | null>(null)
     const [failed, setFailed] = useState<AccountSwitchTarget | null>(null)
     const inFlight = useRef(false)
+    const mounted = useRef(true)
+    useEffect(
+        () => () => {
+            mounted.current = false
+        },
+        []
+    )
     const run = useCallback(
         async (target: AccountSwitchTarget): Promise<void> => {
             if (inFlight.current) {
@@ -43,12 +51,24 @@ export function useAccountSwitch(from: AccountSwitchSource): AccountSwitch {
             } catch (error) {
                 const needsSignIn = error instanceof AccountNeedsSignInError
                 track('mobile_account_switch_failed', { from, reason: needsSignIn ? 'needs_sign_in' : 'error' })
-                if (!needsSignIn) {
+                if (needsSignIn) {
+                    return
+                }
+                if (mounted.current) {
                     setFailed(target)
+                    return
+                }
+                // The switch unmounted every screen before it failed, so the start page's toast tells the user.
+                const { accounts } = useAuthStore.getState()
+                const account = accounts.find((candidate) => candidate.key === target.key)
+                if (account) {
+                    postAccountNotice({ kind: 'switch_failed', target: accountLabel(account, accounts) })
                 }
             } finally {
                 inFlight.current = false
-                setPending(null)
+                if (mounted.current) {
+                    setPending(null)
+                }
             }
         },
         [from]

@@ -17,7 +17,7 @@ Code: `src/features/notifications/`, `src/api/pushTokens.ts`. The root layout in
 | A switch that fails after that step             | The account that stays active registers again at once (`addSwitchRollbackTask()`), which also settles its own owed removal.                                                                                     |
 | The next account registers                      | Its registration also settles what earlier accounts owe for the same token on the same host, because the server deleted their rows. The account's own earlier removal is settled too.                           |
 | Every sync, and a return to the app             | Retries each owed removal of an inactive account with the token in that account's own slot, on the host in that slot.                                                                                           |
-| Signing out of another account                  | Sends what that account owes before its refresh token is revoked and its slot is deleted, and waits at most 2.5 seconds.                                                                                        |
+| Signing out of another account                  | Refreshes that account's token if it expired, then sends what the account owes before its refresh token is revoked and its slot is deleted. A failed removal keeps the account and offers a retry.               |
 
 The server keeps at most 20 tokens per user and evicts the oldest. Both endpoints need `user:write`.
 A successful registration assigns the token to the current user and removes other users' registrations of that token on the same instance. Concurrent registrations of the same token are serialized, including when no row exists yet.
@@ -52,7 +52,7 @@ A record stays until one of these happens:
 A retry reads the inactive account's slot with `readAccountSession()` and sends that slot's access token to that slot's host.
 It never uses the active session. It does not refresh an expired access token, because a refresh outside a session transition could race a switch that refreshes the same slot, and a reused refresh token revokes the whole token family. Such a record waits until the account becomes active again or leaves the device.
 
-Signing out of an inactive account runs `addInactiveSignOutTask()` first, so its owed removal goes while its slot still holds its tokens.
+Signing out of an inactive account runs `addInactiveSignOutTask()` first, so its owed removal goes while its slot still holds its tokens. The sign out refreshes an expired access token first, inside the session transition, so no switch can refresh the same slot at the same time. A removal still owed afterwards fails the sign out and keeps the account, its credentials and the record, as a failed unregister does for the active account. "Sign out of all accounts" settles every inactive account before it signs out of the active one, so a failure leaves all of them signed in.
 
 What remains open needs server changes:
 

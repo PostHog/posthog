@@ -2,9 +2,8 @@ import * as Notifications from 'expo-notifications'
 import { Platform } from 'react-native'
 
 import { getNotificationPreferences, type NotificationPreferences } from '@/api/notificationPreferences'
-import { waitForPersist } from '@/lib/persistHydration'
 
-import { useSnoozeStore } from './snoozeStore'
+import { useSnoozeStore, waitForSnoozes } from './snoozeStore'
 
 export interface SnoozeReminder {
     reportId: string
@@ -34,10 +33,7 @@ export async function cancelScheduledSnoozeReminders(
     if (Platform.OS === 'web') {
         return
     }
-    const [scheduled] = await Promise.all([
-        Notifications.getAllScheduledNotificationsAsync(),
-        waitForPersist(useSnoozeStore),
-    ])
+    const [scheduled] = await Promise.all([Notifications.getAllScheduledNotificationsAsync(), waitForSnoozes()])
     if (!isCurrent()) {
         return
     }
@@ -106,7 +102,7 @@ export type ReminderAccount = { kind: 'unknown' } | { kind: 'removed' } | { kind
 
 /** The account that scheduled the reminder with this notification identifier, from the app's own record. */
 export async function reminderAccount(notificationId: string): Promise<ReminderAccount> {
-    await waitForPersist(useSnoozeStore)
+    await waitForSnoozes()
     const owner = useSnoozeStore.getState().reminderOwners[notificationId]
     if (!owner) {
         return { kind: 'unknown' }

@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
 import { type AccountRef, legacyEntriesFor } from '@/auth/accountKey'
+import { persistGate } from '@/lib/persistHydration'
 
 import { pruneSnoozes, type SnoozeEntry } from './snoozeEntries'
 
@@ -35,6 +36,11 @@ export interface SnoozeState {
     /** Gives the legacy snoozes on `account`'s host to it and returns the ones it dropped. */
     adoptLegacy: (account: AccountRef | null) => SnoozeEntry[]
 }
+
+const hydration = persistGate<SnoozeState>((state) => state?.prune(new Date()))
+
+/** Resolves once the saved snoozes are read, or failed to read. */
+export const waitForSnoozes = hydration.wait
 
 export const useSnoozeStore = create<SnoozeState>()(
     persist<SnoozeState, [], [], Partial<Pick<SnoozeState, 'accounts' | 'legacy' | 'reminderOwners'>>>(
@@ -138,7 +144,7 @@ export const useSnoozeStore = create<SnoozeState>()(
                 const entries = (persisted as { entries?: Record<string, SnoozeEntry> } | null)?.entries
                 return { accounts: {}, legacy: version === 0 && entries ? entries : null }
             },
-            onRehydrateStorage: () => (state) => state?.prune(new Date()),
+            onRehydrateStorage: hydration.onRehydrateStorage,
         }
     )
 )
