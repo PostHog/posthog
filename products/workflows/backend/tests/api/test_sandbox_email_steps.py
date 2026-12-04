@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
 from unittest.mock import patch
@@ -1429,13 +1429,12 @@ class TestSandboxSenderSetupAfterCommit(NonAtomicAPIBaseTest):
         ).exists()
 
 
-def _sandbox_step_to_ada() -> dict[str, Any]:
-    step = _sandbox_step()
-    step["config"]["inputs"]["email"]["value"]["to"] = {"email": "ada@example.com", "name": ""}
-    return step
-
-
 class TestSandboxTestOfASavedTemplate(APIBaseTest):
+    def _sandbox_step_to_me(self) -> dict[str, Any]:
+        step = _sandbox_step()
+        step["config"]["inputs"]["email"]["value"]["to"] = {"email": self.user.email, "name": ""}
+        return step
+
     def _category(self, category_type: str, deleted: bool = False, key: str | None = None) -> UUID:
         return create_message_category_for_test(
             team_id=self.team.id,
@@ -1455,7 +1454,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
     def _test(
         self, template_id: str | None, step: dict[str, Any] | None = None, staged_in: HogFlow | None = None
     ) -> tuple[Any, list[dict]]:
-        step = step or _sandbox_step_to_ada()
+        step = step or self._sandbox_step_to_me()
         flow_id = str(staged_in.id) if staged_in else "new"
         flow = _flow(step)
         flow["actions"].append({"id": "exit_node", "name": "Exit", "type": "exit", "config": {}})
@@ -1492,6 +1491,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             ("transactional_template_without_category", None, False, True, "transactional"),
             ("no_category", None, False, False, None),
             ("template_with_a_blank_type", "marketing", False, False, "marketing", ""),
+            ("transactional_template_whose_workflow_was_deleted", "marketing", False, True, "marketing", "email", True),
         ]
     )
     def test_a_saved_template_test_sends_as_the_saved_template(
@@ -1502,16 +1502,23 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         transactional: bool,
         expected_type: str | None,
         template_type: str = "email",
+        workflow_deleted: bool = False,
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
-        step = _sandbox_step_to_ada()
+        workflow_id = None
+        if transactional:
+            workflow = HogFlow.objects.create(team=self.team, name="Welcome", status="active", actions=[_trigger()])
+            workflow_id = workflow.id
+            if workflow_deleted:
+                workflow.delete()
+        step = self._sandbox_step_to_me()
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",
         )
         template_id = self._template(
             message_category_id=category_id,
-            transactional_hog_flow_id=uuid4() if transactional else None,
+            transactional_hog_flow_id=workflow_id,
             type=template_type,
         )
 
@@ -1522,7 +1529,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
 
     def test_a_test_without_a_saved_template_keeps_its_own_category(self) -> None:
         claimed_category = str(self._category("marketing", key="claimed"))
-        step = _sandbox_step_to_ada()
+        step = self._sandbox_step_to_me()
         step["config"].update(message_category_id=claimed_category, message_category_type="marketing")
 
         response, forwarded = self._test(None, step)
@@ -1581,7 +1588,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
         else:
             template_id = self._template()
-            staged = _flow(_sandbox_step_to_ada())
+            staged = _flow(self._sandbox_step_to_me())
             staged_in = HogFlow.objects.create(
                 team=self.team,
                 name="Sandbox flow",

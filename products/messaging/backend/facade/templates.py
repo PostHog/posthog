@@ -16,6 +16,7 @@ from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.services import message_templates as templates_service
 from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.lazy_list import LazyList
+from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
 
 
 class MessageTemplateMissing(Exception):
@@ -139,9 +140,18 @@ class TemplateTestCategory:
     message_category_type: str | None
 
 
+def _workflow_exists(team_id: int, hog_flow_id: UUID) -> bool:
+    try:
+        get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id))
+    except WorkflowNotFound:
+        return False
+    return True
+
+
 def get_template_test_category(team_id: int, template_id: UUID | str) -> TemplateTestCategory:
     """Raises `MessageTemplateMissing` for a template the team doesn't have or deleted, `TemplateNotSendable` for
-    one that isn't an email, and `MarketingTemplate` for a transactional template in a marketing category."""
+    one that isn't an email, and `MarketingTemplate` for a transactional template in a marketing category. A template
+    whose workflow was deleted is no longer transactional, as on the live send."""
     try:
         template = templates_service.team_template_with_any_category(team_id, template_id)
     except (MessageTemplate.DoesNotExist, ValidationError, ValueError, TypeError) as e:
@@ -149,7 +159,7 @@ def get_template_test_category(team_id: int, template_id: UUID | str) -> Templat
     if template.type not in ("email", ""):
         raise TemplateNotSendable("The template isn't an email template.")
     category_type = template.message_category.category_type if template.message_category else None
-    if template.transactional_hog_flow_id:
+    if template.transactional_hog_flow_id and _workflow_exists(team_id, template.transactional_hog_flow_id):
         if category_type is not None:
             check_category_sendable(category_type)
         category_type = MessageCategoryType.TRANSACTIONAL.value
