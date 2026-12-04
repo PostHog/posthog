@@ -110,6 +110,10 @@ function contextLines(out: Output, result: SetupResult): string[][] {
     ]
 }
 
+function commandLines(out: Output, commands: readonly string[]): string[] {
+    return commands.map((command) => `  ${out.style(command, 'bold')}`)
+}
+
 function nextLines(out: Output, next: NextAction): [string, ...string[]] {
     const setupNext = out.style('hog setup', 'bold')
 
@@ -120,7 +124,7 @@ function nextLines(out: Output, next: NextAction): [string, ...string[]] {
                 `  ${escapeControls(next.url)}`,
             ]
         case 'read':
-            return [escapeControls(next.instructions), ...next.read.map((command) => `  ${out.style(command, 'bold')}`)]
+            return [escapeControls(next.instructions), ...commandLines(out, next.read)]
         case 'run':
             return [escapeControls(next.instructions), `  ${out.style(next.command, 'bold')}`]
         case 'done':
@@ -134,19 +138,32 @@ function installLines(out: Output, next: NextAction): [string, ...string[]] {
     return [
         `Add PostHog to this app with the project token and host above, then run ${setupNext}.`,
         `To have your coding agent do it, ask it to run ${setupNext} in this folder.`,
-        ...(guides.length > 0
-            ? ['To do it yourself, read these guides:', ...guides.map((command) => `  ${out.style(command, 'bold')}`)]
-            : []),
+        ...(guides.length > 0 ? ['To do it yourself, read these guides:', ...commandLines(out, guides)] : []),
     ]
 }
 
+function reviewLines(out: Output, next: NextAction): [string, ...string[]] {
+    return [
+        `Read the install rules and check your changes against each one. Fix any change that breaks a rule, then run ${out.style('hog setup', 'bold')}.`,
+        ...commandLines(out, next.kind === 'read' ? next.read : []),
+    ]
+}
+
+function personLines(out: Output, result: SetupResult): [string, ...string[]] {
+    switch (result.step) {
+        case 'purpose':
+            return [`Run ${out.style('hog setup', 'bold')} to say what you want to use PostHog for.`]
+        case 'install':
+            return installLines(out, result.next)
+        case 'review':
+            return reviewLines(out, result.next)
+        default:
+            return nextLines(out, result.next)
+    }
+}
+
 function nextBlock(out: Output, result: SetupResult): string[] {
-    const [first, ...rest] =
-        result.step === 'purpose'
-            ? [`Run ${out.style('hog setup', 'bold')} to say what you want to use PostHog for.`]
-            : result.step === 'install'
-              ? installLines(out, result.next)
-              : nextLines(out, result.next)
+    const [first, ...rest] = personLines(out, result)
     return [`${out.style('Next:', 'bold')} ${first}`, ...rest]
 }
 

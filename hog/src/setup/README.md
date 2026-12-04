@@ -12,6 +12,7 @@ The rule for every step: an option counts as an answer as soon as it is given, a
 The install step has no option.
 For an agent, it ends only on a `hog setup` that started on it, after the agent read both skill files, so the agent always reads its instructions first.
 At a terminal, it asks the person whether PostHog is installed in the app.
+A person's `hog skills read` at a terminal doesn't count, so an agent they hand setup to still reads both files.
 
 | File                   | Holds                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------- |

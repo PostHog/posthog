@@ -130,6 +130,10 @@ export function hasRead(state: SetupState, file: SkillFile): boolean {
 // Called by `hog skills read`. A read counts only while a setup is running in this folder, and a failure
 // to record it never fails the read.
 export async function recordSkillReads(ctx: Context, reads: readonly SkillRead[]): Promise<void> {
+    // The install gate shows that an agent read its instructions, so a person's reads don't count.
+    if (ctx.prompts) {
+        return
+    }
     // The install gates stand for having read whole files, so a line range or a search doesn't count.
     const files = reads
         .filter((read) => read.source === 'posthog' && (read.readKind === 'skill' || read.readKind === 'file'))
