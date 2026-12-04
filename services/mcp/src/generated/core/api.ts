@@ -530,7 +530,7 @@ export const OrganizationsProjectsCreateBody = () => zod
             .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `6m`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
@@ -3506,7 +3506,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
             .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `6m`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
