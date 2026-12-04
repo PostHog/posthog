@@ -282,6 +282,39 @@ export const IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS = 1000
 export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
+export const QUEUE_FULL = 'CYCLOTRON_QUEUE_FULL'
+const CONNECT_REFUSED = 'ECONNREFUSED'
+const SERVER_STARTING_UP = '57P03'
+const ROWS_ALREADY_EXIST = '23505'
+const SQLSTATE = /^[0-9A-Z]{5}$/
+const CONNECTION_EXCEPTION = /^08/
+
+class CyclotronQueueFullError extends Error {
+    readonly code = QUEUE_FULL
+
+    constructor(depthLimit: number) {
+        super(`Cyclotron V2 queue is full (depth limit: ${depthLimit})`)
+        this.name = 'CyclotronQueueFullError'
+    }
+}
+
+export const isDefiniteRefusal = (error: unknown): boolean => {
+    if (typeof error !== 'object' || error === null || !('code' in error) || typeof error.code !== 'string') {
+        return false
+    }
+    const { code } = error
+    if (code === QUEUE_FULL || code === CONNECT_REFUSED || code === SERVER_STARTING_UP) {
+        return true
+    }
+    return (
+        'severity' in error &&
+        error.severity === 'ERROR' &&
+        SQLSTATE.test(code) &&
+        !CONNECTION_EXCEPTION.test(code) &&
+        code !== ROWS_ALREADY_EXIST
+    )
+}
+
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
 function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {
     let timer: NodeJS.Timeout | undefined
@@ -655,14 +688,17 @@ export class CyclotronV2Manager {
             client.release()
         }
 
-        return inputs.map(({ job, fingerprint }) => {
+        return inputs.map(({ job, fingerprint, alsoMatches }) => {
             const id = job.id.toLowerCase()
             if (claimedIds.has(id)) {
                 idempotentInsertsCounter.labels({ outcome: 'created' }).inc()
                 return { outcome: 'created' }
             }
             const storedFingerprint = storedFingerprints.get(id)
-            const outcome: CyclotronV2IdempotentOutcome = storedFingerprint === fingerprint ? 'replayed' : 'mismatch'
+            const sameRequest =
+                storedFingerprint === fingerprint ||
+                (storedFingerprint !== undefined && !!alsoMatches?.includes(storedFingerprint))
+            const outcome: CyclotronV2IdempotentOutcome = sameRequest ? 'replayed' : 'mismatch'
             idempotentInsertsCounter.labels({ outcome }).inc()
             return { outcome, storedFingerprint }
         })
@@ -1204,7 +1240,7 @@ export class CyclotronV2Manager {
 
     private async insertGuard(db: Pool | PoolClient = this.pool): Promise<void> {
         if (await timeEnqueuePhase('depth_check', 'manager', () => this.isFull(db))) {
-            throw new Error(`Cyclotron V2 queue is full (depth limit: ${this.depthLimit})`)
+            throw new CyclotronQueueFullError(this.depthLimit)
         }
     }
 

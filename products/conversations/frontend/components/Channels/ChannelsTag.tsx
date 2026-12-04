@@ -64,6 +64,24 @@ const channelDetailLabel: Record<TicketChannelDetail, string> = {
     github_issue: 'GitHub issue',
 }
 
+const channelName: Record<TicketChannel, string> = {
+    widget: 'Widget',
+    slack: 'Slack',
+    teams: 'Microsoft Teams',
+    email: 'Email',
+    github: 'GitHub',
+}
+
+/** A ticket's channel and its detail as one line of text, such as "Slack · Bot mention". */
+export function channelLabel(
+    channel: TicketChannel,
+    detail?: TicketChannelDetail | null,
+    emailTo?: string | null
+): string {
+    const detailText = detail ? channelDetailLabel[detail] : emailTo
+    return detailText ? `${channelName[channel]} · ${detailText}` : channelName[channel]
+}
+
 const channelOpenLabel: Partial<Record<TicketChannel, string>> = {
     slack: 'Open in Slack',
 }

@@ -1,5 +1,6 @@
 import re
 import json
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any
@@ -8,7 +9,7 @@ from uuid import UUID
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.fields import ArrayField
 from django.db.models import Count, Func, Max, TextField, Value
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KT, KeyTextTransform
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
@@ -27,6 +28,7 @@ from products.access_control.backend.facade.api import (
     split_restricted_property_names,
 )
 from products.error_tracking.backend.facade.contracts import (
+    FrameMissingSymbols,
     MissingSymbolsExample,
     MissingSymbolsExampleException,
     MissingSymbolsExamples,
@@ -49,6 +51,13 @@ FINGERPRINTS_PER_EXAMPLE = 100
 FRAMES_PER_EXCEPTION = 30
 EXCEPTIONS_QUERY_TIMEOUT_SECONDS = 15
 
+# Cymbal fetches the script URL only when the frame's chunk ID has no uploaded source map, so on a frame with a chunk ID
+# these failures mean a missing upload. A broken upload also reports an invalid map, so that reason stays out.
+_URL_FETCH_REASONS = {
+    MissingSymbolsReason.NO_SOURCE_MAP_LINKED,
+    MissingSymbolsReason.FILE_NOT_REACHABLE,
+    MissingSymbolsReason.TOO_LARGE_TO_FETCH,
+}
 _URL_PATTERN = re.compile(r"https?://[^\s)]+")
 _HTTP_STATUS_PATTERN = re.compile(r"^HTTP error (\d{3}) ")
 # The failure text of these reasons ends with the ID that the missing symbols must be uploaded under.
@@ -148,9 +157,12 @@ def missing_symbols_examples(team_id: int, platform: SymbolsPlatform, user: User
         else None
         for index, group in enumerate(groups)
     ]
-    missing_raw_ids = _missing_raw_ids(
-        team_id, [frame.get("raw_id") for example in examples if example for frame in example.frames]
-    )
+    missing_raw_ids = {
+        missing.raw_id
+        for missing in frames_missing_symbols(
+            team_id, [frame.get("raw_id") for example in examples if example for frame in example.frames]
+        )
+    }
 
     results = []
     for index, (group, example) in enumerate(zip(groups, examples)):
@@ -409,11 +421,11 @@ def _parsed_example(
     return None
 
 
-def _missing_raw_ids(team_id: int, raw_ids: list[str | None]) -> set[str]:
-    """The `hash/part` frame IDs among these that an upload of symbols would resolve."""
+def frames_missing_symbols(team_id: int, raw_ids: Iterable[str | None]) -> list[FrameMissingSymbols]:
+    """The frames among these `hash/part` frame IDs that an upload of symbols would resolve."""
     wanted = {raw_id for raw_id in raw_ids if raw_id}
     if not wanted:
-        return set()
+        return []
     rows = (
         ErrorTrackingStackFrame.objects.using(frames_database())
         .filter(
@@ -421,9 +433,25 @@ def _missing_raw_ids(team_id: int, raw_ids: list[str | None]) -> set[str]:
             team_id=team_id,
             raw_id__in={split_stack_frame_raw_id(raw_id)[0] for raw_id in wanted},
         )
-        .values_list("raw_id", "part")
+        .annotate(
+            platform=PLATFORM,
+            failure=KeyTextTransform("resolve_failure", "contents"),
+            chunk_id=KT("contents__junk_drawer__raw_frame__chunk_id"),
+        )
+        .values("raw_id", "part", "platform", "failure", "chunk_id")
     )
-    return {f"{raw_id}/{part}" for raw_id, part in rows} & wanted
+    frames = []
+    for row in rows:
+        frame_id = f"{row['raw_id']}/{row['part']}"
+        if frame_id not in wanted:
+            continue
+        # MISSING_SYMBOLS matched the row, so one of its rules matches the failure text.
+        rule = next(rule for rule in MISSING_SYMBOLS_RULES if row["failure"].startswith(rule.prefixes))
+        reason = rule.reason
+        if row["chunk_id"] and reason in _URL_FETCH_REASONS:
+            reason = MissingSymbolsReason.CHUNK_NOT_UPLOADED
+        frames.append(FrameMissingSymbols(raw_id=frame_id, platform=SymbolsPlatform(row["platform"]), reason=reason))
+    return frames
 
 
 def _example_exception(

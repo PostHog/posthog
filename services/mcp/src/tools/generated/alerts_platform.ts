@@ -80,6 +80,7 @@ const platformAlertsList = (): ToolBase<
                     'source_config',
                     'grouping',
                     'cooldown_minutes',
+                    'send_resolved',
                     'check_status',
                     'last_checked_at',
                     'last_error_message',

@@ -266,16 +266,6 @@
 # ---
 # name: TestPersonsV2LimitPushDown.test_v2_cohort_where_does_not_push_limit_down
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestPersonsV2LimitPushDown.test_v2_cohort_where_does_not_push_limit_down.1
-  '''
   SELECT persons.id AS id,
          persons.properties___email AS email
   FROM

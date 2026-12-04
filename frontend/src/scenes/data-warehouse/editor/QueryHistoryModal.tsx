@@ -6,7 +6,9 @@ import { IconCode, IconRevert } from '@posthog/icons'
 import { LemonModal } from '@posthog/lemon-ui'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { ActivityClientTag } from 'lib/components/ActivityLog/ActivityClientTag'
 import { SkeletonLog } from 'lib/components/ActivityLog/ActivityLog'
+import { AgentAttribution } from 'lib/components/ActivityLog/AgentAttribution'
 import { HumanizedActivityLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
 import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
@@ -51,9 +53,11 @@ function QueryHistoryLogRow({ logItem }: { logItem: HumanizedActivityLogItem }):
                     {logItem.extendedDescription && (
                         <div className="ActivityLogRow__description__extended">{logItem.extendedDescription}</div>
                     )}
-                    <div className="text-secondary">
+                    <div className="flex items-center gap-2 text-secondary">
                         <TZLabel time={logItem.created_at} />
+                        {logItem.client && <ActivityClientTag client={logItem.client} />}
                     </div>
+                    <AgentAttribution logItem={logItem} truncateIntent={!isExpanded} />
                 </div>
                 <div className="flex flex-row gap-2">
                     {restorableQuery && restorableQuery !== (editingView?.query?.query ?? '') && (

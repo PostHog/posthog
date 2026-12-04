@@ -42,7 +42,7 @@ _CONTRACT_ONLY_KEYS = {"team_id", "created_by_id"}
 # The API adds the access level of the viewer, and `health` and `saved_metrics_ids`, which it always renders as null.
 _API_ONLY_KEYS = {"user_access_level", "health", "saved_metrics_ids"}
 
-_CASES = ["fully_populated", "rule_linked_draft", "launched", "null_deleted_in_another_environment"]
+_CASES = ["fully_populated", "rule_linked_draft", "launched", "in_another_environment"]
 
 
 def _rendered(value: Any) -> Any:
@@ -177,13 +177,12 @@ class ExperimentFixtures:
             start_date=timezone.now() - timedelta(days=3),
         )
 
-    def _create_null_deleted_in_another_environment(self) -> Experiment:
+    def _create_in_another_environment(self) -> Experiment:
         environment = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
         return Experiment.objects.create(
             team=environment,
             name="In staging",
             feature_flag=self._flag("staging-flag", team=environment),
-            deleted=None,
         )
 
 

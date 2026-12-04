@@ -232,8 +232,6 @@ class PullRequestActionsMixin(EngineeringAnalyticsViewSetBase):
             )
         except ValueError as exc:
             return _bad_request(exc, fallback="Invalid repo or source_id")
-        if result is None:
-            return Response({"detail": "Pull request not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(PRLifecycleSerializer(instance=result).data)
 
     @extend_schema(
@@ -413,6 +411,7 @@ class PullRequestActionsMixin(EngineeringAnalyticsViewSetBase):
         responses={
             200: PRCostSummarySerializer,
             400: OpenApiResponse(description="Missing pr_number/repo, or invalid repo or source_id."),
+            404: OpenApiResponse(description="No pull request with that number in the warehouse."),
         },
         description=(
             "Estimated CI cost for a pull request, summed over the jobs of all its workflow runs. "

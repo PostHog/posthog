@@ -182,6 +182,40 @@ describe('createPageCellReader', () => {
         expect(reads.map(({ signal }) => signal.aborted)).toEqual([true, true])
     })
 
+    it('keeps two named readers on one cache apart, so each fills its own keys and keeps its own reads open', async () => {
+        const cache = { disposables }
+        const filled: Record<string, CellLoads<string>> = { previews: new Map(), people: new Map() }
+        const signals: Record<string, AbortSignal[]> = { previews: [], people: [] }
+        const named = (name: 'previews' | 'people'): PageCellReader<Params> =>
+            createPageCellReader<Params, string>({
+                cache,
+                name,
+                loads: () => filled[name],
+                paramsChanged: () => {
+                    filled[name] = new Map()
+                },
+                requested: (keys) => {
+                    filled[name] = withRequested(filled[name], keys)
+                },
+                failed: () => {},
+                loaded: (entries) => {
+                    filled[name] = withLoaded(filled[name], entries)
+                },
+                request: async (keys, _params, signal) => {
+                    signals[name].push(signal)
+                    return keys.map((key) => [key, name])
+                },
+            })
+        const previews = named('previews')
+        const people = named('people')
+
+        await Promise.all([previews.read(['a'], LAST_WEEK), people.read(['a'], LAST_WEEK)])
+        people.scopeTo(LAST_DAY)
+
+        expect(filled.previews.get('a')).toEqual({ status: 'ready', value: 'previews' })
+        expect([signals.previews[0].aborted, signals.people[0].aborted]).toEqual([false, true])
+    })
+
     it('keeps the reads of the current params open', () => {
         void reader.pageLoaded(['a'], LAST_WEEK)
         reader.scopeTo(LAST_DAY)

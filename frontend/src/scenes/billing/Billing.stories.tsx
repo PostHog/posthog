@@ -94,6 +94,25 @@ export const _Billing: Story = {
     },
 }
 
+export const BillingWithMcpEvents: Story = {
+    render: () => {
+        useStorybookMocks({
+            get: {
+                '/api/organizations/:organization_id/billing/': {
+                    ...billingJson,
+                    usage_summary: {
+                        events: { usage: 850_000, todays_usage: 32_128 },
+                        mcp_events: { usage: 34_000, todays_usage: 1_500 },
+                    },
+                },
+            },
+        })
+
+        return <Billing />
+    },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+}
+
 export const BillingManagedByPartner: Story = {
     render: () => {
         useStorybookMocks({

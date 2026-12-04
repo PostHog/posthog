@@ -369,14 +369,14 @@ def stamphog_status_at_head(
     return BroadcastRequestStatus.OPEN, None
 
 
-def human_approver(reviews: list[dict[str, Any]], author_login: str) -> str:
-    """The login of a person whose standing review approves the pull request, or "".
+def standing_human_reviews(reviews: list[dict[str, Any]], author_login: str) -> dict[str, str]:
+    """Each person's latest deciding review state, keyed by login.
 
     Only each person's latest deciding review counts, so a later request for changes or a dismissal
     withdraws an approval. A push does not: GitHub keeps the approval standing, and a repository that
     dismisses stale reviews turns it into a dismissal. The author, bots and stamphog never count.
     """
-    latest: dict[str, Mapping[str, Any]] = {}
+    latest: dict[str, str] = {}
     for review in reviews:
         user = review.get("user") or {}
         login = user.get("login") or ""
@@ -384,9 +384,14 @@ def human_approver(reviews: list[dict[str, Any]], author_login: str) -> str:
             continue
         if login.lower() == author_login.lower() or review.get("state") not in _DECIDING_REVIEW_STATES:
             continue
-        latest[login] = review
-    for login, standing in latest.items():
-        if standing.get("state") == "APPROVED":
+        latest[login] = review["state"]
+    return latest
+
+
+def human_approver(reviews: list[dict[str, Any]], author_login: str) -> str:
+    """The login of a person whose standing review approves the pull request, or ""."""
+    for login, state in standing_human_reviews(reviews, author_login).items():
+        if state == "APPROVED":
             return login
     return ""
 
