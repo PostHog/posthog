@@ -751,16 +751,22 @@ class _Email:
     notes: tuple[str, ...] = ()
 
 
-def _sender(item: Mapping[str, Any]) -> tuple[str, str]:
+@frozen
+class _BrevoSender:
+    email: str = ""
+    name: str = ""
+
+
+def _sender(item: Mapping[str, Any]) -> _BrevoSender:
     sender = item.get("sender")
     if not isinstance(sender, dict):
-        return "", ""
-    return _text(sender.get("email")), _text(sender.get("name"))
+        return _BrevoSender()
+    return _BrevoSender(email=_text(sender.get("email")), name=_text(sender.get("name")))
 
 
 def _template_email(template: Mapping[str, Any]) -> _Email:
     template_id = template.get("id")
-    from_email, from_name = _sender(template)
+    sender = _sender(template)
     notes: list[str] = []
     if template.get("isActive") is False:
         notes.append("This template is inactive in Brevo.")
@@ -769,8 +775,8 @@ def _template_email(template: Mapping[str, Any]) -> _Email:
         label=(_text(template.get("name")) or f"Brevo template {template_id}")[:400],
         subject=_text(template.get("subject")),
         html=str(template.get("htmlContent") or ""),
-        from_email=from_email,
-        from_name=from_name,
+        from_email=sender.email,
+        from_name=sender.name,
         reply_to=_text(template.get("replyTo")),
         description=f"Imported from the Brevo template {template_id}.",
         notes=tuple(notes),
@@ -800,7 +806,7 @@ def _campaign_selected(campaign: Mapping[str, Any], choice: str, now: datetime) 
 
 def _campaign_email(campaign: Mapping[str, Any]) -> _Email:
     campaign_id = campaign.get("id")
-    from_email, from_name = _sender(campaign)
+    sender = _sender(campaign)
     notes: list[str] = []
     subject = _text(campaign.get("subject"))
     if campaign.get("abTesting") is True:
@@ -812,8 +818,8 @@ def _campaign_email(campaign: Mapping[str, Any]) -> _Email:
         label=(_text(campaign.get("name")) or f"Brevo campaign {campaign_id}")[:400],
         subject=subject,
         html=str(campaign.get("htmlContent") or ""),
-        from_email=from_email,
-        from_name=from_name,
+        from_email=sender.email,
+        from_name=sender.name,
         reply_to=_text(campaign.get("replyTo")),
         preview=_text(campaign.get("previewText")),
         description=f"Imported from the Brevo campaign {campaign_id} ({status}).",
