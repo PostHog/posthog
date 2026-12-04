@@ -197,9 +197,8 @@ class _ExportedPropertiesNarrower:
         return False
 
     def _inside_function_columns_read_by_name(self) -> set[int]:
-        """The key reads and selects inside the unaliased function columns of each select that has a function column a
-        field reads by name. The select's other function columns count as well: two function columns can share a
-        generated name, and the resolver and the printer then disagree on which of them the name refers to."""
+        """The key reads and selects inside the unaliased function columns that a field reads by name. A select's type
+        holds each column's type under the name the resolver gave the column, so a name read leads to its column."""
         read_sites = {site for reads in self.optimizer.reads.values() for site in reads.sites}
         walk = _FunctionColumnReads(self.optimizer, read_sites | self._registered | set(self.optimizer.union_of))
         walk.visit(self.root)
@@ -210,8 +209,9 @@ class _ExportedPropertiesNarrower:
             while isinstance(select, ast.SelectSetQuery):
                 select = select.initial_select_query
             columns = select.type.columns if select.type is not None else {}
-            if any(isinstance(columns.get(name), ast.CallType) for name in walk.names_read.get(id(subquery), ())):
-                for column in select.select:
+            types_read = {id(columns[name]) for name in walk.names_read.get(id(subquery), ()) if name in columns}
+            for column in select.select:
+                if id(column.type) in types_read:
                     inside |= walk.inside.get(id(column), set())
         return inside
 

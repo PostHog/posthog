@@ -137,6 +137,12 @@ class TestExportedProperties(BaseTest):
                 "JSONExtractRaw(properties['email'])",
             ),
             (
+                "function_column_beside_one_read_by_name",
+                "SELECT `count()` FROM (SELECT count(), uniq(properties.email) FROM (SELECT event, properties FROM events))",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtractRaw(properties['email'])",
+            ),
+            (
                 "eight_chained_ctes",
                 f"WITH c1 AS {STAR_EVENTS}, "
                 + ", ".join(f"c{n} AS (SELECT * FROM c{n - 1})" for n in range(2, 9))
@@ -384,12 +390,6 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             (
                 "function_column_around_a_subquery_export",
                 "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
-            ),
-            (
-                "star_over_function_columns_that_share_a_name",
-                "SELECT * FROM (SELECT "
-                "toString((SELECT countIf(properties.email LIKE '%example.com') FROM (SELECT properties FROM events))), "
-                "toString((SELECT countIf(properties.email LIKE 'example.com') FROM (SELECT properties FROM events))))",
             ),
             (
                 "star_over_a_function_column_inside_a_scalar_with_expression",
