@@ -1,14 +1,15 @@
 import copy
 import time
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
 from typing import TYPE_CHECKING, Any, Optional
 
 from django.conf import settings
-from django.db import connections, router
+from django.db import connections, router, transaction
 from django.db.models import Field
 
 import structlog
@@ -128,7 +129,7 @@ class _InflightFetch:
 
     def __init__(self) -> None:
         self.done = threading.Event()
-        # Stays None when the fingerprint moved during the fetch, so waiters fetch for themselves.
+        # Stays None when the owner's fetch raised, so waiters fetch for themselves.
         self.result: WarehouseRows | None = None
 
 
@@ -145,8 +146,6 @@ def clear_warehouse_rows_cache() -> None:
 
 def _models() -> dict[str, type["Model"]]:
     # Function-local: keeps the Django models off this module's import path, as in database.py.
-    from posthog.models.team.team import Team  # noqa: PLC0415
-
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataWarehouseManagedViewSet,
         DataWarehouseSavedQuery,
@@ -165,7 +164,6 @@ def _models() -> dict[str, type["Model"]]:
     assert isinstance(revenue_config, type)
 
     return {
-        "team": Team,
         "table": DataWarehouseTable,
         "schema": ExternalDataSchema,
         "source": ExternalDataSource,
@@ -201,7 +199,6 @@ def fingerprint_sql() -> str:
     row_hash = "coalesce(sum(hashtextextended(r.xmin::text || r.ctid::text, 0)::numeric), 0)"
     team_id = column("table", "team")
     inputs = {
-        "team": f"{table('team')} AS r WHERE r.{column('team', 'id')} = %(team_id)s",
         "warehouse_table": f"{table('table')} AS r WHERE r.{team_id} = %(team_id)s",
         # A view's backing table can belong to another team.
         "saved_query_table": f"{table('table')} AS r WHERE r.id IN (SELECT table_id FROM team_saved_queries)",
@@ -254,11 +251,27 @@ def fingerprint_sql() -> str:
 def database_alias() -> str | None:
     """The one database every fingerprinted model reads from, or None when they read from several.
 
-    The fingerprint and the fetch must see the same database. A replica that lags another would
-    otherwise pair a fingerprint of new rows with a fetch of old ones.
+    The fingerprint and the fetch must run in one transaction, so every model they read has to route
+    to one database.
     """
     aliases = {router.db_for_read(model) for model in _models().values()}
     return aliases.pop() if len(aliases) == 1 else None
+
+
+@contextmanager
+def _one_snapshot(alias: str) -> Iterator[None]:
+    """Run the block in one REPEATABLE READ transaction, so the fingerprint and the fetch read one snapshot.
+
+    A transaction also keeps every statement on one server connection under pgbouncer transaction pooling.
+    """
+    with transaction.atomic(using=alias):
+        with connections[alias].cursor() as cursor:
+            # Postgres accepts this only as the transaction's first statement.
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        # The fetch reads through default managers, which route by model rather than by this block.
+        if database_alias() != alias:
+            raise RuntimeError(f"warehouse models no longer route to {alias}")
+        yield
 
 
 def fingerprint(team: "Team", *, alias: str) -> Fingerprint:
@@ -293,6 +306,10 @@ def get_warehouse_rows(
     if alias is None:
         record_bypass(mode)
         return WarehouseRowsResult(rows=fetch(), shared=False)
+    if connections[alias].in_atomic_block:
+        # An enclosing transaction has already run its first statement, so its isolation level is fixed.
+        record_bypass(mode)
+        return WarehouseRowsResult(rows=fetch(), shared=False)
     key = WarehouseRowsCacheKey(team_id=team.pk, canonical_team_id=team.parent_team_id or team.pk)
     if mode == WarehouseRowsCacheMode.SHADOW:
         return WarehouseRowsResult(rows=_shadow(team, key, fetch, alias=alias), shared=False)
@@ -303,61 +320,55 @@ def _serve(
     team: "Team", key: WarehouseRowsCacheKey, fetch: Callable[[], WarehouseRows], *, alias: str
 ) -> WarehouseRowsResult:
     mode = WarehouseRowsCacheMode.ON
-    before = fingerprint(team, alias=alias)
-    flight_key = (key, before)
-    while True:
-        with _cache_lock:
-            entry = _cache.get(key)
-            if entry is not None and entry.fingerprint == before:
-                _record(mode, "hit")
-                return WarehouseRowsResult(rows=entry.rows, shared=True)
-            flight = _inflight_fetches.get(flight_key)
-            is_owner = flight is None
-            if is_owner:
-                flight = _InflightFetch()
-                _inflight_fetches[flight_key] = flight
-        assert flight is not None
+    with _one_snapshot(alias):
+        current = fingerprint(team, alias=alias)
+        flight_key = (key, current)
+        while True:
+            with _cache_lock:
+                entry = _cache.get(key)
+                if entry is not None and entry.fingerprint == current:
+                    _record(mode, "hit")
+                    return WarehouseRowsResult(rows=entry.rows, shared=True)
+                flight = _inflight_fetches.get(flight_key)
+                is_owner = flight is None
+                if is_owner:
+                    flight = _InflightFetch()
+                    _inflight_fetches[flight_key] = flight
+            assert flight is not None
 
-        if not is_owner:
-            flight.done.wait()
-            if flight.result is not None:
-                _record(mode, "hit")
-                return WarehouseRowsResult(rows=flight.result, shared=True)
-            # The owner's fetch raised or saw a write; loop so this request fetches for itself.
-            continue
+            if not is_owner:
+                flight.done.wait()
+                if flight.result is not None:
+                    _record(mode, "hit")
+                    return WarehouseRowsResult(rows=flight.result, shared=True)
+                # The owner's fetch raised; loop so this request fetches for itself.
+                continue
 
-        stable = False
-        try:
-            rows = fetch()
-            # A write that lands while the fetch runs can leave the fetch with a mix of old and new
-            # rows. Store the rows only when no write landed between the two fingerprints.
-            stable = fingerprint(team, alias=alias) == before
-            if stable:
+            try:
+                rows = fetch()
                 flight.result = rows
                 if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
                     with _cache_lock:
-                        _cache[key] = _Entry(fingerprint=before, rows=rows)
-        finally:
-            # Waiters must always wake and the flight must always leave the registry, whatever raised.
-            with _cache_lock:
-                _inflight_fetches.pop(flight_key, None)
-            flight.done.set()
-        _record(mode, "miss" if stable else "unstable_fingerprint")
-        return WarehouseRowsResult(rows=rows, shared=stable)
+                        _cache[key] = _Entry(fingerprint=current, rows=rows)
+            finally:
+                # Waiters must always wake and the flight must always leave the registry, whatever raised.
+                with _cache_lock:
+                    _inflight_fetches.pop(flight_key, None)
+                flight.done.set()
+            _record(mode, "miss")
+            return WarehouseRowsResult(rows=rows, shared=True)
 
 
 def _shadow(
     team: "Team", key: WarehouseRowsCacheKey, fetch: Callable[[], WarehouseRows], *, alias: str
 ) -> WarehouseRows:
     mode = WarehouseRowsCacheMode.SHADOW
-    before = fingerprint(team, alias=alias)
-    with _cache_lock:
-        entry = _cache.get(key)
-    rows = fetch()
-    if fingerprint(team, alias=alias) != before:
-        _record(mode, "unstable_fingerprint")
-        return rows
-    if entry is not None and entry.fingerprint == before:
+    with _one_snapshot(alias):
+        current = fingerprint(team, alias=alias)
+        with _cache_lock:
+            entry = _cache.get(key)
+        rows = fetch()
+    if entry is not None and entry.fingerprint == current:
         differing = first_difference(entry.rows, rows)
         if differing is None:
             _record(mode, "hit_match")
@@ -370,7 +381,7 @@ def _shadow(
         # relations onto them. The cache keeps its own copy so that later comparisons read clean rows.
         stored = copy.deepcopy(rows)
         with _cache_lock:
-            _cache[key] = _Entry(fingerprint=before, rows=stored)
+            _cache[key] = _Entry(fingerprint=current, rows=stored)
     _record(mode, "miss")
     return rows
 

@@ -12,12 +12,12 @@ from types import SimpleNamespace
 from typing import Any, Literal, Optional, cast
 
 import pytest
-from posthog.test.base import BaseTest, FuzzyInt, QueryMatchingTest, snapshot_postgres_queries
+from posthog.test.base import BaseTest, FuzzyInt, NonAtomicBaseTest, QueryMatchingTest, snapshot_postgres_queries
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from django.conf import settings
-from django.db import connection
+from django.db import connection, connections, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
@@ -5670,10 +5670,16 @@ def _insert_expression(test: "TestWarehouseRowsCache") -> None:
         )
 
 
-@override_settings(HOGQL_WAREHOUSE_ROWS_CACHE_MODE="on")
-class TestWarehouseRowsCache(BaseTest):
+class TestWarehouseRowsCache(NonAtomicBaseTest):
+    # Not TestCase: its per-test transaction would make every build bypass the cache.
+    CLASS_DATA_LEVEL_SETUP = False
+
     def setUp(self):
         super().setUp()
+        # In setUp, not on the class: NonAtomicBaseTest.setUpClass never enables class-level overrides.
+        cache_on = override_settings(HOGQL_WAREHOUSE_ROWS_CACHE_MODE="on")
+        cache_on.enable()
+        self.addCleanup(cache_on.disable)
         self.addCleanup(clear_warehouse_rows_cache)
 
     def build(self, team_id: int | None = None) -> Database:
@@ -5791,21 +5797,38 @@ class TestWarehouseRowsCache(BaseTest):
         assert not flag_off.has_table("managed_view")
         assert flag_on.has_table("managed_view")
 
-    def test_rows_fetched_while_a_write_lands_are_not_served_later(self) -> None:
+    def test_fetch_reads_the_snapshot_its_fingerprint_was_taken_in(self) -> None:
         fetch = Database._fetch_warehouse_rows
 
-        def fetch_then_write(team: Team, **kwargs: Any) -> Any:
-            rows = fetch(team, **kwargs)
+        def commit_a_table_elsewhere() -> None:
             DataWarehouseTable.objects.create(
                 name="late_table", team=self.team, columns={"id": "String"}, url_pattern=""
             )
-            return rows
+            connections.close_all()
 
-        with patch.object(Database, "_fetch_warehouse_rows", side_effect=fetch_then_write):
+        def write_then_fetch(team: Team, **kwargs: Any) -> Any:
+            # A thread gets its own connection, so this write commits outside the build's transaction,
+            # after the fingerprint and before the fetch.
+            writer = threading.Thread(target=commit_a_table_elsewhere)
+            writer.start()
+            writer.join()
+            return fetch(team, **kwargs)
+
+        with patch.object(Database, "_fetch_warehouse_rows", side_effect=write_then_fetch):
             during_write = self.build()
 
         assert not during_write.has_table("late_table")
         assert self.build().has_table("late_table")
+
+    def test_build_inside_an_open_transaction_bypasses_the_cache(self) -> None:
+        self._create_catalog()
+        bypasses = _warehouse_rows_cache_events("on", "bypass")
+
+        with transaction.atomic():
+            database = self.build()
+
+        assert _warehouse_rows_cache_events("on", "bypass") == bypasses + 1
+        assert database.has_table("cached_view")
 
     def test_cache_hit_runs_no_warehouse_queries(self) -> None:
         self._create_catalog()
@@ -5828,7 +5851,7 @@ class TestWarehouseRowsCache(BaseTest):
         ExternalDataSchema.objects.create(team=self.team, name="contacts", source=source, table=synced_table)
         Database._fetch_sources(team=self.team, user=self.user)
 
-        with self.assertNumQueries(1):  # the fingerprint statement
+        with self.assertNumQueries(4):  # BEGIN, the isolation level, the fingerprint, COMMIT
             result = get_warehouse_rows(
                 self.team,
                 partial(Database._fetch_warehouse_rows, self.team, timings=HogQLTimings()),
