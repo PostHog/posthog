@@ -27,6 +27,7 @@ const ALL_KINDS = '*'
 const DEFAULT_SAMPLE_PERCENT = 100
 const FLAG_CACHE_TTL_MS = 60_000
 const MAX_CACHE_ENTRIES = 10_000
+const MAX_PENDING_TEAMS = 8
 const ROW_INTERVAL_MS = 10 * 60_000
 const BUCKET_CAPACITY = 3
 const BUCKET_TOKENS_PER_MINUTE = 6
@@ -175,13 +176,20 @@ export class ShadowRowLimiter {
         this.admittedAt = new BoundedMap(maxEntries)
     }
 
-    public admit(key: string): boolean {
-        const now = this.now()
+    public isEligible(key: string): boolean {
         const last = this.admittedAt.get(key)
-        if (last !== undefined && now - last < this.intervalMs) {
+        return last === undefined || this.now() - last >= this.intervalMs
+    }
+
+    public record(key: string): void {
+        this.admittedAt.set(key, this.now())
+    }
+
+    public admit(key: string): boolean {
+        if (!this.isEligible(key)) {
             return false
         }
-        this.admittedAt.set(key, now)
+        this.record(key)
         return true
     }
 
@@ -242,7 +250,8 @@ export class ShadowIntegrationSource implements IntegrationSource {
     private readonly random: () => number
     private readonly randomBytes: (size: number) => Buffer
     private readonly strictOutcomes: boolean
-    private readonly gates: BoundedMap<number, { expiresAt: number; gate: Promise<TeamShadowGate> }>
+    private readonly gates: BoundedMap<number, { expiresAt: number; gate: TeamShadowGate }>
+    private readonly gateEvaluations = new Map<number, Promise<TeamShadowGate>>()
     private readonly limiter: ShadowRowLimiter
     private readonly bucket: ShadowTokenBucket
     private readonly pending = new Set<Promise<void>>()
@@ -285,13 +294,17 @@ export class ShadowIntegrationSource implements IntegrationSource {
 
     private startShadow(records: Record<IntegrationReference, IntegrationSourceRecord>): void {
         try {
-            if (!this.client.isConfigured()) {
+            const available = MAX_PENDING_TEAMS - this.pending.size
+            if (available <= 0 || !this.client.isConfigured()) {
                 return
             }
-            // A copy, so that a caller that changes the returned records cannot change the compare.
-            const byTeam = groupRowsByTeam(records)
-            for (const [teamId, rows] of byTeam) {
-                const work = this.shadowTeam(teamId, rows)
+            for (const [teamId, batch] of this.groupCandidates(records, available)) {
+                const gate = this.cachedGate(teamId)
+                if (gate && this.random() * 100 >= gate.shadow.samplePercent) {
+                    continue
+                }
+                const rows = batch.map(snapshotRow)
+                const work = this.shadowTeam(teamId, rows, gate)
                     .catch((error) => this.logFailure(teamId, error))
                     .finally(() => this.pending.delete(work))
                 this.pending.add(work)
@@ -301,41 +314,57 @@ export class ShadowIntegrationSource implements IntegrationSource {
         }
     }
 
-    private async shadowTeam(teamId: number, rows: PostgresShadowRow[]): Promise<void> {
-        let gate: TeamShadowGate
-        try {
-            gate = await this.gateFor(teamId)
-        } catch {
-            gate = GATE_OFF
+    private groupCandidates(
+        records: Record<IntegrationReference, IntegrationSourceRecord>,
+        available: number
+    ): Map<number, IntegrationSourceRecord[]> {
+        const byTeam = new Map<number, IntegrationSourceRecord[]>()
+        for (const record of Object.values(records)) {
+            const { team_id, kind } = record.integration
+            const batch = byTeam.get(team_id)
+            if (batch ? batch.length >= CREDENTIALS_SERVICE_MAX_REFS : byTeam.size >= available) {
+                continue
+            }
+            const gate = this.cachedGate(team_id)
+            if (gate && !holdsKind(gate.shadow.kinds, kind)) {
+                continue
+            }
+            const key = rowKey(team_id, record.reference)
+            const dualWriteOff = gate && !holdsKind(gate.dualWriteKinds, kind)
+            if (gate && !this.limiter.isEligible(dualWriteOff ? `dual_write_off:${key}` : key)) {
+                continue
+            }
+            if (batch) {
+                batch.push(record)
+            } else {
+                byTeam.set(team_id, [record])
+            }
         }
+        return byTeam
+    }
+
+    private async shadowTeam(teamId: number, rows: PostgresShadowRow[], cachedGate?: TeamShadowGate): Promise<void> {
+        const gate = await (cachedGate ?? this.gateFor(teamId))
         const shadowed = rows.filter((row) => holdsKind(gate.shadow.kinds, row.kind))
-        if (shadowed.length === 0 || this.random() * 100 >= gate.shadow.samplePercent) {
+        if (shadowed.length === 0 || (!cachedGate && this.random() * 100 >= gate.shadow.samplePercent)) {
             return
         }
 
         let inFlight: PostgresShadowRow[] = []
         try {
-            const sampled: PostgresShadowRow[] = []
             for (const row of shadowed) {
+                const key = rowKey(teamId, row.reference)
                 if (!holdsKind(gate.dualWriteKinds, row.kind)) {
-                    this.count(row.kind, 'dual_write_off')
-                } else {
-                    sampled.push(row)
+                    if (this.limiter.admit(`dual_write_off:${key}`)) {
+                        this.count(row.kind, 'dual_write_off')
+                    }
+                    continue
                 }
-            }
-
-            const admitted: PostgresShadowRow[] = []
-            for (const row of sampled) {
-                if (admitted.length >= CREDENTIALS_SERVICE_MAX_REFS) {
-                    break
+                if (!this.limiter.isEligible(key)) {
+                    continue
                 }
-                if (this.limiter.admit(`${teamId}:${row.reference}`)) {
-                    admitted.push(row)
-                }
-            }
-
-            for (const row of admitted) {
                 if (hasLossyNumber(row.config) || hasLossyNumber(row.secrets)) {
+                    this.limiter.record(key)
                     this.count(row.kind, 'excluded_lossy_number')
                 } else {
                     inFlight.push(row)
@@ -343,6 +372,9 @@ export class ShadowIntegrationSource implements IntegrationSource {
             }
             if (inFlight.length === 0 || !this.bucket.take()) {
                 return
+            }
+            for (const row of inFlight) {
+                this.limiter.record(rowKey(teamId, row.reference))
             }
 
             const result = await this.client.resolve(
@@ -392,15 +424,25 @@ export class ShadowIntegrationSource implements IntegrationSource {
         }
     }
 
-    private gateFor(teamId: number): Promise<TeamShadowGate> {
-        const now = this.now()
+    private cachedGate(teamId: number): TeamShadowGate | undefined {
         const cached = this.gates.get(teamId)
-        if (cached && cached.expiresAt > now) {
-            return cached.gate
+        return cached && cached.expiresAt > this.now() ? cached.gate : undefined
+    }
+
+    private gateFor(teamId: number): Promise<TeamShadowGate> {
+        const inFlight = this.gateEvaluations.get(teamId)
+        if (inFlight) {
+            return inFlight
         }
-        const gate = this.evaluateGate(teamId)
-        this.gates.set(teamId, { expiresAt: now + FLAG_CACHE_TTL_MS, gate })
-        return gate
+        const expiresAt = this.now() + FLAG_CACHE_TTL_MS
+        const evaluation = this.evaluateGate(teamId)
+            .then((gate) => {
+                this.gates.set(teamId, { expiresAt, gate })
+                return gate
+            })
+            .finally(() => this.gateEvaluations.delete(teamId))
+        this.gateEvaluations.set(teamId, evaluation)
+        return evaluation
     }
 
     /** Never rejects. A failed evaluation is off and stays cached, so a flag outage does not retry on every load. */
@@ -435,29 +477,23 @@ function errorType(error: unknown): string {
     return error instanceof Error ? error.name : typeof error
 }
 
-function groupRowsByTeam(
-    records: Record<IntegrationReference, IntegrationSourceRecord>
-): Map<number, PostgresShadowRow[]> {
-    const byTeam = new Map<number, PostgresShadowRow[]>()
-    for (const record of Object.values(records)) {
-        const { team_id, kind, config, sensitive_config } = record.integration
-        const row: PostgresShadowRow = {
-            reference: record.reference,
-            legacyId: legacyIdOfReference(record.reference),
-            teamId: team_id,
-            kind,
-            config: structuredClone(config ?? {}),
-            secrets: structuredClone(sensitive_config ?? {}),
-            unreadable: record.decryptFailures.length > 0,
-        }
-        const rows = byTeam.get(team_id)
-        if (rows) {
-            rows.push(row)
-        } else {
-            byTeam.set(team_id, [row])
-        }
+function rowKey(teamId: number, reference: IntegrationReference): string {
+    return `${teamId}:${reference}`
+}
+
+function snapshotRow(record: IntegrationSourceRecord): PostgresShadowRow {
+    const { team_id, kind, config, sensitive_config } = record.integration
+    // The caller can modify the primary result while the shadow waits for a flag or a response.
+    return {
+        reference: record.reference,
+        legacyId: legacyIdOfReference(record.reference),
+        teamId: team_id,
+        kind,
+        config: structuredClone(config ?? {}),
+        secrets: structuredClone(sensitive_config ?? {}),
+        unreadable: record.decryptFailures.length > 0,
+        rowVersion: record.rowVersion,
     }
-    return byTeam
 }
 
 export const __testing = { shadowReadTotal }

@@ -1,3 +1,5 @@
+import { EncryptedFields } from '~/cdp/utils/encryption-utils'
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { logger } from '~/common/utils/logger'
 
 import {
@@ -6,6 +8,7 @@ import {
     CredentialsServiceResolvedRecord,
 } from './credentials-service-client'
 import { IntegrationSource, IntegrationSourceRecord } from './integration-source'
+import { PostgresIntegrationSource } from './postgres-integration-source'
 import {
     DUAL_WRITE_FLAG,
     SHADOW_READ_FLAG,
@@ -64,7 +67,7 @@ function resolvedFor(record: IntegrationSourceRecord): CredentialsServiceResolve
             errors: '',
             created_at: '2024-01-01T00:00:00.000Z',
             created_by_id: null,
-            auth_type: 'api_key',
+            auth_type: kind === 'slack' ? 'oauth' : 'credentials',
             display_name: '',
             is_source_row: false,
             version: 1,
@@ -282,7 +285,13 @@ describe('ShadowIntegrationSource', () => {
         })
 
         it('sends at most 200 refs and counts nothing for the rest', async () => {
-            const records = recordsOf(...Array.from({ length: 201 }, (_, i) => postgresRecord(i + 1)))
+            const overflow = postgresRecord(201)
+            Object.defineProperty(overflow.integration, 'sensitive_config', {
+                get: () => {
+                    throw new Error('Shadow copied an overflow record')
+                },
+            })
+            const records = recordsOf(...Array.from({ length: 200 }, (_, i) => postgresRecord(i + 1)), overflow)
             const h = harness(records)
 
             await h.source.load(Object.keys(records))
@@ -437,7 +446,13 @@ describe('ShadowIntegrationSource', () => {
         })
 
         it('keeps the evaluated flags for 60 seconds per team', async () => {
-            const records = recordsOf(postgresRecord(1), postgresRecord(2), postgresRecord(3))
+            const cachedOff = postgresRecord(2)
+            Object.defineProperty(cachedOff.integration, 'sensitive_config', {
+                get: () => {
+                    throw new Error('Shadow copied a record for a team with flags off')
+                },
+            })
+            const records = recordsOf(postgresRecord(1), cachedOff, postgresRecord(3))
             const h = harness(records)
             h.flags.shadow = undefined
 
@@ -449,6 +464,7 @@ describe('ShadowIntegrationSource', () => {
             await h.source.settled()
 
             expect(await counts()).toEqual({})
+            expect(logger.warn).not.toHaveBeenCalled()
 
             jest.advanceTimersByTime(1)
             await h.source.load(['3'])
@@ -456,6 +472,42 @@ describe('ShadowIntegrationSource', () => {
 
             expect(await counts()).toEqual({ 'slack/match': 1 })
             expect(h.evaluateFlags).toHaveBeenCalledTimes(2)
+        })
+
+        it('bounds pending shadow work across loads and accepts new work after it settles', async () => {
+            const records = recordsOf(...Array.from({ length: 10 }, (_, i) => postgresRecord(i + 1, i + 1)))
+            const h = harness(records)
+            const evaluation = Promise.withResolvers<Record<string, ShadowFlagValue>>()
+            h.evaluateFlags.mockImplementation(() => evaluation.promise)
+
+            const result = await h.source.load(Object.keys(records))
+            await h.source.load(['10'])
+
+            expect(result).toEqual(records)
+            expect(h.evaluateFlags.mock.calls.map(([team]) => team.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+            evaluation.resolve({})
+            await h.source.settled()
+
+            await h.source.load(['10'])
+            await h.source.settled()
+
+            expect(h.evaluateFlags.mock.calls.at(-1)?.[0].id).toBe(10)
+        })
+
+        it('shares a flag evaluation that stays pending past the cache lifetime', async () => {
+            const h = harness(recordsOf(postgresRecord(1), postgresRecord(2)))
+            const evaluation = Promise.withResolvers<Record<string, ShadowFlagValue>>()
+            h.evaluateFlags.mockImplementation(() => evaluation.promise)
+
+            await h.source.load(['1'])
+            jest.advanceTimersByTime(60_000)
+            await h.source.load(['2'])
+
+            evaluation.resolve({ [SHADOW_READ_FLAG]: ON_ALL, [DUAL_WRITE_FLAG]: ON_ALL })
+            await h.source.settled()
+
+            expect(h.evaluateFlags).toHaveBeenCalledTimes(1)
+            expect(await counts()).toEqual({ 'slack/match': 2 })
         })
 
         it.each<[string, (h: Harness) => void]>([
@@ -479,6 +531,35 @@ describe('ShadowIntegrationSource', () => {
     })
 
     describe('outcomes', () => {
+        it.each([
+            [8, 'service_behind'],
+            [10, 'service_ahead'],
+        ])('compares service version %s with the Postgres row version', async (sourceVersion, outcome) => {
+            const record = postgresRecord(7, 1, 'slack', { sensitive_config: {} })
+            const postgres = {
+                query: (_use: PostgresUse, sql: string) =>
+                    Promise.resolve({
+                        rows: [{ ...record.integration, ...(sql.includes('row_version') ? { row_version: '9' } : {}) }],
+                    }),
+            } as unknown as PostgresRouter
+            const h = harness(recordsOf(record))
+            const resolved = resolvedFor(record)
+            resolved.record.source_version = sourceVersion
+            h.resolve.mockResolvedValue({ ok: true, records: { '7': resolved }, missing: [], errors: {} })
+            const source = new ShadowIntegrationSource({
+                primary: new PostgresIntegrationSource(postgres, new EncryptedFields('')),
+                client: { isConfigured: () => true, resolve: h.resolve },
+                getTeam: h.getTeam,
+                evaluateFlags: h.evaluateFlags,
+            })
+
+            const result = await source.load(['7'])
+            await source.settled()
+
+            expect(result['7'].integration).toEqual(record.integration)
+            expect(await counts()).toEqual({ [`slack/${outcome}`]: 1 })
+        })
+
         it('counts a lossy number before any service call', async () => {
             const records = recordsOf(postgresRecord(7, 1, 'slack', { config: { id: 2 ** 60 } }))
             const h = harness(records)
@@ -564,7 +645,7 @@ describe('ShadowIntegrationSource', () => {
             expect(await counts()).toEqual({ 'slack/match': 2 })
         })
 
-        it('sends at most 3 resolve calls in a burst', async () => {
+        it('sends at most 3 resolves in a burst and retries an eligible row after refill', async () => {
             const records = recordsOf(...[1, 2, 3, 4].map((teamId) => postgresRecord(teamId, teamId)))
             const h = harness(records)
 
@@ -573,6 +654,32 @@ describe('ShadowIntegrationSource', () => {
 
             expect(h.resolve).toHaveBeenCalledTimes(3)
             expect(await counts()).toEqual({ 'slack/match': 3 })
+
+            jest.advanceTimersByTime(10_000)
+            await h.source.load(['4'])
+            await h.source.settled()
+
+            expect(h.resolve.mock.calls.at(-1)).toEqual([4, ['4']])
+            expect(await counts()).toEqual({ 'slack/match': 4 })
+        })
+
+        it('throttles dual_write_off without cooling down later comparisons', async () => {
+            const h = harness(recordsOf(postgresRecord(7)))
+            h.flags.dualWrite = undefined
+
+            await h.source.load(['7'])
+            await h.source.settled()
+            await h.source.load(['7'])
+            await h.source.settled()
+
+            expect(await counts()).toEqual({ 'slack/dual_write_off': 1 })
+
+            h.flags.dualWrite = ON_ALL
+            jest.advanceTimersByTime(60_000)
+            await h.source.load(['7'])
+            await h.source.settled()
+
+            expect(await counts()).toEqual({ 'slack/dual_write_off': 1, 'slack/match': 1 })
         })
     })
 
