@@ -49,7 +49,7 @@ jobs:
     shims-selftest:
         name: Verify dev sandbox shims routing
         # Pure string-logic test — no sandbox-exec needed, so it runs on Linux. The
-        # wrapper's Linux passthrough is checked here too, since macOS never takes it.
+        # wrapper's Linux passthrough is checked here too, since the macOS job skips it.
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions:

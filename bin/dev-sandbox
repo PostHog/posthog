@@ -18,8 +18,7 @@
 # Failure policy:
 #   - non-macOS / sandbox-exec missing -> passthrough
 #   - the profile is missing, cannot be built, or sandbox-exec cannot start it -> refuse to run,
-#     and say how to opt out. Sandboxed code can cause both (for example by renaming
-#     a folder above the repo), so running without the sandbox would let it opt out.
+#     and say how to opt out. Running unsandboxed would let code that breaks the profile opt out.
 #     (a working sandbox that merely *denies* a path is left to surface normally)
 
 set -euo pipefail

@@ -371,8 +371,7 @@ $SANDBOX "echo x > '$prof_tmp/planted' && mv '$prof_tmp/planted' '$prof_tmp/post
 report_write_blocked $? "legacy cached profile stamp, by rename"
 
 # 12b. When the sandbox cannot start, the wrapper refuses to run the command rather
-#      than run it unsandboxed: sandboxed code can cause these failures, for example
-#      by renaming a folder above the repo so its path cannot go in the profile.
+#      than run it unsandboxed.
 refuse_check() { # $1 = repo copy dir, $2 = label, $3 = SSH_AUTH_SOCK (optional)
     local err
     err="$(cd "$1" && SSH_AUTH_SOCK="${3:-${SSH_AUTH_SOCK:-}}" ./bin/dev-sandbox "touch '$1/ran'" 2>&1 >/dev/null)"
@@ -445,8 +444,7 @@ else
     pass "PATH sanitized: denied \$HOME dir dropped, system + repo bins kept"
 fi
 
-# 14. A missing profile on macOS refuses rather than running unsandboxed: sandboxed
-#     code could otherwise make the next launch miss its profile.
+# 14. A missing profile on macOS refuses rather than running unsandboxed.
 nopro_dir="$(cd "$(mktemp -d)" && pwd -P)"
 _tmpdirs+=("$nopro_dir")
 mkdir -p "$nopro_dir/bin"
