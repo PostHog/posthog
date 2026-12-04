@@ -17671,10 +17671,14 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
             if kwargs["event"] == "feature flag targeting changed":
                 raise ConnectionError("capture down")
 
-        with patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event) as capture:
+        with (
+            patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event) as capture,
+            self.assertLogs("django.test", level="ERROR") as logs,
+        ):
             response = self._patch(flag, {"filters": FULL})
 
         assert "feature flag targeting changed" in [call.kwargs["event"] for call in capture.call_args_list]
+        assert self.team.name not in "\n".join(logs.output)
 
         assert response.status_code == status.HTTP_200_OK, response.content
         flag.refresh_from_db()
