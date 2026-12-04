@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import Any, Optional, cast
 
@@ -25,6 +25,7 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -39,11 +40,18 @@ REQUEST_TIMEOUT_SECONDS = 30
 
 # Time-off rows carry absence reasons and family/medical event details, timesheets carry a
 # free-text work description plus a reviewer's remarks, the trackers carry worker names and work
-# emails, IT seats carry the holder's address and identity documents, and gross-to-net and equity
-# awards carry per-worker pay — none of it name-tagged in a way the name-based sample scrubbers can
-# spot.
+# emails, IT seats carry the holder's address and identity documents, gross-to-net, equity awards,
+# amendments, adjustments and milestones carry per-worker pay, and ATS candidates and applications
+# carry applicant contact details — none of it name-tagged in a way the name-based sample scrubbers
+# can spot.
 _UNCAPTURED_ENDPOINTS = frozenset(
     {
+        "contract_amendments",
+        "eor_contract_amendments",
+        "contract_adjustments",
+        "contract_milestones",
+        "ats_applications",
+        "ats_candidates",
         "time_offs",
         TIME_OFF_EVENTS_ENDPOINT,
         "it_seats",
@@ -192,6 +200,15 @@ def _base_params(config: DeelEndpointConfig) -> dict[str, Any]:
     return params
 
 
+def _incremental_params(
+    config: DeelEndpointConfig, should_use_incremental_field: bool, db_incremental_field_last_value: Optional[Any]
+) -> dict[str, Any]:
+    # `updated_after` filters on `updated_at`, the only cursor these endpoints advertise.
+    if not config.incremental_fields or not should_use_incremental_field or db_incremental_field_last_value is None:
+        return {}
+    return {"updated_after": format_datetime(db_incremental_field_last_value, "iso_z_millis")}
+
+
 def validate_credentials(api_token: str, api_version: str) -> tuple[bool, str | None]:
     """Confirm the API token is valid with a cheap one-person listing probe.
 
@@ -219,6 +236,7 @@ def _top_level_items(
     resumable_source_manager: ResumableSourceManager[DeelResumeConfig],
     db_incremental_field_last_value: Optional[Any],
     api_version: str,
+    should_use_incremental_field: bool = False,
 ) -> Iterable[Any]:
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
@@ -249,7 +267,10 @@ def _top_level_items(
                 "name": config.name,
                 "endpoint": {
                     "path": config.path,
-                    "params": _base_params(config),
+                    "params": {
+                        **_base_params(config),
+                        **_incremental_params(config, should_use_incremental_field, db_incremental_field_last_value),
+                    },
                     # A missing `data` key is treated as an empty page (lenient), matching the
                     # hand-rolled `body.get("data", [])` — not a fail-loud like other sources.
                     "data_selector": config.data_selector,
@@ -266,6 +287,16 @@ def _top_level_items(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_paginator_state,
     )
+
+
+def _contract_type_filter(
+    contract_types: frozenset[str],
+) -> Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]:
+    # An empty list drops the contract, so the child sends it no request.
+    def _filter(contract: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        return contract if contract.get("type") in contract_types else []
+
+    return _filter
 
 
 def _fanout_items(
@@ -324,6 +355,9 @@ def _fanout_items(
             page_size_param=None,
             parent_endpoint_extra=parent_endpoint,
             child_endpoint_extra=child_endpoint,
+            parent_data_map=_contract_type_filter(config.parent_contract_types)
+            if config.parent_contract_types is not None
+            else None,
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_state,
         ),
@@ -516,6 +550,7 @@ def deel_source(
     job_id: str,
     resumable_source_manager: ResumableSourceManager[DeelResumeConfig],
     api_version: str,
+    should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
 ) -> SourceResponse:
     config = DEEL_ENDPOINTS[endpoint]
@@ -535,16 +570,27 @@ def deel_source(
     elif endpoint == GROSS_TO_NET_ENDPOINT:
         items = partial(_gross_to_net_items, config, api_token, resumable_source_manager, api_version)
     else:
-        builder = _fanout_items if config.fanout is not None else _top_level_items
-        resource = builder(
-            config,
-            api_token,
-            team_id,
-            job_id,
-            resumable_source_manager,
-            db_incremental_field_last_value,
-            api_version,
-        )
+        if config.fanout is not None:
+            resource = _fanout_items(
+                config,
+                api_token,
+                team_id,
+                job_id,
+                resumable_source_manager,
+                db_incremental_field_last_value,
+                api_version,
+            )
+        else:
+            resource = _top_level_items(
+                config,
+                api_token,
+                team_id,
+                job_id,
+                resumable_source_manager,
+                db_incremental_field_last_value,
+                api_version,
+                should_use_incremental_field,
+            )
         items = lambda: resource  # noqa: E731
         column_hints = getattr(resource, "column_hints", None)
 
@@ -557,6 +603,7 @@ def deel_source(
         partition_mode="datetime" if config.partition_key else None,
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
-        sort_mode="asc",
+        # The incremental ATS listings cannot sort on `updated_at`, so their rows arrive unordered.
+        sort_mode=None if config.incremental_fields else "asc",
         column_hints=column_hints,
     )

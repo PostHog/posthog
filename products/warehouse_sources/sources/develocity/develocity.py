@@ -87,23 +87,25 @@ def validated_api_url(instance_url: str, team_id: int) -> str:
     return f"https://{parts.netloc}/api/"
 
 
-def builds_params(incremental: bool, last_value: int | str | None) -> dict[str, Any]:
+def builds_params(incremental: bool, last_value: int | str | None, build_tool: str | None = None) -> dict[str, Any]:
     # The API excludes the starting instant. Re-read one millisecond to retain builds with equal timestamps.
     start = max(0, int(last_value) - 1) if incremental and last_value is not None else 0
-    return {
+    params: dict[str, Any] = {
         "fromInstant": start,
         "reverse": "false",
         "maxBuilds": PAGE_SIZE,
         "maxWaitSecs": 1,
     }
+    if build_tool:
+        params["query"] = f"buildTool:{build_tool}"
+    return params
 
 
 def get_resource(
     endpoint: BuildEndpoint, name: str, incremental: bool, last_value: int | str | None
 ) -> EndpointResource:
-    params = builds_params(incremental, last_value)
-    if endpoint.build_tool:
-        params["query"] = f"buildTool:{endpoint.build_tool}"
+    params = builds_params(incremental, last_value, endpoint.build_tool)
+    if endpoint.models:
         params["models"] = list(endpoint.models)
 
     return {
@@ -129,7 +131,7 @@ def build_child_resource(
         include_from_parent=["id", "availableAt"],
         parent_field_renames={"id": BUILD_ID_FIELD, "availableAt": "availableAt"},
         # The child endpoints have no time filter, so the builds listing bounds an incremental sync.
-        parent_params=builds_params(incremental, inputs.db_incremental_field_last_value),
+        parent_params=builds_params(incremental, inputs.db_incremental_field_last_value, endpoint.build_tool),
         child_params=dict(endpoint.params),
         child_response_actions=[
             {"status_code": 400, "json_field": "type", "json_values": [MODEL_NOT_APPLICABLE], "action": "ignore"}

@@ -14,6 +14,7 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.escape_sql import escape_hogql_identifier
 
 from posthog.clickhouse.client.escape import substitute_params
+from posthog.security.url_validation import has_ambiguous_authority
 
 _AWS_S3_ENDPOINT_RE = re.compile(r"s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?")
 _AWS_S3_VIRTUAL_HOST_RE = re.compile(r"(?P<bucket>.+)\.(?P<endpoint>s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?)")
@@ -288,6 +289,10 @@ def build_function_call(
     compression: Optional[str] = None,
     credential_required: bool = False,
 ) -> str:
+    # Stored URLs can reach this path without passing validation when saved.
+    if has_ambiguous_authority(url) or "@" in urlparse(url).netloc:
+        raise ExposedHogQLError("Storage URL contains user information or ambiguous host syntax. Update the table URL.")
+
     # Without a key, ClickHouse reads with its own role, which only suits a URL that PostHog built.
     if credential_required and not (access_key and access_secret):
         raise ExposedHogQLError(_MISSING_CREDENTIAL_MESSAGE)

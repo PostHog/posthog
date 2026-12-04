@@ -48,9 +48,9 @@ class CoinApiSource(ResumableSource[CoinApiSourceConfig, CoinApiResumeConfig]):
 
 Create a key in the [CoinAPI customer portal](https://customer.coinapi.io/). CoinAPI uses a credit/quota-based (pay-as-you-go) model with a daily credit limit, so large time-series tables can consume significant credits.
 
-The **reference** tables (assets, exchanges, symbols, metrics listing, OHLCV periods) and **exchange rates** sync with just an API key.
+The **reference** tables (assets, exchanges, symbols, chains, metrics listing, OHLCV periods) and **exchange rates** sync with just an API key.
 
-The history tables each cover one series, so they need a bit more setup. Set the **Symbol ID** field for OHLCV, trades, quotes, order books and symbol metrics history. OHLCV, exchange rates history and the metric history tables also use the **Period ID**. The metric history tables also need a **Metric ID**, which you can pick from the metrics listing table. Exchange metrics history needs an **Exchange ID**, and asset metrics history needs both an **Exchange ID** and an **Asset ID**. Exchange rates history needs an **Exchange rate quote asset** to pair with the base asset.""",
+The history tables each cover one series, so they need a bit more setup. Set the **Symbol ID** field for OHLCV, trades, quotes, order books and symbol metrics history. OHLCV, exchange OHLCV, exchange rates history and the metric history tables also use the **Period ID**. The metric history tables also need a **Metric ID**, which you can pick from the metrics listing table. Exchange metrics history, exchange OHLCV history, symbols map and current options need an **Exchange ID**, and asset metrics history needs both an **Exchange ID** and an **Asset ID**. Exchange OHLCV history accepts a **Period ID** of 1DAY or shorter. Exchange rates history needs an **Exchange rate quote asset** to pair with the base asset.""",
             iconPath="/static/services/coin_api.png",
             docsUrl="https://posthog.com/docs/cdp/sources/coin-api",
             fields=cast(
