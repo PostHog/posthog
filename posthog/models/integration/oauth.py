@@ -24,7 +24,7 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.instance_settings import get_many_or_instance_settings
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
-from posthog.egress.slack.observability import record_slack_api_response
+from posthog.egress.slack.transport import slack_request
 from posthog.integrations.contracts import IntegrationPatch, IntegrationRecord
 from posthog.integrations.secret_reads import UndecryptedIntegrationSecretError
 from posthog.models.user import User
@@ -32,7 +32,7 @@ from posthog.plugins.plugin_server_api import reload_integrations_on_workers
 from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
 from posthog.scopes.oauth import OAUTH_SCOPES_SUPPORTED
 
-from . import apple_ads, common, model, refresh_tracking, row_writes
+from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
@@ -1252,32 +1252,34 @@ class OauthIntegration:
                 timeout=10,
             )
         else:
-            redirect_uri = OauthIntegration.redirect_uri(kind)
-            res = requests.post(
-                oauth_config.token_url,
-                data={
-                    "client_id": client.client_id,
-                    "client_secret": client.client_secret,
-                    "code": params["code"],
-                    "redirect_uri": redirect_uri,
-                    "grant_type": "authorization_code",
-                    **({"code_verifier": code_verifier} if code_verifier else {}),
-                },
-                timeout=10,
-                # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
-                # into resending client_secret + authorization code to another origin.
-                allow_redirects=False,
-            )
-
-        if kind == "slack":
-            record_slack_api_response(
-                res,
-                source="oauth",
-                workspace_id=None,
-                app_id="posthog",
-                method="POST",
-                endpoint="oauth.v2.access",
-            )
+            token_request_data = {
+                "client_id": client.client_id,
+                "client_secret": client.client_secret,
+                "code": params["code"],
+                "redirect_uri": OauthIntegration.redirect_uri(kind),
+                "grant_type": "authorization_code",
+                **({"code_verifier": code_verifier} if code_verifier else {}),
+            }
+            # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
+            # into resending client_secret + authorization code to another origin.
+            if kind == "slack":
+                res = slack_request(
+                    "POST",
+                    oauth_config.token_url,
+                    source="oauth",
+                    endpoint="oauth.v2.access",
+                    app_id="posthog",
+                    data=token_request_data,
+                    timeout=10,
+                    allow_redirects=False,
+                )
+            else:
+                res = requests.post(
+                    oauth_config.token_url,
+                    data=token_request_data,
+                    timeout=10,
+                    allow_redirects=False,
+                )
 
         try:
             config: dict = res.json()
@@ -1514,8 +1516,8 @@ class OauthIntegration:
             config["region"] = region
             integration_id = f"{region}:{integration_id}"
             # Persist the resource scopes the target actually granted (obj:action only, dropping the
-            # openid/email identity scopes). The connection proxy uses this to require a caller's own
-            # token to cover these scopes before it will wield the connection's grant.
+            # openid/email identity scopes). The connection proxy sends the target only the scopes that
+            # both this grant and the caller's own token hold.
             config["granted_scopes"] = sorted({s for s in (config.get("scope") or "").split() if ":" in s})
 
         # TikTok can complete OAuth without the user granting any advertiser account, leaving
@@ -1540,6 +1542,7 @@ class OauthIntegration:
             data = config.pop("data", {})
             # Move other data fields to main config for TikTok
             config.update(data)
+            config = tiktok_ads.config_with_string_ids(config)
             # Best-effort: fetch who authorized this, so it isn't listed as a row of advertiser ids.
             try:
                 user_res = requests.get(

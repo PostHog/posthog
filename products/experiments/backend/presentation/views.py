@@ -57,7 +57,6 @@ from posthog.rate_limit import (
     SessionEventDeltasSustainedRateThrottle,
 )
 from posthog.scopes.checks import scopes_not_covered
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.user_permissions import UserPermissions
 from posthog.utils import str_to_bool
 
@@ -70,7 +69,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
 from products.authorization.backend.facade.enums import Action
 from products.experiments.backend.facade import (
     experiments as experiments_facade,
@@ -183,6 +182,7 @@ from products.experiments.backend.presentation.serializers import (
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.rules import ExperimentRuleError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.session_replay.backend.facade import api as session_replay_api
 from products.tasks.backend.facade import api as tasks_facade
 
 logger = logging.getLogger(__name__)
@@ -255,13 +255,14 @@ def _accessible_session_ids(
         # scope and project membership instead of object-level RBAC.
         return session_ids
 
-    recordings = SessionRecording.objects.filter(team=team, session_id__in=session_ids)
-    denied_ids = {
-        recording.session_id
-        for recording in recordings
-        if not user_access_control.check_access_level_for_object(recording, required_level="viewer")
-    }
-    return [session_id for session_id in session_ids if session_id not in denied_ids]
+    access = session_replay_api.recording_viewer_access(
+        team.id,
+        session_ids,
+        Subject(user_id=user_access_control.user.pk)
+        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
+        else None,
+    )
+    return [session_id for session_id in session_ids if access.get(session_id, True)]
 
 
 # Query parameters shared by the list endpoint and matching_ids, which accepts the same filters.
@@ -984,8 +985,8 @@ class EnterpriseExperimentsViewSet(
         not read an input.
 
         Each check's `as_of` is the end of the data it read. `metric_calculation_failed` and
-        `metric_all_zero` read the latest calculation. `early_significance` and `result_ready` read
-        the primary metric's current result, and `split_changed_mid_run` reads the people that this
+        `metric_all_zero` read the latest calculation. `early_significance`, `pre_exposure_difference`
+        and `result_ready` read the primary metric's current result, and `split_changed_mid_run` reads the people that this
         result counts when the split changed. The `as_of` of these checks can be a day or more before
         the request when the results are out of date. A check that reads the flag's calls by release
         condition reads a scan that is cached for up to a day. A check that reads only settings gives
@@ -1158,6 +1159,23 @@ class EnterpriseExperimentsViewSet(
         over. Subcode `target_reached_not_significant`: the current result counts at least the
         sample that the running time estimate plans for, and shows every variant as not
         significant. Neither fires while `early_significance` reports the experiment.
+
+        A running experiment gets the info `secondary_significance` (subcode `within_chance`) when
+        its first primary metric shows every variant as not significant, at least one secondary
+        metric shows a variant as significant in either direction, and none of those results
+        would stay significant at the confidence level divided by the number of comparisons.
+        `evidence` holds `significant_metric_count`, `secondary_metric_count`, `comparison_count`
+        (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
+        confidence level divided across those comparisons, which no significant result passed. It
+        needs a current result for every secondary metric.
+
+        A launched experiment whose first primary metric ran with CUPED gets the warning
+        `pre_exposure_difference` when a variant's mean of that metric in the CUPED lookback
+        before each user's first exposure differs from the control's (Welch's test, p below
+        0.001, at least 100 users in each). It reads the CUPED covariate of the metric's current
+        stored result, and `evidence` names the variant, both means and the percentage points
+        that the CUPED adjustment adds to the variant's difference. With no CUPED covariate, or
+        when no user had a value before exposure, the check doesn't apply.
 
         A running experiment with `only_count_matured_users` on gets the info
         `metrics_not_matured` while it is younger than the conversion or retention window of

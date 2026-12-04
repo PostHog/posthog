@@ -54,6 +54,11 @@ export function canCancelQuery(isAdmin: boolean, userId: number | null | undefin
     return isAdmin || isOwnSqlEditorPrincipal(userId, queryPrincipal)
 }
 
+/** Whether a history row is a query a person canceled. The engine reports those as failed with the `USER_CANCELED` code. */
+export function isCanceledQuery(row: Pick<QueryHistoryRowApi, 'state' | 'error_code'>): boolean {
+    return row.state === 'FAILED' && row.error_code === 'USER_CANCELED'
+}
+
 function historyWindowStart(range: HistoryRangeFilter): string {
     return dayjs().subtract(HISTORY_RANGE_HOURS[range], 'hour').toISOString()
 }
@@ -80,6 +85,7 @@ export interface warehouseQueriesLogicValues {
     currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
     consoleState: WarehouseConsoleState // warehouseConsoleLogic
+    cancelRequestedIds: string[]
     cancelTarget: RunningQueryRow | null
     cancelTargetGone: boolean
     cancelTargetId: string | null
@@ -109,6 +115,7 @@ export interface warehouseQueriesLogicValues {
     runningFailed: boolean
     runningLoading: boolean
     runningRows: RunningQueryRow[]
+    showInternal: boolean
     sourceFilter: string | null
     sourceOptions: {
         label: string
@@ -127,6 +134,9 @@ export interface warehouseQueriesLogicActions {
         payload?: any
         warehouseStatus: WarehouseStatusResponseApi | null
     } // warehouseConsoleLogic
+    cancelRequested: (queryId: string) => {
+        queryId: string
+    }
     cancelSettled: (queryId: string) => {
         queryId: string
     }
@@ -202,6 +212,9 @@ export interface warehouseQueriesLogicActions {
     setRangeFilter: (range: HistoryRangeFilter) => {
         range: HistoryRangeFilter
     }
+    setShowInternal: (show: boolean) => {
+        show: boolean
+    }
     setSourceFilter: (source: string | null) => {
         source: string | null
     }
@@ -232,7 +245,8 @@ export interface warehouseQueriesLogicMeta {
             statusFilter: HistoryStatusFilter,
             sourceFilter: string | null,
             principalFilter: string | null,
-            rangeFilter: HistoryRangeFilter
+            rangeFilter: HistoryRangeFilter,
+            showInternal: boolean
         ) => string
         historyRows: (history: QueryHistoryResponseApi | null) => QueryHistoryRowApi[]
         hasMoreHistory: (history: QueryHistoryResponseApi | null) => boolean
@@ -275,6 +289,7 @@ function buildHistoryParams(
         statusFilter: HistoryStatusFilter
         sourceFilter: string | null
         principalFilter: string | null
+        showInternal: boolean
     },
     from: string
 ): ManagedWarehouseConsoleQueriesRetrieveParams {
@@ -284,6 +299,7 @@ function buildHistoryParams(
         ...(filters.statusFilter !== 'all' ? { state: filters.statusFilter } : {}),
         ...(filters.sourceFilter ? { source: filters.sourceFilter } : {}),
         ...(filters.principalFilter ? { principal: filters.principalFilter } : {}),
+        ...(filters.showInternal ? { include_internal: true } : {}),
     }
 }
 
@@ -307,6 +323,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
         setSourceFilter: (source: string | null) => ({ source }),
         setPrincipalFilter: (principal: string | null) => ({ principal }),
         setRangeFilter: (range: HistoryRangeFilter) => ({ range }),
+        setShowInternal: (show: boolean) => ({ show }),
         toggleHistoryRow: (id: number) => ({ id }),
         retryRunning: true,
         setHistoryFrom: (from: string) => ({ from }),
@@ -315,6 +332,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
         requestCancel: (queryId: string) => ({ queryId }),
         dismissCancel: true,
         confirmCancel: (queryId: string) => ({ queryId }),
+        cancelRequested: (queryId: string) => ({ queryId }),
         cancelSettled: (queryId: string) => ({ queryId }),
     }),
     reducers({
@@ -340,6 +358,12 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
             '24h' as HistoryRangeFilter,
             {
                 setRangeFilter: (_, { range }) => range,
+            },
+        ],
+        showInternal: [
+            false,
+            {
+                setShowInternal: (_, { show }) => show,
             },
         ],
         historyFrom: [
@@ -419,6 +443,17 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 cancelSettled: (state, { queryId }) => state.filter((id) => id !== queryId),
             },
         ],
+        // Queries whose cancel request went through. They stay in the canceling state until a refresh no longer lists them.
+        cancelRequestedIds: [
+            [] as string[],
+            {
+                cancelRequested: (state, { queryId }) => (state.includes(queryId) ? state : [...state, queryId]),
+                loadRunningSuccess: (state, { running }) => {
+                    const listed = new Set((running?.queries ?? []).map((query) => query.query_id))
+                    return state.filter((id) => listed.has(id))
+                },
+            },
+        ],
     }),
     loaders(({ values, actions }) => ({
         running: [
@@ -487,8 +522,8 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
             ): RunningQueryRow[] =>
                 (running?.queries ?? []).map((query) => ({
                     ...query,
-                    loginLabel: principalLabel(query.user, context),
-                    canCancel: canCancelQuery(isAdmin, ownUserId, query.user),
+                    loginLabel: principalLabel(query.principal ?? query.user, context),
+                    canCancel: canCancelQuery(isAdmin, ownUserId, query.principal ?? query.user),
                 })),
         ],
         // The row left the running list while the dialog was open, because the query finished.
@@ -503,13 +538,14 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 cancelTargetId ? (rows.find((row) => row.query_id === cancelTargetId) ?? null) : null,
         ],
         historyFilterKey: [
-            (s) => [s.statusFilter, s.sourceFilter, s.principalFilter, s.rangeFilter],
+            (s) => [s.statusFilter, s.sourceFilter, s.principalFilter, s.rangeFilter, s.showInternal],
             (
                 status: HistoryStatusFilter,
                 source: string | null,
                 principal: string | null,
-                range: HistoryRangeFilter
-            ): string => JSON.stringify([status, source, principal, range]),
+                range: HistoryRangeFilter,
+                showInternal: boolean
+            ): string => JSON.stringify([status, source, principal, range, showInternal]),
         ],
         historyRows: [(s) => [s.history], (history: QueryHistoryResponseApi | null) => history?.queries ?? []],
         hasMoreHistory: [
@@ -575,6 +611,10 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 posthog.capture('warehouse queries filter changed', { filter: 'range', value: range })
                 actions.loadHistory()
             },
+            setShowInternal: ({ show }) => {
+                posthog.capture('warehouse queries filter changed', { filter: 'internal', value: show })
+                actions.loadHistory()
+            },
             toggleHistoryRow: ({ id }) => {
                 if (values.expandedRowIds.includes(id)) {
                     posthog.capture('warehouse query row expanded')
@@ -595,8 +635,16 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 posthog.capture('warehouse query cancel clicked')
             },
             confirmCancel: async ({ queryId }) => {
+                // The reducer has already marked the id as canceling, so in-flight requests are tracked here.
+                cache.cancelsInFlight ??= new Set<string>()
+                const inFlight: Set<string> = cache.cancelsInFlight
+                if (inFlight.has(queryId) || values.cancelRequestedIds.includes(queryId)) {
+                    return
+                }
+                inFlight.add(queryId)
                 const row = values.runningRows.find((candidate) => candidate.query_id === queryId)
                 if (!row) {
+                    inFlight.delete(queryId)
                     actions.cancelSettled(queryId)
                     return
                 }
@@ -605,12 +653,14 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                     await managedWarehouseConsoleQueriesCancelCreate(
                         String(values.currentTeamId),
                         queryId,
-                        values.isAdmin ? undefined : { principal: row.user }
+                        values.isAdmin ? undefined : { principal: row.principal ?? row.user }
                     )
+                    actions.cancelRequested(queryId)
                     posthog.capture('warehouse query cancel requested')
                     lemonToast.success('Cancel requested. The query stops shortly.')
                 } catch (error: any) {
                     if (error?.status === 404) {
+                        actions.cancelRequested(queryId)
                         posthog.capture('warehouse query cancel already finished')
                         lemonToast.info('This query already finished')
                     } else {
@@ -618,6 +668,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                         lemonToast.error(consoleErrorMessage(error, 'Could not cancel the query. Try again.'))
                     }
                 } finally {
+                    inFlight.delete(queryId)
                     actions.cancelSettled(queryId)
                     actions.loadRunning()
                 }

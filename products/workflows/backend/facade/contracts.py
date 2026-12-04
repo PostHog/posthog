@@ -24,6 +24,7 @@ from products.workflows.backend.facade.enums import (
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
     SetupStepKey,
+    TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
     WorkflowProposalStatus,
 )
@@ -108,6 +109,25 @@ class UnusableEmailStep:
     @property
     def has_no_sender(self) -> bool:
         return not self.senders
+
+
+@frozen
+class WorkflowWithUnusableSenders:
+    """A live workflow with email steps that cannot send all their emails."""
+
+    id: str
+    name: str
+    created_by_id: int | None
+    steps: tuple[UnusableEmailStep, ...]
+
+    @property
+    def sender_ids(self) -> list[str | None]:
+        ids = {sender.sender_id for step in self.steps for sender in step.senders}
+        return sorted(ids, key=lambda sender_id: (sender_id is None, sender_id or ""))
+
+    @property
+    def has_step_without_sender(self) -> bool:
+        return any(step.has_no_sender for step in self.steps)
 
 
 @frozen
@@ -1572,3 +1592,32 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
+
+
+@frozen
+class TeamMemberSlackDm:
+    recipient: str
+    text: str
+
+
+@frozen
+class TeamMemberSlackDmResult:
+    outcome: TeamMemberSlackDmOutcome
+    detail: str
+    slack_user_id: str | None = None
+
+
+class TeamMemberSlackDmIntegrationNotFound(Exception):
+    """The Slack integration is not one of this project's."""
+
+
+class TeamMemberSlackDmUndeliverable(Exception):
+    """The message cannot reach the recipient. The text goes verbatim to the workflow logs."""
+
+
+class TeamMemberSlackDmInFlight(Exception):
+    """Another attempt of the same workflow step is still sending this message."""
+
+
+class TeamMemberSlackDmLookupUnavailable(Exception):
+    """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""

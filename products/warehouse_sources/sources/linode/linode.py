@@ -9,6 +9,7 @@ from requests.exceptions import HTTPError
 from products.warehouse_sources.sources.linode.settings import (
     LINODE_ENDPOINTS,
     LINODE_MONTHLY_TRANSFER,
+    LINODE_NODEBALANCER_NODES,
     MONTHLY_TRANSFER_LOOKBACK_MONTHS,
     PAGE_SIZE,
     LinodeEndpointConfig,
@@ -110,6 +111,9 @@ def linode_source(
             db_incremental_field_last_value if should_use_incremental_field else None,
         )
 
+    if endpoint == LINODE_NODEBALANCER_NODES:
+        return _nodebalancer_nodes_source(api_token, config, resumable_source_manager)
+
     headers = _accept_headers()
     # Attach the X-Filter header for incremental/append endpoints. Honor the user's chosen cursor
     # field, falling back to the endpoint's declared filterable field. On the first sync the watermark
@@ -197,6 +201,59 @@ def _fanout_source(
     return _make_source_response(config, endpoint, lambda: dependent_resource)
 
 
+def _make_client(api_token: str) -> RESTClient:
+    return RESTClient(
+        base_url=LINODE_BASE_URL,
+        headers=_accept_headers(),
+        auth=create_auth({"type": "bearer", "token": api_token}),
+    )
+
+
+def _list_pages(client: RESTClient, path: str) -> Iterator[list[dict[str, Any]]]:
+    return client.paginate(
+        path,
+        params={"page_size": PAGE_SIZE},
+        paginator=PageNumberPaginator(base_page=1, page_param="page", total_path="pages"),
+        data_selector="data",
+    )
+
+
+def _nodebalancer_nodes_source(
+    api_token: str,
+    config: LinodeEndpointConfig,
+    resumable_source_manager: ResumableSourceManager[LinodeResumeConfig],
+) -> SourceResponse:
+    client = _make_client(api_token)
+
+    def _pages_or_empty(path: str) -> Iterator[list[dict[str, Any]]]:
+        try:
+            yield from _list_pages(client, path)
+        except HTTPError as error:
+            # The NodeBalancer or config can be deleted between its listing and this request.
+            if error.response is None or error.response.status_code != 404:
+                raise
+
+    def _rows() -> Iterator[dict[str, Any]]:
+        for nodebalancer_page in _list_pages(client, LINODE_ENDPOINTS["nodebalancers"].path):
+            for nodebalancer in nodebalancer_page:
+                nodebalancer_id = nodebalancer["id"]
+                for config_page in _pages_or_empty(
+                    LINODE_ENDPOINTS["nodebalancer_configs"].path.format(nodebalancer_id=nodebalancer_id)
+                ):
+                    for nodebalancer_config in config_page:
+                        config_id = nodebalancer_config["id"]
+                        path = config.path.format(nodebalancer_id=nodebalancer_id, config_id=config_id)
+                        for node_page in _pages_or_empty(path):
+                            for node in node_page:
+                                yield {"nodebalancer_id": nodebalancer_id, "config_id": config_id, **node}
+                        # A config with no nodes yields nothing, so a long run of them must not hold
+                        # up a shutdown.
+                        resumable_source_manager.safe_point()
+                resumable_source_manager.safe_point()
+
+    return _make_source_response(config, LINODE_NODEBALANCER_NODES, _rows)
+
+
 def _current_month_start() -> datetime:
     now = datetime.now(UTC)
     return datetime(now.year, now.month, 1, tzinfo=UTC)
@@ -220,20 +277,11 @@ def _monthly_transfer_source(
     resumable_source_manager: ResumableSourceManager[LinodeResumeConfig],
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
-    client = RESTClient(
-        base_url=LINODE_BASE_URL,
-        headers=_accept_headers(),
-        auth=create_auth({"type": "bearer", "token": api_token}),
-    )
+    client = _make_client(api_token)
 
     def _list_linodes() -> list[tuple[Any, datetime | None]]:
         linodes: list[tuple[Any, datetime | None]] = []
-        for page in client.paginate(
-            LINODE_ENDPOINTS["linodes"].path,
-            params={"page_size": PAGE_SIZE},
-            paginator=PageNumberPaginator(base_page=1, page_param="page", total_path="pages"),
-            data_selector="data",
-        ):
+        for page in _list_pages(client, LINODE_ENDPOINTS["linodes"].path):
             linodes.extend((linode["id"], _month_start(linode.get("created"))) for linode in page if "id" in linode)
             # The listing yields no rows to the pipeline, so a long one must not hold up a shutdown.
             resumable_source_manager.safe_point()

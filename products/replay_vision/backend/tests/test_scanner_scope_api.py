@@ -223,6 +223,112 @@ class TestScannerScope(_VisionAPITestCase):
             **extra,
         }
 
+    def test_an_experiment_type_edit_that_sends_no_scope_keeps_its_config(self) -> None:
+        # A written scope retires the config this type reads its experiment from. The mirror keeps
+        # the column current on its own, so sending none loses nothing.
+        scanner = self._create_scanner(
+            name="native",
+            scanner_type=ScannerType.EXPERIMENT,
+            scanner_config={
+                "prompt": "p",
+                "length": "medium",
+                "experiment_id": self.experiment.id,
+                "variants": ["control", "test"],
+                "balance_variants": True,
+            },
+        )
+        scanner.refresh_from_db()
+
+        resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data={"name": "renamed"}, format="json")
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        scanner.refresh_from_db()
+        self.assertEqual((scanner.scanner_config or {}).get("experiment_id"), self.experiment.id)
+        self.assertIsNotNone(scanner.scope)
+
+    def test_a_legacy_targeted_edit_that_sends_no_scope_is_accepted(self) -> None:
+        # Resending the older store beside a rebuilt scope is refused as two writers for one
+        # experiment.
+        scanner = self._create_scanner(name="legacy", experiment_targeting={"experiment_id": self.experiment.id})
+        scanner.refresh_from_db()
+        stored = scanner.scope
+
+        resp = self.client.patch(
+            f"{self.scanners_url}{scanner.id}/",
+            data={"name": "renamed", "experiment_targeting": scanner.experiment_targeting},
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        scanner.refresh_from_db()
+        self.assertEqual(scanner.scope, stored)
+
+    def test_a_scope_edit_drops_the_store_it_replaces(self) -> None:
+        # The older store is left out, not cleared: clearing it is refused as a scope removal.
+        scanner = self._create_scanner(name="moving", experiment_targeting={"experiment_id": self.experiment.id})
+        scanner.refresh_from_db()
+
+        resp = self.client.patch(
+            f"{self.scanners_url}{scanner.id}/",
+            data={"scope": {**self.scope, "variants": ["test"], "variants_source": "user"}},
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["scope"]["variants"], ["test"])
+        self.assertEqual(resp.json()["scope"]["variants_source"], "user")
+
+    def test_the_editors_payload_stores_a_scope_on_every_answer_format(self) -> None:
+        # The scope replaces what the experiment type used to mean, so each format has to take one.
+        built = {**self.scope, "variants_source": "all_at_creation"}
+        for scanner_type, config in (
+            (ScannerType.MONITOR, {"prompt": "did they check out?"}),
+            (ScannerType.SUMMARIZER, {"prompt": "p", "length": "medium"}),
+        ):
+            resp = self.client.post(
+                self.scanners_url,
+                data=self._payload(
+                    f"scoped-{scanner_type}", scanner_type=scanner_type, scanner_config=config, scope=built
+                ),
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 201, resp.json())
+            self.assertEqual(resp.json()["scope"]["variants_source"], "all_at_creation")
+
+    def test_the_editor_can_narrow_the_variants_of_a_stored_scope(self) -> None:
+        # The one part of a scope an edit may move: the experiment stays fixed, the variants do not.
+        created = self.client.post(
+            self.scanners_url,
+            data=self._payload("narrowing", scope={**self.scope, "variants_source": "all_at_creation"}),
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+
+        narrowed = {**created.json()["scope"], "variants": ["test"], "variants_source": "user"}
+        resp = self.client.patch(f"{self.scanners_url}{created.json()['id']}/", data={"scope": narrowed}, format="json")
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["scope"]["variants"], ["test"])
+        self.assertEqual(resp.json()["scope"]["variants_source"], "user")
+
+    def test_a_rename_resending_the_stored_scope_changes_nothing(self) -> None:
+        # The editor PATCHes the whole form back, so an ordinary rename carries the scope with it.
+        created = self.client.post(
+            self.scanners_url,
+            data=self._payload("renaming", scope={**self.scope, "variants_source": "all_at_creation"}),
+            format="json",
+        )
+        stored = created.json()["scope"]
+
+        resp = self.client.patch(
+            f"{self.scanners_url}{created.json()['id']}/",
+            data={"name": "renamed", "scope": stored},
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["scope"], stored)
+
     def test_a_scope_round_trips_but_cannot_be_cleared(self) -> None:
         # Clearing is refused rather than allowed, because the fixed-experiment rule compares a
         # written scope against the stored one and a clear leaves it nothing to compare: two
@@ -303,6 +409,22 @@ class TestScannerScope(_VisionAPITestCase):
         self.assertEqual(resp.status_code, 200, resp.json())
         self.assertIsNone(resp.json()["scope"])
         self.assertEqual(resp.json()["scope_summary"], "An experiment")
+
+    def test_a_denied_caller_is_not_told_whether_the_experiment_has_launched(self) -> None:
+        draft = create_experiment(self.team, "unlaunched-flag", variants=["control", "test"])
+        scanner = self._create_scanner(
+            name="waiting",
+            scope={"kind": "experiment", "experiment_id": draft.id, "variants": ["control"], "start_on_launch": True},
+            enabled=False,
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            return_value=False,
+        ):
+            resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data={"enabled": True}, format="json")
+
+        self.assertNotIn("hasn't launched", str(resp.json()))
 
     def test_an_allowed_caller_reads_the_variant_count(self) -> None:
         scanner = self._create_scanner(name="visible", scope=self.scope)

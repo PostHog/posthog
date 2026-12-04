@@ -1,12 +1,13 @@
 # Alerts noop workers
 
-The alerts platform registers three queues through `products/alerts_platform/backend/facade/temporal.py` and the shared `start_temporal_worker` command:
+The alerts platform registers four queues through `products/alerts_platform/backend/facade/temporal.py` and the shared `start_temporal_worker` command:
 
-| Setting in `posthog/settings/temporal.py`         | Queue                                             | Workflow                      |
-| ------------------------------------------------- | ------------------------------------------------- | ----------------------------- |
-| `ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE` | `alerts-platform-shared-orchestration-task-queue` | `alerts-platform-orchestrate` |
-| `ALERTS_PLATFORM_EVALUATION_TASK_QUEUE`           | `alerts-platform-evaluation-task-queue`           | `alerts-platform-evaluate`    |
-| `ALERTS_PLATFORM_DELIVERY_TASK_QUEUE`             | `alerts-platform-delivery-task-queue`             | `alerts-platform-deliver`     |
+| Setting in `posthog/settings/temporal.py`         | Queue                                             | Workflow                               |
+| ------------------------------------------------- | ------------------------------------------------- | -------------------------------------- |
+| `ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE` | `alerts-platform-shared-orchestration-task-queue` | `alerts-platform-orchestrate`          |
+| `ALERTS_PLATFORM_EVALUATION_TASK_QUEUE`           | `alerts-platform-evaluation-task-queue`           | `alerts-platform-evaluate`             |
+| `ALERTS_PLATFORM_DELIVERY_TASK_QUEUE`             | `alerts-platform-delivery-task-queue`             | `alerts-platform-deliver`              |
+| `ALERTS_PLATFORM_REGISTRAR_TASK_QUEUE`            | `alerts-platform-registrar-task-queue`            | `alerts-platform-register-occurrences` |
 
 These queue names are hardcoded and stay separate even with `DEBUG=True`.
 Shared orchestration registers the orchestration workflow, the source dispatcher and a synthetic demand-discovery activity.
@@ -19,6 +20,7 @@ Start one worker for each queue:
 python manage.py start_temporal_worker --task-queue alerts-platform-shared-orchestration-task-queue --metrics-port 8104
 python manage.py start_temporal_worker --task-queue alerts-platform-evaluation-task-queue --metrics-port 8102
 python manage.py start_temporal_worker --task-queue alerts-platform-delivery-task-queue --metrics-port 8103
+python manage.py start_temporal_worker --task-queue alerts-platform-registrar-task-queue --metrics-port 8105
 ```
 
 Give every worker its own `--metrics-port`.
@@ -55,6 +57,31 @@ The separate `error-tracking-issue-change-log` flag no longer controls recording
 Target the alert flag by project group ID so local flag evaluation can enable recording.
 Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
+Error tracking settings includes an **Alerts** tab behind `platform-alerts-source-error-tracking`.
+It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
+New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
+The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
+The first version supports Slack, Microsoft Teams, Discord, and webhook destinations. Email and in-app destinations are not available in this settings editor.
+Error tracking owns its alert components and destination state. They use the generated platform API client and types, without importing platform frontend views or controllers.
+Destination listing and creation share keyed Error tracking logic, so navigation preserves pending destinations and partial-save retry state.
+Saving a new or existing alert retries pending destinations and keeps the editor open if any fail, including destination-only retries.
+The Alerts list shows the types of enabled destinations configured directly on each alert.
+An enabled alert that has been checked without matching changes shows **OK**, not **Not checked yet**. Check failures show **Errored** or **Broken**.
+New alerts are enabled by default. Enable or disable an alert from the list.
+The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
+**Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
+Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
+Issue description and fingerprint filters are unsupported and are not offered in the picker.
+
+The `error-tracking-platform-alerts-*` MCP tools manage platform-backed alert configurations and their direct destinations.
+These tools retain call metrics but omit argument, result, and span payload capture, including calls routed through exec.
+Native Error tracking source configurations allow at most 20 property filters and 32 KiB of compact UTF-8 JSON.
+The platform validates these limits on create and source-config updates, and the evaluator validates stored configurations before compiling their filters. Legacy HogFunction filters are unchanged.
+They use the same `platform-alerts-source-error-tracking` flag and require both alert and Error tracking API scopes.
+The Error tracking flag alone opens this source's configuration and destination APIs; the global platform or warehouse flag is not required.
+Create the configuration first, then attach Slack, Microsoft Teams, Discord, or an HTTPS webhook. Creating a configuration alone sends no notification.
+These tools keep per-issue grouping and support issue-created, reopened, and assigned triggers. They do not expose spiking, resolution, email, in-app, or incident-manager destinations.
+Legacy `error-tracking-alerts-*` tools continue to manage HogFunction notifications separately.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -260,6 +287,13 @@ The key names the chunk by what it holds, so the evaluation workflow id is
 `alerts-eval-{source}-{team_id}-{slot}` and stays the same when a later tick rediscovers the same work.
 A slow evaluation therefore blocks its own re-dispatch without a claim on the configuration rows.
 
+A metrics key can split into chunks, because one key is one start offset and one query budget however many checks it holds.
+When a team has more due metrics checks in one minute than `ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY`, discovery mints `ceil(count / that setting)` keys for it.
+Each configuration belongs to chunk `crc32(configuration id) % chunks`, and the key carries both numbers, so the batch reads only its own chunk without recounting.
+A chunk above 0 adds `-c{chunk}` to the evaluation id, and chunk 0 keeps the unchunked id.
+Keys are rebuilt every tick, so a check whose chunk moves when the count changes runs under another key on a later tick.
+The fair-share batch pool decides how many of one team's chunks run at once.
+
 Discovery orders by `next_check_at` ascending. A key the manifest bound leaves out grows more overdue
 and wins a later tick; any stable ordering that is not by due time starves the same keys every tick.
 
@@ -285,15 +319,33 @@ The alerts product imports nothing from a source: the binding holds a name, and 
 
 `logs` is bound to `logs-alert-evaluate`, which is the first real source evaluation.
 
+### Start spread
+
+The dispatcher starts every key of a tick in the same second, so without a spread every batch queries at the top of the minute.
+A binding's `start_spread` gives each key an offset inside that window, and the evaluation sleeps for it before it reads anything.
+The offset is `crc32("{source}:{team_id}")` modulo the window, with `:{chunk}` appended for a chunk above 0, so it is fixed per key and the same in every process.
+A team's batches therefore stay one minute apart.
+The dispatcher adds the offset to the child's execution timeout, so the binding's `evaluation_timeout` stays the time the work gets.
+Queries are unaffected because they read against the tick cutoff, not the wall clock.
+
+| Source            | Spread     |
+| ----------------- | ---------- |
+| `logs`, `metrics` | 20 seconds |
+| `insight`         | 45 seconds |
+| others            | none       |
+
+The wait counts towards completion lag, so a source's spread plus its typical batch time has to stay inside its completion-lag SLO.
+A source's evaluation calls `wait_for_start_offset` from `facade/temporal.py` first.
+Runs started before the spread carry an offset of 0, never record the `alerts-platform-start-offset` patch, and replay unchanged.
+
 ## Logs source evaluation
 
 `logs-alert-evaluate` evaluates one batch key, a team's alerts due in one minute, and previews one delivery per notification or incident edge.
 The evaluation is a plain function in `products/logs/backend/alert_source_cycle.py`, so a test calls it without Temporal.
 
 It writes its own state and never the logs product's rows.
-The production `logs-alerting-task-queue` fleet evaluates these same alerts every minute against `LogsAlertConfiguration`,
-so a write to those rows, a `LogsAlertEvent` row or a Kafka message here would transition an alert twice and notify a person twice for one breach.
-State transitions land on `PlatformAlert` and schedule advancement on `PlatformAlertConfiguration`, which the logs fleet never reads.
+`LogsAlertConfiguration` and `LogsAlertEvent` keep the history the retired `logs-alert-check` workflow wrote before the platform owned every logs alert.
+State transitions land on `PlatformAlert` and schedule advancement on `PlatformAlertConfiguration`.
 Delivery stops at `alerts-platform-deliver-preview`, which records what would have been sent and contacts no destination.
 
 The lifecycle decision comes from `products/alerts_platform/backend/facade/lifecycle.py` configured with `LOGS_ALERT_POLICY`,
@@ -340,6 +392,9 @@ The check input and the read API show each instance the later of the two.
 `POST /api/projects/:id/platform_alerts/:id/snooze_group/` sets or clears an instance's snooze on a grouped alert the platform owns.
 Unlike a snooze of the whole alert, it leaves the group's firing open and the schedule alone, so the group's incident edges still go out.
 `record_outcomes` reads each instance's mute again when it writes a verdict, so a check that was already running when a snooze landed records its fire or resolve as muted instead of announcing it.
+A configuration with `send_resolved` false sends no message when a firing ends, whatever the source's policy says.
+`record_outcomes` records its resolve as a check, and clears a resolve a mute held, so no message destination hears it.
+The state and the firing still end, and an incident destination still gets its resolve, because the delivery decides that from the states.
 
 A configuration's `grouping` holds `max_instances` (100 by default), the most instance rows it keeps.
 A source calls `check.admit(keys)` with its groups in priority order: a group that already has an instance is always admitted, so it can resolve, and new groups fill the remaining room front first.
@@ -520,23 +575,25 @@ The path emits through Temporal's own meter, so every series carries the worker,
 the runtime attaches. `products/alerts_platform/backend/temporal/metrics.py` holds them and a source reaches them through
 `facade/platform_metrics.py`.
 
-| Metric                                                    | What it answers                                                                                                                                                                |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `alerts_platform_checks_total{source,outcome}`            | How many checks the platform decided, and what they decided                                                                                                                    |
-| `alerts_platform_state_transitions_total{source,from,to}` | Which transitions it reached                                                                                                                                                   |
-| `alerts_platform_deliveries_previewed_total{source}`      | How many deliveries it recorded instead of sending                                                                                                                             |
-| `alerts_platform_deliveries_deferred_total{source}`       | How many the payload bound left for a later tick                                                                                                                               |
-| `alerts_platform_outcomes_recorded_total`                 | How many decisions reached the tables                                                                                                                                          |
-| `alerts_platform_batch_duration_ms{source}`               | What one batch key costs                                                                                                                                                       |
-| `alerts_platform_scheduler_lag_ms{source}`                | How far past its due time a check was evaluated                                                                                                                                |
-| `alerts_platform_discovery_omitted_total{source}`         | How many due batch keys a tick left out under the discovery limit                                                                                                              |
-| `alerts_platform_tick_duration_ms{deadline_reached}`      | How long a tick ran from its scheduled minute. Past 60 s, the schedule skips the next tick                                                                                     |
-| `alerts_platform_tick_start_delay_ms`                     | How late a tick's first workflow task ran after its scheduled minute                                                                                                           |
-| `alerts_platform_tick_keys`                               | How many batch keys a tick's discovery found due, including those its limits left out                                                                                          |
-| `alerts_platform_tick_schedule_actions{outcome}`          | The tick schedule's lifetime counts of started, overlap-skipped and late-dropped ticks, pushed every 5 minutes. A rise in `skipped_overlap` or `missed_catchup` is a lost tick |
-| `alerts_platform_checks_deferred_total{source}`           | How many checks a full evaluation pool turned away                                                                                                                             |
-| `alerts_platform_checks_unfinished_total{source}`         | How many admitted insight checks reached no outcome                                                                                                                            |
-| `alerts_platform_history_rows_dropped_total{source}`      | How many check rows a failed history write lost                                                                                                                                |
+| Metric                                                    | What it answers                                                                                                                                                                 |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts_platform_checks_total{source,outcome}`            | How many checks the platform decided, and what they decided                                                                                                                     |
+| `alerts_platform_state_transitions_total{source,from,to}` | Which transitions it reached                                                                                                                                                    |
+| `alerts_platform_deliveries_previewed_total{source}`      | How many deliveries it recorded instead of sending                                                                                                                              |
+| `alerts_platform_deliveries_deferred_total{source}`       | How many the payload bound left for a later tick                                                                                                                                |
+| `alerts_platform_outcomes_recorded_total`                 | How many decisions reached the tables                                                                                                                                           |
+| `alerts_platform_batch_duration_ms{source}`               | What one batch key costs                                                                                                                                                        |
+| `alerts_platform_scheduler_lag_ms{source}`                | How far past its due time a check was evaluated                                                                                                                                 |
+| `alerts_platform_discovery_omitted_total{source}`         | How many due batch keys a tick left out under the discovery limit                                                                                                               |
+| `alerts_platform_tick_duration_ms{deadline_reached}`      | How long a tick ran from its scheduled minute. Past 60 s, the schedule skips the next tick                                                                                      |
+| `alerts_platform_tick_start_delay_ms`                     | How late a tick's first workflow task ran after its scheduled minute                                                                                                            |
+| `alerts_platform_tick_keys`                               | How many batch keys a tick's discovery found due, including those its limits left out                                                                                           |
+| `alerts_platform_tick_schedule_actions{outcome}`          | The tick schedule's lifetime counts of started, overlap-skipped and late-dropped ticks, pushed every 5 minutes. A rise in `skipped_overlap` or `missed_catchup` is a lost tick  |
+| `alerts_platform_checks_deferred_total{source}`           | How many checks a full evaluation pool turned away. Insight counts each check once per tick, however many times it polls. Logs counts a batch's checks once, after its last try |
+| `alerts_platform_pool_free_slots{source,pool}`            | How many slots an insight pool (`evaluation` or `chart_render`) had free at each admission attempt. A batch that waits on a full pool adds a sample every poll                  |
+| `alerts_platform_check_missed_ticks{source}`              | How many whole ticks an admitted insight check waited past its due tick. Checks at 2 or more are also logged with their team and configuration id                               |
+| `alerts_platform_checks_unfinished_total{source}`         | How many admitted insight checks reached no outcome                                                                                                                             |
+| `alerts_platform_history_rows_dropped_total{source}`      | How many check rows a failed history write lost                                                                                                                                 |
 
 Histogram buckets are registered in `posthog/temporal/common/worker.py`; a histogram missing from
 `ALERTS_PLATFORM_LATENCY_HISTOGRAM_METRICS` gets Prometheus defaults instead.
@@ -596,6 +653,36 @@ A comparison runs after its check is recorded and the check's deliveries have st
 While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`.
 It runs once, so a worker that shuts down loses only that comparison.
 Watch the evaluation workers' activity slots when the flag widens.
+
+Serving stored series values to checks is a separate rollout, behind the `series-values-serve` flag.
+Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
+The alert code does what that decision says.
+A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
+The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
+A stored day is read only when it was built at least that many hours after it ended.
+A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check whose range reaches today reads the day that ended at the last midnight UTC.
+That day ended less than 24 hours ago, so a value of 24 or more serves no such check.
+With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
+The check can then be served until the next midnight UTC.
+A payload without `kinds` or without `settled_hours` serves nothing.
+A stored count belongs to the types of the properties its filter reads.
+After one of those types changes, the counts stored under the old type are no longer read, and a comparison builds new ones.
+Serving never builds stored values.
+Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
+A served check is not compared.
+It records the outcome `served` on the comparison event.
+A check that was not served although serving is on records the reason in `not_served_reason`.
+A check answered from the serving cache records the outcome of the check that filled the cache.
+When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
+The comparison event is recorded when either flag is on for the project.
+A comparison whose stored read runs out of time records `unavailable` with the reason `query_timed_out`, like one refused for load, and is not reported as an error.
+When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
+Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
+A served check reads a stored day as it was last built.
+Events that arrive after that build are missing from the count until the day is rebuilt.
+Events deleted after that build stay in the count until then.
+Choose `settled_hours` from how late events arrive, and keep it below 24.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
@@ -669,6 +756,24 @@ More slots do not raise these limits:
 3. Add the cap to the sum of slot-holding pools, and check that every region still fits. Add pods before raising a cap past the free slots.
 4. Give the source its own queue if its checks hold a slot for minutes.
 5. Watch `alerts_platform_checks_deferred_total` and scheduler lag for the source while its share grows.
+
+## Occurrence registrar
+
+Appearance alerts read the occurrence registry, `PlatformOccurrence`, and never a source's own store.
+A source that detects new identities itself pushes facts with `record_occurrence`.
+A source that only reports what it saw registers a feed, and the registrar records what the feed saw.
+
+`alerts-platform-register-occurrences-schedule` starts `alerts-platform-register-occurrences` on the registrar queue every minute.
+It uses SKIP overlap, a one-minute catchup window, a ten-minute execution timeout and one workflow attempt.
+The workflow lists each source with a feed and each project with an enabled appearance alert on it, then reads up to eight projects at once.
+Each project's activity reads span after span for up to 60 seconds, so a project that is far behind, such as one seeding its lookback, catches up over several runs.
+
+The registrar runs on a worker of its own because a feed read is a ClickHouse scan that can take its whole query budget.
+On the evaluation queue, that scan would hold a slot a check needs.
+A read the feed cannot finish halves the span the project's cursor keeps, down to five minutes, and a read that finishes doubles it back.
+So a busy project still advances, and a failed run records nothing but leaves the next run a smaller read.
+
+A check reads facts by when the registrar recorded them, not by when they happened, so a fact recorded late is still read by the next check.
 
 ## Held deliveries
 

@@ -792,7 +792,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
@@ -5103,6 +5103,8 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
+    /** Set when the consent page shows the setup step: the server found the person eligible (`posthog/api/oauth/connect_setup_step.py`) and their organization is in the `test` arm of `oauth-connect-setup-step`. */
+    oauth_connect_setup_step?: boolean
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -5494,6 +5496,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -7223,6 +7226,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'

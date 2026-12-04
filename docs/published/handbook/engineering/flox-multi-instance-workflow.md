@@ -428,9 +428,18 @@ It runs the daily worktree cleanup above, and it stops the local ClickHouse cont
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
 The watcher exits when it has nothing left to watch.
 
+At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
+It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process works in it.
+A process in a worktree under the main checkout, such as `.claude/worktrees/`, does not count.
+It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so the code always matches the installed dependencies. To go past that commit, pull and run `flox activate` yourself.
+It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.
+A main checkout on another branch stays as it is.
+Once a day it sends one anonymous event about the main checkout's state (branch is the default or not, commits behind, days since the last commit), which follows the telemetry settings of hogli.
+
 - `hogli watch --status` shows the watcher, its jobs, and the ClickHouse state.
 - `hogli watch --ensure clickhouse` starts ClickHouse by hand.
 - `POSTHOG_CLICKHOUSE_IDLE_STOP_MINUTES` sets the idle window, and `0` turns the stop off.
+- `POSTHOG_MAIN_CHECKOUT_REFRESH=0` turns off the main checkout refresh and its fetch. The daily event still reports the checkout's state.
 - `POSTHOG_WATCH=0` turns off the whole watcher.
 
 ## Quick Setup Script

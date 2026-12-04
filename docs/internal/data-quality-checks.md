@@ -122,6 +122,18 @@ The panel's text follows the check results. It claims that all data quality chec
 
 A project that has no models and no saved views gets the first-view text instead of a status claim.
 
+## For you today
+
+Failing checks appear in "For you today" on the homepage as one row.
+The row counts the enabled, failing checks on live subjects that the viewer can see, by the same visibility rules as the check list.
+The viewer needs query access, and a scoped key also needs `query:read`.
+When an error check fails, the row names the error checks and ranks as P2, below a firing insight alert. Its detail adds the number of warn checks.
+When only warn checks fail, the row names them and has a lower score, so it is the first to drop when the list is full.
+A check whose query could not run (`errored`) does not appear.
+The row opens the Data quality tab with the failing filter selected (`/models?tab=data-quality&status=failing`).
+A viewer without warehouse viewer access cannot open that tab, so their row counts only metric checks.
+One metric links to its own Data quality tab, and several metrics link to the catalog's metrics section.
+
 ## Model detail
 
 Every table node keeps its Lineage tab. Loading the Data quality subject does not wait for the lineage graph.
