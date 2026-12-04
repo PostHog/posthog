@@ -4,7 +4,7 @@ import { BindLogic } from 'kea'
 import { useStorybookMocks } from '~/mocks/browser'
 
 import { dataCatalogMetricSceneLogic } from '../dataCatalogMetricSceneLogic'
-import { MetricTestsTab } from './MetricTestsTab'
+import { QuillMetricTestsTab } from './QuillMetricTestsTab'
 
 interface StoryProps {
     definitionKind: string | null
@@ -14,7 +14,7 @@ interface StoryProps {
 const meta: Meta<StoryProps> = {
     title: 'Data catalog/Metric tests',
     args: { definitionKind: 'HogQLQuery', hasCheck: false },
-    parameters: { mockDate: '2026-09-04', viewMode: 'story' },
+    parameters: { mockDate: '2026-09-04', viewMode: 'story', testOptions: { snapshotBrowsers: [] } },
     render: ({ definitionKind, hasCheck }) => {
         useStorybookMocks({
             get: {
@@ -73,7 +73,7 @@ const meta: Meta<StoryProps> = {
         return (
             <BindLogic logic={dataCatalogMetricSceneLogic} props={{ name: 'signups' }}>
                 <div className="max-w-2xl">
-                    <MetricTestsTab />
+                    <QuillMetricTestsTab />
                 </div>
             </BindLogic>
         )

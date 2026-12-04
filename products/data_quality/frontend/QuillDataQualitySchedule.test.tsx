@@ -4,15 +4,15 @@ import { cleanup, render, screen } from '@testing-library/react'
 
 import { initKeaTests } from '~/test/init'
 
-import { DataQualitySchedule } from './DataQualitySchedule'
 import { dataQualityChecksScheduleRetrieve } from './generated/api'
+import { QuillDataQualitySchedule } from './QuillDataQualitySchedule'
 
 jest.mock('./generated/api', () => ({
     dataQualityChecksScheduleRetrieve: jest.fn(),
     dataQualityChecksSchedulePartialUpdate: jest.fn(),
 }))
 
-describe('DataQualitySchedule', () => {
+describe('QuillDataQualitySchedule', () => {
     beforeEach(() => {
         jest.useFakeTimers()
         jest.setSystemTime(new Date('2026-09-08T12:00:00Z'))
@@ -35,7 +35,7 @@ describe('DataQualitySchedule', () => {
             last_suite_run: null,
         })
 
-        render(<DataQualitySchedule subjectType="metric" subjectId="metric-1" />)
+        render(<QuillDataQualitySchedule subjectType="metric" subjectId="metric-1" />)
 
         const dueNow = await screen.findByText('due now')
         expect(dueNow).toBeInTheDocument()

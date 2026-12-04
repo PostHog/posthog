@@ -5,7 +5,8 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { initKeaTests } from '~/test/init'
 
 import type { DataCatalogMetricApi } from '../generated/api.schemas'
-import { DataCatalogMetricRunResult, MetricDefinition } from './MetricDefinition'
+import { QuillMetricDefinition } from './QuillMetricDefinition'
+import type { DataCatalogMetricRunResult } from './QuillMetricRunResult'
 
 const SOURCE_INSIGHT_ACTION = 'View source insight'
 
@@ -26,7 +27,7 @@ function buildMetric(overrides: Partial<DataCatalogMetricApi> = {}): DataCatalog
 
 function renderDefinition(metric: DataCatalogMetricApi, runResult: DataCatalogMetricRunResult | null = null): void {
     render(
-        <MetricDefinition
+        <QuillMetricDefinition
             metric={metric}
             editingDefinition={false}
             draftMarkdown=""
@@ -43,7 +44,7 @@ function renderDefinition(metric: DataCatalogMetricApi, runResult: DataCatalogMe
     )
 }
 
-describe('MetricDefinition', () => {
+describe('QuillMetricDefinition', () => {
     beforeEach(() => {
         initKeaTests()
     })

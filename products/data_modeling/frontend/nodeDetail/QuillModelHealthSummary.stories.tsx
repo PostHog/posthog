@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { ModelHealthSummary } from './ModelHealthSummary'
+import { QuillModelHealthSummary } from './QuillModelHealthSummary'
 import { QuillModelMetadata } from './QuillModelMetadata'
 
-const meta: Meta<typeof ModelHealthSummary> = {
+const meta: Meta<typeof QuillModelHealthSummary> = {
     title: 'Products/Data modeling/Model health summary',
-    component: ModelHealthSummary,
+    component: QuillModelHealthSummary,
     decorators: [
         (Story) => (
             // The card is width-filling by design, so a story needs a definite column to sit in:
@@ -34,7 +34,7 @@ const meta: Meta<typeof ModelHealthSummary> = {
 }
 export default meta
 
-type Story = StoryObj<typeof ModelHealthSummary>
+type Story = StoryObj<typeof QuillModelHealthSummary>
 
 export const Completed: Story = {}
 export const Failed: Story = {

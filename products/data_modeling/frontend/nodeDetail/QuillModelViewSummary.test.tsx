@@ -1,10 +1,10 @@
 import { render } from '@testing-library/react'
 
-import { ModelViewSummary } from './ModelViewSummary'
+import { QuillModelViewSummary } from './QuillModelViewSummary'
 
-describe('ModelViewSummary', () => {
+describe('QuillModelViewSummary', () => {
     it('updates the downstream count after a translation extension replaces its text nodes', () => {
-        const { container, rerender } = render(<ModelViewSummary downstreamCount={3} lineageUrl="#lineage" />)
+        const { container, rerender } = render(<QuillModelViewSummary downstreamCount={3} lineageUrl="#lineage" />)
         const link = container.querySelector('a')!
         expect(link.textContent).toBe('3 models')
         const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
@@ -18,7 +18,7 @@ describe('ModelViewSummary', () => {
             text.parentNode!.replaceChild(translated, text)
         }
 
-        rerender(<ModelViewSummary downstreamCount={1} lineageUrl="#lineage" />)
+        rerender(<QuillModelViewSummary downstreamCount={1} lineageUrl="#lineage" />)
 
         expect(container.querySelector('a')!.textContent).toBe('1 model')
     })
