@@ -3,14 +3,14 @@ import '@testing-library/jest-dom'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BindLogic } from 'kea'
-import { router } from 'kea-router'
 
 import { dashboardLogic } from 'scenes/dashboard/dashboardLogic'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { AccessControlLevel, DashboardType } from '~/types'
+import { AccessControlLevel, DashboardType, SidePanelTab } from '~/types'
 
 import { addInsightToDashboardLogic } from './addInsightToDashboardModalLogic'
 import { EmptyDashboardComponent } from './EmptyDashboardComponent'
@@ -76,29 +76,22 @@ describe('EmptyDashboardComponent', () => {
         return { logic }
     }
 
-    async function openBuildItMyselfMenu(): Promise<void> {
-        await userEvent.click(document.querySelector('[data-attr="dashboard-add-dropdown"]')!)
-    }
-
     it('reserves space for dashboard controls while loading', () => {
         render(<EmptyDashboardComponent loading canEdit />)
 
         expect(document.querySelector('[data-attr="dashboard-loading-controls"]')).toBeInTheDocument()
     })
 
-    it('shows clear paths to add a chart or create one with PostHog AI', () => {
+    it('offers only adding a chart or starting with a prompt', () => {
         const { logic } = renderEmptyState()
 
-        expect(screen.getByText('Build your dashboard')).toBeInTheDocument()
-        expect(
-            screen.getByText(
-                'Add a chart from your library, or start with a question about what matters to your product.'
-            )
-        ).toBeInTheDocument()
+        expect(screen.getByText('Every great dashboard starts with one tile')).toBeInTheDocument()
         expect(screen.getByText('Add a chart')).toBeInTheDocument()
-        expect(screen.getByText('Build it myself')).toBeInTheDocument()
-        expect(screen.getByText('or View Web Analytics')).toBeInTheDocument()
-        expect(screen.getByText('What do you want to learn?')).toBeInTheDocument()
+        expect(screen.getByText('Start with a prompt')).toBeInTheDocument()
+        expect(screen.queryByText('Write SQL')).not.toBeInTheDocument()
+        expect(screen.queryByText('Build it myself')).not.toBeInTheDocument()
+        expect(screen.queryByText('or View Web Analytics')).not.toBeInTheDocument()
+        expect(screen.queryByText('What do you want to learn?')).not.toBeInTheDocument()
 
         logic.unmount()
     })
@@ -113,14 +106,12 @@ describe('EmptyDashboardComponent', () => {
         logic.unmount()
     })
 
-    it('opens the SQL editor with the current dashboard selected without opening the picker', async () => {
+    it('opens PostHog AI when Start with a prompt is clicked', async () => {
         const { logic } = renderEmptyState()
 
-        await userEvent.click(screen.getByText('Write SQL'))
+        await userEvent.click(screen.getByText('Start with a prompt'))
 
-        expect(router.values.location.pathname).toContain('/sql')
-        expect(router.values.searchParams.dashboard).toBe(MOCK_DASHBOARD.id)
-        expect(addInsightToDashboardLogic.values.addInsightToDashboardModalVisible).toBe(false)
+        expect(sidePanelStateLogic.values.selectedTab).toBe(SidePanelTab.Max)
 
         logic.unmount()
     })
@@ -130,40 +121,12 @@ describe('EmptyDashboardComponent', () => {
         { canEdit: true, userAccessLevel: AccessControlLevel.Viewer },
     ])('disables creation with canEdit=$canEdit and access=$userAccessLevel', async (opts) => {
         const { logic } = renderEmptyState(opts)
-        const initialLocation = router.values.location.pathname
 
-        expect(document.querySelector('[data-attr="dashboard-add-dropdown"]')).toHaveAttribute('aria-disabled', 'true')
-        expect(document.querySelector('[data-attr="dashboard-write-sql"]')).toHaveAttribute('aria-disabled', 'true')
-        await userEvent.click(screen.getByText('Write SQL'))
-        expect(router.values.location.pathname).toBe(initialLocation)
-
-        logic.unmount()
-    })
-
-    it('shows the shared dashboard add options in the Build it myself menu', async () => {
-        const { logic } = renderEmptyState()
-
-        await openBuildItMyselfMenu()
-
-        expect(screen.getByText('Content')).toBeInTheDocument()
-        expect(screen.getByText('Charts')).toBeInTheDocument()
-        expect(screen.getByText('Add text')).toBeInTheDocument()
-        expect(screen.getByText('Image')).toBeInTheDocument()
-        expect(screen.getByText('Button')).toBeInTheDocument()
-        expect(screen.getByText('Widget')).toBeInTheDocument()
-        expect(screen.queryByText('BETA')).not.toBeInTheDocument()
-        expect(screen.queryByText('NEW')).not.toBeInTheDocument()
-
-        logic.unmount()
-    })
-
-    it('opens the add widget modal when Widget is clicked', async () => {
-        const { logic } = renderEmptyState()
-
-        await openBuildItMyselfMenu()
-        await userEvent.click(screen.getByText('Widget'))
-
-        expect(logic.values.addWidgetModalOpen).toBe(true)
+        expect(document.querySelector('[data-attr="dashboard-add-graph-header"]')).toHaveAttribute(
+            'aria-disabled',
+            'true'
+        )
+        expect(document.querySelector('[data-attr="dashboard-start-with-ai"]')).toHaveAttribute('aria-disabled', 'true')
 
         logic.unmount()
     })

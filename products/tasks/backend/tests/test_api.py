@@ -101,6 +101,7 @@ from products.tasks.backend.logic.services.connection_token import (
     get_sandbox_jwt_public_key,
     reset_sandbox_jwt_key_cache,
 )
+from products.tasks.backend.logic.services.model_catalogue import GatewayModel
 from products.tasks.backend.logic.services.sandbox_pricing import ComputeRateCard
 from products.tasks.backend.logic.services.staged_artifacts import (
     RUN_ARTIFACT_TTL_DAYS,
@@ -4957,6 +4958,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
         lookup = "products.tasks.backend.logic.services.prompt_model_switch"
         with (
+            patch(
+                "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+                return_value=(
+                    GatewayModel(id="claude-opus-4-8", owned_by="anthropic", context_window=200_000),
+                    GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000),
+                ),
+            ),
             patch(f"{lookup}.prompt_model_switch_enabled", return_value=True),
             patch("products.tasks.backend.logic.model_override.build_ai_gateway_openai_client") as build,
         ):
@@ -7946,8 +7954,8 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         [
             ("origin_omitted", {}, "user"),
             ("user_created", {"origin_product": "user_created"}, "user"),
-            ("error_tracking", {"origin_product": "error_tracking"}, "error_tracking"),
-            ("loop", {"origin_product": "loop"}, "loop"),
+            ("mcp_analytics", {"origin_product": "mcp_analytics"}, "mcp_analytics"),
+            ("hogdesk", {"origin_product": "hogdesk"}, "hogdesk"),
             ("posthog_ai", {"origin_product": "posthog_ai"}, "posthog_ai"),
         ]
     )
@@ -7961,8 +7969,7 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         self.assertEqual((task.profile, task.options, task.source_kind), (profile_key, None, None))
 
     def test_an_origin_only_create_without_a_public_profile_is_refused_like_a_reserved_origin(self) -> None:
-        with patch("products.tasks.backend.presentation.serializers.public_profile_for_origin", return_value=None):
-            response = self._create(origin_product="error_tracking")
+        response = self._create(origin_product="error_tracking")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "origin_product")
@@ -9027,6 +9034,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "stream_presence_gated": False,
                     "stream_thin_tail": False,
                     "snapshot_external_id": "im-attacker",
+                    "snapshot_pending_delete_external_id": "im-another-teams-image",
                     "snapshot_kind": "directory",
                     "snapshot_mount_path": "/tmp/workspace",
                     "same_run_resume": False,
@@ -9107,6 +9115,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["stream_presence_gated"] is True
         assert run.state["stream_thin_tail"] is True
         assert run.state["snapshot_external_id"] == "im-real"
+        assert "snapshot_pending_delete_external_id" not in run.state
         assert run.state["snapshot_kind"] == "directory"
         assert run.state["snapshot_mount_path"] == "/tmp"
         assert run.state["same_run_resume"] is True
@@ -12618,6 +12627,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     '{"notification":{"method":"_posthog/legacy_event","params":{"source":"ancestor"}}}',
                     '{"notification":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message"}}}}',
                 ],
+                "logs/",
             ),
             (
                 "unchained_returns_only_own_log",
@@ -12625,6 +12635,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {},
                 '{"hello":"world"}\n',
                 ['{"hello":"world"}'],
+                "logs/",
             ),
             (
                 "skips_missing_ancestor_logs",
@@ -12632,6 +12643,15 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {"a": None},
                 '{"only":"b"}\n',
                 ['{"only":"b"}'],
+                "logs/",
+            ),
+            (
+                "run_scope_returns_only_own_log",
+                True,
+                {"a": '{"source":"ancestor"}\n'},
+                '{"source":"own"}\n',
+                ['{"source":"own"}'],
+                "log_entries?scope=run",
             ),
         ]
     )
@@ -12643,6 +12663,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         ancestor_logs: dict[str, str | None],
         own_log: str,
         expected_lines: list[str],
+        path: str,
         mock_read,
     ):
         task = self.create_task()
@@ -12659,7 +12680,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         mock_read.side_effect = fake_read
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/{path}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.content.decode("utf-8").splitlines(), expected_lines)
 
@@ -17062,6 +17083,39 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         task.refresh_from_db()
         self.assertEqual((task.state or {}).get("mobile_push_user_ids", []), [self.user.id] if acknowledged else [])
 
+    @parameterized.expand(
+        [
+            ("task_scope_only", ["task:write"], status.HTTP_403_FORBIDDEN),
+            ("with_project_write", ["task:write", "project:write"], status.HTTP_200_OK),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    def test_command_persistent_approval_requires_project_write(self, _name, scopes, expected_status, mock_post):
+        reset_sandbox_jwt_key_cache()
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "req-4", "result": {"resolved": True}})
+        task = self.create_task()
+        run = self._create_run_with_sandbox(task)
+        api_key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Approver", secure_value=hash_key_value(api_key_value), scopes=scopes
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {api_key_value}")
+
+        response = client.post(
+            self._command_url(task, run),
+            {
+                "jsonrpc": "2.0",
+                "method": "permission_response",
+                "params": {"requestId": "perm-1", "optionId": "allow", "confirmPersistentApproval": True},
+                "id": "req-4",
+            },
+            format="json",
+        )
+
+        assert (response.status_code, mock_post.called) == (expected_status, expected_status == status.HTTP_200_OK)
+
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_proxies_set_config_option(self, mock_post):
@@ -20552,24 +20606,60 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
+    GATEWAY_MODELS = (
+        GatewayModel(id="claude-opus-5-5", owned_by="anthropic", context_window=1_000_000),
+        GatewayModel(id="moonshotai/kimi-k3.1-pro", owned_by="moonshotai", context_window=1_048_576),
+        GatewayModel(id="titan-express", owned_by="bedrock", context_window=8_000),
+    )
+
     @parameterized.expand([("paid", True), ("free", False)])
     @override_settings(DEBUG=False)
-    def test_returns_catalog_models_marked_by_plan(self, plan: str, opus_allowed: bool):
+    def test_returns_routable_gateway_models_marked_by_plan(self, plan: str, opus_allowed: bool):
         self.organization.available_product_features = (
             [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if plan == "paid" else []
         )
         self.organization.save()
 
-        response = self.client.get("/api/projects/@current/tasks/models/")
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=self.GATEWAY_MODELS,
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         models = {m["model"]: m for m in response.json()["models"]}
-        self.assertNotIn("claude-opus-4-7", models)
+        # Bedrock has no runtime adapter, so `titan-express` can't be offered.
+        self.assertEqual(list(models), ["claude-opus-5-5", "moonshotai/kimi-k3.1-pro"])
         self.assertEqual(models["claude-opus-5-5"]["runtime_adapter"], "claude")
+        self.assertEqual(models["claude-opus-5-5"]["display_name"], "Claude Opus 5.5")
         self.assertEqual(models["claude-opus-5-5"]["context_window"], 1_000_000)
         self.assertIn("max", models["claude-opus-5-5"]["supported_efforts"])
         self.assertIs(models["claude-opus-5-5"]["allowed"], opus_allowed)
         self.assertIs(models["moonshotai/kimi-k3.1-pro"]["allowed"], True)
+
+    def test_unreachable_cache_yields_an_empty_catalogue_rather_than_an_error(self):
+        # The cache is an optimization in front of the gateway; if Redis is down the endpoint still has to
+        # answer with the documented empty catalogue rather than 500 every caller.
+        with patch(
+            "products.tasks.backend.logic.services.gateway_models.cache.get",
+            side_effect=RuntimeError("redis down"),
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"models": []})
+
+    def test_unreachable_gateway_yields_an_empty_catalogue_rather_than_an_error(self):
+        # `list_gateway_models` swallows gateway failures into an empty tuple; the endpoint must pass
+        # that through so a client falls back to its own default instead of showing an error state.
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=(),
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"models": []})
 
 
 class TestTaskSerializerResponseRoundTrip(BaseTaskAPITest):

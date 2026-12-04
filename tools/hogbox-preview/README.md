@@ -57,7 +57,7 @@ print(url)  # https://pen-….boxes.hogland.dev.posthog.dev/  (stable across reb
    It serves `/static/*` from `staticfiles/` and sends all other requests to web, so asset requests do not use Django threads.
    A non-frontend PR copies `staticfiles/` out of the image. A file that is not there falls through to Django.
 8. **Self-telemetry** - the preview sends its own data to its demo project, so its product pages show real data from the preview itself.
-   Analytics: web runs with `SELF_CAPTURE=1`. posthog-js sends to the preview's own origin, the backend sends to `static-proxy`, and Caddy routes capture and flag paths to `capture` and `feature-flags`. `ingestion-general` writes the events to ClickHouse.
+   Analytics: web runs with `SELF_CAPTURE=1`. posthog-js sends to the preview's own origin, the backend sends to `static-proxy`, and Caddy routes capture and flag paths to `capture` and `feature-flags`. The ingestion consumers and processors write the events to ClickHouse, and persons go through the personhog services.
    Logs, traces and metrics: web, the temporal worker and the Node services export OTLP to `otel-collector`. The collector also reads every container's log file. It sends everything to `capture-logs` with the demo project's token, and `ingestion-logs`, `ingestion-traces` and `ingestion-metrics` write it to ClickHouse.
    The collector skips the telemetry pipeline's own containers, so their logs do not feed back into themselves.
 

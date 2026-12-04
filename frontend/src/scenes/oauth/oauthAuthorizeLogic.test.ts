@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { decodeParams, router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -15,7 +16,7 @@ import type { MockSignature } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 import { AppContext } from '~/types'
 
-import { describeOAuthError, oauthAuthorizeLogic } from './oauthAuthorizeLogic'
+import { SETUP_STEP_TIMEOUT_MS, describeOAuthError, oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 
 describe('oauthAuthorizeLogic', () => {
     let logic: ReturnType<typeof oauthAuthorizeLogic.build>
@@ -274,6 +275,19 @@ describe('oauthAuthorizeLogic', () => {
             'comment',
         ])
         expect(logic.values.effectiveScopes).toEqual(['openid'])
+    })
+
+    it.each([
+        { requested: ['openid', 'insight:read'], expected: false },
+        { requested: ['openid', 'insight:write'], expected: true },
+        { requested: ['openid', 'insight:read', 'comment:read'], expected: true },
+        { requested: ['openid', 'email', 'insight:read'], expected: true },
+    ])('identifies additional access for $requested', ({ requested, expected }) => {
+        logic.actions.setScopes(requested)
+        logic.actions.setEarlierGrant(['openid', 'insight:read'], { scoped_teams: [22], scoped_organizations: [] })
+        logic.actions.setOauthAuthorizationValues({ access_type: 'teams', scoped_teams: [22] })
+
+        expect(logic.values.isStepUp).toBe(expected)
     })
 
     it('clamps an optional write above a required read floor to the floor, never below', () => {
@@ -663,6 +677,116 @@ describe('oauthAuthorizeLogic', () => {
             } finally {
                 window.POSTHOG_APP_CONTEXT = original
             }
+        })
+    })
+
+    describe('setup step for a new connector signup', () => {
+        let grantRequests: Record<string, any>[]
+
+        // No `redirect_to` in the response, so the logic does not navigate the test page away.
+        const recordGrant: MockSignature = async ({ request }) => {
+            grantRequests.push((await request.json()) as Record<string, any>)
+            return [200, {}]
+        }
+
+        const mountWithSetupStep = (enabled: boolean | undefined): void => {
+            logic.unmount()
+            window.POSTHOG_APP_CONTEXT = {
+                ...window.POSTHOG_APP_CONTEXT,
+                oauth_connect_setup_step: enabled,
+            } as AppContext
+            logic = oauthAuthorizeLogic()
+            logic.mount()
+        }
+
+        beforeEach(() => {
+            grantRequests = []
+            useMocks({ post: { '/oauth/authorize/': recordGrant } })
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+            jest.restoreAllMocks()
+        })
+
+        it.each([
+            { enabled: undefined, showsStep: false },
+            { enabled: false, showsStep: false },
+            { enabled: true, showsStep: true },
+        ])('with the step set to $enabled, authorizing shows the step: $showsStep', async ({ enabled, showsStep }) => {
+            mountWithSetupStep(enabled)
+
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            expect(logic.values.setupStepVisible).toBe(showsStep)
+            expect(grantRequests).toHaveLength(showsStep ? 0 : 1)
+        })
+
+        it('grants access once the person leaves the step', async () => {
+            mountWithSetupStep(true)
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            await expectLogic(logic, () => logic.actions.leaveSetupStep('github')).toFinishAllListeners()
+
+            expect(grantRequests).toEqual([expect.objectContaining({ allow: true })])
+        })
+
+        it.each([
+            { leftWith: null, exit: 'timeout' },
+            { leftWith: 'github' as const, exit: 'github' },
+        ])(
+            'with the step open for five minutes after leaving with $leftWith, grants access once with exit $exit',
+            async ({ leftWith, exit }) => {
+                jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+                mountWithSetupStep(true)
+                logic.actions.submitOauthAuthorization()
+                await jest.advanceTimersByTimeAsync(0)
+                expect(logic.values.setupStepVisible).toBe(true)
+                if (leftWith) {
+                    logic.actions.leaveSetupStep(leftWith)
+                }
+
+                await jest.advanceTimersByTimeAsync(SETUP_STEP_TIMEOUT_MS)
+                jest.useRealTimers()
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.setupStepExit).toBe(exit)
+                expect(grantRequests).toHaveLength(1)
+            }
+        )
+
+        it.each([
+            { name: 'after the step', enabled: true, exit: 'github' as const, reported: true },
+            { name: 'without the step', enabled: false, exit: null, reported: false },
+        ])('reports leaving for the app $name: $reported', async ({ enabled, exit, reported }) => {
+            const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+            mountWithSetupStep(enabled)
+            if (exit) {
+                await expectLogic(logic, () => logic.actions.leaveSetupStep(exit)).toFinishAllListeners()
+            }
+
+            logic.actions.setRedirecting('https://example.com/callback?code=test-auth-code')
+
+            expect(capture.mock.calls.filter(([event]) => event === 'oauth_setup_step_redirected')).toEqual(
+                reported
+                    ? [['oauth_setup_step_redirected', expect.objectContaining({ exit }), { transport: 'sendBeacon' }]]
+                    : []
+            )
+        })
+
+        it('returns to the consent form when the grant fails, and grants on the next authorize', async () => {
+            jest.spyOn(lemonToast, 'error').mockImplementation(jest.fn())
+            useMocks({ post: { '/oauth/authorize/': () => [400, { error: 'invalid_scope' }] } })
+            mountWithSetupStep(true)
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+
+            await expectLogic(logic, () => logic.actions.leaveSetupStep('skip')).toFinishAllListeners()
+            expect(logic.values.setupStepVisible).toBe(false)
+
+            useMocks({ post: { '/oauth/authorize/': recordGrant } })
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+            expect(logic.values.setupStepVisible).toBe(false)
+            expect(grantRequests).toHaveLength(1)
         })
     })
 

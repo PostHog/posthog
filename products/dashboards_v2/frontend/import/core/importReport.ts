@@ -1,16 +1,14 @@
 import { slugify } from 'lib/utils/strings'
 
+import { MAX_TILE_ROWS } from '../../dashboard/document/dashboardSchema'
 import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard/document/dashboardTypes'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
-import type { ChartConfig, ChartTarget } from '../../panels/chart/chartSpec'
-import { barSpec } from '../../panels/chart/viz/bar/barSpec'
-import { lineSpec } from '../../panels/chart/viz/line/lineSpec'
-import { metricSpec } from '../../panels/chart/viz/metric/metricSpec'
+import { BUILT_IN_VIZ_SPECS, type ChartConfig, type ChartTarget } from '../../panels/chart/chartSpec'
 import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import type { PanelQuery } from '../../query/querySchema'
 
-export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic'
+export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'posthog' | 'dashboards-v2'
 
 /**
  * - `mapped`: the tile shows what it showed before.
@@ -35,11 +33,12 @@ export interface ImportRequirements {
     logStreams: string[]
 }
 
-/** A dashboard variable. Boards have no variables yet, so each query uses the value it was saved with. */
+/** A dashboard variable. With `filter`, it became a variable filter; otherwise queries use the value it was saved with. */
 export interface ImportedVariable {
     name: string
     kind: string
     value?: string
+    filter?: boolean
 }
 
 export interface ImportReport {
@@ -104,6 +103,8 @@ export function reportBuilder(source: ImportSource): ReportBuilder {
         },
     }
 }
+
+export const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
 export function tileCounts(report: ImportReport): Record<TileStatus, number> {
     const counts: Record<TileStatus, number> = { mapped: 0, partial: 0, unsupported: 0 }
@@ -202,24 +203,23 @@ export function isBoardTime(end: string): boolean {
 
 const MIN_SIZES: Record<string, { minW: number; minH: number }> = {
     markdown: markdownSpec.size,
-    line: lineSpec.size,
-    bar: barSpec.size,
-    metric: metricSpec.size,
+    ...Object.fromEntries(BUILT_IN_VIZ_SPECS.map((spec) => [spec.type, spec.size])),
 }
 
 /**
- * A tile at least as big as its panel allows. Growing a tile can make it overlap the next one, which loading the
- * board settles by moving tiles down.
+ * A tile at least as big as its panel allows, and no taller than a board allows. Growing a tile can make it overlap
+ * the next one, which loading the board settles by moving tiles down.
  */
 export function importedTile(id: string, place: TilePlace, panel: Tile['panel']): Tile {
     const kind = panel.type === 'chart' ? (panel as ContentPanel<ChartConfig>).config.viz.type : panel.type
     const min = MIN_SIZES[kind]
     if (!min) {
-        return { id, place, panel }
+        return { id, place: { ...place, h: Math.min(place.h, MAX_TILE_ROWS) }, panel }
     }
     const w = Math.max(place.w, min.minW)
     const x = Math.min(place.x, GRID.columns - w)
-    return { id, place: { x, y: place.y, w, h: Math.max(place.h, min.minH) }, panel }
+    const h = Math.min(Math.max(place.h, min.minH), MAX_TILE_ROWS)
+    return { id, place: { x, y: place.y, w, h }, panel }
 }
 
 /** A record lookup that ignores inherited names such as `constructor`, since keys come from untrusted exports. */
@@ -239,5 +239,5 @@ export function int(value: unknown, fallback: number, { positive = false }: { po
 }
 
 /** The report line for a chart type boards can't draw yet, shown as the nearest one they can. */
-export const shownAs = (chart: string, as: 'bars' | 'lines' | 'a number'): string =>
+export const shownAs = (chart: string, as: 'bars' | 'lines' | 'a number' | 'a table'): string =>
     `There is no ${chart} yet, so it shows as ${as}.`
