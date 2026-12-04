@@ -1280,6 +1280,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
+            StaticCohortRemovalBusy,
             delete_cohort_member,
             get_static_cohort_size,
             is_person_in_cohort,
@@ -1340,6 +1341,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         except Person.DoesNotExist:
             return False
+        except StaticCohortRemovalBusy:
+            # A busy table is expected, not a defect, so error tracking does not receive it.
+            raise
         except Exception as err:
             logger.exception(
                 "Failed to remove user from cohort",

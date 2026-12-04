@@ -14,10 +14,11 @@ from django.db import DEFAULT_DB_ALIAS, InterfaceError, OperationalError, connec
 from django.utils import timezone
 
 import structlog
-from clickhouse_driver.errors import SocketTimeoutError
+from clickhouse_driver.errors import ServerException, SocketTimeoutError
 from dateutil import parser
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework.exceptions import ValidationError
+from rest_framework import status
+from rest_framework.exceptions import APIException, ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.constants import (
@@ -36,6 +37,7 @@ from posthog.hogql.visitor import clone_expr
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.clickhouse.query_tagging import Feature, tag_queries, tags_context
 from posthog.constants import PropertyOperatorType
 from posthog.exceptions import (
@@ -853,6 +855,19 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
     sync_execute(INSERT_PERSON_STATIC_COHORT, persons, settings=insert_settings)
 
 
+# The cluster sets `number_of_mutations_to_throw = 1`, so ClickHouse rejects this delete while any other mutation on the
+# table is unfinished. The delays add up to a few seconds because an API request waits on them.
+STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0, 4.0)
+
+
+class StaticCohortRemovalBusy(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "static_cohort_removal_busy"
+    default_detail = "This cohort is busy. Try again in a few seconds."
+    # DRF's exception handler sends this as the Retry-After header.
+    wait = 5
+
+
 def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int):
     remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
 
@@ -862,6 +877,9 @@ def remove_people_from_static_cohort(
 ):
     """Remove people from a static cohort in ClickHouse, in one mutation. A delete per person can pass the table's
     limit on unfinished mutations.
+
+    While ClickHouse rejects the delete for that limit, it retries after each of
+    STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS, then raises StaticCohortRemovalBusy.
 
     Uses DELETE FROM with mutations_sync=0 and lightweight_deletes_sync=0 to avoid replica
     synchronization issues when some replicas are inactive. In tests, uses synchronous mutations
@@ -895,15 +913,32 @@ def remove_people_from_static_cohort(
             "lightweight_deletes_sync": "0",
         }
 
-    sync_execute(
-        DELETE_PERSON_FROM_STATIC_COHORT,
-        {
-            "person_ids": [str(person_uuid) for person_uuid in person_uuids],
-            "cohort_id": cohort_id,
-            "team_id": team_id,
-        },
-        settings=ch_settings,
-    )
+    params = {
+        "person_ids": [str(person_uuid) for person_uuid in person_uuids],
+        "cohort_id": cohort_id,
+        "team_id": team_id,
+    }
+    for delay in (*STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS, None):
+        try:
+            sync_execute(DELETE_PERSON_FROM_STATIC_COHORT, params, settings=ch_settings)
+            return
+        except ServerException as error:
+            if error.code != TOO_MANY_MUTATIONS:
+                raise
+            if delay is None:
+                logger.warning(
+                    "person_static_cohort kept rejecting the delete for unfinished mutations, giving up",
+                    cohort_id=cohort_id,
+                    team_id=team_id,
+                )
+                raise StaticCohortRemovalBusy() from error
+            logger.info(
+                "person_static_cohort rejected the delete for unfinished mutations, waiting to retry",
+                cohort_id=cohort_id,
+                team_id=team_id,
+                delay_seconds=delay,
+            )
+            time.sleep(delay)
 
 
 def get_static_cohort_size(
