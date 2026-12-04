@@ -998,15 +998,9 @@ def materialized_view_read_scopes(
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.data_modeling.backend.facade.api import get_saved_query_sql  # noqa: PLC0415
 
-    saved_query = DataWarehouseSavedQuery.objects.filter(team_id=team_id, id=saved_query_id).first()
-    if saved_query is None:
-        return None
-    try:
-        return saved_query.sql
-    except Exception:
-        return None
+    return get_saved_query_sql(team_id, saved_query_id)
 
 
 def _reads_tables_the_walk_cannot_name(
