@@ -9353,6 +9353,8 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
+    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    adGroupTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
