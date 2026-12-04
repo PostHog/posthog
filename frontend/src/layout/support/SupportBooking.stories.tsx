@@ -3,7 +3,7 @@ import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 import type { Decorator, Meta, StoryObj } from '@storybook/react'
 import { useState } from 'react'
 
-import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
@@ -29,8 +29,8 @@ import { getTaskActivityListUrl, getTaskChannelsListUrl } from 'products/tasks/f
 import { getTodayHighlightsRetrieveUrl, getTodayPulsePinsRetrieveUrl } from 'products/today/frontend/generated/api'
 import type { HighlightsApi } from 'products/today/frontend/generated/api.schemas'
 
+import { SupportBookingCallout } from './SupportBookingCallout'
 import { LemonSupportBookingCard } from './SupportBookingCard'
-import { SupportBookingDialog } from './SupportBookingDialog'
 
 const bookingLinkSelector = '[data-attr="onboarding-booking-link"]'
 const popupSelector = '[data-attr="onboarding-booking-popup"]'
@@ -93,8 +93,11 @@ function StandalonePopup(): JSX.Element {
     const [open, setOpen] = useState(true)
     return (
         <div className="flex min-h-screen items-center justify-center">
-            {!open && <LemonButton onClick={() => setOpen(true)}>Show booking popup</LemonButton>}
-            <SupportBookingDialog open={open} onClose={() => setOpen(false)} />
+            {open ? (
+                <SupportBookingCallout onClose={() => setOpen(false)} />
+            ) : (
+                <Button onClick={() => setOpen(true)}>Show booking popup</Button>
+            )}
         </div>
     )
 }

@@ -8,7 +8,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { supportBookingPopupClaimCreate } from 'products/growth/frontend/generated/api'
 
-import { SupportBookingDialog } from './SupportBookingDialog'
+import { SupportBookingCallout } from './SupportBookingCallout'
 
 export function SupportBookingPopup(): JSX.Element | null {
     const { user } = useValues(userLogic)
@@ -32,7 +32,7 @@ export function SupportBookingPopup(): JSX.Element | null {
     return <OrganizationBookingPopup key={organizationId} organizationId={organizationId} />
 }
 
-function OrganizationBookingPopup({ organizationId }: { organizationId: string }): JSX.Element {
+function OrganizationBookingPopup({ organizationId }: { organizationId: string }): JSX.Element | null {
     const claim = useRef<ReturnType<typeof supportBookingPopupClaimCreate> | null>(null)
     const [open, setOpen] = useState(false)
 
@@ -52,5 +52,5 @@ function OrganizationBookingPopup({ organizationId }: { organizationId: string }
         }
     }, [organizationId])
 
-    return <SupportBookingDialog open={open} onClose={() => setOpen(false)} />
+    return open ? <SupportBookingCallout onClose={() => setOpen(false)} /> : null
 }

@@ -4,6 +4,7 @@ import posthog from 'posthog-js'
 import { type ReactElement, type ReactNode, useEffect, useId } from 'react'
 
 import { LemonButton, Tooltip } from '@posthog/lemon-ui'
+import { Text } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -41,20 +42,14 @@ const team = [
 ]
 
 export const SUPPORT_BOOKING_TITLE = 'Talk to the PostHog team'
+const bookingDescription = 'Get advice on what to track and how to get more out of the data you already collect.'
 
 type BookingPlacement = 'support_panel' | 'popup'
 
-export function LemonSupportBookingCard({
-    className,
-    placement = 'support_panel',
-}: {
-    className?: string
-    placement?: BookingPlacement
-}): JSX.Element {
+export function LemonSupportBookingCard({ className }: { className?: string }): JSX.Element {
     return (
         <SupportBookingCard
             className={className}
-            placement={placement}
             renderProfile={(trigger, content) => (
                 <Tooltip title={content} openOnClick interactive>
                     {trigger}
@@ -62,7 +57,7 @@ export function LemonSupportBookingCard({
             )}
             renderAction={(href, onClick) => (
                 <LemonButton
-                    type={placement === 'popup' ? 'primary' : 'secondary'}
+                    type="secondary"
                     fullWidth
                     center
                     to={href}
@@ -107,14 +102,20 @@ export function SupportBookingCard({
     return (
         <section
             className={clsx(
-                'flex flex-col gap-3',
-                !isPopup && 'rounded-lg border border-primary bg-surface-secondary p-3',
+                'flex flex-col',
+                isPopup ? 'gap-2' : 'gap-3 rounded-lg border border-primary bg-surface-secondary p-3',
                 className
             )}
         >
             <ul className="isolate m-0 flex list-none -space-x-2 p-0">
                 {team.map(({ name, portrait, background, bio }, index) => (
-                    <li key={name} className="group/portrait relative z-0 size-9 shrink-0 hover:z-10 focus-within:z-10">
+                    <li
+                        key={name}
+                        className={clsx(
+                            'group/portrait relative z-0 shrink-0 hover:z-10 focus-within:z-10',
+                            isPopup ? 'size-8' : 'size-9'
+                        )}
+                    >
                         {renderProfile(
                             <button
                                 type="button"
@@ -139,12 +140,16 @@ export function SupportBookingCard({
                     </li>
                 ))}
             </ul>
-            <div>
-                {!isPopup && <h3 className="m-0 text-sm font-semibold">{SUPPORT_BOOKING_TITLE}</h3>}
-                <p className={clsx('m-0 text-secondary', isPopup ? 'text-sm' : 'mt-1 text-xs')}>
-                    Get advice on what to track and how to get more out of the data you already collect.
-                </p>
-            </div>
+            {isPopup ? (
+                <Text size="xs" variant="muted">
+                    {bookingDescription}
+                </Text>
+            ) : (
+                <div>
+                    <h3 className="m-0 text-sm font-semibold">{SUPPORT_BOOKING_TITLE}</h3>
+                    <p className="m-0 mt-1 text-xs text-secondary">{bookingDescription}</p>
+                </div>
+            )}
             {renderAction('https://calendly.com/posthog-onboarding-team', () =>
                 posthog.capture('onboarding-book-call-clicked', { placement })
             )}
