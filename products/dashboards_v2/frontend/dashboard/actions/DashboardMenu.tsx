@@ -91,6 +91,30 @@ function useDashboardActions(): MenuAction[] {
         if (colorTheme) {
             actions.push(colorTheme)
         }
+        const tooltipsReason = disabledReasonFor('setHoverTooltips')
+        const hoverTooltips = dashboard.hoverTooltips ?? 'single'
+        actions.push({
+            key: 'hover-tooltips',
+            label: 'Hover tooltips',
+            dataAttr: 'dashboard-v2-hover-tooltips',
+            group: 'display',
+            disabledReason: tooltipsReason,
+            choice: true,
+            submenu: (
+                [
+                    ['single', 'Hovered chart only'],
+                    ['all', 'Every chart at that time'],
+                ] as const
+            ).map(([tooltips, label]) => ({
+                key: tooltips,
+                label,
+                dataAttr: 'dashboard-v2-hover-tooltips-item',
+                disabledReason: tooltipsReason,
+                checked: hoverTooltips === tooltips,
+                keepOpen: true,
+                onSelect: () => onEdit({ edit: 'setHoverTooltips', tooltips }),
+            })),
+        })
         if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',

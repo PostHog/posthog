@@ -33,11 +33,13 @@ from products.replay_vision.backend.scanner_draft import (
     _MAX_BASELINE_EVENTS,
     _MAX_OUTPUT_TOKENS,
     DraftError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
     _build_user_content,
     _business_context,
     _CandidateEvent,
     _draft_query,
+    _drafted_targeting,
     _events_for_goal,
     _existing_scanners,
     _ExistingScanner,
@@ -355,9 +357,12 @@ class TestGenerate:
         with patch(f"{_MODULE}.time.monotonic", side_effect=[0.0, failure_seconds]):
             if expected_calls == 1:
                 with pytest.raises(DraftError):
-                    _generate(user_content="goal", team_id=1, distinct_id="u")
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
             else:
-                assert _generate(user_content="goal", team_id=1, distinct_id="u").name == "Billing give-up"
+                assert (
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False).name
+                    == "Billing give-up"
+                )
 
         assert generate.call_count == expected_calls
 
@@ -366,7 +371,7 @@ class TestGenerate:
         generate = self._mock_client(mock_client_cls, [RuntimeError("blip"), RuntimeError("blip")])
 
         with pytest.raises(DraftError):
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_count == 2
 
@@ -375,17 +380,39 @@ class TestGenerate:
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u")
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_args.kwargs["config"].max_output_tokens == _MAX_OUTPUT_TOKENS
         assert generate.call_args.kwargs["config"].thinking_config is None
+
+    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    def test_the_scope_flag_picks_which_prompt_the_model_sees(self, mock_client_cls):
+        # With a scope carrying the experiment, the prompt must stop telling the model to answer
+        # with the retired type. `_answer_format` would rewrite it to a summarizer, discarding the
+        # scale or vocabulary a scored or classified goal asked for.
+        response = MagicMock(text=_draft().model_dump_json())
+        generate = self._mock_client(mock_client_cls, [response, response])
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=True)
+        scoped = generate.call_args.kwargs["config"].system_instruction
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
+        legacy = generate.call_args.kwargs["config"].system_instruction
+
+        assert "Pick it whenever you set filter_experiment" in legacy
+        assert "Pick it whenever you set filter_experiment" not in scoped
+        assert "does not change which type you pick" in scoped
+        # The filter's own rule has to move with the type paragraph, or the scoped prompt tells the
+        # model both that the filter picks the type and that it does not.
+        assert "Setting it means scanner_type is" in legacy
+        assert "Setting it means scanner_type is" not in scoped
 
     @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
     def test_a_thinking_budget_reaches_the_model_config(self, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u", thinking_budget=512)
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False, thinking_budget=512)
 
         assert generate.call_args.kwargs["config"].thinking_config.thinking_budget == 512
 
@@ -400,7 +427,7 @@ class TestGenerate:
         self._mock_client(mock_client_cls, [truncated])
 
         with pytest.raises(DraftError) as caught:
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert caught.value.reason == "output_truncated"
 
@@ -517,6 +544,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
             "sampling_rate": 1.0,
             "model": "gemini-3-flash-preview",
             "estimated_monthly_observations": 300,
+            "scope": None,
             **expected_spend,
         }
 
@@ -1375,7 +1403,7 @@ class TestFinalizeExperiments:
     _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
     _OTHER = _MatchedExperiment(name="Pricing page test", experiment_id=12, variants=("control", "cheaper"))
 
-    def _finalize(self, pinned=None, **overrides):
+    def _finalize(self, pinned=None, scope_enabled=False, **overrides):
         return _finalize(
             _draft(**overrides),
             allowed_pages=[],
@@ -1383,6 +1411,7 @@ class TestFinalizeExperiments:
             team_id=1,
             allowed_experiments=[self._EXPERIMENT, self._OTHER],
             pinned_experiment=pinned,
+            scope_enabled=scope_enabled,
         )
 
     @parameterized.expand(
@@ -1439,6 +1468,215 @@ class TestFinalizeExperiments:
         assert draft.scanner_type == "experiment"
         assert draft.scanner_config["experiment_id"] == 11
         assert draft.scanner_config["variants"] == variants
+
+
+class TestFinalizeExperimentsUnderScope:
+    _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
+
+    def _finalize(self, pinned=None, pinned_variants=None, **overrides):
+        return _finalize(
+            _draft(**overrides),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[self._EXPERIMENT],
+            pinned_experiment=pinned,
+            pinned_variants=pinned_variants,
+            scope_enabled=True,
+        )
+
+    def test_a_chosen_experiment_the_scope_cannot_hold_is_refused_rather_than_widened(self):
+        # The filter gave up its exposure clause for the scope to carry, so a dropped scope leaves
+        # nothing holding the scan to the experiment the person picked.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        with pytest.raises(UnrepresentableChosenScopeError) as refused:
+            _finalize(
+                _draft(filter_experiment="Wide"),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[wide],
+                pinned_experiment=wide,
+                scope_enabled=True,
+            )
+
+        assert refused.value.experiment_name == "Wide"
+
+    def test_a_chosen_experiment_is_watched_even_when_its_name_is_padded(self):
+        # A name is stored verbatim and the grounding lookup strips it, so re-reading the person's
+        # own pick by name would drop it and the draft would watch every session.
+        padded = _MatchedExperiment(name=" Checkout ", experiment_id=14, variants=("control", "test"))
+        draft = _finalize(
+            _draft(filter_experiment="something else"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[padded],
+            pinned_experiment=padded,
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["experiment_id"] == 14
+
+    def test_an_experiment_the_model_chose_still_widens(self):
+        # Nobody asked for this one by name, so an unsavable wizard is the worse outcome.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[wide],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", {}),
+            ("classifier", "classifier", {"tags": ["Browsing", "Purchasing"], "multi_label": False}),
+            ("scorer", "scorer", {"scale_min": 1, "scale_max": 5, "scale_label": "Effort"}),
+            ("summarizer", "summarizer", {"length": "medium"}),
+            # Not an answer format: it named a sweep, which the scope now names instead.
+            ("experiment", "summarizer", {}),
+        ]
+    )
+    def test_a_grounded_experiment_keeps_the_answer_format_and_moves_to_a_scope(self, scanner_type, expected, config):
+        # The create API refuses the experiment type with the flag on, so a draft that still picked
+        # it would open the wizard on a scanner the save rejects.
+        draft = self._finalize(scanner_type=scanner_type, filter_experiment="AI creation flow", **config)
+
+        assert draft.scanner_type == expected
+        assert "experiment_id" not in draft.scanner_config
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    def test_a_narrowed_list_is_not_the_full_variant_set(self):
+        # `variants_source` describes the list, which is what the API documents it as: only a list
+        # that was the full set is extended on launch. A guessed subset labelled that way would be
+        # widened past the variants the draft was costed against.
+        draft = self._finalize(filter_experiment="AI creation flow", filter_experiment_variant="test")
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_variant_a_person_pinned_stays_theirs(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=("test",))
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_pinned_experiment_with_no_picked_variant_watches_every_variant(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=())
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    @parameterized.expand(
+        [
+            # A variant key comes from the flag's JSONB filters, where nothing bounds its length.
+            ("key_too_long", ("control", "x" * 401)),
+            ("too_many_variants", tuple(f"v{i}" for i in range(129))),
+            # The flag stores a key verbatim and the scope serializer trims it, so these save as a
+            # key the experiment does not define, or as blank.
+            ("padded_key", ("control", " test ")),
+            ("blank_key", ("control", "   ")),
+        ]
+    )
+    def test_a_scope_the_api_would_refuse_widens_to_every_session(self, _name, variants):
+        # Opening the wizard on a scanner the save rejects is worse than watching every session and
+        # still asking the goal's question.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=13, variants=variants)
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    def test_a_refused_scope_puts_a_dead_event_back_rather_than_scanning_everything(self):
+        # The refused scope leaves no store narrowing to the experiment, so dropping the dead event
+        # inverts the query exactly as it does with no experiment at all.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=15, variants=tuple(f"v{i}" for i in range(200)))
+        with patch(f"{_MODULE}.logger.warning") as warn:
+            draft = _finalize(
+                _draft(filter_experiment="Wide", filter_events=["billing_limit_set"]),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[experiment],
+                excluded_events={"billing_limit_set"},
+                scope_enabled=True,
+            )
+
+        assert draft.scope is None
+        assert draft.query is not None
+        assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
+        assert warn.call_args.kwargs["scans_every_session"] is False
+
+    def test_a_variant_the_flag_repeats_is_watched_once(self):
+        # Nothing makes a flag's variant keys unique, and the API refuses a repeat, so a duplicate
+        # would open the wizard on a scope the save rejects.
+        experiment = _MatchedExperiment(name="Dupes", experiment_id=14, variants=("control", "test", "control"))
+        draft = _finalize(
+            _draft(filter_experiment="Dupes"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["variants"] == ["control", "test"]
+
+    def test_costing_reads_the_experiment_off_the_scope(self):
+        # The budget is solved against the sessions the scanner will watch. Reading targeting from
+        # `scanner_config`, which no longer carries it under the flag, would size the scanner
+        # against every session the filters match.
+        draft = self._finalize(filter_experiment="AI creation flow")
+
+        assert _drafted_targeting(draft) == {"experiment_id": 11, "variants": ["control", "test"]}
+
+    def test_no_grounded_experiment_leaves_the_draft_without_a_scope(self):
+        draft = self._finalize(scanner_type="monitor", filter_experiment="Some other test")
+
+        assert draft.scanner_type == "monitor"
+        assert draft.scope is None
+
+    def test_an_experiment_with_no_variants_widens_rather_than_drafting_a_refused_scope(self):
+        draft = _finalize(
+            _draft(filter_experiment="Variantless"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[_MatchedExperiment(name="Variantless", experiment_id=12, variants=())],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
 
 
 class TestFinalize:
