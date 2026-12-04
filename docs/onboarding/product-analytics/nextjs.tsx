@@ -365,8 +365,8 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                             </Tab.Panel>
                             <Tab.Panel>
                                 <Markdown>
-                                    For the Pages router, import `createPostHog` from `@posthog/next/pages` and pass the
-                                    request context to `getPostHog(ctx)` inside `getServerSideProps`:
+                                    For the Pages router, import `createPostHog` from `@posthog/next/pages`, then call
+                                    `getPostHog(ctx)` in `getServerSideProps` or `getPostHog(req, res)` in API routes:
                                 </Markdown>
                                 <CodeBlock
                                     blocks={[
@@ -399,6 +399,29 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                                                             showNewDashboard: flags.isEnabled('new-dashboard'),
                                                         },
                                                     }
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                                <Markdown>You can also use `getPostHog(req, res)` in Pages router API routes:</Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'pages/api/example.ts',
+                                            code: dedent`
+                                                import type { NextApiRequest, NextApiResponse } from 'next'
+                                                import { getPostHog } from '@/lib/posthog'
+
+                                                export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+                                                    const posthog = await getPostHog(req, res)
+
+                                                    posthog.capture({
+                                                        event: 'event_name',
+                                                    })
+
+                                                    res.status(200).json({ success: true })
                                                 }
                                             `,
                                         },

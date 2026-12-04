@@ -98,7 +98,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 />
                                 <Markdown>
                                     {dedent`
-                                        Then call \`evaluateFlags()\` on the request-scoped client. In the Pages router, pass \`ctx\` to \`getPostHog(ctx)\` inside \`getServerSideProps\`:
+                                        Then call \`evaluateFlags()\` on the request-scoped client. In the Pages router, pass \`ctx\` to \`getPostHog(ctx)\` inside \`getServerSideProps\` (or \`getPostHog(req, res)\` in API routes):
                                     `}
                                 </Markdown>
                                 <CodeBlock

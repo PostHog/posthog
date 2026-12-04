@@ -125,6 +125,10 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 />
                             </Tab.Panel>
                             <Tab.Panel>
+                                <Markdown>
+                                    Pass `ctx` to `getPostHog(ctx)` in `getServerSideProps`, or `getPostHog(req, res)`
+                                    in Pages router API routes (`pages/api/*.ts`).
+                                </Markdown>
                                 <Markdown>**Basic flag implementation**</Markdown>
                                 <CodeBlock
                                     blocks={[
