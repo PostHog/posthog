@@ -39,7 +39,7 @@ export function ScannerStatusNote({
     status: ScannerStatus
     onSaved: (saved: ReplayScannerApi) => void
 }): JSX.Element | null {
-    const { turnOn, turnOffFreeOnly, turnOnPaid, saving } = useScannerSave(scanner.id, onSaved)
+    const { turnOn, turnOffFreeOnly, saving } = useScannerSave(scanner.id, onSaved)
 
     if (!NOTE_KINDS.has(status.kind) && !isOffForAReason(status)) {
         return null
@@ -79,7 +79,7 @@ export function ScannerStatusNote({
             case 'off':
                 switch (status.reason) {
                     case 'free_credits_used':
-                        return turnOnAction('Turn off free credits only', turnOnPaid)
+                        return turnOnAction('Turn off free credits only')
                     case 'no_ai_consent':
                         return turnOnAction('Allow AI analysis')
                     case 'creator_lost_access':

@@ -13,7 +13,6 @@ import { saveScannerEnabled } from './saveScannerEnabled'
 export interface ScannerSave {
     turnOn: () => Promise<void>
     turnOffFreeOnly: () => Promise<void>
-    turnOnPaid: () => Promise<void>
     saving: boolean
 }
 
@@ -47,12 +46,6 @@ export function useScannerSave(scannerId: string, onSaved: (saved: ReplayScanner
                 (teamId) => visionScannersPartialUpdate(teamId, scannerId, { free_only: false }),
                 "Couldn't turn off free credits only"
             ),
-        // Turning back on after free credits ran out means paying past them, so free-only mode goes first.
-        turnOnPaid: () =>
-            run(async (teamId) => {
-                await visionScannersPartialUpdate(teamId, scannerId, { free_only: false })
-                return saveScannerEnabled(teamId, scannerId, true)
-            }, "Couldn't turn on the scanner"),
         saving,
     }
 }

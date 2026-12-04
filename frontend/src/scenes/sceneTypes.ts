@@ -170,6 +170,8 @@ export enum Scene {
     ReplayVisionScanner = 'ReplayVisionScanner',
     ReplayVisionScannerEditor = 'ReplayVisionScannerEditor',
     ReplayVisionObservation = 'ReplayVisionObservation',
+    ReplayVisionSearch = 'ReplayVisionSearch',
+    ReplayVisionUsage = 'ReplayVisionUsage',
     ResourceTransfer = 'ResourceTransfer',
     RealTimeUsage = 'RealTimeUsage',
     SqlVariableEdit = 'SqlVariableEdit',
@@ -437,6 +439,8 @@ export const sceneToAccessControlResourceType: Partial<
     [Scene.ReplayVisionScanner]: AccessControlResourceType.ReplayScanner,
     [Scene.ReplayVisionScannerEditor]: AccessControlResourceType.ReplayScanner,
     [Scene.ReplayVisionObservation]: AccessControlResourceType.ReplayScanner,
+    [Scene.ReplayVisionSearch]: AccessControlResourceType.ReplayScanner,
+    [Scene.ReplayVisionUsage]: AccessControlResourceType.ReplayScanner,
 
     // Toolbar
     [Scene.ToolbarLaunch]: AccessControlResourceType.Toolbar,
