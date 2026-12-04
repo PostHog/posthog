@@ -25,12 +25,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib import (
-    error as urlerror,
-    request as urlrequest,
-)
 
 import yaml
+import requests
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parents[3]
@@ -90,19 +87,23 @@ def evidence_dir() -> Path:
     return path
 
 
-def load_state() -> dict[str, Any]:
-    path = run_dir() / "state.json"
+def load_state(directory: Path | None = None) -> dict[str, Any]:
+    path = (directory or run_dir()) / "state.json"
     return json.loads(path.read_text()) if path.exists() else {}
 
 
 def save_state(state: dict[str, Any]) -> None:
     path = run_dir() / "state.json"
-    path.write_text(json.dumps(state, indent=2))
-    path.chmod(0o600)
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps(state, indent=2))
+    staged.chmod(0o600)
+    os.replace(staged, path)
 
 
-def write_evidence(name: str, payload: Any) -> Path:
-    path = evidence_dir() / name
+def write_evidence(name: str, payload: Any, directory: Path | None = None) -> Path:
+    evidence = directory / "evidence" if directory else evidence_dir()
+    evidence.mkdir(parents=True, exist_ok=True)
+    path = evidence / name
     path.write_text(json.dumps(payload, indent=2, default=str) if not isinstance(payload, str) else payload)
     return path
 
@@ -112,16 +113,11 @@ def http(method: str, url: str, body: Any = None, token: str | None = None, time
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urlrequest.Request(url, data=data, method=method, headers=headers)
     try:
-        with urlrequest.urlopen(req, timeout=timeout) as response:
-            raw = response.read()
-            status = response.status
-    except urlerror.HTTPError as http_error:
-        raw = http_error.read()
-        status = http_error.code
-    except (urlerror.URLError, OSError) as connection_error:
+        response = requests.request(method, url, data=data, headers=headers, timeout=timeout)
+    except requests.RequestException as connection_error:
         return 0, {"error": str(connection_error)}
+    raw, status = response.content, response.status_code
     try:
         return status, json.loads(raw) if raw else None
     except json.JSONDecodeError:
@@ -130,12 +126,10 @@ def http(method: str, url: str, body: Any = None, token: str | None = None, time
 
 def http_raw(url: str, timeout: float = 30) -> tuple[int, bytes]:
     try:
-        with urlrequest.urlopen(url, timeout=timeout) as response:
-            return response.status, response.read()
-    except urlerror.HTTPError as http_error:
-        return http_error.code, http_error.read()
-    except (urlerror.URLError, OSError):
+        response = requests.get(url, timeout=timeout)
+    except requests.RequestException:
         return 0, b""
+    return response.status_code, response.content
 
 
 def git(*args: str) -> str:
@@ -290,21 +284,21 @@ def wait_ready(timeout: int) -> int:
         "ses-standin": f"{SES_STANDIN}/_standin/health",
         "maildev": f"{MAILDEV}/email",
     }
-    pending = dict(probes)
-    while pending and time.monotonic() < deadline:
-        for name, url in list(pending.items()):
-            if answers(name, url)[0]:
+    announced: set[str] = set()
+    down = list(probes)
+    synced = False
+    while time.monotonic() < deadline:
+        down = [name for name, url in probes.items() if not answers(name, url)[0]]
+        for name in probes:
+            if name not in down and name not in announced:
                 print(f"ready: {name}")
-                del pending[name]
-        if pending:
-            time.sleep(10)
-    while not pending and tenant_read_age() is None and time.monotonic() < deadline:
-        time.sleep(10)
-    if not pending:
-        if tenant_read_age() is None:
-            pending["tenant-sync"] = "GetTenant on the SES stand-in"
-        else:
+                announced.add(name)
+        synced = tenant_read_age() is not None
+        if not down and synced:
             print("ready: tenant-sync")
+            break
+        time.sleep(10)
+    pending = down + ([] if synced else ["tenant-sync"])
     if pending:
         print(f"not ready after {timeout}s: {', '.join(pending)}. The last lines of each unit's log:")
         for tail in unit_log_tails():
@@ -315,7 +309,8 @@ def wait_ready(timeout: int) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    state = load_state()
+    directory = run_dir()
+    state = load_state(directory)
     checks: list[dict[str, Any]] = []
 
     def check(name: str, ok: bool, detail: str) -> None:
@@ -342,7 +337,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     )
 
     phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
-    ours = str(run_dir() / "phrocs.yaml")
+    ours = str(directory / "phrocs.yaml")
     check("stack-owner", ours in phrocs, f"phrocs runs {'this run' if ours in phrocs else 'another config'}: {ours}")
 
     launched_from = state.get("repo_root")
@@ -376,7 +371,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         check("test-sender", True, "not seeded yet: run `control seed`")
 
-    path = write_evidence(f"doctor-{stamp()}.json", checks)
+    path = write_evidence(f"doctor-{stamp()}.json", checks, directory)
     for item in checks:
         print(f"{'ok  ' if item['ok'] else 'FAIL'} {item['check']}: {item['detail']}")
     print(f"evidence: {path}")
@@ -540,7 +535,11 @@ def cmd_send(args: argparse.Namespace) -> int:
             "groups": {},
             "project": {"id": team, "name": "Default project", "url": f"{DJANGO}/project/{team}"},
             "source": {"name": workflow["name"], "url": f"{DJANGO}/project/{team}"},
-            "variables": {variable["key"]: variable.get("default") for variable in workflow.get("variables") or []},
+            "variables": {
+                variable["key"]: variable.get("default")
+                for variable in workflow.get("variables") or []
+                if isinstance(variable, dict) and variable.get("key")
+            },
         },
         "mock_async_functions": False,
         "current_action_id": state["action_id"],
@@ -608,11 +607,15 @@ def select_send(args: argparse.Namespace, sends: list[dict[str, Any]]) -> dict[s
     return send
 
 
-def acceptances_for(message_id: str | None, subject: str) -> list[dict[str, Any]]:
+def acceptances_for(message_id: str | None, subject: str, since: str | None) -> list[dict[str, Any]]:
     records = standin_records()
     if message_id:
         return [record for record in records if record["message_id"] == message_id]
-    matches = [record for record in records if record["subject"] == subject]
+    matches = [
+        record
+        for record in records
+        if record["subject"] == subject and (since is None or record["received_at"] >= since)
+    ]
     if len(matches) > 1:
         raise ControlError(
             f"{len(matches)} SES acceptances share the subject '{subject}': give each send a unique subject"
@@ -622,13 +625,16 @@ def acceptances_for(message_id: str | None, subject: str) -> list[dict[str, Any]
 
 def cmd_check(args: argparse.Namespace) -> int:
     state = load_state()
-    send = None if args.subject else select_send(args, state.get("sends", []))
+    if args.subject is not None and not args.subject.strip():
+        raise ControlError("--subject is empty: pass the subject of the send to check")
+    send = None if args.subject is not None else select_send(args, state.get("sends", []))
     subject = send["subject"] if send else args.subject
     message_id = send.get("message_id") if send else None
+    since = send.get("sent_at") if send else None
 
     deadline = time.monotonic() + args.wait
     while True:
-        accepted = acceptances_for(message_id, subject)
+        accepted = acceptances_for(message_id, subject, since)
         message_ids = {record["message_id"] for record in accepted}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
@@ -703,17 +709,18 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         if not state.get("api_key"):
             failures.append("the workflow is not archived, and the run state has no API key to archive it")
         else:
-            status, _ = http(
+            status, body = http(
                 "PATCH",
                 f"{DJANGO}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
                 {"status": "archived"},
                 state["api_key"],
             )
-            print(f"workflow archived: HTTP {status}")
-            if status == 200:
+            archived = status == 200 and isinstance(body, dict) and body.get("status") == "archived"
+            print(f"archive request: HTTP {status}, workflow {'archived' if archived else 'not archived'}")
+            if archived:
                 state["workflow_archived"] = True
             else:
-                failures.append(f"archiving the workflow answered HTTP {status}")
+                failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
     archive_failed = bool(failures) and bool(state.get("api_key"))
     phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
     if archive_failed:
@@ -773,7 +780,7 @@ def main() -> None:
         if args.command == "doctor":
             sys.exit(args.func(args))
         with run_lock():
-            if args.command != "launch" and CURRENT.exists():
+            if args.command != "launch":
                 require_this_checkout(load_state())
             code = args.func(args)
         sys.exit(code)

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs control_workflows.py with the repository's Python, inside Flox when the shell is not already in it.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
