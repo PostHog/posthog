@@ -627,6 +627,8 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
         },
         submitAiQuery: () => {
             if (!values.dataProcessingAccepted) {
+                // Stop a still-running suggestion typewriter, so approval sends the prompt the user held.
+                cache.disposables.dispose('suggestionTyping')
                 posthog.capture('homepage ai consent required')
                 actions.requireAiConsent()
                 return
