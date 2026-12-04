@@ -296,7 +296,7 @@ class TestSCIMAPI(APILicensedTest):
             ),
             self.captureOnCommitCallbacks(execute=True),
         ):
-            self.config.delete()
+            IdentityProviderConfig.objects.only("id").get(pk=self.config.pk).delete()
             assert token_cache.get(cache_key) is not None
 
         assert (token_cache.get(cache_key) is None) == redis_available

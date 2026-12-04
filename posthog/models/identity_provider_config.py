@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Optional, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import connection, models
-from django.db.models.signals import post_delete
+from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 
 import structlog
@@ -358,8 +358,8 @@ class IdentityProviderConfig(ModelActivityMixin, UUIDModel):
         return bool(self.id_jag_issuer_url)
 
 
-@receiver(post_delete, sender=IdentityProviderConfig)
-def evict_deleted_idp_scim_verification(
+@receiver(pre_delete, sender=IdentityProviderConfig)
+def evict_idp_scim_verification_on_delete(
     sender: type[IdentityProviderConfig], instance: IdentityProviderConfig, using: str, **kwargs: object
 ) -> None:
     evict_scim_token_verification(instance.id, instance.scim_bearer_token, using=using)
