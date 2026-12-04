@@ -1,5 +1,5 @@
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { countPendingTrigger, hasLeftFrequencyCapHold } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
+import { HeldFrequencyCapLines, frequencyCapHoldLines } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import {
     HogFlowPersonLookup,
     hogFlowPersonLookup,
@@ -12,31 +12,11 @@ import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
-import { FrequencyCapLine } from '../services/messaging/recipient-preferences.service'
-import {
-    CyclotronJobInvocation,
-    CyclotronJobInvocationHogFlow,
-    CyclotronJobInvocationResult,
-    HogFlowInvocationContext,
-} from '../types'
+import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
 import { createCanceledInvocationResult, createInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
-
-// Read before the run executes, which replaces the current action state in place.
-export function frequencyCapHoldLines(
-    invocations: CyclotronJobInvocation[]
-): Map<string, { teamId: number; line: FrequencyCapLine }> {
-    const lines = new Map<string, { teamId: number; line: FrequencyCapLine }>()
-    for (const item of invocations) {
-        const line = (item.state as HogFlowInvocationContext | undefined)?.currentAction?.frequencyCapHoldLine
-        if (line) {
-            lines.set(item.id, { teamId: item.teamId, line })
-        }
-    }
-    return lines
-}
 
 type LoadHogFlowsResult = {
     loadedInvocations: CyclotronJobInvocationHogFlow[]
@@ -56,28 +36,17 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
     ): Promise<CyclotronJobInvocationResult[]> {
         const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
-        const executed = await Promise.all(
-            loadedInvocations.map((item) => this.hogFlowInvocationRunner.executeInBatch(item))
-        )
+        const executed = await Promise.all(loadedInvocations.map((item) => this.hogFlowExecutor.execute(item)))
         const results = [...canceledResults, ...executed]
-        await this.releaseLeftFrequencyCapHolds(heldLines, results)
-        results.forEach(countPendingTrigger)
+        await this.hogFlowInvocationRunner.finalizeResults(heldLines, results)
         return results
     }
 
     protected async releaseLeftFrequencyCapHolds(
-        heldLines: Map<string, { teamId: number; line: FrequencyCapLine }>,
+        heldLines: HeldFrequencyCapLines,
         results: CyclotronJobInvocationResult[]
     ): Promise<void> {
-        const resultsById = new Map(results.map((result) => [result.invocation.id, result]))
-        await Promise.all(
-            [...heldLines].map(async ([id, { teamId, line }]) => {
-                // A run dropped while loading has no result and leaves its step too.
-                if (hasLeftFrequencyCapHold(line, resultsById.get(id))) {
-                    await this.recipientPreferencesService.releaseFrequencyCapHold(teamId, line)
-                }
-            })
-        )
+        await this.hogFlowInvocationRunner.releaseLeftFrequencyCapHolds(heldLines, results)
     }
 
     protected async hogFlowsFor(invocations: CyclotronJobInvocation[]): Promise<Record<HogFlow['id'], HogFlow | null>> {

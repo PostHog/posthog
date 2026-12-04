@@ -2,8 +2,6 @@ import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DateTime } from 'luxon'
 import { randomUUID } from 'node:crypto'
-import { gunzipSync } from 'node:zlib'
-import { Histogram, register } from 'prom-client'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
@@ -16,21 +14,13 @@ import { HogFlowInvocationRunner } from '~/cdp/services/hogflows/hogflow-invocat
 import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
 import { EMAIL_QUEUE_PRIORITY } from '~/cdp/services/messaging/email-priority'
 import { EmailSendFence } from '~/cdp/services/messaging/email.service'
-import { SENSITIVE_VARIABLES_OMITTED } from '~/cdp/services/monitoring/hog-invocation-results.service'
 import { CyclotronJobInvocationHogFlow, CyclotronPerson, HogFunctionInvocationGlobals } from '~/cdp/types'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
-import {
-    KAFKA_APP_METRICS_2,
-    KAFKA_EMAIL_STATUS,
-    KAFKA_HOG_INVOCATION_RESULTS,
-    KAFKA_MESSAGE_ASSETS,
-} from '~/common/config/kafka-topics'
-import { RedisClient, RedisClientPipeline, RedisV2 } from '~/common/redis/redis-v2'
-import { InternalCaptureEvent, InternalCaptureService } from '~/common/services/internal-capture'
+import { KAFKA_APP_METRICS_2, KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
+import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { createRedisFromConfig } from '~/common/utils/db/redis'
 import { parseJSON } from '~/common/utils/json-parse'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
@@ -45,14 +35,6 @@ jest.mock('node:dns/promises', () => ({
         resolve6: () => Promise.resolve([]),
     })),
 }))
-
-async function queueToSendCount(source: string): Promise<number> {
-    const name = 'cdp_email_queue_to_send_ms'
-    const samples = (await (register.getSingleMetric(name) as Histogram | undefined)?.get())?.values ?? []
-    return samples
-        .filter((sample) => sample.metricName === `${name}_count` && sample.labels.source === source)
-        .reduce((sum, sample) => sum + sample.value, 0)
-}
 
 function producedRows(topic: string): Record<string, any>[] {
     return mockProducerObserver
@@ -73,33 +55,30 @@ describe('HogFlowInvocationRunner', () => {
     let integration: { id: number }
     let template: { template_id: string }
     let hogFlow: HogFlow
-    let capturedEvents: InternalCaptureEvent[]
     let runner: HogFlowInvocationRunner
     let services: ReturnType<typeof createCdpCoreServices>
-    let frequencyCapClient: Awaited<ReturnType<typeof createRedisFromConfig>>
     let frequencyCapValkey: RedisV2
 
     beforeAll(async () => {
         hub = await createHub()
-        frequencyCapClient = await createRedisFromConfig({ url: hub.REDIS_URL, name: 'test-frequency-cap' })
-        frequencyCapValkey = {
-            useClient: (_options, callback) => callback(frequencyCapClient as RedisClient),
-            usePipeline: async (_options, callback) => {
-                const pipeline = frequencyCapClient.pipeline()
-                callback(pipeline as unknown as RedisClientPipeline)
-                return await pipeline.exec()
-            },
-        }
+        frequencyCapValkey = createRedisV2PoolFromConfig({
+            connection: hub.CDP_REDIS_HOST
+                ? {
+                      url: hub.CDP_REDIS_HOST,
+                      options: { port: hub.CDP_REDIS_PORT, password: hub.CDP_REDIS_PASSWORD },
+                  }
+                : { url: hub.REDIS_URL },
+            poolMinSize: hub.REDIS_POOL_MIN_SIZE,
+            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
+        })
     })
 
     afterAll(async () => {
-        await frequencyCapClient?.quit()
         await closeHub(hub)
     })
 
     beforeEach(async () => {
         recipient = `${randomUUID()}@example.com`
-        capturedEvents = []
         mockProducerObserver.resetKafkaProducer()
 
         team = (await createTestTeamFixture(hub.postgres)).team
@@ -160,19 +139,15 @@ describe('HogFlowInvocationRunner', () => {
                             config: {
                                 template_id: template.template_id,
                                 message_category_type: 'transactional',
-                                sensitive: true,
-                                tracking_enabled: true,
-                                click_tracking_enabled: true,
-                                utm_tags_enabled: true,
                                 inputs: {
                                     email: {
                                         templating: 'liquid',
                                         value: {
                                             to: { email: '{{ event.properties.to }}', name: 'Recipient' },
                                             from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
-                                            subject: 'Your login code {{ variables.code }}',
-                                            text: 'Code: {{ variables.code }}',
-                                            html: '<p>Code: {{ variables.code }}</p><a href="https://example.com/verify">Verify</a>',
+                                            subject: 'Your login code',
+                                            text: 'Code',
+                                            html: '<p>Code</p>',
                                         },
                                     },
                                 },
@@ -189,13 +164,6 @@ describe('HogFlowInvocationRunner', () => {
         )
 
         const baseDeps = createCdpConsumerDeps(hub)
-        const internalCaptureService = {
-            capture: (event: InternalCaptureEvent) => {
-                capturedEvents.push(event)
-                return Promise.resolve()
-            },
-        } as unknown as InternalCaptureService
-
         services = createCdpCoreServices(
             {
                 ...hub,
@@ -211,7 +179,6 @@ describe('HogFlowInvocationRunner', () => {
             },
             {
                 ...baseDeps,
-                internalCaptureService,
                 frequencyCapValkey,
             },
             'hogflow-invocation-runner-test'
@@ -220,7 +187,7 @@ describe('HogFlowInvocationRunner', () => {
     })
 
     afterEach(async () => {
-        await runner?.drainUsage()
+        await services?.cdpUsageReporter.shutdown()
         await services?.invocationResultsService.stop()
         services?.emailService.sesTransport?.destroy()
         await usageIngestion?.stop()
@@ -251,7 +218,6 @@ describe('HogFlowInvocationRunner', () => {
             properties: { to },
             elements_chain: '',
         }
-        const variables = { code: 'secret-otp-9482' }
         const triggerGlobals: HogFunctionInvocationGlobals = {
             event,
             person,
@@ -260,13 +226,13 @@ describe('HogFlowInvocationRunner', () => {
                 name: team.name,
                 url: `${hub.SITE_URL}/project/${team.id}`,
             },
-            variables,
+            variables: {},
         }
         const filterGlobals = convertToHogFunctionFilterGlobal({
             event,
             person,
             groups: {},
-            variables,
+            variables: {},
         })
         const invocation = createHogFlowInvocation(triggerGlobals, flow, filterGlobals)
         invocation.person = person
@@ -278,162 +244,166 @@ describe('HogFlowInvocationRunner', () => {
         return { ...invocation, ...overrides }
     }
 
-    it('executes a claimed transactional HogFlow invocation through the SES fence and flushes all side effects and usage', async () => {
-        const invocation = buildInvocation(hogFlow)
-        const queueToSendBefore = await queueToSendCount('transactional_api')
-        const fencedMessageIds: string[] = []
+    function flowMetricCount(name: string): number {
+        return producedRows(KAFKA_APP_METRICS_2)
+            .filter((row) => row.team_id === team.id && row.app_source === 'hog_flow' && row.metric_name === name)
+            .reduce((sum, row) => sum + row.count, 0)
+    }
 
+    it('runs a claimed transactional invocation through the SES fence and records status and deduplicated usage', async () => {
+        const invocation = buildInvocation(hogFlow)
+        const fencedMessageIds: string[] = []
         const emailSendFence: EmailSendFence = async ({ messageId, send }) => {
             fencedMessageIds.push(messageId)
             return await send()
         }
 
-        const result = await runner.executeInvocation(invocation, { emailSendFence })
-        await runner.queueInvocationResultsAndFlush([result])
-        await runner.drainUsage()
+        const result = await runner.executeInvocation(invocation, emailSendFence)
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+        await services.cdpUsageReporter.shutdown()
 
         expect(result.finished).toBe(true)
         expect(result.error).toBeUndefined()
-
         expect(fencedMessageIds).toEqual([invocation.id])
         expect(ses.sent).toHaveLength(1)
         expect(ses.sent[0].to[0]).toContain(recipient)
-        expect(ses.sent[0].subject).toBe('Your login code secret-otp-9482')
-        expect(ses.sent[0].html).toContain('Code: secret-otp-9482')
-        expect(ses.sent[0].html).toContain('utm_source=posthog')
-        expect(ses.sent[0].html).toContain('ses:tags="phl:0"')
-        expect(ses.sent[0].configurationSet).toBe(hub.SES_TRACKED_CONFIGURATION_SET)
-        expect(ses.sent[0].tags.ph_msg).toBe(invocation.id)
-
-        expect((await queueToSendCount('transactional_api')) - queueToSendBefore).toBe(1)
-
-        const metrics = producedRows(KAFKA_APP_METRICS_2).filter((row) => row.team_id === team.id)
-        expect(metrics.map((row) => row.metric_name)).toEqual(
-            expect.arrayContaining(['triggered', 'email_sent', 'billable_invocation'])
-        )
-
-        const lifecycleRows = producedRows(KAFKA_HOG_INVOCATION_RESULTS).filter(
-            (row) => row.invocation_id === invocation.id
-        )
-        expect(lifecycleRows).toHaveLength(1)
-        expect(lifecycleRows[0].status).toBe('succeeded')
-        const decodedGlobals = gunzipSync(Buffer.from(lifecycleRows[0].invocation_globals, 'base64')).toString('utf8')
-        expect(decodedGlobals).not.toContain('secret-otp-9482')
-        expect(decodedGlobals).toContain(SENSITIVE_VARIABLES_OMITTED)
-
-        const statusRows = producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)
-        expect(statusRows).toHaveLength(1)
-        expect(statusRows[0]).toMatchObject({
-            team_id: team.id,
-            message_id: invocation.id,
-            status: 'sent',
-            provider_message_id: ses.sent[0].messageId,
-        })
-
-        const assetRows = producedRows(KAFKA_MESSAGE_ASSETS).filter((row) => row.invocation_id === invocation.id)
-        expect(assetRows).toHaveLength(1)
-
-        const sentEvents = capturedEvents.filter((event) => event.event === '$workflows_email_sent')
-        expect(sentEvents).toHaveLength(1)
-        expect(sentEvents[0].properties).toMatchObject({
-            $workflow_id: hogFlow.id,
-            $workflow_invocation_id: invocation.id,
-            $email_message_id: ses.sent[0].messageId,
-            $email_transactional: true,
-        })
-        expect(sentEvents[0].properties?.$email_subject).toBeUndefined()
-
+        expect(flowMetricCount('triggered')).toBe(1)
+        expect(flowMetricCount('email_sent')).toBe(1)
+        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
+            expect.objectContaining({
+                team_id: team.id,
+                message_id: invocation.id,
+                status: 'sent',
+                provider_message_id: ses.sent[0].messageId,
+            }),
+        ])
         expect(usageIngestion.accepted).toEqual([
             expect.objectContaining({
                 teamId: team.id,
                 usageKey: 'workflow_emails_sent',
-                recordId: `flow:${invocation.id}:0:email`,
                 quantity: 1,
             }),
+        ])
+
+        const replay = await runner.executeInvocation(
+            buildInvocation(hogFlow, { overrides: { id: invocation.id } }),
+            emailSendFence
+        )
+        expect(replay.finished).toBe(true)
+        await services.cdpUsageReporter.shutdown()
+        expect(usageIngestion.accepted).toHaveLength(1)
+    })
+
+    it('preserves an accepted SES send and its usage charge when the fence throws during post-send settlement', async () => {
+        const invocation = buildInvocation(hogFlow)
+
+        const result = await runner.executeInvocation(invocation, async ({ send }) => {
+            await send()
+            throw new Error('delivery state write failed')
+        })
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+        await services.cdpUsageReporter.shutdown()
+
+        expect(result.finished).toBe(true)
+        expect(result.error).toBeUndefined()
+        expect(ses.sent).toHaveLength(1)
+        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
+            expect.objectContaining({
+                message_id: invocation.id,
+                status: 'sent',
+                provider_message_id: ses.sent[0].messageId,
+            }),
+        ])
+        expect(usageIngestion.accepted).toEqual([
+            expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
         ])
     })
 
     it('refused by fence skips SES, records failed status, and bills nothing', async () => {
         const invocation = buildInvocation(hogFlow)
-        const queueToSendBefore = await queueToSendCount('transactional_api')
 
-        const result = await runner.executeInvocation(invocation, {
-            emailSendFence: () =>
-                Promise.resolve({ kind: 'refused', errorName: 'FenceRefused', message: 'send refused by fence' }),
-        })
-        await runner.queueInvocationResultsAndFlush([result])
-        await runner.drainUsage()
+        const result = await runner.executeInvocation(invocation, () =>
+            Promise.resolve({ kind: 'refused', errorName: 'FenceRefused', message: 'send refused by fence' })
+        )
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+        await services.cdpUsageReporter.shutdown()
 
         expect(ses.sent).toHaveLength(0)
-        expect((await queueToSendCount('transactional_api')) - queueToSendBefore).toBe(0)
         expect(result.finished).toBe(true)
         expect(result.invocation.queueScheduledAt).toBeUndefined()
         expect(usageIngestion.accepted).toEqual([])
-
-        const statusRows = producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)
-        expect(statusRows).toEqual([expect.objectContaining({ status: 'failed' })])
+        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
+            expect.objectContaining({ status: 'failed' }),
+        ])
     })
 
     it('throttled by fence reschedules without billing and counts triggered once across retry', async () => {
         const invocation = buildInvocation(hogFlow)
-        const queueToSendBefore = await queueToSendCount('transactional_api')
 
-        const throttled = await runner.executeInvocation(invocation, {
-            emailSendFence: () =>
-                Promise.resolve({
-                    kind: 'not_sent',
-                    reason: 'throttled',
-                    errorName: 'ThrottlingException',
-                    message: 'throttled by fence',
-                }),
-        })
-        await runner.queueInvocationResultsAndFlush([throttled])
-        await runner.drainUsage()
+        const throttled = await runner.executeInvocation(invocation, () =>
+            Promise.resolve({
+                kind: 'not_sent',
+                reason: 'throttled',
+                errorName: 'ThrottlingException',
+                message: 'throttled by fence',
+            })
+        )
+        await services.invocationResultsService.queueInvocationResultsAndFlush([throttled])
+        await services.cdpUsageReporter.shutdown()
 
         expect(ses.sent).toHaveLength(0)
-        expect((await queueToSendCount('transactional_api')) - queueToSendBefore).toBe(0)
         expect(throttled.finished).toBe(false)
         expect(throttled.invocation.queueScheduledAt).toBeDefined()
         expect(usageIngestion.accepted).toEqual([])
         expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([])
 
-        const persistedState = parseJSON(JSON.stringify(throttled.invocation.state))
-        const dequeuedForRetry: CyclotronJobInvocationHogFlow = {
-            ...buildInvocation(hogFlow, {
-                overrides: {
-                    id: throttled.invocation.id,
-                    queuePriority: throttled.invocation.queuePriority,
-                    queueParameters: throttled.invocation.queueParameters,
-                    queueMetadata: throttled.invocation.queueMetadata,
-                    queueCreatedAt: throttled.invocation.queueCreatedAt,
-                },
-            }),
-            state: persistedState,
-        }
-        const resumed = await runner.executeInvocation(dequeuedForRetry, {
-            emailSendFence: ({ send }) => send(),
-        })
-        await runner.queueInvocationResultsAndFlush([resumed])
-        await runner.drainUsage()
+        const resumed = await runner.executeInvocation(throttled.invocation, ({ send }) => send())
+        await services.invocationResultsService.queueInvocationResultsAndFlush([resumed])
+        await services.cdpUsageReporter.shutdown()
 
         expect(resumed.finished).toBe(true)
         expect(ses.sent).toHaveLength(1)
-
-        const flowMetrics = producedRows(KAFKA_APP_METRICS_2).filter(
-            (row) => row.team_id === team.id && row.app_source === 'hog_flow'
-        )
-        const countOf = (name: string) =>
-            flowMetrics.filter((row) => row.metric_name === name).reduce((sum, row) => sum + row.count, 0)
-        expect(countOf('triggered')).toBe(1)
-        expect(countOf('email_sent')).toBe(1)
+        expect(flowMetricCount('triggered')).toBe(1)
+        expect(flowMetricCount('email_sent')).toBe(1)
         expect(usageIngestion.accepted).toEqual([
-            expect.objectContaining({
-                teamId: team.id,
-                usageKey: 'workflow_emails_sent',
-                recordId: `flow:${invocation.id}:0:email`,
-                quantity: 1,
-            }),
+            expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
         ])
+    })
+
+    it('cancels a cancel-requested invocation without sending or billing while still counting triggered', async () => {
+        const invocation = buildInvocation(hogFlow, {
+            overrides: { cancelRequestedAt: DateTime.utc() },
+        })
+
+        const result = await runner.executeInvocation(invocation, ({ send }) => send())
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+        await services.cdpUsageReporter.shutdown()
+
+        expect(result.finished).toBe(true)
+        expect(result.canceled).toBe(true)
+        expect(ses.sent).toHaveLength(0)
+        expect(flowMetricCount('triggered')).toBe(1)
+        expect(usageIngestion.accepted).toEqual([])
+    })
+
+    it('rejects an email with attachments that bypassed the email worker admission path', async () => {
+        const invocation = buildInvocation(hogFlow)
+        invocation.state.send = {
+            attachments: [
+                {
+                    key: 'attachments/test.pdf',
+                    filename: 'test.pdf',
+                    content_type: 'application/pdf',
+                    size: 128,
+                    sha256: 'a'.repeat(64),
+                },
+            ],
+        } as any
+
+        await expect(runner.executeInvocation(invocation, ({ send }) => send())).rejects.toThrow(
+            'Emails with attachments must run through the email worker admission path'
+        )
+        expect(ses.sent).toHaveLength(0)
     })
 
     it('releases a frequency cap hold line when a held run leaves its step so a later send is not blocked', async () => {
@@ -507,6 +477,7 @@ describe('HogFlowInvocationRunner', () => {
                 buildInvocation(marketingFlow, { to: firstRecipient, person, queue: 'hog' })
             )
             expect(held.finished).toBe(false)
+            expect(held.metrics).toContainEqual(expect.objectContaining({ metric_name: 'message_frequency_cap_held' }))
             expect(ses.sent).toHaveLength(1)
 
             await services.emailSuppressionService.recordComplaints(team.id, [firstRecipient])

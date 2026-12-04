@@ -1,6 +1,7 @@
 import { UsageIngestionClient } from '~/common/usage-ingestion/client'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { ValueMatcher } from '~/types'
 
 const DEFAULT_FLUSH_INTERVAL_MS = 10_000
@@ -26,7 +27,7 @@ export interface CdpBillableInvocation {
 export class CdpUsageReporterService {
     private batch: UsageRecordBatch
     private timer: NodeJS.Timeout | null = null
-    private inFlight = new Set<Promise<void>>()
+    private readonly promiseScheduler = new PromiseScheduler()
 
     constructor(
         client: UsageIngestionClient | null,
@@ -54,10 +55,10 @@ export class CdpUsageReporterService {
     async shutdown(): Promise<void> {
         do {
             await this.send(() => this.batch.drain())
-            if (this.inFlight.size > 0) {
-                await Promise.all([...this.inFlight])
+            if (this.promiseScheduler.promises.size > 0) {
+                await this.promiseScheduler.waitForAllSettled()
             }
-        } while (this.batch.size > 0 || this.inFlight.size > 0)
+        } while (this.batch.size > 0 || this.promiseScheduler.promises.size > 0)
     }
 
     private send(sendBatch: () => Promise<unknown>): Promise<void> {
@@ -65,17 +66,15 @@ export class CdpUsageReporterService {
             clearTimeout(this.timer)
             this.timer = null
         }
-        const task: Promise<void> = (async () => {
-            try {
-                await sendBatch()
-            } catch (error) {
-                logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
-            }
-        })().finally(() => {
-            this.inFlight.delete(task)
-        })
-        this.inFlight.add(task)
-        return task
+        return this.promiseScheduler.schedule(
+            (async () => {
+                try {
+                    await sendBatch()
+                } catch (error) {
+                    logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
+                }
+            })()
+        )
     }
 
     private scheduleFlush(): void {

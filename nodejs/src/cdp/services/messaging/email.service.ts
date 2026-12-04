@@ -543,16 +543,11 @@ export function teamEmailCapBucket(teamId: number, dailyCap: number): TeamEmailC
 }
 
 export interface EmailSendFenceContext {
-    invocation: CyclotronJobInvocationHogFunction
     messageId: string
     send: () => Promise<SesSendOutcome>
 }
 
 export type EmailSendFence = (context: EmailSendFenceContext) => Promise<SesSendOutcome>
-
-export interface ExecuteSendEmailOptions {
-    sendFence?: EmailSendFence
-}
 
 export interface EmailServiceConfig {
     sesAccessKeyId: string
@@ -797,7 +792,7 @@ export class EmailService {
     public async executeSendEmail(
         invocation: CyclotronJobInvocationHogFunction,
         isTest = false,
-        options?: ExecuteSendEmailOptions
+        sendFence?: EmailSendFence
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         if (invocation.queueParameters?.type !== 'email') {
             throw new Error('Invocation passed to sendEmail is not an email function')
@@ -965,7 +960,7 @@ export class EmailService {
                     queueWait,
                     files,
                     deadline,
-                    options?.sendFence
+                    sendFence
                 )
             }
 
@@ -1830,7 +1825,8 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
-        const sendToSes = (): Promise<SesSendOutcome> => {
+        let observedOutcome: SesSendOutcome | undefined
+        const sendToSes = async (): Promise<SesSendOutcome> => {
             if (queueWait) {
                 emailQueueToSendMs
                     .labels({
@@ -1842,21 +1838,39 @@ export class EmailService {
                     .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
             }
 
-            return sesTransport.send(
+            const sesOutcome = await sesTransport.send(
                 deadline
                     ? { email: sendEmailParams, files, deadline }
                     : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
             )
+            observedOutcome = sesOutcome
+            return sesOutcome
         }
 
-        const outcome =
-            sendFence && !isTest
-                ? await sendFence({
-                      invocation: result.invocation,
-                      messageId: messageIdOf(result.invocation),
-                      send: sendToSes,
-                  })
-                : await sendToSes()
+        let outcome: SesSendOutcome
+        if (sendFence && !isTest) {
+            const fenceMessageId = messageIdOf(result.invocation)
+            try {
+                outcome = await sendFence({
+                    messageId: fenceMessageId,
+                    send: sendToSes,
+                })
+            } catch (error) {
+                if (observedOutcome?.kind === 'accepted') {
+                    logger.error('[EmailService] Send fence failed after SES accepted the email', {
+                        teamId: result.invocation.teamId,
+                        messageId: fenceMessageId,
+                        providerMessageId: observedOutcome.messageId,
+                        error: String(error),
+                    })
+                    outcome = observedOutcome
+                } else {
+                    throw error
+                }
+            }
+        } else {
+            outcome = await sendToSes()
+        }
         return messageIdOrSendError(outcome, from.email)
     }
 

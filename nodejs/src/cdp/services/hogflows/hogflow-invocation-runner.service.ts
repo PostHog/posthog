@@ -1,12 +1,27 @@
-import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, HogFlowInvocationContext } from '../../types'
-import { InvocationResultsService } from '../invocation-results.service'
+import {
+    CyclotronJobInvocation,
+    CyclotronJobInvocationHogFlow,
+    CyclotronJobInvocationResult,
+    HogFlowInvocationContext,
+} from '../../types'
+import { createCanceledInvocationResult } from '../../utils/invocation-utils'
 import { EmailSendFence } from '../messaging/email.service'
+import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
-import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
 import { HogFlowExecutorService } from './hogflow-executor.service'
 
-export interface ExecuteHogFlowInvocationOptions {
-    emailSendFence?: EmailSendFence
+export type HeldFrequencyCapLines = Map<string, { teamId: number; line: FrequencyCapLine }>
+
+// Read before the run executes, which replaces the current action state in place.
+export function frequencyCapHoldLines(invocations: CyclotronJobInvocation[]): HeldFrequencyCapLines {
+    const lines: HeldFrequencyCapLines = new Map()
+    for (const item of invocations) {
+        const line = (item.state as HogFlowInvocationContext | undefined)?.currentAction?.frequencyCapHoldLine
+        if (line) {
+            lines.set(item.id, { teamId: item.teamId, line })
+        }
+    }
+    return lines
 }
 
 export function hasLeftFrequencyCapHold(
@@ -42,39 +57,47 @@ export function countPendingTrigger(result: CyclotronJobInvocationResult): void 
 export class HogFlowInvocationRunner {
     constructor(
         private readonly hogFlowExecutor: Pick<HogFlowExecutorService, 'execute'>,
-        private readonly recipientPreferencesService: Pick<RecipientPreferencesService, 'releaseFrequencyCapHold'>,
-        private readonly invocationResultsService: Pick<InvocationResultsService, 'queueInvocationResultsAndFlush'>,
-        private readonly usageReporter: Pick<CdpUsageReporterService, 'shutdown'>
+        private readonly recipientPreferencesService: Pick<RecipientPreferencesService, 'releaseFrequencyCapHold'>
     ) {}
-
-    async executeInBatch(
-        invocation: CyclotronJobInvocationHogFlow,
-        options?: ExecuteHogFlowInvocationOptions
-    ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
-        return await this.hogFlowExecutor.execute(
-            invocation,
-            options?.emailSendFence ? { hogExecutorOptions: { emailSendFence: options.emailSendFence } } : undefined
-        )
-    }
 
     async executeInvocation(
         invocation: CyclotronJobInvocationHogFlow,
-        options?: ExecuteHogFlowInvocationOptions
+        emailSendFence?: EmailSendFence
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
-        const heldLine = invocation.state?.currentAction?.frequencyCapHoldLine
-        const result = await this.executeInBatch(invocation, options)
-        if (heldLine && hasLeftFrequencyCapHold(heldLine, result)) {
-            await this.recipientPreferencesService.releaseFrequencyCapHold(invocation.teamId, heldLine)
+        const heldLines = frequencyCapHoldLines([invocation])
+        let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+        if (invocation.cancelRequestedAt) {
+            result = createCanceledInvocationResult(
+                invocation,
+                'Run canceled',
+                invocation.hogFlow
+            ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+        } else if (filesOf(invocation) !== null) {
+            throw new Error('Emails with attachments must run through the email worker admission path')
+        } else {
+            result = await this.hogFlowExecutor.execute(invocation, emailSendFence)
         }
-        countPendingTrigger(result)
+        await this.finalizeResults(heldLines, [result])
         return result
     }
 
-    async queueInvocationResultsAndFlush(results: CyclotronJobInvocationResult[]): Promise<void> {
-        await this.invocationResultsService.queueInvocationResultsAndFlush(results)
+    async finalizeResults(heldLines: HeldFrequencyCapLines, results: CyclotronJobInvocationResult[]): Promise<void> {
+        await this.releaseLeftFrequencyCapHolds(heldLines, results)
+        results.forEach(countPendingTrigger)
     }
 
-    async drainUsage(): Promise<void> {
-        await this.usageReporter.shutdown()
+    async releaseLeftFrequencyCapHolds(
+        heldLines: HeldFrequencyCapLines,
+        results: CyclotronJobInvocationResult[]
+    ): Promise<void> {
+        const resultsById = new Map(results.map((result) => [result.invocation.id, result]))
+        await Promise.all(
+            [...heldLines].map(async ([id, { teamId, line }]) => {
+                // A run dropped while loading has no result and leaves its step too.
+                if (hasLeftFrequencyCapHold(line, resultsById.get(id))) {
+                    await this.recipientPreferencesService.releaseFrequencyCapHold(teamId, line)
+                }
+            })
+        )
     }
 }

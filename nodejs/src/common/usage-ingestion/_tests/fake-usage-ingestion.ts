@@ -14,12 +14,16 @@ export class FakeUsageIngestion {
     private server: http2.Http2Server | null = null
     private readonly sessions = new Set<http2.ServerHttp2Session>()
 
+    constructor(private readonly options: { beforeRespond?: (recordIds: string[]) => Promise<void> } = {}) {}
+
     async start(): Promise<UsageIngestionClient> {
         this.server = http2.createServer(
             connectNodeAdapter({
                 routes: (router) =>
                     router.service(UsageIngestion, {
-                        ingestBillingUsage: (request) => {
+                        ingestBillingUsage: async (request) => {
+                            const recordIds = request.records.map((record) => record.recordId)
+                            await this.options.beforeRespond?.(recordIds)
                             const fresh = request.records.filter(
                                 (record) => !this.accepted.some((seen) => seen.recordId === record.recordId)
                             )
@@ -31,7 +35,7 @@ export class FakeUsageIngestion {
                                     recordId: record.recordId,
                                 }))
                             )
-                            return { acceptedRecordIds: request.records.map((record) => record.recordId) }
+                            return { acceptedRecordIds: recordIds }
                         },
                     }),
             })

@@ -199,9 +199,7 @@ export class HogExecutorAsyncService {
                         result = await this.deps.emailService.executeSendEmail(
                             nextInvocation,
                             options?.isTest ?? false,
-                            {
-                                sendFence: options?.emailSendFence,
-                            }
+                            options?.emailSendFence
                         )
                     }
                 } else {

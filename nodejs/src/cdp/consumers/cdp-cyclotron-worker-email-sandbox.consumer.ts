@@ -3,11 +3,12 @@ import { DateTime } from 'luxon'
 import { PluginsServerConfig } from '~/types'
 
 import { sendsOnSandboxSender } from '../services/hogflows/actions/email_sandbox'
+import { frequencyCapHoldLines } from '../services/hogflows/hogflow-invocation-runner.service'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { createInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
-import { CdpCyclotronWorkerHogFlow, frequencyCapHoldLines } from './cdp-cyclotron-worker-hogflow.consumer'
+import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
 
 export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     protected override name = 'CdpCyclotronWorkerEmailSandbox'

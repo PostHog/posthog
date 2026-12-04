@@ -1,3 +1,4 @@
+import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { UsageIngestionClient, UsageRecordInput } from '~/common/usage-ingestion/client'
 
 import { CdpUsageReporterService } from './cdp-usage-reporter.service'
@@ -58,45 +59,51 @@ describe('CdpUsageReporterService', () => {
     })
 
     it('waits for an in-flight scheduled flush and drains records added during it on shutdown', async () => {
-        const events: string[] = []
-        let markFirstFlushStarted!: () => void
-        const firstFlushStarted = new Promise<void>((resolve) => {
-            markFirstFlushStarted = resolve
-        })
-        let releaseFirstFlush!: () => void
-        const firstFlushGate = new Promise<void>((resolve) => {
-            releaseFirstFlush = resolve
-        })
-        client = {
-            ingest: jest.fn((records: UsageRecordInput[]) => {
-                ingested.push(records)
-                if (ingested.length === 1) {
-                    markFirstFlushStarted()
-                    return firstFlushGate.then(() => {
-                        events.push('first_flush_resolved')
-                    })
-                }
-                return Promise.resolve()
-            }),
-        } as unknown as UsageIngestionClient
-
-        const reporter = new CdpUsageReporterService(client, () => true, 1000)
-        reporter.reportBillableInvocation({ teamId: 1, usageKey: 'workflow_emails_sent', recordId: 'flow:1:1:email' })
-
-        jest.advanceTimersByTime(1000)
-        await firstFlushStarted
         jest.useRealTimers()
-
-        const shutdownPromise = reporter.shutdown().then(() => {
-            events.push('shutdown_resolved')
+        const events: string[] = []
+        const firstFlushStarted = Promise.withResolvers<void>()
+        const releaseFirstFlush = Promise.withResolvers<void>()
+        const usageIngestion = new FakeUsageIngestion({
+            beforeRespond: async (recordIds) => {
+                if (recordIds.includes('flow:1:1:email')) {
+                    firstFlushStarted.resolve()
+                    await releaseFirstFlush.promise
+                    events.push('first_flush_resolved')
+                }
+            },
         })
-        await new Promise((resolve) => setImmediate(resolve))
+        const realClient = await usageIngestion.start()
 
-        reporter.reportBillableInvocation({ teamId: 1, usageKey: 'workflow_emails_sent', recordId: 'flow:2:1:email' })
-        releaseFirstFlush()
-        await shutdownPromise
+        try {
+            const reporter = new CdpUsageReporterService(realClient, () => true, 20)
+            reporter.reportBillableInvocation({
+                teamId: 1,
+                usageKey: 'workflow_emails_sent',
+                recordId: 'flow:1:1:email',
+            })
 
-        expect(events).toEqual(['first_flush_resolved', 'shutdown_resolved'])
-        expect(ingested.flat().map((r) => r.recordId)).toEqual(['flow:1:1:email', 'flow:2:1:email'])
+            await firstFlushStarted.promise
+
+            const shutdownPromise = reporter.shutdown().then(() => {
+                events.push('shutdown_resolved')
+            })
+            await new Promise((resolve) => setImmediate(resolve))
+
+            reporter.reportBillableInvocation({
+                teamId: 1,
+                usageKey: 'workflow_emails_sent',
+                recordId: 'flow:2:1:email',
+            })
+            releaseFirstFlush.resolve()
+            await shutdownPromise
+
+            expect(events).toEqual(['first_flush_resolved', 'shutdown_resolved'])
+            expect(usageIngestion.accepted.map((record) => record.recordId)).toEqual([
+                'flow:1:1:email',
+                'flow:2:1:email',
+            ])
+        } finally {
+            await usageIngestion.stop()
+        }
     })
 })
