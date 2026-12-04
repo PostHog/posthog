@@ -26,11 +26,11 @@ export function TodayRailPaneCheckbox(props: TodayRailPaneCheckboxProps): JSX.El
                     data-attr={`today-rail-customize-${pane}`}
                 />
                 <FieldContent>
-                    <FieldTitle className="flex items-center gap-2 [&_svg]:size-4">
+                    <FieldTitle className="flex items-center gap-2 text-xs font-semibold [&_svg]:size-4">
                         {TODAY_PANES[pane].icon}
                         {TODAY_PANES[pane].label}
                     </FieldTitle>
-                    <FieldDescription>{TODAY_PANE_INTROS[pane].description}</FieldDescription>
+                    <FieldDescription className="text-xs">{TODAY_PANE_INTROS[pane].description}</FieldDescription>
                 </FieldContent>
             </Field>
         </FieldLabel>

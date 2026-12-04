@@ -203,8 +203,6 @@ rules:
                               |EvaluationContext
                               |Edge
                               |Endpoint
-                              |EnterpriseEventDefinition
-                              |EnterprisePropertyDefinition
                               |EventDefinitionMetadata
                               |EventFilterConfig
                               |EventFilterPipelineOverride
@@ -251,6 +249,7 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -508,6 +507,8 @@ rules:
                               |PlatformAlertDeliveryHold
                               |PlatformAlertDeliveryPath
                               |PlatformAlertThread
+                              |PlatformOccurrence
+                              |PlatformOccurrenceCursor
                               |AlertDestination
                               |AlertReceiver
                               |AlertRoute
@@ -779,8 +780,6 @@ rules:
                         |EvaluationContext
                         |Edge
                         |Endpoint
-                        |EnterpriseEventDefinition
-                        |EnterprisePropertyDefinition
                         |EventDefinitionMetadata
                         |EventFilterConfig
                         |EventFilterPipelineOverride
@@ -823,6 +822,7 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence
@@ -1071,6 +1071,8 @@ rules:
                         |PlatformAlertDeliveryHold
                         |PlatformAlertDeliveryPath
                         |PlatformAlertThread
+                        |PlatformOccurrence
+                        |PlatformOccurrenceCursor
                         |AlertDestination
                         |AlertReceiver
                         |AlertRoute

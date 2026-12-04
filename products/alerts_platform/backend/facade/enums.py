@@ -21,6 +21,15 @@ class PlatformAlertConfigurationSourceKind(LabeledStrEnum):
     BILLING = "billing", "Billing"
 
 
+class PlatformAlertKind(LabeledStrEnum):
+    """How a configuration's checks decide. Each kind has its own evaluator and its own `source_config`."""
+
+    # A measured value crosses a bound, and resolves when it stops.
+    THRESHOLD = "threshold", "Threshold"
+    # Something new, or back after a resolve, is announced once. The platform evaluates these itself.
+    APPEARANCE = "appearance", "Appearance"
+
+
 class ManagedClient(LabeledStrEnum):
     """A declarative client that manages alerts from outside PostHog, keyed in `managed_via`.
 

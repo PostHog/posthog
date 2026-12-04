@@ -21,6 +21,10 @@ const MAPPING = {
     created_at: 0,
 }
 
+// The example pair from RFC 7636, appendix B.
+const CODE_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
+const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+
 type Region = 'us' | 'eu'
 
 function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
@@ -31,10 +35,15 @@ function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
         const credential = body.get('code') ?? body.get('refresh_token') ?? ''
         const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
         if (issued[credential] === region && body.get('client_id') === expectedClient) {
-            return new Response(JSON.stringify({ access_token: `pha_${region}_${credential}`, token_type: 'bearer' }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            })
+            return new Response(
+                JSON.stringify({
+                    access_token: `pha_${region}_${credential}`,
+                    token_type: 'bearer',
+                    refresh_token: body.get('refresh_token') ?? `rt_${region}`,
+                    posthog_region: region,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
         }
         return new Response(JSON.stringify({ error: 'invalid_grant' }), {
             status: 400,
@@ -54,7 +63,8 @@ async function authorize(kv: KVNamespace, region: Region, state: string): Promis
     const response = await handleAuthorize(
         new Request(
             `https://oauth.posthog.com/oauth/authorize/?client_id=${PROXY_CLIENT_ID}` +
-                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}`
+                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}` +
+                `&code_challenge=${CODE_CHALLENGE}&code_challenge_method=S256`
         ),
         kv
     )
@@ -209,6 +219,41 @@ describe('a client shared by users in both regions', () => {
 
         expect(response.status).toBe(200)
         expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/us\.posthog\.com/)
+    })
+
+    it('keeps a client with a mapping off the per-flow and per-token routes', async () => {
+        const fetchMock = stubRegions({ code_eu: 'eu', rt_eu: 'eu' })
+        const flow = await authorize(kv, 'eu', 'eu_state')
+        await callback(kv, flow, 'code=code_eu')
+
+        const exchanged = await token(kv, {
+            grant_type: 'authorization_code',
+            code: 'code_eu',
+            redirect_uri: CLIENT_REDIRECT_URI,
+            code_verifier: CODE_VERIFIER,
+        })
+        expect(exchanged.status).toBe(200)
+        const refreshed = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
+        expect(refreshed.status).toBe(200)
+
+        expect(new URLSearchParams(String(fetchMock.mock.lastCall![1]!.body)).get('client_id')).toBe('shared_eu_client')
+        const puts = vi.mocked(kv.put).mock.calls.map(([key]) => key as string)
+        expect(puts.filter((key) => key.startsWith('pkce_route:') || key.startsWith('refresh_route:'))).toEqual([])
+    })
+
+    it('routes a refresh through the client mapping even when the token has a recorded route', async () => {
+        stubRegions({ rt_eu: 'eu' })
+        const viaRegionalClientId = await token(kv, {
+            client_id: MAPPING.eu_client_id,
+            client_secret: MAPPING.eu_client_secret,
+            grant_type: 'refresh_token',
+            refresh_token: 'rt_eu',
+        })
+        expect(viaRegionalClientId.status).toBe(200)
+
+        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
+
+        expect(response.status).toBe(200)
     })
 
     it('records nothing for a callback that carries an error instead of a code', async () => {

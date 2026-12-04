@@ -32,7 +32,7 @@ with workflow.unsafe.imports_passed_through():
         SourceEvaluationInputs,
         SourceOutcomeInputs,
     )
-    from products.alerts_platform.backend.facade.temporal import start_deliveries
+    from products.alerts_platform.backend.facade.temporal import start_deliveries, wait_for_start_offset
     from products.logs.backend.alert_signal_emitter import (
         AlertSignalAction,
         PlatformAlertSignal,
@@ -258,6 +258,7 @@ class LogsAlertEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        await wait_for_start_offset(inputs)
         # The evaluation writes nothing, so a lost attempt costs its queries and the retry reads
         # the same still-due batch. Its result reaches history before the write below runs.
         if workflow.patched(WAIT_FOR_SLOT_PATCH):
