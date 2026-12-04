@@ -210,7 +210,11 @@ def _events_table_reader(
     bypass_property_access_control: bool,
 ) -> EventsTableRead:
     events_schema = use_new_events_schema(team.pk, modifiers)
-    database = Database.create_for_posthog_tables(team, modifiers=modifiers) if posthog_tables_only else None
+    database = (
+        Database.create_for_posthog_tables(team, modifiers=modifiers)
+        if posthog_tables_only
+        else Database.create_for(team=team, user=user, modifiers=modifiers)
+    )
 
     def read(query: ast.SelectQuery | ast.SelectSetQuery, /, *, limit_top_select: bool = True) -> HogQLQueryResponse:
         context = HogQLContext(

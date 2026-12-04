@@ -1,5 +1,4 @@
 import sys
-from collections import defaultdict
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, cast
@@ -20,7 +19,6 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_TRACES_LIMIT_EXPORT, LimitContext
-from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -36,6 +34,7 @@ from posthog.hogql_queries.ai.sentiment_evaluations import (
 )
 from posthog.hogql_queries.ai.utils import (
     filled_property_filters,
+    group_events_by_trace,
     parse_ai_properties,
     parse_ai_property_value,
     timestamp_bound_as_hogql,
@@ -174,6 +173,7 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                 timings=self.timings,
                 modifiers=self.modifiers,
                 limit_context=self.limit_context,
+                context=self.build_hogql_context(),
             )
 
             # Extract trace IDs and time range from results
@@ -220,6 +220,7 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                 timings=self.timings,
                 modifiers=self.modifiers,
                 limit_context=self.limit_context,
+                context=self.build_hogql_context(),
             )
 
         columns: list[str] = query_result.columns or []
@@ -416,7 +417,7 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                   )
                   AND {filter_conditions}
                   AND properties.$ai_trace_id IN {trace_ids}
-                ORDER BY timestamp
+                ORDER BY timestamp, uuid
                 LIMIT {limit}
                 """,
                 placeholders={
@@ -450,14 +451,10 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                 workload=self.workload,
                 # The trace IDs of the page bound this read, so it has no row limit of its own. The
                 # limit context caps the rows of a top-level select, which would drop events of the page.
-                context=HogQLContext(team_id=self.team.pk, user=self.user, limit_top_select=False),
+                context=self.build_hogql_context(limit_top_select=False),
             )
 
-        events_by_trace: dict[str, list[TraceEventRow]] = defaultdict(list)
-        for trace_id, event_uuid, event_name, timestamp, properties in events_result.results:
-            events_by_trace[trace_id].append((event_uuid, event_name, timestamp, properties))
-        # Unmerged parts of the events table can return the same event twice.
-        return {trace_id: list(dict.fromkeys(events)) for trace_id, events in events_by_trace.items()}
+        return group_events_by_trace(events_result.results)
 
     def get_cache_payload(self):
         return {

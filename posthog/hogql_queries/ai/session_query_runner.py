@@ -1,5 +1,4 @@
 import sys
-from collections import defaultdict
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional, cast
@@ -33,7 +32,7 @@ from posthog.hogql_queries.ai.sentiment_evaluations import (
     get_sentiment_for_generation,
     load_generation_sentiment_evaluations_for_traces,
 )
-from posthog.hogql_queries.ai.utils import merge_heavy_properties, with_global_in_subqueries
+from posthog.hogql_queries.ai.utils import group_events_by_trace, merge_heavy_properties, with_global_in_subqueries
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
@@ -333,7 +332,7 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
                 WHERE event IN ('$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback')
                   AND {trace_filter_conditions}
                   AND trace_id IN {trace_ids}
-                ORDER BY timestamp
+                ORDER BY timestamp, uuid
                 """
             ),
         )
@@ -365,14 +364,8 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
             workload=self.workload,
             context=context,
         )
-        events_by_trace: dict[str, list[tuple]] = defaultdict(list)
-        for trace_id, *event in events_result.results:
-            events_by_trace[trace_id].append(tuple(event))
-        return [
-            # Unmerged parts of the events table can return the same event twice.
-            [*row[:events_index], list(dict.fromkeys(events_by_trace[row[id_index]])), *row[events_index + 1 :]]
-            for row in rows
-        ]
+        events_by_trace = group_events_by_trace(events_result.results)
+        return [[*row[:events_index], events_by_trace.get(row[id_index], []), *row[events_index + 1 :]] for row in rows]
 
     def get_cache_payload(self) -> dict[str, Any]:
         payload = {**super().get_cache_payload(), "schema_version": 2}
