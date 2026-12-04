@@ -15,7 +15,7 @@ import {
 import { RecipientPreferencesService } from '~/cdp/services/messaging/recipient-preferences.service'
 import { CyclotronJobInvocationHogFlow } from '~/cdp/types'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
-import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
+import { RedisClient, RedisClientPipeline, RedisV2 } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
@@ -32,11 +32,26 @@ describe('HogFlowInvocationRunner', () => {
 
     beforeAll(async () => {
         hub = await createHub()
-        valkey = createRedisV2PoolFromConfig({
-            connection: { url: hub.REDIS_URL, name: 'test-runner-frequency-cap' },
-            poolMinSize: hub.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
-        })
+        valkey = {
+            useClient: async (_options, callback) => {
+                const client = await hub.redisPool.acquire()
+                try {
+                    return await callback(client as unknown as RedisClient)
+                } finally {
+                    await hub.redisPool.release(client)
+                }
+            },
+            usePipeline: async (_options, callback) => {
+                const client = await hub.redisPool.acquire()
+                try {
+                    const pipeline = client.pipeline()
+                    callback(pipeline as unknown as RedisClientPipeline)
+                    return await pipeline.exec()
+                } finally {
+                    await hub.redisPool.release(client)
+                }
+            },
+        }
     })
 
     afterAll(async () => {

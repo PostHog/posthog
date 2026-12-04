@@ -47,7 +47,10 @@ describe('CdpApi.stop()', () => {
     }
 
     beforeAll(async () => {
-        hub = await createHub({ SITE_URL: 'http://localhost:8000' })
+        hub = await createHub({
+            SITE_URL: 'http://localhost:8000',
+            CDP_FREQUENCY_CAP_VALKEY_HOST: '',
+        })
         cdpDeps = createCdpConsumerDeps(hub)
     })
 
@@ -115,9 +118,47 @@ describe('CdpApi.stop()', () => {
         return hogFlow.id
     }
 
+    const holdLongTimers = (): { count: () => number; restore: () => void } => {
+        const realSetTimeout = globalThis.setTimeout
+        const realClearTimeout = globalThis.clearTimeout
+        const held = new Set<NodeJS.Timeout>()
+        const setSpy = jest.spyOn(globalThis, 'setTimeout').mockImplementation(((
+            callback: (...args: any[]) => void,
+            delay?: number,
+            ...args: any[]
+        ) => {
+            if (typeof delay === 'number' && delay >= 5_000) {
+                const token = { unref: () => token, ref: () => token } as unknown as NodeJS.Timeout
+                held.add(token)
+                return token
+            }
+            return realSetTimeout(callback, delay, ...args)
+        }) as typeof setTimeout)
+        const clearSpy = jest.spyOn(globalThis, 'clearTimeout').mockImplementation(((timer?: NodeJS.Timeout) => {
+            if (timer && held.has(timer)) {
+                held.delete(timer)
+                return
+            }
+            return realClearTimeout(timer)
+        }) as typeof clearTimeout)
+        return {
+            count: () => held.size,
+            restore: () => {
+                setSpy.mockRestore()
+                clearSpy.mockRestore()
+            },
+        }
+    }
+
     it('drains queued billable usage before resolving', async () => {
         const hogFlowId = await insertBillableWorkflow()
-        const usageIngestion = new FakeUsageIngestion()
+        let requestsSeen = 0
+        const usageIngestion = new FakeUsageIngestion({
+            beforeRespond: () => {
+                requestsSeen += 1
+                return Promise.resolve()
+            },
+        })
         await usageIngestion.start()
         const api = new CdpApi(
             {
@@ -132,6 +173,7 @@ describe('CdpApi.stop()', () => {
         const app = setupExpressApp()
         app.use('/', api.router())
         const server = app.listen(0, () => {})
+        const heldTimers = holdLongTimers()
 
         try {
             const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/${hogFlowId}/invocations`).send({
@@ -143,10 +185,14 @@ describe('CdpApi.stop()', () => {
 
             expect(res.status).toBe(200)
             expect(res.body.status).toBe('success')
+            expect(heldTimers.count()).toBe(1)
+            expect(requestsSeen).toBe(0)
             expect(usageIngestion.accepted).toEqual([])
 
             await api.stop()
 
+            expect(heldTimers.count()).toBe(0)
+            expect(requestsSeen).toBe(1)
             expect(usageIngestion.accepted).toEqual([
                 expect.objectContaining({
                     teamId: team.id,
@@ -155,6 +201,7 @@ describe('CdpApi.stop()', () => {
                 }),
             ])
         } finally {
+            heldTimers.restore()
             server.close()
             await usageIngestion.stop()
         }
@@ -162,7 +209,13 @@ describe('CdpApi.stop()', () => {
 
     it('still drains queued billable usage when a sibling teardown step rejects', async () => {
         const hogFlowId = await insertBillableWorkflow()
-        const usageIngestion = new FakeUsageIngestion()
+        let requestsSeen = 0
+        const usageIngestion = new FakeUsageIngestion({
+            beforeRespond: () => {
+                requestsSeen += 1
+                return Promise.resolve()
+            },
+        })
         await usageIngestion.start()
         const failingHogQueue = createMockJobQueue()
         failingHogQueue.stopProducer.mockRejectedValueOnce(new Error('producer stop failed'))
@@ -180,6 +233,7 @@ describe('CdpApi.stop()', () => {
         const app = setupExpressApp()
         app.use('/', api.router())
         const server = app.listen(0, () => {})
+        const heldTimers = holdLongTimers()
 
         try {
             const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/${hogFlowId}/invocations`).send({
@@ -191,10 +245,14 @@ describe('CdpApi.stop()', () => {
 
             expect(res.status).toBe(200)
             expect(res.body.status).toBe('success')
+            expect(heldTimers.count()).toBe(1)
+            expect(requestsSeen).toBe(0)
             expect(usageIngestion.accepted).toEqual([])
 
             await expect(api.stop()).rejects.toThrow('producer stop failed')
 
+            expect(heldTimers.count()).toBe(0)
+            expect(requestsSeen).toBe(1)
             expect(usageIngestion.accepted).toEqual([
                 expect.objectContaining({
                     teamId: team.id,
@@ -203,6 +261,7 @@ describe('CdpApi.stop()', () => {
                 }),
             ])
         } finally {
+            heldTimers.restore()
             server.close()
             await usageIngestion.stop()
         }

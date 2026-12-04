@@ -58,7 +58,7 @@ export function frequencyCapHoldLines(invocations: CyclotronJobInvocation[]): He
     return lines
 }
 
-export function hasLeftFrequencyCapHold(
+function hasLeftFrequencyCapHold(
     heldLine: FrequencyCapLine,
     result: CyclotronJobInvocationResult | undefined
 ): boolean {
