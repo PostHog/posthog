@@ -18,13 +18,15 @@ import { notebookPanelLogic } from './notebookPanelLogic'
  */
 export function QuillNotebookPanel(): JSX.Element {
     const { selectedNotebook } = useValues(notebookPanelLogic)
-    const { notebook } = useValues(notebookLogic({ shortId: selectedNotebook, target: NotebookTarget.Popover }))
+    const { notebook, isLocalOnly } = useValues(
+        notebookLogic({ shortId: selectedNotebook, target: NotebookTarget.Popover })
+    )
 
     return (
         <div data-quill className="QuillNotebookPanel flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1">
                 <QuillNotebookSyncStatus shortId={selectedNotebook} />
-                {notebook && (
+                {notebook && !notebook.is_template && !isLocalOnly && (
                     <QuillNotebookChangesNotice
                         notebookId={selectedNotebook}
                         markdown={getMarkdownNotebookMarkdown(notebook.content)}
@@ -34,7 +36,7 @@ export function QuillNotebookPanel(): JSX.Element {
                     <QuillNotebookPresence shortId={selectedNotebook} />
                 </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 <Notebook
                     key={selectedNotebook}
                     shortId={selectedNotebook}

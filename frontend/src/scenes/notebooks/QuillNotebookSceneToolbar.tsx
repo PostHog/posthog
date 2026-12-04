@@ -25,7 +25,7 @@ export function QuillNotebookSceneToolbar({
     toolbarContainerRef,
 }: QuillNotebookSceneToolbarProps): JSX.Element {
     const logicProps = { shortId, target: NotebookTarget.Scene }
-    const { notebook } = useValues(notebookLogic(logicProps))
+    const { notebook, isLocalOnly } = useValues(notebookLogic(logicProps))
     const { user } = useValues(userLogic)
     const editor = notebook?.last_modified_by
     // Same wording as `ProfilePicture`, which names the LemonUI row's editor.
@@ -53,7 +53,7 @@ export function QuillNotebookSceneToolbar({
             <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
                 <div ref={toolbarContainerRef} className="flex min-w-0 shrink empty:hidden" />
                 <QuillNotebookSyncStatus {...logicProps} />
-                {notebook && (
+                {notebook && !notebook.is_template && !isLocalOnly && (
                     <QuillNotebookChangesNotice
                         notebookId={shortId}
                         markdown={getMarkdownNotebookMarkdown(notebook.content)}

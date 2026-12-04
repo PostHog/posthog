@@ -1,6 +1,4 @@
-import { useActions, useValues } from 'kea'
-
-import { IconInfo } from '@posthog/icons'
+import { IconInfo, IconX } from '@posthog/icons'
 import {
     Badge,
     Button,
@@ -18,11 +16,9 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { teamLogic } from 'scenes/teamLogic'
-import { userLogic } from 'scenes/userLogic'
 
 import { NotebookChangesDiffEditor } from './NotebookChangesDiffEditor'
-import { notebookChangesLogic } from './notebookChangesLogic'
+import { useNotebookChangesNotice } from './useNotebookChangesNotice'
 
 export function QuillNotebookChangesNotice({
     notebookId,
@@ -31,21 +27,17 @@ export function QuillNotebookChangesNotice({
     notebookId: string
     markdown: string
 }): JSX.Element | null {
-    const { user } = useValues(userLogic)
-    const { currentTeamId } = useValues(teamLogic)
-    const logic = notebookChangesLogic({
-        scope: user && currentTeamId ? JSON.stringify([user.id, currentTeamId, notebookId]) : null,
-        markdown,
-    })
-    const { hasChanges, showChanges, previousVisit } = useValues(logic)
-    const { setShowChanges } = useActions(logic)
+    const { hasChanges, showChanges, previousVisit, setShowChanges, dismissChanges } = useNotebookChangesNotice(
+        notebookId,
+        markdown
+    )
 
     if (!hasChanges || !previousVisit) {
         return null
     }
 
     return (
-        <div data-quill className="flex items-center">
+        <div data-quill className="flex items-center gap-1">
             <Tooltip>
                 <TooltipTrigger
                     render={
@@ -62,6 +54,15 @@ export function QuillNotebookChangesNotice({
                 />
                 <TooltipContent side="bottom">This notebook has changed since your last visit.</TooltipContent>
             </Tooltip>
+            <Button
+                size="icon-sm"
+                tooltip="Dismiss changes"
+                aria-label="Dismiss changes"
+                onClick={dismissChanges}
+                data-attr="notebook-dismiss-changes"
+            >
+                <IconX />
+            </Button>
             <Credenza open={showChanges} onOpenChange={setShowChanges}>
                 <CredenzaContent className="sm:max-w-200">
                     <CredenzaHeader>

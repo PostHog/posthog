@@ -1,14 +1,10 @@
-import { useActions, useValues } from 'kea'
-
 import { LemonBanner, LemonButton, LemonModal, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
-import { teamLogic } from 'scenes/teamLogic'
-import { userLogic } from 'scenes/userLogic'
 
 import { NotebookChangesDiffEditor } from './NotebookChangesDiffEditor'
-import { notebookChangesLogic } from './notebookChangesLogic'
+import { useNotebookChangesNotice } from './useNotebookChangesNotice'
 
 export function NotebookChangesNotice({
     notebookId,
@@ -17,14 +13,10 @@ export function NotebookChangesNotice({
     notebookId: string
     markdown: string
 }): JSX.Element | null {
-    const { user } = useValues(userLogic)
-    const { currentTeamId } = useValues(teamLogic)
-    const logic = notebookChangesLogic({
-        scope: user && currentTeamId ? JSON.stringify([user.id, currentTeamId, notebookId]) : null,
-        markdown,
-    })
-    const { hasChanges, showChanges, previousVisit } = useValues(logic)
-    const { setShowChanges, dismissChanges } = useActions(logic)
+    const { hasChanges, showChanges, previousVisit, setShowChanges, dismissChanges } = useNotebookChangesNotice(
+        notebookId,
+        markdown
+    )
     const quillSurface = useQuillSurface()
     if (quillSurface || !hasChanges || !previousVisit) {
         return null

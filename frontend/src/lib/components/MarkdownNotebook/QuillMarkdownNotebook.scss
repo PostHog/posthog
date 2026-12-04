@@ -190,6 +190,22 @@
         border-radius: 999px;
     }
 
+    // A narrow column, such as the side panel, has no room for a cell's controls on one line. The actions move to
+    // their own line at the right rather than running past the cell's edge, where the shell clips them.
+    .MarkdownNotebook__component-toolbar {
+        flex-wrap: wrap;
+        row-gap: 0.25rem;
+    }
+
+    .MarkdownNotebook__component-actions {
+        margin-left: auto;
+    }
+
+    // Without a floor the title shrinks to a single letter before anything wraps.
+    .MarkdownNotebook__component-toolbar-title-group {
+        min-width: 6rem;
+    }
+
     .MarkdownNotebook__drop-indicator {
         right: calc(var(--markdown-notebook-row-inset-right) * -1);
         left: calc(var(--markdown-notebook-content-offset) - var(--markdown-notebook-row-inset-left));

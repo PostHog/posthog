@@ -32,7 +32,23 @@
         --markdown-notebook-h2-size: 1.125rem;
         --markdown-notebook-h3-size: 1rem;
 
+        // The canvas is the click target that focuses the editor, so it runs to the bottom of the panel
+        // instead of stopping under the last block. Each level only has a min-height, which a percentage
+        // below it cannot resolve against, so every level passes the height down as a flex column.
+        display: flex;
+        flex-direction: column;
+
+        .MarkdownNotebook__debug-layout {
+            flex: 1 1 auto;
+        }
+
+        .MarkdownNotebook__main {
+            display: flex;
+            flex-direction: column;
+        }
+
         .MarkdownNotebook__canvas {
+            flex: 1 1 auto;
             padding-top: 0.5rem;
         }
 
