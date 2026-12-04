@@ -101,10 +101,6 @@ STOP_WORDS = frozenset(
         "your",
     }
 )
-# Kept apart from STOP_WORDS, which also hold words that change the intent of a search, such as "how" or "what".
-FUNCTION_WORDS = frozenset(
-    {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with"}
-)
 # Below this, a search has too few clicks to call it unrelated to the ads that showed on it.
 OFF_TOPIC_MIN_CLICKS = 5
 # Share of the searches mentioning a name that must be comparisons for it to count as a competitor.
@@ -423,9 +419,10 @@ def _word_stems(text: str) -> frozenset[str]:
 
 
 def _close_variant_key(text: str) -> frozenset[str]:
-    # Close variants cover plurals, word order, function words and accents, but not a swapped word, even a generic one.
+    # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
+    # ones are safe to drop depends on the language.
     folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
-    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded) if word not in FUNCTION_WORDS)
+    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded))
 
 
 def _is_keyword(status: str) -> bool:

@@ -951,8 +951,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("keyword_in_another_word_order", "tracking funnel", None, None, "funnel tracking"),
             ("keyword_with_fewer_words", "funnel tracking tool", "Search", None, "funnel"),
             ("keyword_with_another_generic_word", "funnel tracking tool", "Search", None, "funnel tracking software"),
-            ("keyword_without_a_function_word", "tracking for funnels", None, None, "funnel tracking"),
-            ("keyword_without_a_short_function_word", "tracking of funnels", None, None, "funnel tracking"),
+            ("keyword_without_a_short_word", "tracking for funnels", "Search", None, "funnel tracking"),
+            ("keyword_with_another_short_word", "tracking from funnels", "Search", None, "tracking to funnels"),
             ("keyword_without_a_word_that_changes_intent", "how funnel tracking", "Search", None, "funnel tracking"),
             (
                 "keyword_with_another_word_in_another_script",
