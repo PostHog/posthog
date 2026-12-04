@@ -106,11 +106,16 @@ describe('renderEmailHtml', () => {
                 '<v:fill type="frame" aspect="atleast" src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"'
             )
             expect(html).toContain('.ph-video td { height: auto !important;')
+            // Outlook's link is a plain anchor, so link tagging at send time reaches it.
+            expect(html).toContain(
+                `<div style="text-align:center"><a href="${url.replace(/&/g, '&amp;')}" target="_blank"><img src="`
+            )
+            expect(html).not.toMatch(/<v:rect[^>]*href=/)
             expect(renderEmailText(video)).toEqual(`A "big" bunny (${url})`)
         }
     )
 
-    it('reads a YouTube link typed without its scheme, and keeps the quotes of a Liquid thumbnail', () => {
+    it('reads a YouTube link typed without its scheme, and keeps a Liquid thumbnail out of the CSS', () => {
         const typed = renderEmailHtml(doc({ type: 'emailVideo', attrs: { url: 'youtu.be/aqz-KE-bpKQ' } }))
         expect(typed).toContain('https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg')
         expect(typed).toContain('<a href="https://youtu.be/aqz-KE-bpKQ"')
@@ -124,9 +129,9 @@ describe('renderEmailHtml', () => {
                 },
             })
         )
-        expect(liquid).toContain(
-            "background-image:url('{{ person.properties.thumb | default: 'https://example.com/a.png' }}')"
-        )
+        // A recipient's value could close a CSS url(), so a Liquid thumbnail only goes into attributes.
+        expect(liquid).not.toContain('background-image')
+        expect(liquid).toContain(`background="{{ person.properties.thumb | default: 'https://example.com/a.png' }}"`)
     })
 
     it.each([

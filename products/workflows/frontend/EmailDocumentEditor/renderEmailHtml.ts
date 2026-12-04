@@ -734,8 +734,9 @@ function renderVideo(node: JSONContent, ctx: RenderContext): string {
         const cellCss = css({
             height: `${height}px`,
             'background-color': '#000000',
-            // A quote inside a Liquid tag is the tag's own, and encoding it would break the tag.
-            'background-image': `url('${escapeOutsideLiquid(source, (segment) => segment.replace(/'/g, '%27'))}')`,
+            // Only a plain address goes into the CSS: a recipient's Liquid value could close the url() and add styles.
+            // Other thumbnails still reach email apps through the cell's background attribute and Outlook's fill.
+            'background-image': /^https?:\/\/[^\s"'()<>\\]+$/i.test(thumbnail) ? `url('${source}')` : undefined,
             'background-size': 'cover',
             'background-position': 'center center',
             'background-repeat': 'no-repeat',
@@ -749,7 +750,7 @@ function renderVideo(node: JSONContent, ctx: RenderContext): string {
             ctx.phoneRules.push(phoneHeight)
         }
         const table = `<table class="${VIDEO_CLASS}" role="presentation" width="${width}" align="${align}" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:${width}px"><tr><td background="${source}" bgcolor="#000000" width="${width}" height="${height}" valign="middle" align="center" style="${cellCss}">${play}</td></tr></table>`
-        const outlook = `<v:rect xmlns:v="urn:schemas-microsoft-com:vml" fill="true" stroke="false"${href ? ` href="${escapeAttribute(href)}"` : ''} style="width:${width}px;height:${height}px;"><v:fill type="frame" aspect="atleast" src="${source}" color="#000000" /><v:textbox inset="0,0,0,0" style="v-text-anchor:middle"><div style="text-align:center">${play}</div></v:textbox></v:rect>`
+        const outlook = `<v:rect xmlns:v="urn:schemas-microsoft-com:vml" fill="true" stroke="false" style="width:${width}px;height:${height}px;"><v:fill type="frame" aspect="atleast" src="${source}" color="#000000" /><v:textbox inset="0,0,0,0" style="v-text-anchor:middle"><div style="text-align:center">${linked(play)}</div></v:textbox></v:rect>`
         inner = `<!--[if mso]>${outlook}<![endif]--><!--[if !mso]><!-->${linked(table, 'display:block;text-decoration:none')}<!--<![endif]-->`
     }
     return blockCell({ ...style, textAlign: align, borderRadius: undefined, borderWidth: undefined }, inner)
