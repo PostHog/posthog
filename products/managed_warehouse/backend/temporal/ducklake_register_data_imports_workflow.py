@@ -1619,7 +1619,8 @@ def cleanup_ducklake_registration_tables_activity(inputs: DuckLakeRegisterCleanu
         return
 
     if inputs.engine == ENGINE_HOGLAKE:
-        # The hoglake Trino import path was removed, and its registration creates no tables to clean up.
+        # The hoglake Trino import path was removed. Trino refuses writes to a team namespace, so a registration that
+        # older code started cannot have renamed a table, and there is nothing to restore or drop.
         return
 
     if inputs.engine == ENGINE_TRINO:

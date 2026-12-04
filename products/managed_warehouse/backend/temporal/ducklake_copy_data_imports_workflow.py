@@ -1215,7 +1215,11 @@ class DuckLakeCopyDataImportsWorkflow(PostHogWorkflow):
             ducklake_copy_data_imports_gate_activity,
             DuckLakeCopyWorkflowGateInputs(team_id=inputs.team_id, internal_bootstrap=inputs.internal_bootstrap),
             start_to_close_timeout=dt.timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=1),
+            # The gate asks the control plane for the warehouse backend, and raises a retryable error when it gets
+            # no answer.
+            retry_policy=RetryPolicy(
+                maximum_attempts=3, initial_interval=dt.timedelta(seconds=10), backoff_coefficient=2.0
+            ),
         )
 
         if not should_copy:
