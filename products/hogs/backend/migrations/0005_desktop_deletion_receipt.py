@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("meep", "0004_topic_chat_effort_billing"),
     ]
@@ -27,16 +26,12 @@ class Migration(migrations.Migration):
                 ("revision", models.PositiveBigIntegerField()),
                 (
                     "topic",
-                    models.ForeignKey(
-                        on_delete=django.db.models.deletion.CASCADE, to="meep.topic"
-                    ),
+                    models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to="meep.topic"),
                 ),
             ],
             options={
                 "constraints": [
-                    models.UniqueConstraint(
-                        fields=("topic", "replica"), name="meep_unique_deletion_receipt"
-                    )
+                    models.UniqueConstraint(fields=("topic", "replica"), name="meep_unique_deletion_receipt")
                 ],
             },
         ),
