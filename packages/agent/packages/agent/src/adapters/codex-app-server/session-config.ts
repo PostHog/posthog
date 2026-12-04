@@ -12,6 +12,7 @@ import {
   restrictedModelMeta,
 } from "@posthog/agent-contracts";
 import { EFFORT_LEVEL_LABELS } from "@posthog/agent-contracts/domain-types";
+import { takesReasoningEffort } from "@posthog/agent-contracts/model-catalog";
 import {
   type GatewayModel,
   isOpenAIModel,
@@ -331,7 +332,10 @@ export class SessionConfigState {
    */
   private reconcileEffortForModel(): void {
     this.efforts = getReasoningEffortOptions(this._model).map((o) => o.value);
-    if (this._effort && !this.efforts.includes(this._effort)) {
+    if (
+      this._effort &&
+      !takesReasoningEffort("codex", this._model, this._effort)
+    ) {
       this._effort = undefined;
     }
   }
