@@ -1,4 +1,4 @@
-import type { Cue, PlayerState } from '@posthog/canvas-player'
+import type { Cue, PlayerState } from 'products/today/packages/canvas-player/src/index'
 
 /** How far the recording may drift from the picture before it is moved back into step. */
 const DRIFT_SECONDS = 0.35

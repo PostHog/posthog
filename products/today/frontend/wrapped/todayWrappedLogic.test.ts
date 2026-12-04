@@ -1,9 +1,9 @@
 import { waitFor } from '@testing-library/react'
 
-import { sampleScript } from '@posthog/canvas-player'
-
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+
+import { sampleScript } from 'products/today/packages/canvas-player/src/index'
 
 import type { WrappedApi } from '../generated/api.schemas'
 import { todayWrappedLogic } from './todayWrappedLogic'

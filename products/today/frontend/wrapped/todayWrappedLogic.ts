@@ -2,12 +2,12 @@ import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, redu
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
-import type { Script } from '@posthog/canvas-player'
-
 import { ApiError } from 'lib/api'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { todaySeenLogic } from '~/layout/today/todaySeenLogic'
+
+import type { Script } from 'products/today/packages/canvas-player/src/index'
 
 import { todayWrappedGenerateCreate, todayWrappedRetrieve } from '../generated/api'
 import { type WrappedApi, WrappedStatusEnumApi } from '../generated/api.schemas'

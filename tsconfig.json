@@ -20,7 +20,6 @@
             "@posthog/mcp-ui/*": ["./services/mcp/src/ui-apps/lib/*"],
             "@posthog/replay-shared": ["./common/replay-shared/src/index.ts"],
             "@posthog/replay-shared/*": ["./common/replay-shared/src/*"],
-            "@posthog/canvas-player": ["./products/today/packages/canvas-player/src/index.ts"],
             "@posthog/llm-normalizer": ["./packages/llm-normalizer/src/index.ts"],
             "@posthog/llm-normalizer/*": ["./packages/llm-normalizer/src/*"],
             "@posthog/agent-contracts/*": ["./packages/agent/packages/agent-contracts/src/*"],

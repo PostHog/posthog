@@ -2,9 +2,16 @@ import './TodayWrappedPlayer.scss'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Player, type Script, buildTimeline, compileScript, renderFrame } from '@posthog/canvas-player'
 import { IconFastForward, IconPauseFilled, IconPlayFilled, IconRewind } from '@posthog/icons'
 import { Button } from '@posthog/quill'
+
+import {
+    Player,
+    type Script,
+    buildTimeline,
+    compileScript,
+    renderFrame,
+} from 'products/today/packages/canvas-player/src/index'
 
 import { WrappedVoiceover } from './wrappedVoiceover'
 

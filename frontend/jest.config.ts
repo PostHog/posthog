@@ -158,7 +158,6 @@ const config: Config = {
         '^common/(.*)$': '<rootDir>/../common/$1',
         '^@posthog/replay-shared$': '<rootDir>/../common/replay-shared/src/index.ts',
         '^@posthog/replay-shared/(.*)$': '<rootDir>/../common/replay-shared/src/$1',
-        '^@posthog/canvas-player$': '<rootDir>/../products/today/packages/canvas-player/src/index.ts',
         '^@posthog/llm-normalizer$': '<rootDir>/../packages/llm-normalizer/src/index.ts',
         '^@posthog/llm-normalizer/(.*)$': '<rootDir>/../packages/llm-normalizer/src/$1',
         '^@posthog/agent-contracts/(.*)$': '<rootDir>/../packages/agent/packages/agent-contracts/src/$1',
