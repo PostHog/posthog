@@ -10,7 +10,7 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { LoadedCard, stepsOf } from '../cards'
 import { pause } from '../duration'
 import type { FollowUpAnswer, Judge } from '../judge/judge'
-import { OfferContext, SENDER, TRAFFIC, TrafficKind } from './traffic'
+import { OfferContext, SENDER, TRAFFIC, TrafficKind, idleFlow } from './traffic'
 
 export type SeedState = { teamIds: number[]; flowIds: Record<string, Record<number, string>> }
 
@@ -114,6 +114,11 @@ export async function seed(
                 const inserted = await insertHogFlow(postgres, await flow(team.id, integration.id, parks))
                 flowIds[key] = { ...flowIds[key], [team.id]: inserted.id }
             }
+        }
+        const { count = 0, actionsBytes = 0 } = card.setup.hogflows ?? {}
+        for (let index = 0; index < count; index++) {
+            signal.throwIfAborted()
+            await insertHogFlow(postgres, idleFlow(team.id, index, actionsBytes))
         }
         teamIds.push(team.id)
     }
