@@ -46,6 +46,12 @@ class TestSessionRecordingExternalReferences(APIBaseTest):
         recording = self.client.get(f"/api/projects/{self.team.id}/session_recordings/session-1/")
         assert recording.json()["external_references"] == [created]
 
+    def test_options_describes_the_create_body(self) -> None:
+        response = self.client.options(f"/api/projects/{self.team.id}/session_recording_external_references/")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert set(response.json()["actions"]["POST"]) == {"integration_id", "session_recording_id", "config"}
+
     def test_an_integration_of_another_team_is_refused(self) -> None:
         other_team = Team.objects.create(organization=self.organization)
         integration = self._github_integration(other_team)

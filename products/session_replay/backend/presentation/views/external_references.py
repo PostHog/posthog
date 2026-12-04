@@ -59,6 +59,7 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
 
     scope_object = "INTERNAL"
     queryset = None
+    serializer_class = SessionRecordingExternalReferenceCreateSerializer
 
     @extend_schema(
         request=SessionRecordingExternalReferenceCreateSerializer,
