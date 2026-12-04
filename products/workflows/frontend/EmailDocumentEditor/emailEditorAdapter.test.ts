@@ -9,6 +9,7 @@ import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
+jest.mock('./components/EmailMenuBlockView', () => ({ EmailMenuBlockView: () => null }))
 jest.mock('./components/EmailVideoBlockView', () => ({ EmailVideoBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
@@ -26,8 +27,35 @@ describe('emailEditorAdapter', () => {
             3,
         ],
         [
+            'with a menu is not read by an editor from before menus, which would drop it',
+            { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
+            4,
+        ],
+        [
+            'with a menu and social icons takes the newer version, so an editor without menus skips it',
+            {
+                type: 'emailSection',
+                content: [
+                    { type: 'emailSocial', attrs: { icons: [] } },
+                    { type: 'emailMenu', attrs: { items: [] } },
+                ],
+            },
+            4,
+        ],
+        [
             'with a video is not read by an editor from before videos, which would drop it',
             { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
+            5,
+        ],
+        [
+            'with a video and a menu takes the newer version, so an editor without videos skips it',
+            {
+                type: 'emailSection',
+                content: [
+                    { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
+                    { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
+                ],
+            },
             5,
         ],
     ])('a document %s', (_, block, version) => {

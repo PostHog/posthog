@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core'
 
 import {
     IconBell,
+    IconBurger,
     IconButton,
     IconCode,
     IconColumns,
@@ -18,6 +19,7 @@ import {
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
+import { STARTER_MENU } from './emailMenu'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 import { STARTER_VIDEO } from './emailVideo'
 
@@ -158,6 +160,14 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         icon: <IconShare />,
         keywords: 'social icons facebook instagram linkedin x twitter youtube tiktok follow footer',
         content: STARTER_SOCIAL_ICONS,
+    },
+    {
+        key: 'menu',
+        title: 'Menu',
+        detail: 'A row of links, such as in a header or footer',
+        icon: <IconBurger />,
+        keywords: 'menu navigation nav links header footer',
+        content: STARTER_MENU,
     },
     {
         key: 'html',

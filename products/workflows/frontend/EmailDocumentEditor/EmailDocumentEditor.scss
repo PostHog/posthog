@@ -251,6 +251,17 @@
         color: var(--color-text-secondary);
     }
 
+    .email-canvas-menu-items {
+        font-size: 0;
+    }
+
+    // The canvas keeps the email's own colors in dark mode, so this uses the editor's placeholder gray.
+    .email-canvas-menu-empty {
+        font-size: 13px;
+        line-height: 1.4;
+        color: #a0a0a0;
+    }
+
     .email-canvas-video-frame {
         display: flex;
         align-items: center;

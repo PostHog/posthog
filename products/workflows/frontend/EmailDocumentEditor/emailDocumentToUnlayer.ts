@@ -1,6 +1,7 @@
 import type { JSONContent } from '@tiptap/core'
 
 import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
+import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from './emailMenu'
 import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
 import { safeVideoAttrs, videoSource, videoThumbnail } from './emailVideo'
 import {
@@ -269,6 +270,47 @@ function videoContent(node: JSONContent, outer: EmailSides): Content {
     }
 }
 
+/** The old editor's own menu, so "Use old editor" keeps the links editable there. */
+function menuContent(node: JSONContent, page: EmailPageStyle, outer: EmailSides): Content | null {
+    const { items, layout, separator } = safeMenuAttrs(node.attrs)
+    if (!items.length) {
+        return null
+    }
+    const style = styleOf(node)
+    return {
+        type: 'menu',
+        values: {
+            menu: {
+                // The link as this editor sends it, so a bare domain doesn't become a relative link there.
+                items: items.map((item, index) => ({
+                    key: String(index + 1),
+                    text: item.text,
+                    link: webLink(safeEmailLink(item.url)),
+                })),
+            },
+            ...(style.fontFamily
+                ? {
+                      fontFamily: {
+                          label: style.fontFamily,
+                          value: style.fontFamily,
+                          ...(style.fontUrl ? { url: style.fontUrl } : {}),
+                      },
+                  }
+                : {}),
+            fontSize: `${number(style.fontSize, page.fontSize)}px`,
+            ...(style.fontWeight ? { fontWeight: number(style.fontWeight, 400) } : {}),
+            letterSpacing: `${Number(style.letterSpacing) || 0}px`,
+            textColor: style.color ?? page.textColor,
+            linkColor: style.linkColor ?? page.linkColor,
+            align: style.textAlign ?? 'center',
+            layout,
+            separator,
+            padding: `${number(style.innerPaddingY, DEFAULT_MENU_PADDING_Y)}px ${number(style.innerPaddingX, DEFAULT_MENU_PADDING_X)}px`,
+            containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+        },
+    }
+}
+
 function textContent(node: JSONContent, page: EmailPageStyle, contentWidth: number, outer: EmailSides): Content | null {
     const style = styleOf(node)
     const { kind, html } = oldEditorBlockHtml(node, page, contentWidth)
@@ -309,6 +351,8 @@ function blockContentOf(
             return buttonContent(node, page, outer)
         case 'horizontalRule':
             return dividerContent(node, outer)
+        case 'emailMenu':
+            return menuContent(node, page, outer)
         case 'emailVideo':
             return videoContent(node, outer)
         case 'emailSocial':

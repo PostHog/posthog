@@ -14,11 +14,12 @@ import {
     safeBackgroundImage,
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
+import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
 import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { providerThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
-import { renderEmailHtml } from './renderEmailHtml'
+import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
     timer: 'countdown timers',
@@ -720,50 +721,51 @@ function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
 
-function menuItemCss(values: Record<string, any>): string {
-    const fontFamily = fontStyleFrom(values).fontFamily?.replace(/["<>;]/g, '')
-    const fontWeight = parsePx(values.fontWeight)
-    const letterSpacing = parsePx(values.letterSpacing)
-    return [
-        `padding:${String(values.padding ?? '5px 15px').replace(/[^0-9a-z .%-]/gi, '')}`,
-        `display:${values.layout === 'vertical' ? 'block' : 'inline-block'}`,
-        `font-size:${parsePx(values.fontSize) ?? 14}px`,
-        fontFamily && `font-family:${fontFamily}`,
-        fontWeight && `font-weight:${fontWeight}`,
-        letterSpacing && `letter-spacing:${letterSpacing}px`,
-    ]
-        .filter(Boolean)
-        .join(';')
-}
-
-function menuItemHtml(item: { text?: string; link?: any }, values: Record<string, any>, itemCss: string): string {
-    const text = escapeHtml(String(item.text ?? ''))
-    const href = linkUrl(item.link)
-    if (!href) {
-        return `<span style="${itemCss};color:${hexColor(values.textColor, '#444444')}">${text}</span>`
-    }
-    const target = item.link?.values?.target === '_self' ? '_self' : '_blank'
-    return `<a href="${escapeHtml(href)}" target="${target}" style="${itemCss};color:${hexColor(values.linkColor, '#0068A5')};text-decoration:none">${text}</a>`
-}
-
-function menuHtml(values: Record<string, any>): string {
-    const itemCss = menuItemCss(values)
-    const items = (values.menu?.items ?? []).map((item: { text?: string }) => menuItemHtml(item, values, itemCss))
-    const separator = values.layout === 'vertical' ? '' : String(values.separator ?? '')
-    // The old editor hides the separator on phones, with a rule every converted email keeps.
-    const between = separator
-        ? ` ${menuItemHtml({ text: separator }, values, itemCss).replace('<span ', '<span class="hide-mobile" ')} `
-        : ' '
-    return `<div style="text-align:${align(values.align) ?? 'center'}">${items.join(between)}</div>`
-}
-
-function menuBlocks(values: Record<string, any>): JSONContent[] {
+/**
+ * The old editor's menu as this editor's own, with the same links, separator and text style. A menu this block would
+ * send differently, such as a link it would complete or item padding it can't hold, keeps the old editor's html when
+ * there is some to keep.
+ */
+function menuBlocks(values: Record<string, any>, unsupported: Set<string>, hasExport: boolean): JSONContent[] {
     const padding = containerPadding(values)
-    if (values.menu?.items?.length) {
+    const oldItems: { text?: string; link?: { values?: { target?: unknown } } }[] = Array.isArray(values.menu?.items)
+        ? values.menu.items
+        : []
+    if (oldItems.length) {
+        const itemPadding = parseSides(values.padding ?? '5px 15px')
+        const vertical = values.layout === 'vertical'
+        const separator = vertical ? '' : String(values.separator ?? '')
+        const urls = oldItems.map((item) => linkUrl(item.link))
+        if (
+            hasExport &&
+            (urls.some((url) => url.trim() !== safeEmailLink(url)) ||
+                Array.from(separator).length > MENU_SEPARATOR_MAX_LENGTH ||
+                oldItems.some((item) => item.link?.values?.target === '_self') ||
+                (itemPadding && (itemPadding.left !== itemPadding.right || itemPadding.top !== itemPadding.bottom)))
+        ) {
+            unsupported.add('menus the new block would send differently')
+            return []
+        }
         return [
             {
-                type: 'emailHtml',
-                attrs: { html: menuHtml(values), emailStyle: compact({ padding, inheritText: true }) },
+                type: 'emailMenu',
+                attrs: {
+                    items: oldItems.map((item, index) => ({ text: String(item.text ?? ''), url: urls[index] })),
+                    layout: vertical ? 'vertical' : 'horizontal',
+                    separator,
+                    emailStyle: compact({
+                        ...fontStyleFrom(values),
+                        fontSize: parsePx(values.fontSize) ?? 14,
+                        fontWeight: parsePx(values.fontWeight),
+                        letterSpacing: parsePx(values.letterSpacing) || undefined,
+                        color: hexColor(values.textColor, '#444444'),
+                        linkColor: hexColor(values.linkColor, '#0068A5'),
+                        textAlign: align(values.align) ?? 'center',
+                        innerPaddingX: itemPadding?.left ?? 15,
+                        innerPaddingY: itemPadding?.top ?? 5,
+                        padding,
+                    }),
+                },
             },
         ]
     }
@@ -860,6 +862,8 @@ interface ConvertContext {
     exportedStyles: ExportedStyles
     /** This block's cell in the old editor's html, when it could be matched to the block. */
     exportedCell?: ExportedCell
+    /** The row's html from the old editor exists, so a block it can't rebuild can keep it. */
+    rowExported: boolean
     /** The page doesn't reset paragraph margins, as some versions of the old editor's html don't. */
     paragraphMargins: boolean
 }
@@ -1065,7 +1069,7 @@ function convertContentBlocksWithoutPhone(
     content: Record<string, any>,
     contentWidth: number,
     rowSidePadding: number,
-    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, paragraphMargins }: ConvertContext
+    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, rowExported, paragraphMargins }: ConvertContext
 ): JSONContent[] {
     const values = content.values ?? {}
     if (
@@ -1272,7 +1276,7 @@ function convertContentBlocksWithoutPhone(
             ]
         }
         case 'menu':
-            return menuBlocks(values)
+            return menuBlocks(values, unsupported, rowExported)
         case 'video':
             return [videoBlock(values)]
         case 'custom':
@@ -1573,6 +1577,7 @@ export function unlayerToEmailDocument(
                     screens,
                     exportedStyles: styles,
                     exportedCell: exportedCells?.[contentIndex++],
+                    rowExported: !!rowHtml,
                     paragraphMargins,
                 })
             )

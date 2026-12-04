@@ -11,6 +11,11 @@ export const EMAIL_DOCUMENT_SECTION_VERSION = 2
 /** Written only for a document with social icons, for the same reason: an older editor drops the block it can't read. */
 export const EMAIL_DOCUMENT_SOCIAL_VERSION = 3
 /**
+ * Written only for a document with a menu, for the same reason: an older editor drops the block it can't read. 3 is
+ * taken by social icons.
+ */
+export const EMAIL_DOCUMENT_MENU_VERSION = 4
+/**
  * Written only for a document with a video, for the same reason: an older editor drops the block it can't read. 3 and
  * 4 are taken by social icons and menus.
  */
@@ -357,6 +362,10 @@ export function hasSection(node: JSONContent): boolean {
     return node.type === 'emailSection' || (node.content ?? []).some(hasSection)
 }
 
+function hasMenu(node: JSONContent): boolean {
+    return node.type === 'emailMenu' || (node.content ?? []).some(hasMenu)
+}
+
 function hasVideo(node: JSONContent): boolean {
     return node.type === 'emailVideo' || (node.content ?? []).some(hasVideo)
 }
@@ -369,6 +378,9 @@ function hasSocialIcons(node: JSONContent): boolean {
 export function emailDocumentVersion(doc: JSONContent): number {
     if (hasVideo(doc)) {
         return EMAIL_DOCUMENT_VIDEO_VERSION
+    }
+    if (hasMenu(doc)) {
+        return EMAIL_DOCUMENT_MENU_VERSION
     }
     if (hasSocialIcons(doc)) {
         return EMAIL_DOCUMENT_SOCIAL_VERSION
@@ -426,6 +438,7 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
             EMAIL_DOCUMENT_VERSION,
             EMAIL_DOCUMENT_SECTION_VERSION,
             EMAIL_DOCUMENT_SOCIAL_VERSION,
+            EMAIL_DOCUMENT_MENU_VERSION,
             EMAIL_DOCUMENT_VIDEO_VERSION,
         ].includes(candidate.version) ||
         !candidate.doc
