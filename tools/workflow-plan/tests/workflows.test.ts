@@ -2510,16 +2510,29 @@ describe('CI workflow run plans', () => {
     })
 
     it.each([
-        ['ready PR, backend Python only', pullRequest(), { mcp: false, 'mcp-backend': true }, false, false],
-        ['ready PR, MCP change', pullRequest(), { mcp: true, 'mcp-backend': false }, true, true],
-        ['merge queue, backend Python only', mergeQueue(), { mcp: false, 'mcp-backend': true }, false, true],
-        ['merge queue, nothing MCP reads', mergeQueue(), { mcp: false, 'mcp-backend': false }, false, false],
-    ] as const)('MCP CI on a %s', (name, github, changed, unitRuns, integrationRuns) => {
+        ['ready PR, backend Python only', pullRequest(), { mcp: false, 'mcp-backend': true }, 2, 2, false, false],
+        ['ready PR, MCP change', pullRequest(), { mcp: true, 'mcp-backend': false }, 2, 2, true, true],
+        ['ready PR, truncated list', pullRequest(), { mcp: false, 'mcp-backend': false }, 3000, 3500, false, false],
+        ['merge queue, backend Python only', mergeQueue(), { mcp: false, 'mcp-backend': true }, 2, 2, false, true],
+        ['merge queue, nothing MCP reads', mergeQueue(), { mcp: false, 'mcp-backend': false }, 2, 2, false, false],
+        ['merge queue, API file cap', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3000, 3000, false, true],
+        ['merge queue, truncated list', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3000, 3500, false, true],
+        ['merge queue, count mismatch', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3, 2, false, true],
+    ] as const)('MCP CI on a %s', (name, github, changed, fileCount, changedFiles, unitRuns, integrationRuns) => {
         const wf = workflow('ci-mcp.yml')
+        const event = github.event as Record<string, JsonValue>
+        const filter = pathsFilter({ ...changed, 'mcp-typescript': false })
         const plan = planWorkflow(wf, {
             name,
-            github,
-            steps: { changes: { filter: pathsFilter({ ...changed, 'mcp-typescript': false }) } },
+            github: {
+                ...github,
+                event: { ...event, pull_request: { ...(event.pull_request as object), changed_files: changedFiles } },
+            },
+            steps: {
+                changes: {
+                    filter: { outputs: { ...filter.outputs, all_files: 'true', all_files_count: `${fileCount}` } },
+                },
+            },
         })
         expect(plan.errors).toEqual([])
         for (const job of ['build', 'unit-tests']) {
@@ -2544,6 +2557,12 @@ describe('CI workflow run plans', () => {
         )
         const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
         expect(gate.status, gate.stdout).toBe(integrationRuns ? 1 : 0)
+    })
+
+    it('MCP CI reuses a result only when the backend the integration tests boot is unchanged', () => {
+        const filterStep = workflow('ci-mcp.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
+        const scope = String(filterStep?.with?.['reuse-filters']).trim().split('\n')
+        expect(scope).toEqual(['mcp', 'mcp-backend', 'mcp-typescript'])
     })
 
     it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(

@@ -63,7 +63,15 @@ jobs:
         name: Determine need to run MCP checks
         outputs:
             mcp: ${{ steps.filter.outputs.mcp || 'true' }}
-            mcp-backend: ${{ steps.filter.outputs.mcp-backend || 'true' }}
+            # The API lists at most 3000 files, and a rename expands to two paths. When the
+            # count disagrees with the pull request, the list may miss a backend file, so
+            # mcp-backend falls back to true and the queue run keeps the integration tests.
+            mcp-backend: >-
+                ${{ (steps.filter.outputs.mcp-backend || 'true') == 'true'
+                    || github.event.pull_request.changed_files == null
+                    || steps.filter.outputs.all_files_count == ''
+                    || steps.filter.outputs.all_files_count >= 3000
+                    || steps.filter.outputs.all_files_count != github.event.pull_request.changed_files }}
             mcp-typescript: ${{ steps.filter.outputs.mcp-typescript || 'true' }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -90,14 +98,19 @@ jobs:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   reuse-checks: MCP Tests Pass
                   reuse-proof-checks: Build Package
-                  # mcp-backend stays out of scope because no job on a regular pull request
-                  # reads it, so a push that changes only backend Python must not stop a reuse.
+                  # mcp-backend is in scope because the integration tests boot that backend
+                  # code: a push that changes it must not reuse an earlier green result.
+                  # all_files matches every path, so it stays out or reuse never fires.
                   reuse-filters: |
                       mcp
+                      mcp-backend
                       mcp-typescript
                   reuse-blocking-labels: ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
+                      # Only its count is read, to detect a file list the API truncated.
+                      all_files:
+                        - '**'
                       mcp:
                         # MCP service and per-product tool/UI-app configs
                         - 'services/mcp/**'
