@@ -483,7 +483,8 @@ export const providerImportLogic = kea<providerImportLogicType>([
                         )
                     )
                     const listed = [...runs, ...fetched.filter((run): run is ProviderImportRunApi => run !== null)]
-                    const loaded = await withLatestRunDetails(teamId, listed, cache)
+                    // Only the window shows a run's items, so the run banner polls the list alone.
+                    const loaded = values.isImportModalOpen ? await withLatestRunDetails(teamId, listed, cache) : listed
                     // A run started while this request was in flight isn't in its response, so keep it and its polling.
                     const startedMeanwhile = (values.importRuns ?? []).filter(
                         (run) =>
@@ -963,9 +964,9 @@ export const providerImportLogic = kea<providerImportLogicType>([
             actions.setTrackedImportRunIds(activeIds)
             actions.loadMissingImportedDomainStatuses()
             // A finished run whose details failed to load would otherwise show no items, so retry a few times.
-            const missingDetails = Object.values(values.latestImportRunByProvider).some(
-                (run) => !isActive(run) && !hasDetails(run, cache)
-            )
+            const missingDetails =
+                values.isImportModalOpen &&
+                Object.values(values.latestImportRunByProvider).some((run) => !isActive(run) && !hasDetails(run, cache))
             cache.runDetailRetries = missingDetails ? (cache.runDetailRetries ?? 0) + 1 : 0
             if (cache.runDetailRetries === MAX_RUN_DETAIL_RETRIES + 1) {
                 lemonToast.error("Couldn't load the import results. Open the import again to retry.")
