@@ -1,0 +1,80 @@
+import { urls } from 'scenes/urls'
+
+import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
+import type { ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
+
+import type { ImportedDomainSender } from './importedDomainRecords'
+
+// pinned: each key is part of a data-attr and of the "workflows import next action clicked" event
+export type ImportNextActionKey =
+    | 'verify-domain'
+    | 'add-domain'
+    | 'templates'
+    | 'workflows'
+    | 'contacts'
+    | 'opt-outs'
+    | 'setup'
+
+export interface ImportNextAction {
+    key: ImportNextActionKey
+    label: string
+    to: string
+}
+
+const TEMPLATE_PATH = /^\/workflows\/library\/templates\/[^/]+$/
+const WORKFLOW_PATH = /^\/workflows\/[^/]+\/workflow$/
+const COHORT_PATH = /^\/cohorts\/\d+$/
+const OPT_OUTS_PATH = '/workflows/opt-outs'
+
+/** What to do after an import, read from the links each step gives the things it imported. */
+export function importNextActions({
+    run,
+    domainSenders,
+    domainStatuses,
+    hasVerifiedSender,
+}: {
+    run: ProviderImportRunApi
+    domainSenders: ImportedDomainSender[]
+    domainStatuses: Record<number, EmailDomainStatusApi> | null
+    /** `null` while the project's senders are still loading. */
+    hasVerifiedSender: boolean | null
+}): ImportNextAction[] {
+    const urlsOfImportedItems = run.steps.flatMap((step) =>
+        step.items
+            .filter((item) => item.url && (item.status === 'created' || item.status === 'skipped'))
+            .map((item) => item.url as string)
+    )
+    const templateUrls = [...new Set(urlsOfImportedItems.filter((url) => TEMPLATE_PATH.test(url)))]
+    const cohortUrl = urlsOfImportedItems.find((url) => COHORT_PATH.test(url))
+    const unverifiedSenders = domainSenders.filter(
+        ({ integrationId }) => domainStatuses?.[integrationId]?.verified !== true
+    )
+
+    const actions: ImportNextAction[] = []
+    if (unverifiedSenders.length === 1) {
+        actions.push({
+            key: 'verify-domain',
+            label: `Verify ${unverifiedSenders[0].domain}`,
+            to: urls.workflowsEmailDomain(unverifiedSenders[0].integrationId),
+        })
+    } else if (unverifiedSenders.length > 1) {
+        actions.push({ key: 'verify-domain', label: 'Verify sending domains', to: urls.workflows('channels') })
+    } else if (hasVerifiedSender === false) {
+        actions.push({ key: 'add-domain', label: 'Add a sending domain', to: urls.workflows('channels') })
+    }
+    if (templateUrls.length === 1) {
+        actions.push({ key: 'templates', label: 'Review imported template', to: templateUrls[0] })
+    } else if (templateUrls.length > 1) {
+        actions.push({ key: 'templates', label: 'Review imported templates', to: urls.workflows('library') })
+    }
+    if (urlsOfImportedItems.some((url) => WORKFLOW_PATH.test(url))) {
+        actions.push({ key: 'workflows', label: 'Open imported workflows', to: urls.workflows() })
+    }
+    if (cohortUrl) {
+        actions.push({ key: 'contacts', label: 'View imported contacts', to: cohortUrl })
+    }
+    if (urlsOfImportedItems.includes(OPT_OUTS_PATH)) {
+        actions.push({ key: 'opt-outs', label: 'Review opt-outs', to: urls.workflows('opt-outs') })
+    }
+    return actions
+}

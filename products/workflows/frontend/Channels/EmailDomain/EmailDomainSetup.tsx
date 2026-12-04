@@ -36,7 +36,8 @@ export function EmailDomainSetup(): JSX.Element {
                 />
             </div>
             <AgentHandoffModal />
-            <ProviderImportModal />
+            {/* The ready step under the window shows what comes next, so this only closes the window. */}
+            <ProviderImportModal setupNextStep={{ label: 'Back to setup' }} />
         </div>
     )
 }

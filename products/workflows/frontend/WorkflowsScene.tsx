@@ -29,6 +29,7 @@ import { MessagingTabActions } from './MessagingTabActions'
 import { isMessagingSetupTab } from './messagingTabs'
 import { ImportFromAnotherToolButton } from './OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from './OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from './OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from './SendCalendar/SendCalendar'
 import { SendCalendarTabLabel } from './SendCalendar/SendCalendarTabLabel'
 import { MessagingSetupTabLabel } from './setupGuide/MessagingSetupTabLabel'
@@ -277,6 +278,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                 }
             />
             <ProviderImportModal />
+            <ProviderImportRunBanner entryPoint={currentTab === 'templates' ? 'templates' : 'workflows'} />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<WorkflowsTopTab>

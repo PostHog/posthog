@@ -22,6 +22,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { ImportedDomainsDnsTable } from './ImportedDomainsDnsTable'
+import { ImportNextActions, ImportSetupNextStep } from './ImportNextActions'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
@@ -172,9 +173,11 @@ function ImportSettingsPicker({ provider }: { provider: ImportProviderOptionApi 
 function ImportRunResult({
     run,
     provider,
+    setupNextStep,
 }: {
     run: ProviderImportRunApi
     provider: ImportProviderOptionApi
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { closeImportModal } = useActions(providerImportLogic)
 
@@ -189,6 +192,7 @@ function ImportRunResult({
                     Some steps failed. Run the import again to retry them. Data that already imported isn't duplicated.
                 </LemonBanner>
             )}
+            <ImportNextActions provider={provider} setupNextStep={setupNextStep} />
             {!provider.retains_credentials && (
                 <div className="text-sm text-secondary" data-attr={`${provider.key}-import-key-deleted`}>
                     PostHog deleted your {keyNoun(provider)} when the import ended.
@@ -204,7 +208,7 @@ function ImportRunResult({
             )}
             {provider.next_steps.length > 0 && (
                 <div className="space-y-2 pt-2" data-attr={`${provider.key}-import-next-steps`}>
-                    <label className="LemonLabel">What to do next</label>
+                    <label className="LemonLabel">Before you stop sending from {provider.label}</label>
                     <ol className="m-0 pl-5 flex flex-col gap-1.5 text-sm list-decimal">
                         {provider.next_steps.map((step) => (
                             <li key={step}>{step}</li>
@@ -312,12 +316,14 @@ function ImportForm({
     beforeForm,
     apiKeyPlaceholder,
     pinActions,
+    setupNextStep,
 }: {
     provider: ImportProviderOptionApi
     storedKeyField?: ReactNode
     beforeForm?: ReactNode
     apiKeyPlaceholder?: string
     pinActions: boolean
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { importError, latestImportRun, showImportAgainForm } = useValues(providerImportLogic)
     const { setShowImportAgainForm } = useActions(providerImportLogic)
@@ -325,7 +331,7 @@ function ImportForm({
     return (
         <div className="space-y-4">
             {latestImportRun && provider.retains_credentials ? (
-                <ImportRunResult run={latestImportRun} provider={provider} />
+                <ImportRunResult run={latestImportRun} provider={provider} setupNextStep={setupNextStep} />
             ) : (
                 beforeForm
             )}
@@ -386,6 +392,7 @@ export function ProviderImportPanel({
     beforeForm,
     apiKeyPlaceholder,
     pinActions = false,
+    setupNextStep,
 }: {
     provider: ImportProviderOptionApi
     /** Shown instead of the key field when the provider already has a stored key. */
@@ -394,6 +401,7 @@ export function ProviderImportPanel({
     apiKeyPlaceholder?: string
     /** Keeps the key field and Start button in view while the window scrolls. Only for a panel that fills the window. */
     pinActions?: boolean
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { importRuns, importRunsLoading, latestImportRun, isImportRunActive, showImportAgainForm } =
         useValues(providerImportLogic)
@@ -431,7 +439,7 @@ export function ProviderImportPanel({
     if (latestImportRun && !provider.retains_credentials && !showImportAgainForm) {
         return (
             <div className="space-y-4">
-                <ImportRunResult run={latestImportRun} provider={provider} />
+                <ImportRunResult run={latestImportRun} provider={provider} setupNextStep={setupNextStep} />
                 <div className={clsx('flex justify-end', pinActions && PINNED_BAR_CLASSES)}>
                     <LemonButton
                         type="secondary"
@@ -452,6 +460,7 @@ export function ProviderImportPanel({
             beforeForm={beforeForm}
             apiKeyPlaceholder={apiKeyPlaceholder}
             pinActions={pinActions}
+            setupNextStep={setupNextStep}
         />
     )
 }

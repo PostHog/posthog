@@ -10,6 +10,7 @@ import type { ProviderImportRunApi } from 'products/messaging/frontend/generated
 import { suppressionListLogic } from '../Suppression/suppressionListLogic'
 import { messageTemplatesLogic } from '../TemplateLibrary/messageTemplatesLogic'
 import { customerIOImportLogic } from './customerIOImportLogic'
+import { providerImportBannerLogic } from './providerImportBannerLogic'
 import { providerImportLogic } from './providerImportLogic'
 
 const STEP_OPTIONS = [
@@ -327,6 +328,32 @@ describe('providerImportLogic', () => {
         await jest.advanceTimersByTimeAsync(10000)
 
         expect(listCalls).toBe(callsWhenFinished)
+    })
+
+    it('shows a background run on the banner until it ends, then how it ended until dismissed', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const banner = providerImportBannerLogic()
+
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        jest.useFakeTimers()
+        expect(banner.values.activeImportRuns.map((run) => run.id)).toEqual(['run-1'])
+        expect(banner.values.finishedImportRuns).toEqual([])
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess', 'importRunFinished'])
+        expect(banner.values.activeImportRuns).toEqual([])
+        expect(banner.values.finishedImportRuns.map((run) => run.status)).toEqual(['completed'])
+
+        banner.actions.dismissFinishedImportRun('run-1')
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
     })
 
     it('follows a running import that dropped out of the recent list until it ends', async () => {
