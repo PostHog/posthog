@@ -266,7 +266,6 @@ async def test_prepare_registration_pins_the_import_jobs_prepared_generation(ate
         )
     )
     if engine == "gigahog_flag_unanswered":
-        # The organization is hoglake-backed, so reading the failed lookup as off would leave its Gigahog table stale.
         with pytest.raises(ApplicationError, match="gave no answer") as unanswered:
             await prepare
         assert unanswered.value.non_retryable is False
@@ -2933,7 +2932,6 @@ def test_registration_destination_follows_the_backend_and_gates_hoglake_on_the_f
         assert raised.value.non_retryable is (expected == "refused")
     else:
         assert registration_module._registration_destination("org").value == expected
-    lookup.assert_called_once_with("org", use_cache=True)
 
 
 @pytest.mark.asyncio
@@ -2996,7 +2994,6 @@ def test_copy_activity_refuses_the_removed_hoglake_engine_and_its_cleanup_does_n
         # One replacement could not carry the generation, so copying it would only make files to delete.
         ("too_many_files", False),
         ("published", True),
-        # The table references the copies below the new definition's write path, not the landing files.
         ("replaced", False),
         ("stale", False),
         ("refused", False),

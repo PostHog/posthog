@@ -632,7 +632,6 @@ def test_a_column_change_reads_the_table_again_when_it_moved(gigahog, files, mov
         ({"publish_unavailable"}, False, "copies_deleted"),
         # An abort that fails leaves the publication's outcome unknown, so a table may reference the copies.
         ({"publish_unavailable", "abort_unavailable"}, False, "copies_kept"),
-        # The publication won the race with the abort, so the registration is published.
         (set(), True, "published"),
     ],
 )
@@ -662,7 +661,6 @@ def test_a_failed_publication_is_aborted_and_its_copies_deleted_unless_it_won(
     if outcome != "published":
         assert gigahog.tables[("team_42", TABLE)] == old_table
         assert gigahog.live_files[("team_42", TABLE)] == old_files
-        # No table references the landing files on this path.
         assert not any(files.local(path).exists() for path in paths)
 
 

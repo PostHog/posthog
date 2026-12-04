@@ -83,8 +83,7 @@ _PARQUET_FIELD_ID = b"PARQUET:field_id"
 class GigahogRegistrationResult:
     published: bool
     row_count: int
-    # True when the table was replaced through the `write_path` of a new table definition. The files under
-    # `landing_uri` are then not referenced by any table.
+    # True when a new table definition replaced the table, so no table references the files under `landing_uri`.
     replaced_through_write_path: bool = False
 
 
@@ -394,6 +393,36 @@ def _abort_and_clean(
     return None
 
 
+def _stale_table(table: GigahogTable) -> GigahogError:
+    return GigahogError(409, "commit_conflict", f"{table.namespace}.{table.name} changed before it was replaced")
+
+
+def _creation_refused(creation: GigahogTableCreation) -> ApplicationError:
+    return ApplicationError(
+        f"Gigahog table creation {creation.operation_id} is {creation.state}"
+        + (f" ({creation.reason})" if creation.reason else ""),
+        non_retryable=creation.state in ("rejected", "aborted"),
+    )
+
+
+def _prepare_replacement(
+    gigahog: GigahogClient, *, table: GigahogTable, columns: Sequence[GigahogColumn], attempt_token: str
+) -> GigahogTableCreation:
+    operation_id = uuid.uuid5(uuid.UUID(attempt_token), f"replace:{table.table_uuid}:{table.read_snapshot_id}")
+    creation = gigahog.prepare_table_replacement(
+        table, columns, operation_id=operation_id, message=f"data import {attempt_token}"
+    )
+    if creation.state == "prepared":
+        return creation
+    if creation.state == "rejected" and creation.reason == "target_changed":
+        raise _stale_table(table)
+    if creation.state == "committed":
+        # The operation id names this table at this snapshot, so an earlier attempt published it. A repeat reads the
+        # table again and finds its new definition.
+        raise ApplicationError(f"Gigahog table creation {operation_id} was already published", non_retryable=False)
+    raise _creation_refused(creation)
+
+
 def _replace_through_write_path(
     gigahog: GigahogClient,
     object_store: GigahogObjectStore,
@@ -404,33 +433,14 @@ def _replace_through_write_path(
     attempt_token: str,
     team_prefix: str,
     landing_uri: str,
-) -> int | None:
+) -> int:
     """Replace the table with a new definition that has the generation's columns and files, in one snapshot.
 
-    Return the snapshot id, or None when the table changed after it was read, so the caller reads it again. Gigahog
-    accepts the files of a new definition only below its write path, so the generation is copied there first.
+    Return the snapshot id. Raise a `commit_conflict` error when the table changed after it was read, so the caller
+    reads it again. Gigahog accepts the files of a new definition only below its write path, so the generation is
+    copied there first.
     """
-    operation_id = uuid.uuid5(uuid.UUID(attempt_token), f"replace:{table.table_uuid}:{table.read_snapshot_id}")
-    try:
-        creation = gigahog.prepare_table_replacement(
-            table, columns, operation_id=operation_id, message=f"data import {attempt_token}"
-        )
-    except GigahogError as error:
-        if error.code == "commit_conflict":
-            return None
-        raise
-    if creation.state == "rejected" and creation.reason == "target_changed":
-        return None
-    if creation.state == "committed":
-        # The same operation id means the same table and snapshot, so this is an earlier attempt's commit. The next
-        # attempt reads the table again and finds its new definition.
-        raise ApplicationError(f"Gigahog table creation {operation_id} was already published", non_retryable=False)
-    if creation.state != "prepared":
-        raise ApplicationError(
-            f"Gigahog table creation {operation_id} is {creation.state}"
-            + (f" ({creation.reason})" if creation.reason else ""),
-            non_retryable=True,
-        )
+    creation = _prepare_replacement(gigahog, table=table, columns=columns, attempt_token=attempt_token)
     sources = [file.path for file in files]
     destinations = _replacement_destinations(creation, team_prefix=team_prefix, landing_uri=landing_uri, paths=sources)
     published_files = [
@@ -444,25 +454,55 @@ def _replace_through_write_path(
     ]
     try:
         object_store.copy(sources, destinations)
-        receipt = gigahog.publish_table_creation(operation_id, published_files)
-    except Exception as error:
-        snapshot_id = _abort_and_clean(gigahog, object_store, operation_id=operation_id, destinations=destinations)
-        if snapshot_id is not None:
-            return snapshot_id
-        if isinstance(error, GigahogError) and error.code == "commit_conflict":
-            return None
-        raise
+        receipt = gigahog.publish_table_creation(creation.operation_id, published_files)
+    except Exception:
+        snapshot_id = _abort_and_clean(
+            gigahog, object_store, operation_id=creation.operation_id, destinations=destinations
+        )
+        if snapshot_id is None:
+            raise
+        return snapshot_id
     if receipt.state == "committed":
         return receipt.snapshot_id or 0
     # A rejected receipt is terminal, so no table references the copies.
     _delete_quietly(object_store, destinations, what="the files of a rejected Gigahog table creation")
     if receipt.state == "rejected" and receipt.reason == "target_changed":
-        return None
-    raise ApplicationError(
-        f"Gigahog table creation {operation_id} is {receipt.state}"
-        + (f" ({receipt.reason})" if receipt.reason else ""),
-        non_retryable=receipt.state in ("rejected", "aborted"),
-    )
+        raise _stale_table(table)
+    raise _creation_refused(receipt)
+
+
+def _replace_table_definition(
+    gigahog: GigahogClient,
+    object_store: GigahogObjectStore,
+    *,
+    table: GigahogTable,
+    columns: Sequence[GigahogColumn],
+    files: Sequence[GigahogFile],
+    attempt_token: str,
+    team_prefix: str,
+    landing_uri: str,
+) -> int:
+    """`_replace_through_write_path`, which also deletes the files under `landing_uri` when it fails for good.
+
+    No table references those files on this path. After a conflict they stay, because the next pass copies them.
+    """
+    try:
+        return _replace_through_write_path(
+            gigahog,
+            object_store,
+            table=table,
+            columns=columns,
+            files=files,
+            attempt_token=attempt_token,
+            team_prefix=team_prefix,
+            landing_uri=landing_uri,
+        )
+    except Exception as error:
+        if not (isinstance(error, GigahogError) and error.code == "commit_conflict"):
+            _delete_quietly(
+                object_store, [file.path for file in files], what="the prepared files of a failed replacement"
+            )
+        raise
 
 
 def register_prepared_files_in_gigahog(
@@ -544,8 +584,8 @@ def register_prepared_files_in_gigahog(
                     )
                     snapshot_id, ended_files = commit.snapshot_id, commit.ended_files
                 else:
-                    try:
-                        replaced_snapshot_id = _replace_through_write_path(
+                    snapshot_id, ended_files = (
+                        _replace_table_definition(
                             gigahog,
                             object_store,
                             table=table,
@@ -554,16 +594,9 @@ def register_prepared_files_in_gigahog(
                             attempt_token=attempt_token,
                             team_prefix=team_prefix,
                             landing_uri=landing_uri,
-                        )
-                    except Exception:
-                        # No table references the files under `landing_uri` on this path, and a repeat copies them again.
-                        _delete_quietly(object_store, landing_paths, what="the prepared files of a failed replacement")
-                        raise
-                    if replaced_snapshot_id is None:
-                        raise GigahogError(
-                            409, "commit_conflict", f"{namespace}.{table_name} changed before it was replaced"
-                        )
-                    snapshot_id, ended_files = replaced_snapshot_id, None
+                        ),
+                        None,
+                    )
                     replaced_through_write_path = True
                 break
             except GigahogError as error:
