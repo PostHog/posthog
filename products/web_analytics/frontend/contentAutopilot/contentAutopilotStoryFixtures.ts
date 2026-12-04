@@ -5,6 +5,7 @@ import type {
     AEOKeywordModifierReportApi,
     AEOKeywordReportApi,
     AEOPromptApi,
+    AEOPromptBrandMentionApi,
     AEOPromptCheckApi,
     AEOPromptCitationApi,
     AEOPromptSetCountsApi,
@@ -17,6 +18,13 @@ import type {
     AEOPromptVersionApi,
     AEOSetupContextApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
+
+const mention = (domain: string, name: string, share: number, is_own = false): AEOPromptBrandMentionApi => ({
+    domain,
+    name,
+    is_own,
+    share,
+})
 
 const EXAMPLE_PROMPT: AEOPromptApi = {
     id: '00000000-0000-4000-8000-000000000301',
@@ -33,6 +41,21 @@ const EXAMPLE_PROMPT: AEOPromptApi = {
     current_version: 1,
     version_count: 1,
     branded: false,
+    brand_coverage: {
+        answers: 120,
+        own_mentioned: true,
+        competitor_mentioned: true,
+        relevancy: 0.86,
+        brands: [
+            mention('example.com', 'example', 0.72, true),
+            mention('rival.example.org', 'rival', 0.55),
+            mention('metrics.example.net', 'metrics', 0.4),
+            mention('flagship.example.io', 'flagship', 0.31),
+            mention('insights.example.dev', 'insights', 0.18),
+            mention('tracker.example.app', 'tracker', 0.09),
+            mention('panel.example.co', 'panel', 0.04),
+        ],
+    },
     latest_checks: [
         {
             engine: 'claude-web-search',
@@ -86,6 +109,13 @@ export const EXAMPLE_PROMPTS: AEOPromptApi[] = [
         ...EXAMPLE_PROMPT,
         id: '00000000-0000-4000-8000-000000000302',
         prompt: 'How do I track funnels without writing SQL, and can I break the results down by country and browser?',
+        brand_coverage: {
+            answers: 90,
+            own_mentioned: false,
+            competitor_mentioned: true,
+            relevancy: 0.64,
+            brands: [mention('rival.example.org', 'rival', 0.58), mention('metrics.example.net', 'metrics', 0.21)],
+        },
         latest_checks: [
             {
                 engine: 'claude-web-search',
@@ -126,6 +156,7 @@ export const EXAMPLE_PROMPTS: AEOPromptApi[] = [
         prompt: 'Which session replay tools let me mask sensitive inputs by default?',
         topic: 'Session replay',
         active: false,
+        brand_coverage: null,
         latest_checks: [],
         last_checked_at: null,
     },
@@ -135,6 +166,13 @@ export const EXAMPLE_PROMPTS: AEOPromptApi[] = [
         prompt: 'Is Example a good free alternative to paid feature flag services?',
         topic: '',
         branded: true,
+        brand_coverage: {
+            answers: 30,
+            own_mentioned: true,
+            competitor_mentioned: false,
+            relevancy: 1,
+            brands: [mention('example.com', 'example', 1, true)],
+        },
         latest_checks: [
             {
                 engine: 'exa-answer',
@@ -156,6 +194,7 @@ export const EXAMPLE_PROMPTS: AEOPromptApi[] = [
         topic: 'Experiments',
         active: false,
         archived_at: '2026-09-20T12:00:00Z',
+        brand_coverage: { answers: 12, own_mentioned: false, competitor_mentioned: false, relevancy: 0, brands: [] },
         latest_checks: [
             {
                 engine: 'claude-web-search',
@@ -171,6 +210,26 @@ export const EXAMPLE_PROMPTS: AEOPromptApi[] = [
         last_checked_at: '2026-09-19T09:00:00Z',
     },
 ]
+
+/** The rows the coverage filter keeps, as the API would for each value. */
+export const examplePromptsWithCoverage = (coverage: string | null): AEOPromptApi[] =>
+    EXAMPLE_PROMPTS.filter(({ brand_coverage }) => {
+        if (coverage === null) {
+            return true
+        }
+        if (!brand_coverage) {
+            return false
+        }
+        const { own_mentioned: own, competitor_mentioned: competitor } = brand_coverage
+        const views: Record<string, boolean> = {
+            competitors_only: !own && competitor,
+            own_named: own,
+            shared: own && competitor,
+            own_only: own && !competitor,
+            neither: !own && !competitor,
+        }
+        return views[coverage] ?? false
+    })
 
 export const EXAMPLE_PROMPT_VERSIONS: AEOPromptVersionApi[] = [
     {

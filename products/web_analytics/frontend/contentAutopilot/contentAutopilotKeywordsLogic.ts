@@ -24,8 +24,8 @@ import type { BrandedSegmentEnumApi } from 'products/web_analytics/frontend/gene
 import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFilters'
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
-import { ContentAutopilotPromptsError, promptsErrorFrom } from './contentAutopilotPromptsLogic'
 import { MAX_KEYWORDS, keywordLines, keywordsAddedMessage } from './keywordsReport'
+import { ContentAutopilotPromptsError, promptsErrorFrom } from './promptsError'
 
 const omitKey = (record: Record<string, boolean>, key: string): Record<string, boolean> => {
     const { [key]: _omitted, ...rest } = record
