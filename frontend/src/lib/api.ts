@@ -218,7 +218,6 @@ import type { CopyFlagsResponseApi } from 'products/feature_flags/frontend/gener
 import type {
     EmailDomainConnectCheckApi,
     GitHubBranchesResponseApi,
-    GitHubReposResponseApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 import type { LogExplanation } from 'products/logs/frontend/components/LogsViewer/LogDetailsModal/Tabs/ExploreWithAI/types'
 import type { TasksRunsLogsRetrieveParams } from 'products/logs/frontend/generated/api.schemas'
@@ -307,6 +306,8 @@ export interface ActivityLogPaginatedResponse<T> extends PaginatedResponse<T> {
 
 export interface ApiMethodOptions {
     parseJSON?: (text: string) => unknown
+    /** `get` resolves a successful response whose Content-Type is set and is not JSON as a Blob. */
+    blobForBinaryResponse?: boolean
     signal?: AbortSignal
     headers?: Record<string, any>
     onRequestTiming?: (timing: ApiRequestTiming) => void
@@ -385,6 +386,17 @@ export async function getJSONOrNull(response: Response, timing?: ApiRequestTimin
         }
         return null
     }
+}
+
+function hasBinaryBody(response: Response): boolean {
+    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    return (
+        response.ok &&
+        response.status !== 204 &&
+        !!contentType &&
+        contentType !== 'application/json' &&
+        !contentType.endsWith('+json')
+    )
 }
 
 function apiErrorFallback(response: Response, method: string, url: string): string {
@@ -1533,10 +1545,6 @@ export class ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('linear_teams')
     }
 
-    public integrationGitHubRepositories(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.integrations(teamId).addPathComponent(id).addPathComponent('github_repos')
-    }
-
     public integrationGitHubBranches(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('github_branches')
     }
@@ -2438,8 +2446,14 @@ const api = {
 
             return (response as FileSystemDeleteResponse) ?? null
         },
-        async move(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
-            return await new ApiRequest().fileSystemMove(id).create({ data: { new_path: newPath } })
+        async move(
+            id: NonNullable<FileSystemEntry['id']>,
+            newPath: string,
+            options: { rejectMerge?: boolean } = {}
+        ): Promise<FileSystemEntry> {
+            return await new ApiRequest()
+                .fileSystemMove(id)
+                .create({ data: { new_path: newPath, ...(options.rejectMerge ? { reject_merge: true } : {}) } })
         },
         async link(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
             return await new ApiRequest().fileSystemLink(id).create({ data: { new_path: newPath } })
@@ -5125,19 +5139,6 @@ const api = {
             async get(taskId: Task['id'], runId: TaskRun['id'], params: Record<string, any> = {}): Promise<TaskRun> {
                 return await new ApiRequest().taskRun(taskId, runId).withQueryString(params).get()
             },
-            async getLogs(taskId: Task['id'], runId: TaskRun['id']): Promise<string> {
-                const run = await new ApiRequest().taskRun(taskId, runId).get()
-                if (run.log_url) {
-                    const response = await fetch(run.log_url, {
-                        cache: 'no-store',
-                        headers: {
-                            'Cache-Control': 'no-cache',
-                        },
-                    })
-                    return await response.text()
-                }
-                return ''
-            },
             /**
              * Fetch the assembled resume-chain ACP log for a run (the products/tasks `logs/`
              * endpoint returns JSONL — one `StoredLogEntry` per line, concatenated server-side
@@ -6039,12 +6040,6 @@ const api = {
         async linearTeams(id: IntegrationType['id']): Promise<{ teams: LinearTeamType[] }> {
             return await new ApiRequest().integrationLinearTeams(id).get()
         },
-        async githubRepositories(
-            id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
-        ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
-        },
         async githubBranches(
             id: IntegrationType['id'],
             params: { repo: string; limit?: number; offset?: number; search?: string }
@@ -6791,6 +6786,9 @@ const api = {
     async get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.getResponse(url, options, timing)
+            if (options?.blobForBinaryResponse && hasBinaryBody(res)) {
+                return await res.blob()
+            }
             return await getJSONFromSuccessResponse(res, 'GET', url, timing, options?.parseJSON)
         })
     },

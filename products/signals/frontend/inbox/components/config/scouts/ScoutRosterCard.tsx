@@ -5,6 +5,7 @@ import { Link } from '@posthog/lemon-ui'
 
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { cn } from 'lib/utils/css-classes'
 import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
@@ -13,14 +14,17 @@ import { urls } from 'scenes/urls'
 import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { nextRunAt, SCOUT_GROUP_LABEL, ScoutRosterRow, scoutSubtitle } from '../../../utils/scoutGroups'
 import { runStripEmptyLabel, scoutDisplayName } from '../../../utils/scoutRunsWindow'
+import { scoutSpendLimit, scoutSpendLimitRateText } from '../../../utils/scoutSpendLimit'
 import { inboxCardRowClassName } from '../../cards/inboxCardRowClassName'
 import { ScoutSpendLabel } from '../../spend/ScoutSpendLabel'
-import { ScoutDeprecationBadge, ScoutExemptionBadge, ScoutLifecycleBadge } from './ScoutBadges'
+import { ScoutDeprecationBadge, ScoutExemptionBadge, ScoutLifecycleBadge, ScoutSpendLimitBadge } from './ScoutBadges'
 import { ScoutCadenceLabel } from './ScoutCadenceLabel'
 import { ScoutEnabledSwitch } from './ScoutConfigControls'
 import { ScoutNextRunLabel } from './ScoutNextRunLabel'
 import { ScoutReportActionsTag } from './ScoutReportActionsTag'
 import { ScoutRosterRunBoxes } from './ScoutRosterRunBoxes'
+import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
+import { ScoutSpendLimitUsage } from './ScoutSpendLimitUsage'
 import { ScoutStatusDot } from './ScoutStatusDot'
 import { ScoutToolsTag } from './ScoutToolsTag'
 import { ScoutWriteAccessTag } from './ScoutWriteAccessTag'
@@ -57,6 +61,8 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
     const subtitle = scoutSubtitle(config, rollup, now)
     // Only enabled scouts have a next run; a paused one would otherwise carry an empty dash.
     const hasNextRun = nextRunAt(config, currentTeam?.timezone ?? 'UTC', now) !== null
+    const spendLimitEnabled = useFeatureFlag('SCOUTS_SPEND_LIMIT')
+    const spendLimit = scoutSpendLimit(config)
 
     return (
         <div className={cn(inboxCardRowClassName(false), !config.enabled && 'opacity-65')}>
@@ -77,6 +83,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         <ScoutReportActionsTag reportActions={config.report_actions} emit={config.emit} />
                         <ScoutToolsTag allowedTools={config.allowed_mcp_tools} />
                         <ScoutExemptionBadge config={config} group={group} />
+                        <ScoutRunBillingBadge config={config} />
                         <ScoutLifecycleBadge config={config} />
                         <ScoutDeprecationBadge config={config} />
                     </div>
@@ -86,7 +93,11 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         </p>
                     )}
                     <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-none text-tertiary select-none">
-                        <span>{SCOUT_GROUP_LABEL[group]}</span>
+                        {spendLimitEnabled && config.spend_limit_reached ? (
+                            <ScoutSpendLimitBadge config={config} />
+                        ) : (
+                            <span>{SCOUT_GROUP_LABEL[group]}</span>
+                        )}
                         <MetaSeparator />
                         <span>
                             <ScoutCadenceLabel config={config} />
@@ -103,6 +114,19 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                             <>
                                 <MetaSeparator />
                                 <span className="tabular-nums">{pluralize(sentMessageCount, 'message')} sent</span>
+                            </>
+                        )}
+                        {spendLimitEnabled && (
+                            <>
+                                <MetaSeparator />
+                                {spendLimit ? (
+                                    <ScoutSpendLimitUsage
+                                        limit={spendLimit}
+                                        text={scoutSpendLimitRateText(spendLimit)}
+                                    />
+                                ) : (
+                                    <span className="text-muted">No limit</span>
+                                )}
                             </>
                         )}
                     </div>

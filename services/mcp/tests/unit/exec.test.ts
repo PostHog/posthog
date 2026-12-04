@@ -16,7 +16,7 @@ import { formatResponse } from '@/lib/response'
 import { maxResponseBytes } from '@/lib/response-budget'
 import { SessionManager } from '@/lib/SessionManager'
 import { StateManager } from '@/lib/StateManager'
-import { CHART_DATA_PREAMBLE } from '@/lib/time-series-chart-data'
+import { CHART_DATA_PREAMBLE, CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
 import { OrganizationSetActiveSchema, ReadDataSchemaSchema } from '@/schema/tool-inputs'
 import { getToolsFromContext } from '@/tools'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
@@ -398,8 +398,10 @@ describe('exec tool', () => {
             ['call mock-tool', undefined, false],
             ['call --json mock-tool', { appendTimeSeriesChartData: true }, false],
         ])('for %s with options %j, appends the time series block: %s', async (command, options, appended) => {
+            const url = 'https://us.posthog.com/project/1/insights/new#q=%7B%7D'
             const handlerResult = {
                 results: [{ data: [5, 7], days: ['2026-11-10', '2026-11-11'], label: 'signups' }],
+                _posthogUrl: url,
                 [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: 'Date|signups\n2026-11-10|5\n2026-11-11|7',
             }
             const exec = createExec([makeMockTool({ handler: async () => handlerResult })], undefined, options)
@@ -417,7 +419,9 @@ describe('exec tool', () => {
                     },
                 ],
             })
-            expect((result as string).endsWith(`\n\n${CHART_DATA_PREAMBLE}\n${block}`)).toBe(appended)
+            expect(
+                (result as string).endsWith(`\n\n${CHART_LINK_LABEL} ${url}\n\n${CHART_DATA_PREAMBLE}\n${block}`)
+            ).toBe(appended)
         })
 
         it('tells the agent how to read the next page of a partial list', async () => {
