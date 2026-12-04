@@ -485,7 +485,7 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         assert global_template_id in template_ids
 
     @parameterized.expand([("step_available", [], True), ("step_gated", ["template-posthog-classify"], False)])
-    def test_template_with_a_gated_step_is_listed_only_when_the_team_has_the_step(
+    def test_template_with_a_gated_step_is_served_only_when_the_team_has_the_step(
         self, _name: str, hidden_step_ids: list[str], expected_listed: bool
     ) -> None:
         clear_template_cache()
@@ -501,9 +501,12 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates?limit=200")
 
+            retrieve_response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates/{gated_template_id}")
+
         assert response.status_code == 200
         template_ids = [t["id"] for t in response.json()["results"]]
         assert (gated_template_id in template_ids) is expected_listed
+        assert retrieve_response.status_code == (200 if expected_listed else 404)
 
     def test_cannot_read_other_team_template(self):
         """Test that users cannot read team templates from other teams"""

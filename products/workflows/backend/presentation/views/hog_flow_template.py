@@ -326,7 +326,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         template_id: str = kwargs["pk"]
 
         # Check if it's a global template from files
-        file_template = get_global_template(template_id)
+        file_template = get_global_template(template_id, self.team)
         if file_template:
             return Response(file_template)
 
