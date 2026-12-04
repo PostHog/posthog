@@ -5,7 +5,6 @@ import type { ToolHooks } from '@/tools/tool-hooks'
 import { omitResponseFields } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 
-/** Requested columns come first in each row, so a shortened row keeps these ahead of them to stay identifiable. */
 const IDENTIFYING_FIELDS = ['uuid', 'timestamp', 'body', 'severity_text', 'resource_fingerprint']
 
 /** Every row from one pod repeats its resource attributes, which are most of a page's size. */
@@ -24,6 +23,11 @@ function groupResourceAttributes(result: unknown): unknown {
         }
         return rest
     })
+    // Requested columns come first in each row, so a shortened row names its own identifying fields to keep them
+    // ahead, and the columns the agent asked for to keep them ahead of bulky fields such as attributes.
+    const columns = Array.isArray(result.columns)
+        ? result.columns.filter((column): column is string => typeof column === 'string')
+        : []
     return Object.keys(resources).length
         ? withResponseReferences(
               { ...result, results, resources },
@@ -31,7 +35,7 @@ function groupResourceAttributes(result: unknown): unknown {
                   rows: 'results',
                   referenceField: 'resource_fingerprint',
                   entries: 'resources',
-                  leadingFields: IDENTIFYING_FIELDS,
+                  leadingFields: [IDENTIFYING_FIELDS, columns],
               }
           )
         : { ...result, results }

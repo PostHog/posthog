@@ -969,6 +969,28 @@ describe('tool response budgets', () => {
             }
         )
 
+        it('keeps a requested column over the pointer size ahead of the attributes of a row with a long body', async () => {
+            const response = createLogsQueryResponse(POD_COUNT)
+            giveRowsNewResource(response, 300)
+            const expression = 'resource_attributes.k8s.pod.labels'
+            const alias = `col_${createHash('sha256').update(expression).digest('hex').slice(0, 12)}`
+            const labels = 'l'.repeat(530)
+            response.results = (response.results as Record<string, any>[]).map((row) => ({ [alias]: labels, ...row }))
+            response.columns = [alias]
+            const sent = (response.results as Record<string, any>[])[0]!
+            sent.body = 'Error: widget 0 could not be rendered\n'.repeat(1_000)
+
+            const capped = capLogs(await shapeLogs(response, [expression]), 'json', 4_000)
+
+            expect(capped.results[0]).toMatchObject({
+                [alias]: labels,
+                uuid: sent.uuid,
+                timestamp: sent.timestamp,
+                severity_text: sent.severity_text,
+                body: expect.stringMatching(/^Error: widget 0 could not be rendered/),
+            })
+        })
+
         it.each([
             { page: 'wide rows', customColumnWidth: 400, rowCount: LOG_ROW_COUNT, minRows: 1 },
             { page: 'narrow rows', customColumnWidth: 0, rowCount: LOG_ROW_COUNT, minRows: 3 },

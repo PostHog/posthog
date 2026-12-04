@@ -34,7 +34,8 @@ export interface ResponseReferences {
     rows: string
     referenceField: string
     entries: string
-    leadingFields?: readonly string[]
+    /** Groups of row fields that a shortened row fills in this order, before its other fields. */
+    leadingFields?: readonly (readonly string[])[]
 }
 
 /** The key is enumerable so the spreads that later wrap the result carry it along. */
@@ -264,26 +265,33 @@ function projectLinkedRow(
     depth: number
 ): unknown {
     const field = references.referenceField
-    const leading = new Set(references.leadingFields)
-    if (!isRecord(row) || (reference === undefined && leading.size === 0)) {
+    const groups = references.leadingFields ?? []
+    if (!isRecord(row) || (reference === undefined && groups.length === 0)) {
         return project(row, budget, path, cuts, depth)
     }
-    const lead: Record<string, unknown> = {}
-    const tail: Record<string, unknown> = {}
+    const parts: Record<string, unknown>[] = [...groups, []].map(() => ({}))
     for (const [key, value] of Object.entries(row)) {
         if (key !== field || reference === undefined) {
-            assignKey(leading.has(key) ? lead : tail, key, value)
+            const group = groups.findIndex((fields) => fields.includes(key))
+            assignKey(parts[group === -1 ? groups.length : group]!, key, value)
         }
     }
     const referenceBytes = reference === undefined ? 0 : byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
-    const projectedLead = project(lead, budget - referenceBytes, path, cuts, depth)
-    if (!isRecord(projectedLead)) {
-        return projectedLead
+    const kept: Record<string, unknown> = {}
+    for (const [index, part] of parts.entries()) {
+        // Each part joins the kept object, so it saves that object's braces and pays for one comma.
+        const keptBytes = Object.keys(kept).length > 0 ? jsonBytes(kept) - 1 : 0
+        const projected = project(part, budget - referenceBytes - keptBytes, path, cuts, depth)
+        if (!isRecord(projected)) {
+            if (index === 0) {
+                return projected
+            }
+            continue
+        }
+        for (const [key, value] of Object.entries(projected)) {
+            assignKey(kept, key, value)
+        }
     }
-    // The tail joins the lead's object, so it saves the lead's closing brace and pays for one comma.
-    const tailBudget = budget - referenceBytes - jsonBytes(projectedLead) + 1
-    const projectedTail = project(tail, tailBudget, path, cuts, depth)
-    const kept = isRecord(projectedTail) ? { ...projectedLead, ...projectedTail } : projectedLead
     return Object.fromEntries(
         Object.keys(row)
             .filter((key) => (key === field && reference !== undefined) || hasKey(kept, key))
