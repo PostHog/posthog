@@ -6,6 +6,7 @@ import { getToolDefinitions } from '@/tools/toolDefinitions'
 const REVIEWED_READ_ONLY_WRITE_SCOPE_TOOLS: Record<string, string> = {
     'feature-flags-copy-dependencies-check': 'Previews a copy and saves nothing; scoped like the copy it previews',
     'file-download-batch-exports-count-rows-create': 'Counts rows only; the write scope guards query cost',
+    'flag-windows-list': 'GET; the write scope limits it to scout sandbox tokens',
     'inbox-my-settings-get': 'GET; the view applies user:write to every method',
     'proxy-diagnose': 'Probes the proxy domain an org admin registered and saves nothing',
     'scout-report-check-list': 'GET; the write scope gates the report channel',
