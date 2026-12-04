@@ -203,6 +203,13 @@ class _Tick:
         config_after: FlagExposureConfig,
         previous: str | None,
     ) -> None:
+        # The index `ff_obs_window_one_live_per_flag` allows one live window per flag. An edit that commits between the
+        # two reads of `flag_histories` is in the flag's config before its entry is read, so the window before that
+        # edit sees no change and stays open. The new window supersedes it.
+        for window in [window for window in self.open.values() if window.flag_id == flag_id]:
+            if window.window.edit.edited_at < edited_at:
+                self.close(window, CloseReason.SUPERSEDED, edited_at)
+                previous = previous or window.activity_log_id
         self.opened.append(
             OpenedWindow(
                 flag_id=flag_id,
