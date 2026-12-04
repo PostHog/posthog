@@ -1358,8 +1358,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Drop matching log lines before storage using ordered rules. Rules run in ingestion order (after optional scrub and JSON parse).',
                 component: <LogsSamplingSection />,
-                // This setting and logs-metric-rules load logs-scoped rules on mount. Hide both from a
-                // member without logs access, because the request returns a 403 for that member.
+                // This setting, logs-metric-rules and logs-alerting load logs-scoped data on mount. Hide them
+                // from a member without logs access, because the request returns a 403 for that member.
                 allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['drop', 'exclude', 'filter', 'rules', 'path', 'attribute', 'volume', 'noise'],
             },
@@ -1378,6 +1378,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 title: 'Alerting',
                 description: 'Configure alerts to get notified when log volumes breach thresholds.',
                 component: <LogsAlertingSection />,
+                allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['notification', 'alert', 'threshold', 'logs'],
             },
         ],
