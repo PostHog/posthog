@@ -1,5 +1,9 @@
 import { useActions, useValues } from 'kea'
 
+import {
+    AUTO_REFRESH_INTERVAL_OPTIONS,
+    autoRefreshIntervalOptions,
+} from 'lib/components/DashboardRefreshButton/autoRefreshIntervalOptions'
 import { DashboardRefreshButton } from 'lib/components/DashboardRefreshButton/DashboardRefreshButton'
 import { DashboardRefreshProgress } from 'lib/components/DashboardRefreshButton/DashboardRefreshProgress'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -7,10 +11,21 @@ import { dayjs } from 'lib/dayjs'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { usePageVisibilityCb } from 'lib/hooks/usePageVisibility'
 import { dashboardLogic } from 'scenes/dashboard/dashboardLogic'
+import { DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES } from 'scenes/dashboard/dashboardUtils'
 import { Scene } from 'scenes/sceneTypes'
 
 import { DashboardActivitySummary } from './DashboardActivitySummary'
 import { QuillLastRefreshText } from './QuillLastRefreshText'
+
+const INSIGHT_REFRESH_LIMIT = `every ${DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES} minutes`
+
+const METRICS_AUTO_REFRESH_INTERVAL_OPTIONS = [
+    ...autoRefreshIntervalOptions(
+        [15, 60],
+        `Metrics panels refresh at this interval. Analytics insights only auto refresh ${INSIGHT_REFRESH_LIMIT}.`
+    ),
+    ...AUTO_REFRESH_INTERVAL_OPTIONS,
+]
 
 export const LastRefreshText = (): JSX.Element => {
     const { effectiveLastRefresh } = useValues(dashboardLogic)
@@ -50,20 +65,34 @@ export function DashboardRefreshStatusText(): JSX.Element {
 }
 
 export function DashboardReloadAction(): JSX.Element {
-    const { dashboard, itemsLoading, autoRefresh, blockRefresh, nextAllowedDashboardRefresh, effectiveLastRefresh } =
-        useValues(dashboardLogic)
+    const {
+        dashboard,
+        itemsLoading,
+        autoRefresh,
+        blockRefresh,
+        nextAllowedDashboardRefresh,
+        effectiveLastRefresh,
+        openMetricsTileIds,
+    } = useValues(dashboardLogic)
     const { triggerDashboardRefresh, setAutoRefresh, setPageVisibility, cancelDashboardRefresh } =
         useActions(dashboardLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     usePageVisibilityCb(setPageVisibility)
 
-    const upToDateReason =
+    const hasMetricsPanels = openMetricsTileIds.length > 0
+    const insightsUpToDate =
         !itemsLoading &&
         blockRefresh &&
-        nextAllowedDashboardRefresh &&
+        !!nextAllowedDashboardRefresh &&
         dayjs(nextAllowedDashboardRefresh).isAfter(dayjs())
+    const upToDateReason =
+        insightsUpToDate && !hasMetricsPanels
             ? `Next bulk refresh possible ${dayjs(nextAllowedDashboardRefresh).fromNow()}`
+            : undefined
+    const metricsOnlyTooltip =
+        insightsUpToDate && hasMetricsPanels
+            ? `Refreshes metrics panels. Analytics insights are only bulk refreshed ${INSIGHT_REFRESH_LIMIT}.`
             : undefined
     const refreshButton = (
         <DashboardRefreshButton
@@ -71,7 +100,12 @@ export function DashboardReloadAction(): JSX.Element {
             onRefresh={triggerDashboardRefresh}
             onCancel={cancelDashboardRefresh}
             upToDateReason={upToDateReason}
-            autoRefresh={{ ...autoRefresh, onChange: setAutoRefresh }}
+            tooltip={metricsOnlyTooltip}
+            autoRefresh={{
+                ...autoRefresh,
+                onChange: setAutoRefresh,
+                intervalOptions: hasMetricsPanels ? METRICS_AUTO_REFRESH_INTERVAL_OPTIONS : undefined,
+            }}
             lastRefresh={effectiveLastRefresh}
             // pinned: data-attr values feed autocapture dashboards
             dataAttr="dashboard-items-action-refresh"

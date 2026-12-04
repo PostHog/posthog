@@ -89,6 +89,7 @@ import { variableDataLogic } from '~/queries/nodes/DataVisualization/Components/
 import { Variable } from '~/queries/nodes/DataVisualization/types'
 import { filterVariablesReferencedInQuery } from '~/queries/nodes/InsightViz/queryUtils'
 import { DataVisualizationRenderer, InsightVizRenderer } from '~/queries/Query/queryNodeRenderers'
+import { isMetricsQuery } from '~/queries/schema/node-guards'
 import {
     BreakdownFilter,
     CompareFilter,
@@ -959,6 +960,7 @@ export interface dashboardLogicValues {
     newTileGroupKey: string | null
     nextAllowedDashboardRefresh: Dayjs | null
     nextWidgetStaleAt: number | null
+    openMetricsTileIds: number[]
     oldestRefreshed: Dayjs | null
     pageVisibility: boolean
     pendingInsertion: PendingInsertion | null
@@ -2088,6 +2090,7 @@ export interface dashboardLogicMeta {
         ) => string[]
         collapsedTileIds: (tileGroupKeys: Map<number, string>, collapsedTileGroupKeys: string[]) => Set<number>
         insightTiles: (tiles: DashboardTile[]) => DashboardTile[]
+        openMetricsTileIds: (insightTiles: DashboardTile[], collapsedTileIds: Set<number>) => number[]
         textTiles: (tiles: DashboardTile[]) => DashboardTile[]
         dashboardControlScopes: (insightTiles: DashboardTile[]) => Record<DashboardControl, DashboardControlScope>
         itemsLoading: (
@@ -4507,6 +4510,13 @@ export const dashboardLogic = kea<dashboardLogicType>([
             (s) => [s.tiles],
             (tiles: DashboardTile[]) => tiles.filter((t) => !!t.insight).filter((i) => !i.insight?.deleted),
         ],
+        openMetricsTileIds: [
+            (s) => [s.insightTiles, s.collapsedTileIds],
+            (insightTiles: DashboardTile[], collapsedTileIds: Set<number>): number[] =>
+                insightTiles
+                    .filter((tile) => isMetricsQuery(tile.insight?.query) && !collapsedTileIds.has(tile.id))
+                    .map((tile) => tile.id),
+        ],
         textTiles: [(s) => [s.tiles], (tiles: DashboardTile[]) => tiles.filter((t) => !!t.text)],
         dashboardControlScopes: [
             (s) => [s.insightTiles],
@@ -5900,6 +5910,11 @@ export const dashboardLogic = kea<dashboardLogicType>([
         },
         /** Triggered from dashboard refresh button, when user refreshes entire dashboard */
         triggerDashboardRefresh: ({ isAutomatic }) => {
+            // The bulk refresh limit covers analytics insights only, so metrics panels still refresh.
+            if (!isAutomatic && values.blockRefresh && values.openMetricsTileIds.length > 0) {
+                actions.refreshDeferredTiles(values.openMetricsTileIds, true, null)
+                return
+            }
             // The refresh loads every open widget again, and an older load must not land over the new one.
             abortWidgetLoads(cache)
             actions.resetInterval()
@@ -7085,26 +7100,42 @@ export const dashboardLogic = kea<dashboardLogicType>([
         },
         resetInterval: () => {
             if (values.autoRefresh.enabled) {
-                // Refresh right now after enabling if we haven't refreshed recently
-                if (
-                    !values.itemsLoading &&
-                    values.lastDashboardRefresh &&
-                    values.lastDashboardRefresh.isBefore(now().subtract(values.autoRefresh.interval, 'seconds'))
-                ) {
+                const intervalMs = values.autoRefresh.interval * 1000
+                const insightIntervalMs = Math.max(intervalMs, DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES * 60_000)
+                const refreshEverything = (): void => {
+                    cache.lastAutoRefreshOfEverything = Date.now()
                     actions.refreshDashboardItems({
                         action: RefreshDashboardItemsAction.Refresh,
                         forceRefresh: true,
                         isAutomatic: true,
                     })
                 }
+                // Refresh right now after enabling if we haven't refreshed recently
+                if (
+                    !values.itemsLoading &&
+                    values.lastDashboardRefresh &&
+                    values.lastDashboardRefresh.isBefore(now().subtract(insightIntervalMs, 'milliseconds'))
+                ) {
+                    refreshEverything()
+                }
                 cache.disposables.add(() => {
                     const intervalId = window.setInterval(() => {
-                        actions.refreshDashboardItems({
-                            action: RefreshDashboardItemsAction.Refresh,
-                            forceRefresh: true,
-                            isAutomatic: true,
-                        })
-                    }, values.autoRefresh.interval * 1000)
+                        const sinceEverythingRefreshed =
+                            Date.now() -
+                            Math.max(
+                                cache.lastAutoRefreshOfEverything ?? 0,
+                                values.lastDashboardRefresh?.valueOf() ?? 0
+                            )
+                        // Half an interval of slack, so a timer that fires early does not skip a turn.
+                        if (
+                            intervalMs >= insightIntervalMs ||
+                            sinceEverythingRefreshed + intervalMs / 2 >= insightIntervalMs
+                        ) {
+                            refreshEverything()
+                        } else if (!values.itemsLoading && values.openMetricsTileIds.length > 0) {
+                            actions.refreshDeferredTiles(values.openMetricsTileIds, true, null)
+                        }
+                    }, intervalMs)
                     return () => clearInterval(intervalId)
                 }, 'autoRefreshInterval')
             }
