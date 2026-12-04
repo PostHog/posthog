@@ -51,6 +51,8 @@ export function TagRuleModal(): JSX.Element {
             taxonomicGroupTypes={[TaxonomicFilterGroupType.EventProperties]}
             saveDisabledReason={saveDisabledReason}
             showFilters={!isDecisionModelRule}
+            filtersOptional={isDecisionModelRule}
+            showTestButton={!isDecisionModelRule}
             leadingFields={
                 <>
                     <TagRuleKindChoice />

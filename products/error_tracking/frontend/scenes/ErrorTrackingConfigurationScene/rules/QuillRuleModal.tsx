@@ -202,7 +202,7 @@ export function QuillRuleModal({
                         {footerExtra}
                     </div>
                     <div className="flex flex-wrap gap-2">
-                        {showTestButton && showFilters && (
+                        {showTestButton && (
                             <Button
                                 variant="outline"
                                 loading={matchResultLoading}

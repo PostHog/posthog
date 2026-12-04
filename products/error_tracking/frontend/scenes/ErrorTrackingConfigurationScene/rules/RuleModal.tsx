@@ -31,7 +31,7 @@ interface RuleModalProps {
     samplingRate?: number
     filtersOptional?: boolean
     showTestButton?: boolean
-    /** False for a rule that does not match on filters: no filters, no test button, and a save needs no filter. */
+    /** False hides the filter editor, for a rule that does not match on filters. */
     showFilters?: boolean
 }
 
@@ -58,7 +58,7 @@ export function RuleModal({
     const { closeModal, updateRule, loadMatchCount, saveRule, deleteRule, increaseDateRange } = useActions(logic)
 
     const isEditing = rule.id !== 'new'
-    const defaultSaveDisabled = showFilters && !filtersOptional && !hasFilters ? 'Add at least one filter' : undefined
+    const defaultSaveDisabled = !filtersOptional && !hasFilters ? 'Add at least one filter' : undefined
     const resolvedSaveDisabled = errorTrackingEditAccessDisabledReason() ?? saveDisabledReason ?? defaultSaveDisabled
 
     const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -157,7 +157,7 @@ export function RuleModal({
                         {footerExtra}
                     </div>
                     <div className="flex gap-2">
-                        {showTestButton && showFilters && (
+                        {showTestButton && (
                             <LemonButton
                                 type="secondary"
                                 size="small"

@@ -14,7 +14,6 @@ import { issueTagDefinitionsLogic } from '../../../components/IssueFilters/issue
 import { errorTrackingTagRulesCreate, errorTrackingTagRulesUpdate } from '../../../generated/api'
 import {
     DecisionModelRuleAvailabilityEnumApi,
-    type ErrorTrackingIssueTagRuleCreateRequestApi,
     type ErrorTrackingIssueTagRuleFiltersApi,
     type IssueTagColorEnumApi,
     IssueTagRuleKindEnumApi,
@@ -73,10 +72,11 @@ export interface tagRuleModalLogicValues {
         issueCount: number
     } | null
     matchResultLoading: boolean
+    mentionsDecisionModelRules: boolean
+    offersDecisionModelRules: boolean
     removesExistingTags: boolean
     rule: EditableTagRule
     savedFilters: UniversalFiltersGroup | null
-    savedQuestion: string | null
     saving: boolean
     savingLoading: boolean
     showsRuleKind: boolean
@@ -204,8 +204,12 @@ export interface tagRuleModalLogicMeta {
         hasLabel: (rule: EditableTagRule) => boolean
         hasQuestion: (rule: EditableTagRule) => boolean
         isDecisionModelRule: (rule: EditableTagRule) => boolean
-        canUseDecisionModel: (decisionModelRuleAvailability: any) => boolean
-        showsRuleKind: (decisionModelRuleAvailability: any, isDecisionModelRule: any) => boolean
+        canUseDecisionModel: (decisionModelRuleAvailability: DecisionModelRuleAvailabilityEnumApi | null) => boolean
+        offersDecisionModelRules: (
+            decisionModelRuleAvailability: DecisionModelRuleAvailabilityEnumApi | null
+        ) => boolean
+        showsRuleKind: (offersDecisionModelRules: any, isDecisionModelRule: boolean) => boolean
+        mentionsDecisionModelRules: (offersDecisionModelRules: any, rules: ErrorTrackingRule[]) => boolean
         removesExistingTags: (savedFilters: UniversalFiltersGroup | null, rule: EditableTagRule) => boolean
     }
 }
@@ -274,13 +278,6 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
                     rule?.filters ?? null,
             },
         ],
-        savedQuestion: [
-            null as string | null,
-            {
-                openModal: (_: string | null, { rule }: { rule: ErrorTrackingTagRule | null }) =>
-                    rule?.question ?? null,
-            },
-        ],
         dateRange: [
             '-7d' as string,
             {
@@ -324,16 +321,10 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
                 persistRule: async () => {
                     const { id, label, description, color, kind, filters } = values.rule
                     const projectId = String(teamLogic.values.currentTeamId)
-                    const question = values.rule.question.trim()
                     // The API rejects filters on a decision model rule, and a question on a property rule.
-                    const match: Pick<ErrorTrackingIssueTagRuleCreateRequestApi, 'filters' | 'question'> = {}
-                    if (!values.isDecisionModelRule) {
-                        match.filters = filters as ErrorTrackingIssueTagRuleFiltersApi
-                    } else if (question !== values.savedQuestion) {
-                        // The API refuses any question from a project that cannot use the decision model. Leaving an
-                        // unchanged question out lets such a project still edit the tag of a rule it holds.
-                        match.question = question
-                    }
+                    const match = values.isDecisionModelRule
+                        ? { question: values.rule.question.trim() }
+                        : { filters: filters as ErrorTrackingIssueTagRuleFiltersApi }
                     const body = { label, description, color, ...match }
                     if (id === 'new') {
                         const order_key = Math.max(-1, ...values.rules.map((rule) => rule.order_key)) + 1
@@ -387,7 +378,7 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
                 mode: rule ? 'edit' : 'create',
                 // The person picks a new rule's kind after the modal opens, so only an edit reports one.
                 kind: rule?.kind,
-                decision_model_rules: values.decisionModelRuleAvailability,
+                decision_model_rule_availability: values.decisionModelRuleAvailability,
             })
             actions.resetMatchCount()
         },
@@ -408,14 +399,25 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
             (availability: DecisionModelRuleAvailabilityEnumApi | null): boolean =>
                 availability === DecisionModelRuleAvailabilityEnumApi.Available,
         ],
-        // The modal shows the rule kind when the API says the project can create a decision model rule, now or after
-        // AI approval, and on a decision model rule the project created before it lost access.
-        showsRuleKind: [
-            (s) => [s.decisionModelRuleAvailability, s.isDecisionModelRule],
-            (availability: DecisionModelRuleAvailabilityEnumApi | null, isDecisionModelRule: boolean): boolean =>
-                isDecisionModelRule ||
+        // True when the API says the project can create a decision model rule, now or after AI approval.
+        offersDecisionModelRules: [
+            (s) => [s.decisionModelRuleAvailability],
+            (availability: DecisionModelRuleAvailabilityEnumApi | null): boolean =>
                 availability === DecisionModelRuleAvailabilityEnumApi.Available ||
                 availability === DecisionModelRuleAvailabilityEnumApi.AiDataProcessingNotApproved,
+        ],
+        // A project that lost access still holds the decision model rules it created. The modal shows the kind of
+        // such a rule, and the section text still describes them.
+        showsRuleKind: [
+            (s) => [s.offersDecisionModelRules, s.isDecisionModelRule],
+            (offersDecisionModelRules: boolean, isDecisionModelRule: boolean): boolean =>
+                offersDecisionModelRules || isDecisionModelRule,
+        ],
+        mentionsDecisionModelRules: [
+            (s) => [s.offersDecisionModelRules, s.rules],
+            (offersDecisionModelRules: boolean, rules: ErrorTrackingRule[]): boolean =>
+                offersDecisionModelRules ||
+                rules.some((rule) => 'kind' in rule && rule.kind === IssueTagRuleKindEnumApi.DecisionModel),
         ],
         removesExistingTags: [
             (s) => [s.savedFilters, s.rule],

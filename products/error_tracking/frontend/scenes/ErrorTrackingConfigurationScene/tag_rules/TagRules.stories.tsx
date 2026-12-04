@@ -111,22 +111,28 @@ const RULES: ErrorTrackingTagRule[] = [
 ]
 
 // The API decides whether a project can create decision model rules, so each story sets it in the list response.
-function tagRulesList(decision_model_rules: DecisionModelRuleAvailabilityEnumApi): ReturnType<typeof mswDecorator> {
+function tagRulesList(
+    decision_model_rule_availability: DecisionModelRuleAvailabilityEnumApi
+): ReturnType<typeof mswDecorator> {
     return mswDecorator({
-        get: { '/api/projects/:team_id/error_tracking/tag_rules/': { results: RULES, decision_model_rules } },
+        get: {
+            '/api/projects/:team_id/error_tracking/tag_rules/': { results: RULES, decision_model_rule_availability },
+        },
     })
 }
 
 const meta: Meta<typeof TagRules> = {
     title: 'Scenes-App/ErrorTracking/Settings/TagRules',
     component: TagRules,
-    decorators: [tagRulesList(DecisionModelRuleAvailabilityEnumApi.Available)],
-    // A narrow container matches a settings scene with the side panel open.
-    render: () => (
-        <div className="w-[520px]">
-            <TagRules />
-        </div>
-    ),
+    decorators: [
+        tagRulesList(DecisionModelRuleAvailabilityEnumApi.Available),
+        // A narrow container matches a settings scene with the side panel open.
+        (Story) => (
+            <div className="w-[520px]">
+                <Story />
+            </div>
+        ),
+    ],
     parameters: {
         layout: 'padded',
         mockDate: '2026-11-16',
@@ -137,6 +143,12 @@ export default meta
 
 type Story = StoryObj<typeof TagRules>
 
+const QUILL = { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] }
+
+async function findModal(canvasElement: HTMLElement): Promise<HTMLElement> {
+    return await within(canvasElement.ownerDocument.body).findByRole('dialog')
+}
+
 // The meta takes no snapshot, so a play function is the only check a story here makes.
 export const List: Story = {
     play: async ({ canvasElement }) => {
@@ -144,10 +156,7 @@ export const List: Story = {
     },
 }
 
-export const ListQuill: Story = {
-    ...List,
-    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
-}
+export const ListQuill: Story = { ...List, parameters: QUILL }
 
 function TagRulesWithModalOpen({
     rule,
@@ -167,71 +176,61 @@ function TagRulesWithModalOpen({
 }
 
 export const EditDisabledRule: Story = {
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen rule={RULES[2]} />
-        </div>
-    ),
+    render: () => <TagRulesWithModalOpen rule={RULES[2]} />,
     parameters: { testOptions: { waitForSelector: 'text=The rule exceeds the maximum bytecode size.' } },
 }
 
 export const NewPropertyRule: Story = {
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen />
-        </div>
-    ),
-    parameters: { testOptions: { waitForSelector: 'text=Decision model says yes' } },
+    render: () => <TagRulesWithModalOpen />,
+    play: async ({ canvasElement }) => {
+        const modal = within(await findModal(canvasElement))
+        await modal.findByText('Decision model says yes')
+        await modal.findByText('Filters')
+    },
 }
 
 export const NewDecisionModelRule: Story = {
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen kind={IssueTagRuleKindEnumApi.DecisionModel} />
-        </div>
-    ),
-    parameters: { testOptions: { waitForSelector: 'text=Yes/no question' } },
+    render: () => <TagRulesWithModalOpen kind={IssueTagRuleKindEnumApi.DecisionModel} />,
+    play: async ({ canvasElement }) => {
+        const modal = within(await findModal(canvasElement))
+        await modal.findByText('Yes/no question')
+        await expect(modal.queryByText('Filters')).toBeNull()
+        await expect(modal.queryByText('Test rule')).toBeNull()
+    },
 }
+
+export const NewDecisionModelRuleQuill: Story = { ...NewDecisionModelRule, parameters: QUILL }
 
 export const NewRuleWithoutAIApproval: Story = {
     decorators: [tagRulesList(DecisionModelRuleAvailabilityEnumApi.AiDataProcessingNotApproved)],
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen />
-        </div>
-    ),
-    parameters: { testOptions: { waitForSelector: 'text=An admin can approve it in' } },
+    render: () => <TagRulesWithModalOpen />,
+    play: async ({ canvasElement }) => {
+        await within(await findModal(canvasElement)).findByText('organization settings')
+    },
 }
+
+export const NewRuleWithoutAIApprovalQuill: Story = { ...NewRuleWithoutAIApproval, parameters: QUILL }
 
 // A project that cannot have decision model rules sees no rule kind in the modal, only the filters.
 export const NewRuleWithDecisionModelUnavailable: Story = {
     decorators: [tagRulesList(DecisionModelRuleAvailabilityEnumApi.Unavailable)],
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen />
-        </div>
-    ),
+    render: () => <TagRulesWithModalOpen />,
     play: async ({ canvasElement }) => {
-        const body = within(canvasElement.ownerDocument.body)
         // The rule kind is also hidden until the list loads, so the check waits for a rule from the list.
-        await body.findByText('Large orders')
-        const dialog = await body.findByRole('dialog')
-        await expect(dialog.querySelector('[data-attr^="error-tracking-tag-rule-kind-"]')).toBeNull()
+        await within(canvasElement.ownerDocument.body).findByText('Large orders')
+        const modal = await findModal(canvasElement)
+        await expect(modal.querySelector('[data-attr^="error-tracking-tag-rule-kind-"]')).toBeNull()
     },
 }
 
 // A project that lost the decision model can still change the tag of a decision model rule it holds.
 export const EditDecisionModelRuleUnavailable: Story = {
     decorators: [tagRulesList(DecisionModelRuleAvailabilityEnumApi.Unavailable)],
-    render: () => (
-        <div className="w-[520px]">
-            <TagRulesWithModalOpen rule={RULES[3]} />
-        </div>
-    ),
+    render: () => <TagRulesWithModalOpen rule={RULES[3]} />,
     play: async ({ canvasElement }) => {
-        const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'))
-        await dialog.findByText(/This rule tags no new issues/)
-        await expect(dialog.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false')
-        await expect(dialog.queryByText('Test rule')).toBeNull()
+        const modal = within(await findModal(canvasElement))
+        await modal.findByText(/This rule tags no new issues/)
+        await expect(modal.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false')
+        await expect(modal.queryByText('Test rule')).toBeNull()
     },
 }

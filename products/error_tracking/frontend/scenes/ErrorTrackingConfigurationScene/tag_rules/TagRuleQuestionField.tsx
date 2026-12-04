@@ -19,13 +19,14 @@ export function TagRuleQuestionField(): JSX.Element {
             <LemonTextArea
                 id="tag-rule-question"
                 data-attr="error-tracking-tag-rule-question"
+                aria-describedby="tag-rule-question-help"
                 value={rule.question}
                 maxLength={errorTrackingTagRulesCreateBodyQuestionMax}
                 placeholder="Did this error happen because a network request failed or timed out?"
                 disabled={!canUseDecisionModel}
                 onChange={updateQuestion}
             />
-            <div className="mt-2 flex flex-col gap-2 text-xs text-secondary">
+            <div id="tag-rule-question-help" className="mt-2 flex flex-col gap-2 text-xs text-secondary">
                 <p className="m-0">
                     Ask what caused the error, for example a failed network request or an overloaded database. The
                     decision model is rarely confident about how an error affects a person, so those questions tag few
@@ -34,7 +35,7 @@ export function TagRuleQuestionField(): JSX.Element {
                 <p className="m-0">
                     The decision model reads the error type and message, the stack trace, the error level, the page URL
                     without query parameters, the SDK, and whether the error was handled. It does not read custom
-                    properties or the person. To tag by those, use a "Properties match" rule.
+                    properties or the person. To tag by those, use a rule that matches properties.
                 </p>
                 <p className="m-0">
                     When the decision model is not confident that the answer is yes, the issue gets no tag.

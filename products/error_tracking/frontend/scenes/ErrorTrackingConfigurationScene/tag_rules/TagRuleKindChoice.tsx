@@ -18,6 +18,8 @@ const KIND_LABELS: Record<IssueTagRuleKindEnumApi, string> = {
 const AI_NOT_APPROVED = 'AI data processing is not approved for your organization'
 const DECISION_MODEL_UNAVAILABLE = 'Decision model rules are not available for this project'
 const RULE_IS_OFF = "This rule tags no new issues, and its question can't be changed."
+const AI_SETTINGS_LINK = 'organization settings'
+const AI_SETTINGS_LINK_DATA_ATTR = 'error-tracking-tag-rule-ai-settings'
 
 export function TagRuleKindChoice(): JSX.Element | null {
     const { rule, showsRuleKind, canUseDecisionModel, isDecisionModelRule, decisionModelRuleAvailability } =
@@ -37,6 +39,51 @@ export function TagRuleKindChoice(): JSX.Element | null {
     const showsBlockedReason = !!blockedReason && (isNew || isDecisionModelRule)
     const ruleIsOff = !!blockedReason && !isNew && isDecisionModelRule
     const aiSettingsUrl = urls.settings('organization-details', 'organization-ai-consent')
+    const options: {
+        value: IssueTagRuleKindEnumApi
+        label: string
+        'data-attr': string
+        disabledReason?: string
+    }[] = [
+        {
+            value: IssueTagRuleKindEnumApi.Property,
+            label: KIND_LABELS[IssueTagRuleKindEnumApi.Property],
+            'data-attr': 'error-tracking-tag-rule-kind-property',
+        },
+        {
+            value: IssueTagRuleKindEnumApi.DecisionModel,
+            label: KIND_LABELS[IssueTagRuleKindEnumApi.DecisionModel],
+            'data-attr': 'error-tracking-tag-rule-kind-decision-model',
+            disabledReason: blockedReason,
+        },
+    ]
+    const blockedNote = showsBlockedReason ? (
+        <>
+            <span>{`${blockedReason}. `}</span>
+            {aiNotApproved && (
+                <span>
+                    An admin can approve it in{' '}
+                    {todayRailNav ? (
+                        <Button
+                            variant="link"
+                            size="inline"
+                            nativeButton={false}
+                            render={<LinkPrimitive to={aiSettingsUrl} target="_blank" />}
+                            data-attr={AI_SETTINGS_LINK_DATA_ATTR}
+                        >
+                            {AI_SETTINGS_LINK}
+                        </Button>
+                    ) : (
+                        <Link to={aiSettingsUrl} target="_blank" data-attr={AI_SETTINGS_LINK_DATA_ATTR}>
+                            {AI_SETTINGS_LINK}
+                        </Link>
+                    )}
+                    .{' '}
+                </span>
+            )}
+            {ruleIsOff && <span>{RULE_IS_OFF}</span>}
+        </>
+    ) : null
 
     if (todayRailNav) {
         return (
@@ -58,19 +105,16 @@ export function TagRuleKindChoice(): JSX.Element | null {
                                 }
                             }}
                         >
-                            <ToggleGroupItem
-                                value={IssueTagRuleKindEnumApi.Property}
-                                data-attr="error-tracking-tag-rule-kind-property"
-                            >
-                                {KIND_LABELS[IssueTagRuleKindEnumApi.Property]}
-                            </ToggleGroupItem>
-                            <ToggleGroupItem
-                                value={IssueTagRuleKindEnumApi.DecisionModel}
-                                disabledReason={blockedReason}
-                                data-attr="error-tracking-tag-rule-kind-decision-model"
-                            >
-                                {KIND_LABELS[IssueTagRuleKindEnumApi.DecisionModel]}
-                            </ToggleGroupItem>
+                            {options.map((option) => (
+                                <ToggleGroupItem
+                                    key={option.value}
+                                    value={option.value}
+                                    disabledReason={option.disabledReason}
+                                    data-attr={option['data-attr']}
+                                >
+                                    {option.label}
+                                </ToggleGroupItem>
+                            ))}
                         </ToggleGroup>
                     ) : (
                         <Text size="sm" weight="semibold" render={<span className="m-0" />}>
@@ -78,25 +122,9 @@ export function TagRuleKindChoice(): JSX.Element | null {
                         </Text>
                     )}
                 </div>
-                {showsBlockedReason && (
+                {blockedNote && (
                     <Text size="xs" variant="muted" render={<p className="m-0" />}>
-                        <span>{blockedReason}. </span>
-                        {aiNotApproved && (
-                            <span>
-                                An admin can approve it in{' '}
-                                <Button
-                                    variant="link"
-                                    size="inline"
-                                    nativeButton={false}
-                                    render={<LinkPrimitive to={aiSettingsUrl} target="_blank" />}
-                                    data-attr="error-tracking-tag-rule-ai-settings"
-                                >
-                                    organization settings
-                                </Button>
-                                .{' '}
-                            </span>
-                        )}
-                        {ruleIsOff && <span>{RULE_IS_OFF}</span>}
+                        {blockedNote}
                     </Text>
                 )}
             </div>
@@ -108,43 +136,12 @@ export function TagRuleKindChoice(): JSX.Element | null {
             <div className="flex flex-wrap items-center gap-2">
                 <span className="text-secondary text-sm">{LEAD_IN}</span>
                 {isNew ? (
-                    <LemonSegmentedButton
-                        size="xsmall"
-                        value={rule.kind}
-                        onChange={updateKind}
-                        options={[
-                            {
-                                value: IssueTagRuleKindEnumApi.Property,
-                                label: KIND_LABELS[IssueTagRuleKindEnumApi.Property],
-                                'data-attr': 'error-tracking-tag-rule-kind-property',
-                            },
-                            {
-                                value: IssueTagRuleKindEnumApi.DecisionModel,
-                                label: KIND_LABELS[IssueTagRuleKindEnumApi.DecisionModel],
-                                disabledReason: blockedReason,
-                                'data-attr': 'error-tracking-tag-rule-kind-decision-model',
-                            },
-                        ]}
-                    />
+                    <LemonSegmentedButton size="xsmall" value={rule.kind} onChange={updateKind} options={options} />
                 ) : (
                     <span className="text-sm font-semibold">{KIND_LABELS[rule.kind]}</span>
                 )}
             </div>
-            {showsBlockedReason && (
-                <p className="m-0 text-xs text-secondary">
-                    <span>{blockedReason}. </span>
-                    {aiNotApproved && (
-                        <span>
-                            An admin can approve it in{' '}
-                            <Link to={aiSettingsUrl} target="_blank" data-attr="error-tracking-tag-rule-ai-settings">
-                                organization settings
-                            </Link>
-                            .{' '}
-                        </span>
-                    )}
-                    {ruleIsOff && <span>{RULE_IS_OFF}</span>}
-                </p>
-            )}
+            {blockedNote && <p className="m-0 text-xs text-secondary">{blockedNote}</p>}
         </div>
     )
 }
