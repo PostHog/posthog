@@ -727,7 +727,7 @@ class MetricSuggestionSerializer(serializers.Serializer):
 class MetricSuggestionEntrySerializer(serializers.Serializer):
     name = serializers.CharField(
         help_text="Name of the proposed metric. It is the name of the first variant. The other variants have the "
-        "same name, up to case and white space."
+        "same name, up to case and separators such as spaces and underscores."
     )
     variants = MetricSuggestionSerializer(
         many=True,

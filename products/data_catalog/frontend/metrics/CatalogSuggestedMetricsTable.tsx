@@ -14,7 +14,8 @@ import { QuillMetricCodeBlock } from '../components/QuillMetricCodeBlock'
 import { GovernanceColumnHeader } from '../governance/GovernanceColumnHeader'
 import { hasSources, proposedUsageSummary, proposedUsageTotals } from '../proposedSources'
 import { complexityLabel, suggestedMetricPrefill } from '../suggestedMetrics'
-import { SuggestedMetricRow, catalogSuggestedMetricsLogic } from './catalogSuggestedMetricsLogic'
+import { catalogSuggestedMetricsLogic } from './catalogSuggestedMetricsLogic'
+import type { SuggestedMetricRow, SuggestedSort, SuggestedSortColumn } from './catalogSuggestedMetricsLogic'
 import { QuillProposedMetricSources } from './QuillProposedMetricSources'
 
 function VariantsToggle({ row }: { row: SuggestedMetricRow }): JSX.Element {
@@ -132,7 +133,7 @@ function proposedColumns(expandedKeys: Set<string>): DataTableProps<SuggestedMet
             cell: ({ row }) => <ProposedMetricName row={row.original} expanded={expandedKeys.has(row.original.key)} />,
         },
         {
-            id: 'usage',
+            id: 'usage' satisfies SuggestedSortColumn,
             accessorKey: 'people',
             header: () => (
                 <GovernanceColumnHeader
@@ -144,7 +145,7 @@ function proposedColumns(expandedKeys: Set<string>): DataTableProps<SuggestedMet
             cell: ({ row }) => <ProposedMetricUsage row={row.original} expanded={expandedKeys.has(row.original.key)} />,
         },
         {
-            accessorKey: 'complexity',
+            accessorKey: 'complexity' satisfies SuggestedSortColumn,
             header: () => (
                 <GovernanceColumnHeader
                     label="Query complexity"
@@ -193,7 +194,7 @@ export function CatalogSuggestedMetricsTable(): JSX.Element {
                 getRowId={(row) => row.key}
                 // The logic sorts and pages whole entries, so that the variants of an entry stay under its first row.
                 sorting={sorting}
-                onSortingChange={setSorting}
+                onSortingChange={(next) => setSorting(next as SuggestedSort[])}
                 size="sm"
                 fullWidth
                 onRowClick={toggle}
