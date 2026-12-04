@@ -54,7 +54,6 @@
 1 posthog/temporal/ai/research_agent.py
 1 products/slack_app/backend/temporal/posthog_code_slack_interactivity.py
 1 posthog/temporal/ai_observability/eval_reports/emit_signal.py
-1 posthog/temporal/ai_observability/evaluation_clustering/data.py
 1 posthog/temporal/ai_observability/trace_clustering/coordinator.py
 1 posthog/temporal/ai_observability/trace_summarization/coordinator.py
 1 posthog/temporal/ai_observability/trace_summarization/summarize_and_save.py
@@ -68,7 +67,7 @@
 1 posthog/temporal/ingestion_acceptance_test/test_cases_discovery.py
 1 posthog/temporal/mcp_analytics/intent_clustering/coordinator.py
 1 posthog/temporal/mcp_analytics/intent_clustering/team_discovery.py
-1 posthog/temporal/session_replay/rasterize_recording/activities/stuck_counter.py
+1 products/session_replay/backend/temporal/rasterize_recording/activities/stuck_counter.py
 1 posthog/temporal/tests/common/test_logger.py
 1 products/data_modeling/backend/temporal/tests/test_log_routing.py
 1 posthog/test/test_journeys.py
@@ -519,7 +518,6 @@
 2 posthog/session/risk.py
 3 posthog/slo/types.py
 3 posthog/tasks/ai_observability_usage_report.py
-3 posthog/temporal/ai_observability/evaluation_clustering/coordinator.py
 3 posthog/temporal/ai_observability/run_aggregate_evaluation.py
 3 posthog/temporal/ai_observability/shared_activities.py
 3 posthog/temporal/cleanup_property_definitions/types.py
@@ -573,7 +571,6 @@
 4 products/warehouse_sources/backend/temporal/data_imports/sources/common/base.py
 5 posthog/api/proxy_record_diagnostics.py
 5 posthog/api/services/llm_prompt.py
-5 posthog/temporal/ai_observability/evaluation_clustering/models.py
 5 posthog/temporal/ai_observability/run_trace_evaluation.py
 5 posthog/temporal/proxy_service/create.py
 5 products/ai_observability/backend/llm/types.py
@@ -595,7 +592,7 @@
 6 products/managed_warehouse/backend/temporal/ducklake_copy_data_imports_workflow.py
 6 products/marketing_analytics/backend/services/attribution_health.py
 6 products/marketing_analytics/backend/services/mapping_suggester.py
-7 posthog/session_recordings/synthetic_playlists.py
+7 products/session_replay/backend/synthetic_playlists.py
 5 products/experiments/backend/temporal/timeseries/models.py
 7 products/batch_exports/backend/temporal/monitoring.py
 6 products/growth/backend/sdk_health.py
@@ -604,7 +601,6 @@
 7 products/skills/backend/api/skill_services.py
 7 products/web_analytics/backend/temporal/digest_notification/types.py
 7 products/web_analytics/backend/temporal/weekly_digest/types.py
-8 posthog/temporal/ai_observability/evaluation_clustering/activities.py
 8 posthog/temporal/delete_teams/types.py
 8 products/signals/backend/temporal/signal_queries.py
 5 posthog/clickhouse/cluster.py

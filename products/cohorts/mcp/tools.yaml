@@ -207,7 +207,7 @@ tools:
             readOnly: false
             destructive: true
             idempotent: true
-        title: Join the realtime cohorts beta
+        title: Join the real-time cohorts beta
         description: >-
             Join the project to the realtime cohorts beta, and return where the project stands in 'state'. Use it when
             'cohorts-set-realtime' fails because the project hasn't joined the beta.
@@ -228,9 +228,9 @@ tools:
             again.
         confirmed_action:
             message: >
-                About to join this project to the realtime cohorts beta. Every member of the project gets realtime
+                About to join this project to the real-time cohorts beta. Every member of the project gets real-time
                 cohorts, and the join can't be undone. Reply 'confirm' to proceed.
-            action_label: join the realtime cohorts beta
+            action_label: join the real-time cohorts beta
     cohorts-retrieve:
         operation: cohorts_retrieve
         enabled: true
@@ -324,7 +324,7 @@ tools:
 
             Realtime cohorts are in beta. On a project that hasn't joined the beta, turning realtime on fails and says
             so. To join, call 'cohorts-realtime-join-prepare' and show the user its message. While a join sets up the
-            project, the call fails and says to try again in a few minutes. When it fails with "Realtime cohorts aren't
+            project, the call fails and says to try again in a few minutes. When it fails with "Real-time cohorts aren't
             available for this project.", the project can't use realtime cohorts now, so tell the user.
         param_overrides:
             id:

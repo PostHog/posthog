@@ -107,6 +107,7 @@ function invalidResult(
         malformed_count: 0,
         passing: [],
         excluded: [],
+        skipped_table_count: 0,
     }
 }
 

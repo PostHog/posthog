@@ -219,9 +219,9 @@ const cohortsRealtimeJoinPrepare = (): ToolBase<
             args: params,
             purpose: 'cohorts-realtime-join',
             inputSchema: CohortsRealtimeJoinSchema(),
-            actionLabel: 'join the realtime cohorts beta',
+            actionLabel: 'join the real-time cohorts beta',
             messageTemplate:
-                "About to join this project to the realtime cohorts beta. Every member of the project gets realtime cohorts, and the join can't be undone. Reply 'confirm' to proceed.\n",
+                "About to join this project to the real-time cohorts beta. Every member of the project gets real-time cohorts, and the join can't be undone. Reply 'confirm' to proceed.\n",
             codec: __runtime.codec,
             stash: __runtime.stash,
             boundScope: { projectId: String(__scopeProjectId) },

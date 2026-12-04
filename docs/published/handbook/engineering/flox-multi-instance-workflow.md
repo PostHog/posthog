@@ -24,6 +24,7 @@ This guide explains how to create isolated PostHog development environments usin
 You only need the full setup below when you want to run the app in a worktree. For edit and commit workflows, a plain `git worktree add <path> <branch>` is enough:
 
 - Pre-commit hooks (lint-staged, hogli, ruff, ty) work out of the box: they borrow the main clone's `node_modules` and Python venv automatically, as long as the worktree's `pnpm-lock.yaml` and `uv.lock` match the main clone's.
+- The main clone must also have finished installing those lockfiles. `flox activate` records each install in `.flox/cache`, so a main clone that pulled new lockfiles without installing them, or whose install failed, lends nothing until its next successful activation.
 - The borrow lasts for one hook process. The worktree gets no `node_modules` or venv of its own, so editors, typecheck and tests need `flox activate` first.
 - Borrowed tooling runs the main clone's copy of first-party code. The running `hogli` framework and `@posthog/*` resolve there rather than to your branch, because editable installs and workspace links point at whichever clone ran the install. Run `flox activate` in the worktree before changing either.
 - `hogli` commands import the worktree's copy of each editable Python package, such as `owners_yaml`, so they do not run against an older main clone. Other Python processes on the borrowed venv still import the main clone's copies.
@@ -427,9 +428,18 @@ It runs the daily worktree cleanup above, and it stops the local ClickHouse cont
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
 The watcher exits when it has nothing left to watch.
 
+At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
+It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process works in it.
+A process in a worktree under the main checkout, such as `.claude/worktrees/`, does not count.
+It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so the code always matches the installed dependencies. To go past that commit, pull and run `flox activate` yourself.
+It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.
+A main checkout on another branch stays as it is.
+Once a day it sends one anonymous event about the main checkout's state (branch is the default or not, commits behind, days since the last commit), which follows the telemetry settings of hogli.
+
 - `hogli watch --status` shows the watcher, its jobs, and the ClickHouse state.
 - `hogli watch --ensure clickhouse` starts ClickHouse by hand.
 - `POSTHOG_CLICKHOUSE_IDLE_STOP_MINUTES` sets the idle window, and `0` turns the stop off.
+- `POSTHOG_MAIN_CHECKOUT_REFRESH=0` turns off the main checkout refresh and its fetch. The daily event still reports the checkout's state.
 - `POSTHOG_WATCH=0` turns off the whole watcher.
 
 ## Quick Setup Script

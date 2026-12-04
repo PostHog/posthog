@@ -78,7 +78,7 @@ def run_citation_checks(
     weekly_engines = weekly_engines or []
     if not engines and not weekly_engines:
         logger.warning("aeo_citation_run_no_engines", team_id=team.id)
-        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY, EXA_API_KEY)"), []
+        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY)"), []
 
     # Without an own brand no answer can cite or mention the team, so the paid engine calls would record nothing useful.
     target_domains = own_domains(team.id)

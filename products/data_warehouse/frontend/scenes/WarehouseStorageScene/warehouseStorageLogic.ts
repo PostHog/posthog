@@ -74,6 +74,8 @@ export function tablePreviewUrl(schema: string, table: string): string {
     return urls.sqlEditor({
         query: `SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(table)} LIMIT 100`,
         executionTarget: 'managed_trino',
+        // The query is physical Trino SQL, which the editor runs only in raw mode.
+        sendRawQuery: true,
     })
 }
 

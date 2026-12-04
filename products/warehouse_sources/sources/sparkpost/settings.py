@@ -216,6 +216,42 @@ SPARKPOST_ENDPOINTS: dict[str, SparkPostEndpointConfig] = {
         ["template_id"],
         _CORE_METRICS,
     ),
+    "deliverability_by_domain": _daily_metrics_endpoint(
+        "deliverability_by_domain",
+        "/api/v1/metrics/deliverability/domain",
+        ["domain"],
+        _CORE_METRICS,
+    ),
+    "deliverability_by_sending_domain": _daily_metrics_endpoint(
+        "deliverability_by_sending_domain",
+        "/api/v1/metrics/deliverability/sending-domain",
+        ["sending_domain"],
+        _CORE_METRICS,
+    ),
+    "deliverability_by_campaign": _daily_metrics_endpoint(
+        "deliverability_by_campaign",
+        "/api/v1/metrics/deliverability/campaign",
+        ["campaign_id"],
+        _CORE_METRICS,
+    ),
+    "deliverability_by_subaccount": _daily_metrics_endpoint(
+        "deliverability_by_subaccount",
+        "/api/v1/metrics/deliverability/subaccount",
+        ["subaccount_id"],
+        _CORE_METRICS,
+    ),
+    "deliverability_by_mailbox_provider": _daily_metrics_endpoint(
+        "deliverability_by_mailbox_provider",
+        "/api/v1/metrics/deliverability/mailbox-provider",
+        ["mailbox_provider"],
+        _CORE_METRICS,
+    ),
+    "deliverability_by_mailbox_provider_region": _daily_metrics_endpoint(
+        "deliverability_by_mailbox_provider_region",
+        "/api/v1/metrics/deliverability/mailbox-provider-region",
+        ["mailbox_provider_region"],
+        _CORE_METRICS,
+    ),
     # One bounce reason can carry several bounce classifications, so the classification is keyed too.
     "bounce_reasons": _daily_metrics_endpoint(
         "bounce_reasons",

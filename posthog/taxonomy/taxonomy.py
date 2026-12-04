@@ -319,7 +319,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application opened": {
             "label": "Application opened",
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
         },
         "Application backgrounded": {
             "label": "Application backgrounded",
@@ -335,7 +335,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application became active": {
             "label": "Application became active",
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
         },
         "Deep link opened": {
             "label": "Deep link opened",
@@ -2083,7 +2083,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "from_background": {
             "label": "From background",
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
         },
         "url": {
@@ -2447,6 +2447,24 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "examples": [245760],
             "type": "Numeric",
         },
+        "$ai_content_removal_reason": {
+            "label": "AI content removal reason (LLM)",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "type": "String",
+        },
+        "$ai_event_bytes_before_removal": {
+            "label": "AI event size before content removal (LLM)",
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "type": "Numeric",
+        },
+        "$ai_event_bytes": {
+            "label": "AI event size (LLM)",
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "type": "Numeric",
+        },
         "$ai_output_choices": {
             "label": "AI output (LLM)",
             "description": "The output message choices JSON that was received from the LLM API.",
@@ -2792,6 +2810,31 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "AI Tool Call Count (LLM)",
             "description": "The number of tool calls made by the LLM in this generation.",
             "examples": ["2"],
+        },
+        "$ai_tool_result_count": {
+            "label": "AI Tool Result Count (LLM)",
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+        },
+        "$ai_tool_error_count": {
+            "label": "AI Tool Error Count (LLM)",
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+        },
+        "$ai_tool_results": {
+            "label": "AI Tool Results (LLM)",
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+        },
+        "$ai_tool_errors": {
+            "label": "AI Tool Errors (LLM)",
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+        },
+        "$ai_tools_unknown": {
+            "label": "AI Unknown Tools Called (LLM)",
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
         },
         "$ai_is_error": {
             "label": "AI Is Error (LLM)",

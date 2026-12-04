@@ -1,5 +1,17 @@
-import { type Dashboard, GRID, type GridTab, type Tile } from '../../dashboard/document/dashboardTypes'
+import {
+    type Dashboard,
+    GRID,
+    type GridTab,
+    type SavedFilter,
+    type Tile,
+} from '../../dashboard/document/dashboardTypes'
 import { timeFilter } from '../../filters/time/timeFilterSpec'
+import {
+    VARIABLE_FILTER_TYPE,
+    type VariableFilterConfig,
+    type VariableFilterValue,
+    variableNameProblem,
+} from '../../filters/variable/variableFilterSpec'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
 import type { MetricOptions } from '../../panels/chart/viz/metric/metricSpec'
 import { MAX_QUERY_TEXT, type PanelQuery, panelQuerySchema } from '../../query/querySchema'
@@ -108,6 +120,78 @@ const LOGQL_WINDOW = '1m'
 const escapeString = (value: string): string => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 const escapeRegex = (value: string): string => escapeString(value.replace(/[$^*{}[\]'+?.()|\\]/g, '\\$&'))
 
+const GRAFANA_VARIABLE_TYPES: Record<string, VariableFilterConfig['source']> = {
+    custom: 'custom',
+    query: 'custom',
+    interval: 'interval',
+    textbox: 'textbox',
+}
+
+function savedPicks(variable: Json): string[] {
+    const current = variable.current?.value
+    if (Array.isArray(current)) {
+        return current.map(String)
+    }
+    return current === undefined || current === null || current === '' ? [] : [String(current)]
+}
+
+function listedOptions(variable: Json): string[] {
+    if (Array.isArray(variable.options) && variable.options.length > 0) {
+        return variable.options
+            .map((option: Json) => String(option?.value ?? ''))
+            .filter((value: string) => value && value !== '$__all')
+    }
+    if (typeof variable.query !== 'string') {
+        return []
+    }
+    // Grafana's custom list is `a,b` or `label : value` pairs.
+    return variable.query
+        .split(',')
+        .map((option: string) => option.split(' : ').pop()?.trim() ?? '')
+        .filter(Boolean)
+}
+
+function savedDefault(variable: Json, source: VariableFilterConfig['source']): VariableFilterValue | undefined {
+    const picks = savedPicks(variable)
+    if (picks.includes('$__all')) {
+        return { values: [], all: true }
+    }
+    if (picks.length > 0) {
+        return { values: picks }
+    }
+    if (source === 'textbox' && typeof variable.query === 'string' && variable.query) {
+        return { values: [variable.query] }
+    }
+    return undefined
+}
+
+/**
+ * A Grafana variable as a board variable filter, with its saved value as the default. A query variable keeps the options
+ * Grafana saved with it, since its query runs against Grafana's datasource. Constants, ad hoc filters and datasources
+ * have no filter, so their saved values stay in the queries.
+ */
+function variableFilter(variable: Json, taken: SavedFilter[]): Omit<SavedFilter, 'id'> | undefined {
+    const name = String(variable.name)
+    const source = GRAFANA_VARIABLE_TYPES[String(variable.type)]
+    if (!source || variableNameProblem(name, taken)) {
+        return undefined
+    }
+    const fallback = savedDefault(variable, source)
+    const picked = fallback?.all ? [] : (fallback?.values ?? [])
+    const options = source === 'textbox' ? [] : [...new Set([...listedOptions(variable), ...picked])]
+    const config: VariableFilterConfig = {
+        name,
+        source,
+        ...(options.length > 0 ? { options } : {}),
+        ...(variable.multi || picked.length > 1 ? { multi: true } : {}),
+        ...(variable.includeAll ? { includeAll: true } : {}),
+        ...(typeof variable.allValue === 'string' && variable.allValue ? { allValue: variable.allValue } : {}),
+        ...(fallback ? { default: fallback } : {}),
+    }
+    const label = typeof variable.label === 'string' && variable.label ? variable.label : name
+    return { type: VARIABLE_FILTER_TYPE, label, config }
+}
+
 /** A variable's saved value, as text a query can hold. `All` becomes the variable's all value, or a match-all regex. */
 function variableValue(variable: Json): string | undefined {
     const current = variable.current?.value
@@ -133,6 +217,10 @@ function variableValue(variable: Json): string | undefined {
 interface Converter {
     report: ReportBuilder
     variables: Map<string, string>
+    /** Variables the board keeps as variable filters, so PromQL leaves `$name` for the runner to fill. */
+    kept: Set<string>
+    /** `variables` without the kept ones, what PromQL gets filled with. */
+    promqlVariables: Map<string, string>
     nextId: (title: string) => string
     datasourceType: (datasource: unknown) => string | undefined
 }
@@ -185,16 +273,18 @@ function telemetryText(
     } else {
         cleaned = stripStepWindows(cleaned)
     }
-    const filled = fillVariables(cleaned, converter.variables, MAX_QUERY_TEXT)
+    // The runner fills PromQL variables from the board's filters. LogQL has no runner support, so it keeps saved values.
+    const filled = fillVariables(cleaned, loki ? converter.variables : converter.promqlVariables, MAX_QUERY_TEXT)
     if (filled.overflow) {
         return undefined
     }
-    for (const name of filled.unfilled) {
+    const unfilled = filled.unfilled.filter((name) => loki || !converter.kept.has(name))
+    for (const name of unfilled) {
         reasons.push(`$${name} has no saved value, so ${refId} keeps it as written and may not run.`)
     }
     if (loki) {
         logqlStreams(filled.text).forEach((stream) => converter.report.require('logStreams', rewriteLogql(stream)))
-        return { text: rewriteLogql(filled.text), filled: filled.unfilled.length === 0 }
+        return { text: rewriteLogql(filled.text), filled: unfilled.length === 0 }
     }
     for (const name of metricsqlFunctions(filled.text)) {
         reasons.push(`${refId} uses the MetricsQL function ${name}(), which PostHog may not run.`)
@@ -202,7 +292,7 @@ function telemetryText(
     promqlMetrics(filled.text)
         .filter((name) => !name.startsWith('$'))
         .forEach((name) => converter.report.require('metrics', name))
-    return { text: filled.text, filled: filled.unfilled.length === 0 }
+    return { text: filled.text, filled: unfilled.length === 0 }
 }
 
 function telemetryTarget(
@@ -508,6 +598,7 @@ export function importGrafana(input: unknown): ImportResult {
     const datasourceVariables = new Map<string, string>()
     const values = new Map<string, string>()
     const variables: ImportedVariable[] = []
+    const variableFilters: SavedFilter[] = []
     for (const variable of root.templating?.list ?? []) {
         if (!variable?.name) {
             continue
@@ -521,7 +612,19 @@ export function importGrafana(input: unknown): ImportResult {
         if (value !== undefined) {
             values.set(name, value)
         }
-        variables.push({ name, kind: String(variable.type ?? 'unknown'), ...(value !== undefined ? { value } : {}) })
+        const filter = variableFilter(variable, variableFilters)
+        if (filter) {
+            variableFilters.push({ ...filter, id: `variable-${name}` })
+            if (variable.type === 'query') {
+                report.note(`$${name} offers the options Grafana saved with it, which don't update.`)
+            }
+        }
+        variables.push({
+            name,
+            kind: String(variable.type ?? 'unknown'),
+            ...(value !== undefined ? { value } : {}),
+            ...(filter ? { filter: true } : {}),
+        })
     }
     for (const input of root.__inputs ?? []) {
         if (input?.type === 'datasource' && input.name) {
@@ -554,11 +657,23 @@ export function importGrafana(input: unknown): ImportResult {
 
     const title = String(root.title || 'Imported dashboard')
     const panels: Json[] = Array.isArray(root.panels) ? root.panels : legacyRows(root.rows ?? [])
-    const tabs = layoutPanels(panels, { report, variables: values, nextId: idMaker('g'), datasourceType }, title)
+    const kept = new Set(variableFilters.map((filter) => (filter.config as VariableFilterConfig).name))
+    const tabs = layoutPanels(
+        panels,
+        {
+            report,
+            variables: values,
+            kept,
+            promqlVariables: new Map([...values].filter(([name]) => !kept.has(name))),
+            nextId: idMaker('g'),
+            datasourceType,
+        },
+        title
+    )
 
     report.report.variables = variables
-    if (variables.length > 0) {
-        report.note("Boards don't have variables yet, so each query uses the value its variable was saved with.")
+    if (variables.some((variable) => !variable.filter)) {
+        report.note('Constants, ad hoc filters and LogQL queries use the value each variable was saved with.')
     }
     const from = String(root.time?.from ?? 'now-6h')
     const to = String(root.time?.to ?? 'now')
@@ -582,7 +697,7 @@ export function importGrafana(input: unknown): ImportResult {
         title,
         ...(root.description ? { description: String(root.description) } : {}),
         showFilterBar: true,
-        filters: [timeFilter(time)],
+        filters: [timeFilter(time), ...variableFilters],
         tabs,
     }
     return { dashboard, report: report.finish() }

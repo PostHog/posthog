@@ -31,6 +31,8 @@ steps:
     - await: { hidden: { id: handoff-agent-posthog } }
 
     - echo: Back on the report. Open Resolve. Expect the resolve sheet
+    - tap: { id: report-actions-menu-button }
+    - await: { visible: { id: action-resolve } }
     - tap: { id: action-resolve }
     - await: { visible: { id: resolve-sheet-reason-fixed_outside_posthog } }
     - await: { idle: true }
@@ -70,9 +72,9 @@ steps:
     - await: { idle: true }
 
     - echo: Chat sheet open. Type a question and send it with the return key. Expect the demo reply
-    - type: { into: { id: chat-input }, text: Which deploy caused this? }
+    - type: { into: { id: chat-input }, text: Explain the latest deploy }
     - await: { visible: { text: This is the demo } }
-    - await: { visible: { text: Which deploy caused this? } }
+    - await: { visible: { text: Explain the latest deploy } }
 
     - echo: Reply shown. Close the chat. Expect the report again
     - tap: { text: Back }

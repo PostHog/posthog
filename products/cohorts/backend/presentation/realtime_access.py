@@ -25,10 +25,10 @@ from products.cohorts.backend.facade.realtime_join import RealtimeCohortsJoinSta
 class RealtimeCohortsJoinStateSerializer(serializers.Serializer):
     state = serializers.ChoiceField(
         choices=RealtimeCohortsJoinState.choices,
-        help_text="Where this project stands in joining the realtime cohorts beta. `serving`: the project has "
-        "realtime cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. "
+        help_text="Where this project stands in joining the real-time cohorts beta. `serving`: the project has "
+        "real-time cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. "
         "`not_open`: this region takes no new projects. `refused`: the project cannot join by itself, and support "
-        "can turn realtime cohorts on for it. `failed`: the last join did not finish, and a join an hour later "
+        "can turn real-time cohorts on for it. `failed`: the last join did not finish, and a join an hour later "
         "tries again.",
     )
 
@@ -48,7 +48,7 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         responses={200: OpenApiResponse(response=RealtimeCohortsJoinStateSerializer)},
-        description="Where this project stands in joining the realtime cohorts beta.",
+        description="Where this project stands in joining the real-time cohorts beta.",
     )
     @action(methods=["GET"], detail=False)
     def join(self, request: Request, **kwargs: Any) -> Response:
@@ -56,13 +56,13 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         responses={200: OpenApiResponse(response=RealtimeCohortsJoinStateSerializer)},
-        description="Join the realtime cohorts beta for this project when it can join by itself, and return where "
+        description="Join the real-time cohorts beta for this project when it can join by itself, and return where "
         "it stands. A repeated call starts nothing more.",
     )
     @join.mapping.post
     def start_join(self, request: Request, **kwargs: Any) -> Response:
         if is_impersonated(request):
-            raise PermissionDenied("Impersonated sessions cannot join the realtime cohorts beta.")
+            raise PermissionDenied("Impersonated sessions cannot join the real-time cohorts beta.")
         # A background job's JWT has no scopes and passes the scope check, so only these credentials may join.
         if not isinstance(
             request.successful_authenticator,
@@ -72,7 +72,7 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             | IDJagAccessTokenAuthentication,
         ):
             raise PermissionDenied(
-                "Join the realtime cohorts beta from the PostHog app, or with a personal API key or OAuth token."
+                "Join the real-time cohorts beta from the PostHog app, or with a personal API key or OAuth token."
             )
         user = cast(User, request.user)
         if request_join(self._root_team_id, requested_by_id=user.id):
