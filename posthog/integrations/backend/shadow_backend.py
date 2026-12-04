@@ -38,9 +38,10 @@ from posthog.integrations.backend.protocol import (
     TokenRefresh,
 )
 from posthog.integrations.backend.service_backend import (
+    RowBudget,
     ServiceBackend,
     ServiceIntegrationRecord,
-    ServiceRowLimitExceeded,
+    ServiceScopeMismatch,
     UnreturnedSecrets,
 )
 from posthog.integrations.backend.service_transport import (
@@ -482,11 +483,12 @@ class ShadowReadBackend:
         ):
             return
         key = _guarded("row_limiter", limiter_key, default=_FAILED)
-        if key is _FAILED or _failed_or_false("row_limiter", lambda: self._cross_team_limiter.admit(key)):
-            return
-        if _failed_or_false("token_bucket", self._bucket.take):
-            # The read was not sampled, so it keeps no interval and the next read of the same filter can try again.
-            _guarded("row_limiter", lambda: self._cross_team_limiter.forget(key))
+        if key is _FAILED or _failed_or_false(
+            "row_limiter",
+            lambda: self._cross_team_limiter.admit(
+                key, gate=lambda: not _failed_or_false("token_bucket", self._bucket.take)
+            ),
+        ):
             return
         expected: ExpectedResult = ()
         if not found.too_large:
@@ -581,25 +583,21 @@ class ShadowReadBackend:
             self._shadow_backend = self._shadow_factory()
         return self._shadow_backend
 
-    def _shadow_for_teams(self, team_ids: tuple[int, ...], max_rows: int) -> StorageBackend:
-        shadow = self._shadow()
-        if not isinstance(shadow, ServiceBackend):
-            return shadow
-        # A read across teams compares no secret, so the shadow does not resolve them either.
-        return shadow.without_secrets(max_rows=max_rows).for_teams(team_ids)
-
     def _replay_groups(self, sample: _CrossTeamSample, enrolled: frozenset[_TeamKind]) -> builtins.list[object]:
         """The replay for each group of kinds with the same enrolled teams. The groups share one row limit."""
-        remaining = MAX_CROSS_TEAM_ROWS
+        budget = RowBudget(MAX_CROSS_TEAM_ROWS)
+        shadow = self._shadow()
         answers: builtins.list[object] = []
         for kinds, team_ids in _team_groups(enrolled):
-            answer = sample.repeat(
-                self._shadow_for_teams(team_ids, remaining), _narrowed_scope(sample.scope, kinds), team_ids
+            group_backend = (
+                shadow.without_secrets(max_rows=MAX_CROSS_TEAM_ROWS, row_budget=budget).for_teams(team_ids)
+                if isinstance(shadow, ServiceBackend)
+                else shadow
             )
-            if isinstance(answer, builtins.list):
-                remaining -= len(answer)
-                if remaining < 0:
-                    raise ServiceRowLimitExceeded(MAX_CROSS_TEAM_ROWS)
+            answer = sample.repeat(group_backend, _narrowed_scope(sample.scope, kinds), team_ids)
+            _validate_group_answer(answer, kinds, team_ids)
+            if not isinstance(shadow, ServiceBackend):
+                budget.charge(_answer_rows(answer, sample.operation))
             answers.append(answer)
         return answers
 
@@ -712,7 +710,6 @@ class ShadowReadBackend:
         if observed is None:
             return
         if isinstance(observed, tuple) and len(_enrolled_rows(observed, enrolled)) != len(observed):
-            # The replay asked only for the enrolled pairs, so another row means the service read out of scope.
             _report_out_of_scope(sample, enrolled)
             return
         _compare_across_teams(sample, enrolled, expected, observed)
@@ -741,6 +738,9 @@ class ShadowReadBackend:
         try:
             with metrics.measure_duration():
                 answers = self._replay_groups(sample, enrolled)
+        except ServiceScopeMismatch:
+            _report_out_of_scope(sample, enrolled)
+            return None
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 return NOT_FOUND
@@ -1105,6 +1105,26 @@ def _metadata_observed_result(answer: object) -> ObservedResult:
 
 def _enrolled_rows[R: Expected | Observed](rows: tuple[R, ...], enrolled: frozenset[_TeamKind]) -> tuple[R, ...]:
     return tuple(row for row in rows if _TeamKind(team_id=row.team_id, kind=row.kind) in enrolled)
+
+
+def _validate_group_answer(answer: object, kinds: frozenset[str], team_ids: tuple[int, ...]) -> None:
+    if answer is None or answer is NOT_FOUND or isinstance(answer, bool | int):
+        return
+    rows: Sequence[IntegrationRecord] = (
+        answer if isinstance(answer, builtins.list) else (cast(IntegrationRecord, answer),)
+    )
+    allowed_teams = frozenset(team_ids)
+    for row in rows:
+        if row.team_id not in allowed_teams or row.kind not in kinds:
+            raise ServiceScopeMismatch()
+
+
+def _answer_rows(answer: object, operation: str) -> int:
+    if isinstance(answer, builtins.list):
+        return len(answer)
+    if operation == "count" and type(answer) is int:
+        return answer
+    return 1 if answer not in (None, NOT_FOUND, False) else 0
 
 
 def _compare_across_teams(

@@ -45,6 +45,7 @@ from posthog.integrations.contracts import (
 from posthog.integrations.enums import AuthType
 from posthog.integrations.references import IntegrationReference
 from posthog.integrations.shadow.outcomes import ShadowOutcome
+from posthog.integrations.shadow.sampler import RowLimiter
 from posthog.integrations.shadow.worker import ShadowWorker
 from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, response, write_signing_key
 from posthog.models import Team
@@ -210,6 +211,14 @@ class _ShadowTestBase(BaseTest):
         self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": kinds}
         rollout.shadow_read_settings(self.team.id)
         self.flag_evaluations.clear()
+
+    def _patch_team_payloads(self, team_payloads: dict[tuple[str, int], Any]) -> None:
+        def evaluate(key: str, *_args: Any, groups: dict[str, str], **_kwargs: Any) -> FeatureFlagResult | None:
+            self.flag_evaluations.append(key)
+            team_key = (key, int(groups["project"]))
+            return _flag(key, team_payloads[team_key] if team_key in team_payloads else self.payloads[key])
+
+        self.enterContext(patch.object(rollout.posthoganalytics, "get_feature_flag_result", evaluate))
 
 
 class TestShadowReadBackend(_ShadowTestBase):
@@ -617,15 +626,8 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         self.shadow = _RecordingBackend(self.fake)
         self.backend = self._wrapper(cast(StorageBackend, self.shadow))
         self.other_team = Team.objects.create(organization=self.organization, name="other")
-        # Payloads for one team, which win over `self.payloads`. None turns the flag off for the team.
         self.team_payloads: dict[tuple[str, int], Any] = {}
-
-        def evaluate(key: str, *_args: Any, groups: dict[str, str], **_kwargs: Any) -> FeatureFlagResult | None:
-            self.flag_evaluations.append(key)
-            team_key = (key, int(groups["project"]))
-            return _flag(key, self.team_payloads[team_key] if team_key in self.team_payloads else self.payloads[key])
-
-        self.enterContext(patch.object(rollout.posthoganalytics, "get_feature_flag_result", evaluate))
+        self._patch_team_payloads(self.team_payloads)
 
     @parameterized.expand(
         [
@@ -844,7 +846,6 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         def count(index: int) -> None:
             self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,), where={"index": index}))
 
-        # The bucket starts with 3 tokens and refills one every 10 seconds, so the fourth read waits for the refill.
         for index in range(4):
             count(index)
         self.clock.now += 10
@@ -852,6 +853,23 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         self.worker.drain()
 
         assert self.shadow.calls == ["count"] * 4
+
+    def test_a_bucket_refused_read_does_not_evict_an_active_limiter_entry(self) -> None:
+        self.backend._cross_team_limiter = RowLimiter(
+            interval_seconds=60 * 60, max_entries=3, clock=self.clock, rand=lambda: self.rand_value
+        )
+
+        def count(index: int) -> None:
+            self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,), where={"index": index}))
+
+        for index in range(4):
+            count(index)
+        self.clock.now += 10
+        count(0)
+        count(3)
+        self.worker.drain()
+
+        assert [row_filter.where["index"] for _scope, row_filter in self.shadow.arguments] == [0, 1, 2, 3]
 
     def test_the_job_loads_the_teams_of_both_flags_with_one_query_each(self) -> None:
         third_team = Team.objects.create(organization=self.organization, name="third")
@@ -1148,6 +1166,137 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
         assert (_sample("slack", "skipped_large") - before[0], _total("slack") - before[1]) == (1, 1)
         assert [claims["ops"] for _method, _path, claims, _headers in self.stub.calls] == [["list_across_teams"]]
+
+    def test_the_shared_row_budget_caps_the_next_page_limit_across_teams(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 3))
+        self._mirror(self.fake, self._row("T0"))
+        for external_id in ("S1", "S2"):
+            service_only = self._row(external_id)
+            self._mirror(self.fake, service_only)
+            Integration._base_manager.filter(id=service_only.id).delete()
+        for index in range(5):
+            service_only = self._row(f"O{index}", team=other_team)
+            self._mirror(self.fake, service_only)
+            Integration._base_manager.filter(id=service_only.id).delete()
+        before = _sample("slack", "skipped_large")
+
+        self._backend().count(SLACK, RowFilter(team_ids=(self.team.id, other_team.id)))
+        self.worker.drain()
+
+        limits = [query["limit"] for _method, _path, query, _body in self.stub.requests]
+        assert (_sample("slack", "skipped_large") - before, limits) == (1, [["4"], ["1"]])
+
+    def test_the_shared_row_budget_counts_filtered_external_id_rows_across_groups(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 4))
+        self._patch_team_payloads(
+            {
+                (rollout.SHADOW_READ_FLAG, self.team.id): {"kinds": ["slack"]},
+                (rollout.SHADOW_READ_FLAG, other_team.id): {"kinds": ["github"]},
+            }
+        )
+        self._row("T1")
+        self._mirror(self.fake, self._row("T1", kind="github", team=other_team))
+        for _ in range(4):
+            self.fake.seed(team_id=self.team.id, kind="slack", external_id="T1", config={"auth_type": "token"})
+        oauth_both = RowScope(
+            kinds=(
+                KindScope(kind="slack", auth_types=frozenset({AuthType.OAUTH})),
+                KindScope(kind="github", auth_types=frozenset({AuthType.OAUTH})),
+            )
+        )
+        before = _sample("slack", "skipped_large")
+
+        self._backend().list(oauth_both, RowFilter(external_id="T1"))
+        self.worker.drain()
+
+        limits = [query["limit"] for _method, _path, query, _body in self.stub.requests]
+        assert (_sample("slack", "skipped_large") - before, limits) == (1, [["5"], ["1"]])
+
+    @parameterized.expand(
+        [
+            ("exists_wrong_team", "exists", "wrong_team"),
+            ("count_wrong_team", "count", "wrong_team"),
+            ("count_wrong_kind", "count", "wrong_kind"),
+            ("get_by_external_id_wrong_team", "get_by_external_id", "wrong_team"),
+        ]
+    )
+    def test_an_out_of_scope_service_row_on_a_scalar_or_single_row_replay_counts_mismatch(
+        self, _name: str, read: str, defect: str
+    ) -> None:
+        row = self._row("T1")
+        bad_row = {
+            "id": "00000000-0000-0000-0000-000000000099",
+            "legacy_id": row.id if read == "get_by_external_id" else 999999,
+            "reference": str(row.id if read == "get_by_external_id" else 999999),
+            "team_id": self.team.id + 1 if defect == "wrong_team" else self.team.id,
+            "kind": "github" if defect == "wrong_kind" else "slack",
+            "integration_id": "T1",
+            "config": {},
+            "errors": "",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "created_by_id": None,
+            "auth_type": "oauth",
+            "is_source_row": False,
+            "version": 1,
+        }
+        self.session = _CannedSession(response(200, {"results": [bad_row], "next": None}))
+        before = (_sample("slack", "match"), _sample("slack", "mismatch"))
+
+        with capture_logs() as logs:
+            if read == "get_by_external_id":
+                self._backend().get_by_external_id(SLACK, external_id="T1", id=row.id)
+            else:
+                getattr(self._backend(), read)(SLACK, RowFilter(team_ids=(self.team.id,)))
+            self.worker.drain()
+
+        assert (_sample("slack", "match") - before[0], _sample("slack", "mismatch") - before[1]) == (0, 1)
+        differs = [log for log in logs if log["event"] == "integrations_shadow_read_differs"]
+        assert [(log["reason"], "legacy_ids" in log) for log in differs] == [("outside_requested_scope", False)]
+
+    def test_a_row_from_another_enrolled_group_in_the_wrong_group_response_counts_mismatch(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self._patch_team_payloads(
+            {
+                (rollout.SHADOW_READ_FLAG, self.team.id): {"kinds": ["slack"]},
+                (rollout.SHADOW_READ_FLAG, other_team.id): {"kinds": ["github"]},
+            }
+        )
+        slack_row = self._row("T1")
+        github_row = self._row("G1", kind="github", team=other_team)
+        self._mirror(self.fake, slack_row)
+        self._mirror(self.fake, github_row)
+        stub, fake = self.stub, self.fake
+
+        class _SwappedGroupSession:
+            def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+                answer = stub.request(method, url, **kwargs)
+                if "/list-across-teams" in url:
+                    rows = answer.json()["results"]
+                    swapped = (
+                        fake._rows[github_row.id] if rows and rows[0]["kind"] == "slack" else fake._rows[slack_row.id]
+                    )
+                    return response(200, {"results": [stub._json(swapped)], "next": None})
+                return answer
+
+        self.session = _SwappedGroupSession()
+        before = (
+            _sample("slack", "match"),
+            _sample("slack", "mismatch"),
+            _sample("github", "match"),
+            _sample("github", "mismatch"),
+        )
+
+        self._backend().list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
+        self.worker.drain()
+
+        assert (
+            _sample("slack", "match") - before[0],
+            _sample("slack", "mismatch") - before[1],
+            _sample("github", "match") - before[2],
+            _sample("github", "mismatch") - before[3],
+        ) == (0, 1, 0, 1)
 
     @parameterized.expand(
         [
