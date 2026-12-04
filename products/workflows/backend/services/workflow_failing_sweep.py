@@ -76,7 +76,7 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
             team_id__in={team_id for team_id, _ in candidates},
             id__in={flow_id for _, flow_id in candidates},
             status=HogFlowState.ACTIVE,
-        ).only("id", "team_id", "name", "created_by_id")
+        ).only("id", "team_id", "name", "created_by_id", "actions", "edges")
     }
     live = {key: runs for key, runs in candidates.items() if key in flows}
     failing = {key: runs for key, runs in live.items() if is_failing(runs)}
@@ -129,7 +129,7 @@ def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int], obser
             kind=MessagingFailureKind.WORKFLOW_FAILING,
             resource_id=runs.flow_id,
             resource_name=flow.name or "",
-            signature=failure_signature(failed_by_step, runs.failed),
+            signature=failure_signature(_without_tolerated_steps(flow, failed_by_step), runs.failed),
             failed=runs.failed,
             total=runs.total,
             window_hours=int(WINDOW.total_seconds() // 3600),
@@ -150,6 +150,26 @@ def is_still_failing(runs: FlowRuns) -> bool:
 
 def failure_signature(failed_by_step: dict[str, int], failed_runs: int) -> str:
     return ",".join(sorted(step for step, failed in failed_by_step.items() if failed >= MIN_STEP_SHARE * failed_runs))
+
+
+_STEP_TYPES_WHOSE_ERROR_CAN_END_A_RUN_ANYWAY = frozenset({"delay", "wait_until_time_window", "conditional_branch"})
+
+
+def _without_tolerated_steps(flow: HogFlow, failed_by_step: dict[str, int]) -> dict[str, int]:
+    # The executor records a step's `failed` metric even when the run continues past the error and succeeds. Such a
+    # step never explains a failed run, so it must not change the signature and send another notice.
+    edges = flow.edges if isinstance(flow.edges, list) else []
+    actions = flow.actions if isinstance(flow.actions, list) else []
+    continues_from = {edge.get("from") for edge in edges if isinstance(edge, dict) and edge.get("type") == "continue"}
+    tolerated = {
+        action.get("id")
+        for action in actions
+        if isinstance(action, dict)
+        and action.get("on_error") != "abort"
+        and action.get("type") not in _STEP_TYPES_WHOSE_ERROR_CAN_END_A_RUN_ANYWAY
+        and action.get("id") in continues_from
+    }
+    return {step: failed for step, failed in failed_by_step.items() if step not in tolerated}
 
 
 def _fetch_flows_over_failed_runs(window: tuple[datetime, datetime]) -> list[FlowRuns]:

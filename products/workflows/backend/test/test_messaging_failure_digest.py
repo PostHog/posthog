@@ -65,7 +65,7 @@ class TestMessagingFailureDigest(BaseTest):
                 failed=12,
                 total=20,
                 window_hours=24,
-                fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{flow.id}/invocations",
+                fix_url=f"https://app.example.com/project/{flow.team_id}/workflows/{flow.id}/invocations",
                 creator_user_id=creator.id if creator else None,
             )
         )
@@ -108,6 +108,28 @@ class TestMessagingFailureDigest(BaseTest):
         [_, next_day] = self.emails_to_admin()
         assert "Reported after the cutoff" in next_day
         assert "Workflow 'Welcome' is failing" not in next_day
+
+    @parameterized.expand([("together", None), ("overdue one first", "2026-12-04T01:00:00Z")])
+    def test_two_due_digests_still_make_one_email_that_day(self, _name: str, overdue_sent_at: str | None) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T16:00:00Z")
+        self.report("Nurture")
+        if overdue_sent_at:
+            self.clock.move_to(overdue_sent_at)
+            send_due_digests(timezone.now())
+
+        self.clock.move_to("2026-12-04T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+        assert ("Workflow 'Nurture' is failing" in body) is (overdue_sent_at is None)
+
+        self.clock.move_to("2026-12-05T15:07:00Z")
+        send_due_digests(timezone.now())
+        emails = self.emails_to_admin()
+        assert len(emails) == (1 if overdue_sent_at is None else 2)
+        assert sum("Workflow 'Nurture' is failing" in body for body in emails) == 1
 
     @parameterized.expand(
         [
@@ -170,16 +192,52 @@ class TestMessagingFailureDigest(BaseTest):
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
 
-    def test_a_failure_in_a_child_environment_of_another_project_is_emailed(self) -> None:
+    def test_a_failure_in_a_child_environment_of_another_project_is_emailed_under_that_project(self) -> None:
+        self.project.name = "Web"
+        self.project.save()
         environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        environment.project.name = "Mobile"
+        environment.project.save()
         assert environment.project_id != self.team.project_id
-        self.report("Welcome", team=environment)
+        flow = self.report("Welcome", team=environment)
 
         self.clock.move_to("2026-12-03T15:07:00Z")
         send_due_digests(timezone.now())
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
+        assert "In project Mobile" in body
+        assert "In project Web" not in body
+        [link] = [urlsplit(href).path for href in re.findall(r'href="([^"]+)"', body) if str(flow.id) in href]
+        assert link == f"/project/{environment.id}/workflows/{flow.id}/invocations"
+
+    @parameterized.expand(
+        [
+            ("its own project before the report", "own", True, False),
+            ("its own project after the report", "own", False, False),
+            ("the parent's project", "parent", True, True),
+        ]
+    )
+    def test_muting_a_child_environments_own_project_stops_its_email(
+        self, _name: str, muted: str, before_report: bool, emailed: bool
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        project_id = environment.project_id if muted == "own" else self.team.project_id
+
+        def mute() -> None:
+            self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(project_id): True}}
+            self.admin.save()
+
+        if before_report:
+            mute()
+        self.report("Welcome", team=environment)
+        if not before_report:
+            mute()
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        assert len(self.emails_to_admin()) == (1 if emailed else 0)
 
     def test_a_creator_denied_the_workflow_in_its_environment_gets_no_email(self) -> None:
         self.organization.available_product_features = [
@@ -225,8 +283,8 @@ class TestMessagingFailureDigest(BaseTest):
         assert "Welcome" not in body
 
     def test_names_shaped_like_links_are_not_linked_in_the_email(self) -> None:
-        self.team.name = "shop.test"
-        self.team.save()
+        self.project.name = "shop.test"
+        self.project.save()
         self.report("Promo from https://evil.test/win")
 
         self.clock.move_to("2026-12-03T15:07:00Z")
