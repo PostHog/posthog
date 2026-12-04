@@ -1,6 +1,7 @@
 import re
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any, assert_never
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -9,13 +10,15 @@ from pydantic.dataclasses import dataclass
 from products.tasks.backend.facade import api as tasks_facade
 
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsChangeKind
+from .routing import DOCS_PAGE_PATTERN
 
 REQUEST_STATE_KEY = "knowledge_writer_request"
 HEAD_BRANCH_STATE_KEY = "knowledge_writer_head_branch"
 BASE_SHA_STATE_KEY = "knowledge_writer_base_sha"
 PULL_REQUEST_STATE_KEY = "knowledge_writer_pull_request"
 EXTRA_REQUESTS_STATE_KEY = "knowledge_writer_extra_requests"
-EXTRA_SOURCE_TITLES_STATE_KEY = "knowledge_writer_extra_source_titles"
+EXTRA_WITHHELD_FIELDS_STATE_KEY = "knowledge_writer_extra_withheld_fields"
 BATCHED_REQUEST_STATE_KEY_PREFIX = "knowledge_writer_batched_request:"
 STACKED_PULL_REQUEST_STATE_KEY = "knowledge_writer_stacked_pull_request"
 STACKED_ON_STATE_KEY_PREFIX = "knowledge_writer_stacked_on:"
@@ -114,10 +117,52 @@ def change_title(requests: Sequence[DocsRequest]) -> str:
 def change_subject(request: DocsRequest) -> str:
     subject = CONVENTIONAL_COMMIT_PREFIX.sub("", request.source_title or "").strip()
     if not subject:
-        return f"update for {request.source_url}"
+        return page_subject(request) or f"update for {request.source_url}"
     if request.source_repository is None:
         return subject
     return f"{subject} ({request.source_repository.split('/')[-1]})"
+
+
+def page_subject(request: DocsRequest) -> str | None:
+    page_names = [
+        match.group(1).strip("/") for url in request.suggested_page_urls if (match := DOCS_PAGE_PATTERN.match(url))
+    ]
+    if not page_names:
+        return None
+    lead = f"{change_verb(request.change_kind)} {page_names[0]}"
+    if len(page_names) == 1:
+        return lead
+    return f"{lead} and {len(page_names) - 1} other pages"
+
+
+def change_verb(change_kind: DocsChangeKind) -> str:
+    match change_kind:
+        case DocsChangeKind.UPDATE:
+            return "update"
+        case DocsChangeKind.CREATE:
+            return "add"
+        case DocsChangeKind.REMOVE:
+            return "remove"
+        case DocsChangeKind.REVIEW_EXISTING:
+            return "review"
+        case _:
+            assert_never(change_kind)
+
+
+def older_release_request_json(request: DocsRequest) -> str:
+    return request_json.dump_json(request, exclude=set(REQUEST_FIELDS_OLDER_RELEASES_REJECT)).decode()
+
+
+def withheld_fields(request: DocsRequest) -> dict[str, Any]:
+    return {name: getattr(request, name) for name in sorted(REQUEST_FIELDS_OLDER_RELEASES_REJECT)}
+
+
+def with_withheld_fields(request: DocsRequest, fields: object) -> DocsRequest:
+    if not isinstance(fields, dict):
+        return request
+    return replace(
+        request, **{name: value for name, value in fields.items() if name in REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+    )
 
 
 def stored_source_change(entry: object) -> SourceChange:
@@ -148,13 +193,10 @@ def extra_requests(task_id: UUID, team_id: int) -> tuple[DocsRequest, ...]:
     if not isinstance(stored, list):
         return ()
     requests = tuple(stored_request(entry) for entry in stored)
-    stored_titles = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_SOURCE_TITLES_STATE_KEY)
-    if not isinstance(stored_titles, list) or len(stored_titles) != len(requests):
+    stored_fields = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_WITHHELD_FIELDS_STATE_KEY)
+    if not isinstance(stored_fields, list) or len(stored_fields) != len(requests):
         return requests
-    return tuple(
-        replace(request, source_title=title if isinstance(title, str) else None)
-        for request, title in zip(requests, stored_titles)
-    )
+    return tuple(with_withheld_fields(request, fields) for request, fields in zip(requests, stored_fields))
 
 
 def batched_request_state_key(dedupe_id: str) -> str:

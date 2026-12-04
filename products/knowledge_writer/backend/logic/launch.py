@@ -25,7 +25,7 @@ from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
     EXTRA_REQUESTS_STATE_KEY,
-    EXTRA_SOURCE_TITLES_STATE_KEY,
+    EXTRA_WITHHELD_FIELDS_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
     JOINED_PULL_REQUEST_STATE_KEY,
     REQUEST_FIELDS_OLDER_RELEASES_REJECT,
@@ -44,6 +44,7 @@ from .records import (
     source_change_of,
     stacked_on_state_key,
     stacked_pull_request_json,
+    withheld_fields,
 )
 from .routing import PageRouting
 from .writer_change import (
@@ -265,7 +266,7 @@ def start_writer(
         EXTRA_REQUESTS_STATE_KEY: extra_requests_json.dump_python(
             requests[1:], mode="json", exclude={"__all__": set(REQUEST_FIELDS_OLDER_RELEASES_REJECT)}
         ),
-        EXTRA_SOURCE_TITLES_STATE_KEY: [extra.source_title for extra in requests[1:]],
+        EXTRA_WITHHELD_FIELDS_STATE_KEY: [withheld_fields(extra) for extra in requests[1:]],
         **{batched_request_state_key(extra.dedupe_id): True for extra in extra_requests},
         DOCS_CONTENT_ROOT_STATE_KEY: request.docs_content_root,
         SOURCE_CHANGE_STATE_KEY: source_change_json.dump_python(source_change_of(request), mode="json"),

@@ -83,6 +83,7 @@ from products.knowledge_writer.backend.logic.records import (
     REQUEST_STATE_KEY,
     STACKED_PULL_REQUEST_STATE_KEY,
     SourceChange,
+    change_title,
     task_requests,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
@@ -2225,13 +2226,21 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
             "base": "master",
         }
     ]
+    queued_requests = [call.args[0] for call in start_docs_queue.call_args_list]
+    assert all("source_title" not in json.loads(queued.request_json) for queued in queued_requests)
     with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
         launches = [
             intake.launch_queued_requests(
-                [intake.queued_launch(queued.request_json, replacing_task_id=uuid.UUID(queued.replacing_task_id))],
+                [
+                    intake.queued_launch(
+                        queued.request_json,
+                        withheld_fields=queued.withheld_fields,
+                        replacing_task_id=uuid.UUID(queued.replacing_task_id),
+                    )
+                ],
                 team_id=team.id,
             )
-            for queued in (call.args[0] for call in start_docs_queue.call_args_list)
+            for queued in queued_requests
         ]
 
     launched_task_ids = {launched.outcome.task_id for launched in launches if launched.outcome.task_id is not None}
@@ -2242,6 +2251,9 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
     )
     for task_id in rerun_task_ids:
         assert tasks_facade.read_task_state_entry(task_id, team.id, BASE_SHA_STATE_KEY) == BASE_SHA
+        assert (
+            task_requests(task_id, team.id)[0].source_title == "feat(replay): add a retention option to session replay"
+        )
         assert tasks_facade.read_task_state_entry(task_id, team.id, STACKED_PULL_REQUEST_STATE_KEY) is None
 
 
@@ -2876,3 +2888,31 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
     )
     assert manifest["patches"][DOCS_PAGE_PATH] == "@@ -1 +1 @@\n-Retention lasts 30 days.\n+Retention lasts 90 days.\n"
     assert manifest["deleted"] == [str(removed_page.relative_to(tmp_path))]
+
+
+@pytest.mark.parametrize(
+    "change_kind, suggested_page_urls, expected_title",
+    [
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), "docs: update session-replay/retention"),
+        (
+            DocsChangeKind.CREATE,
+            (RETENTION_PAGE, "https://posthog.com/docs/session-replay/privacy", "https://posthog.com/docs/data"),
+            "docs: add session-replay/retention and 2 other pages",
+        ),
+        (DocsChangeKind.UPDATE, (), f"docs: update for {RETENTION_PAGE}"),
+    ],
+)
+def test_a_request_without_a_source_title_is_titled_from_its_pages(
+    change_kind: DocsChangeKind, suggested_page_urls: tuple[str, ...], expected_title: str
+) -> None:
+    request = DocsRequest(
+        source=DocsRequestSource.REPO_MERGE,
+        source_url=RETENTION_PAGE,
+        evidence="Retention is 90 days now.",
+        change_kind=change_kind,
+        suggested_page_urls=suggested_page_urls,
+        trigger_instructions="",
+        dedupe_id="knowledge_writer:docs_feedback:retention",
+    )
+
+    assert change_title([request]) == expected_title
