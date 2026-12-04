@@ -16,13 +16,6 @@ type Tile = Extract<DashboardDocument['tabs'][number], { tiles: unknown }>['tile
 const STAT_ROWS = 8
 const CHART_ROWS = 14
 
-// The v2 big number shows a series' latest day, so the average comes from SQL. Dividing by every day in the range,
-// rather than averaging rows, counts days with no activity as 0, as the v1 Home does.
-const AVERAGE_DAU_SQL =
-    "select sum(users) / (dateDiff('day', toStartOfDay({filters.dateRange.from}), toStartOfDay({filters.dateRange.to})) + 1) " +
-    'from (select toStartOfDay(timestamp) as day, count(distinct person_id) as users from events ' +
-    "where event in ('$pageview', '$screen') and {filters} group by day)"
-
 const STAT_FORMATS: Partial<Record<HomeTabMetricKey, 'duration'>> = {
     session_duration: 'duration',
 }
@@ -109,8 +102,8 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                                       title: averageDau.title,
                                       description: averageDau.description,
                                       config: {
-                                          query: { language: 'hogql', query: AVERAGE_DAU_SQL },
-                                          viz: { type: 'big-number' },
+                                          query: { language: 'query', query: averageDau.query },
+                                          viz: { type: 'metric', options: { summary: 'average' } },
                                       },
                                   },
                               } satisfies Tile,
