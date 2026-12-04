@@ -1227,16 +1227,12 @@ describe('EmailSuppressionService', () => {
                 const address = email(`delivered-${operation}`)
                 await bounceForAnotherTeam(address)
                 await enforcing(hub.postgres).recordTransientBounces(team.id, [address], 'temp')
-                const tries: string[] = []
+                let drops = 1
                 const svc = service({
                     failures: 0,
                     postgres: {
-                        query: (...args) => {
-                            tries.push(args[3])
-                            return args[3] === droppedQuery && tries.filter((tag) => tag === droppedQuery).length === 1
-                                ? dropped()
-                                : hub.postgres.query(...args)
-                        },
+                        query: (...args) =>
+                            args[3] === droppedQuery && drops-- > 0 ? dropped() : hub.postgres.query(...args),
                     },
                 })
                 const before = await droppedWrites()
@@ -1245,7 +1241,6 @@ describe('EmailSuppressionService', () => {
                     clearGlobal: true,
                 })
 
-                expect(tries.filter((tag) => tag === droppedQuery)).toHaveLength(2)
                 expect(await landed(address)).toBe(true)
                 expect((await droppedWrites())[operation]).toBe(before[operation])
             })
@@ -1342,18 +1337,6 @@ describe('EmailSuppressionService', () => {
                 await svc.recordHardBounces(team.id, [email('fresh')])
 
                 expect(freshTries).toBe(2)
-            })
-
-            it('keeps the retry window of bounces and complaints when deliveries spent theirs', async () => {
-                const fake = dropping()
-                const svc = service(fake)
-
-                fake.failures = Infinity
-                await svc.recordDeliveries(team.id, [email('spent')], new Date().toISOString())
-                fake.failures = 1
-                await svc.recordComplaints(team.id, [email('complained-after-deliveries')])
-
-                expect(await stored(TEAM_LIST, email('complained-after-deliveries'))).toBe(true)
             })
 
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
