@@ -848,12 +848,26 @@ class TestDeniedTableError(BaseTest):
 
     @parameterized.expand(
         [
-            ("join_on_dotted_name_read_by_stored_name", "stripe.charge", "stripe_charge"),
-            ("join_on_stored_name_read_by_dotted_name", "stripe_charge", "stripe.charge"),
+            ("join_on_dotted_name_read_by_stored_name", None, "stripe_charge", "stripe.charge", "stripe_charge"),
+            ("join_on_stored_name_read_by_dotted_name", None, "stripe_charge", "stripe_charge", "stripe.charge"),
+            (
+                "prefixed_source_join_on_dotted_name_read_by_stored_name",
+                "acme",
+                "acme_stripe_charge",
+                "stripe.acme.charge",
+                "acme_stripe_charge",
+            ),
+            (
+                "prefixed_source_join_on_stored_name_read_by_dotted_name",
+                "acme",
+                "acme_stripe_charge",
+                "acme_stripe_charge",
+                "stripe.acme.charge",
+            ),
         ]
     )
     def test_join_on_either_name_of_a_synced_table_gates_the_copy(
-        self, _name: str, join_source: str, read_name: str
+        self, _name: str, prefix: str | None, table_name: str, join_source: str, read_name: str
     ) -> None:
         from posthog.hogql.parser import parse_select
         from posthog.hogql.resolver import resolve_types
@@ -868,10 +882,11 @@ class TestDeniedTableError(BaseTest):
             connection_id="conn",
             destination_id="dest",
             source_type="Stripe",
+            prefix=prefix,
         )
         DataWarehouseTable.objects.create(
             team=self.team,
-            name="stripe_charge",
+            name=table_name,
             format=DataWarehouseTable.TableFormat.Parquet,
             external_data_source=source,
             url_pattern="https://bucket.example.com/stripe_charge/*",
