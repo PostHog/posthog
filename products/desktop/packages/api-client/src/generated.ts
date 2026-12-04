@@ -12523,7 +12523,7 @@ export namespace Schemas {
          */
         row_filter_columns: Array<RowFilterColumn> | null;
         /**
-         * Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh.
+         * Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh.
          */
         available_columns: Array<{
             name: string;
@@ -12547,6 +12547,31 @@ export namespace Schemas {
                   )
                 | undefined;
         }>;
+        /**
+         * Raw column metadata for row filtering when a managed-schema source renames columns in HogQL. Null when `available_columns` already uses raw column names.
+         */
+        row_filter_available_columns: Array<{
+            name: string;
+            data_type?: string | undefined;
+            is_nullable?: boolean | undefined;
+            sensitivity?:
+                | (
+                      | (
+                            | "email"
+                            | "phone"
+                            | "name"
+                            | "address"
+                            | "date_of_birth"
+                            | "ip_address"
+                            | "token"
+                            | "secret"
+                            | "card_number"
+                            | "null"
+                        )
+                      | null
+                  )
+                | undefined;
+        }> | null;
         /**
          * Whether exact source-side column metadata is available for safe source-query projection.
          */
