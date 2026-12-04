@@ -2,7 +2,7 @@ import copy
 import time
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
@@ -35,6 +35,7 @@ logger = structlog.get_logger(__name__)
 # A fingerprint match is what proves an entry current. The TTL only bounds how long a process holds
 # rows that no request reads, and limits the damage of a write the fingerprint cannot see.
 WAREHOUSE_ROWS_CACHE_TTL_SECONDS = 300
+WAREHOUSE_ROWS_CACHE_WAIT_SECONDS = 1.0
 
 # Bounded by row count, like the editor-assist sources cache, because one team's catalog can be
 # orders of magnitude larger than another's. A team over the per-entry limit is never stored.
@@ -84,13 +85,6 @@ class WarehouseRows:
 
 
 @frozen
-class WarehouseRowsResult:
-    rows: WarehouseRows
-    # True when other requests can hold the same row objects, so the caller must not write to them.
-    shared: bool
-
-
-@frozen
 class WarehouseRowsCacheKey:
     team_id: int
     # Expressions are fetched under this id, so an entry for one parent never answers for another.
@@ -129,7 +123,6 @@ class _InflightFetch:
 
     def __init__(self) -> None:
         self.done = threading.Event()
-        # Stays None when the owner's fetch raised, so waiters fetch for themselves.
         self.result: WarehouseRows | None = None
 
 
@@ -184,53 +177,62 @@ def fingerprint_sql() -> str:
     join = DataWarehouseJoin._meta
     expression = DataWarehouseExpression._meta
 
-    row_hash = "coalesce(sum(hashtextextended(r.xmin::text || r.ctid::text, 0)::numeric), 0)"
+    row_hash = "coalesce(sum(hashtextextended(row_xmin::text || row_ctid::text, 0)::numeric), 0)"
     team_id = column(table, "team")
+
+    def team_ids(meta: "Options") -> str:
+        return f"(SELECT id FROM {meta.db_table} WHERE {column(meta, 'team')} = %(team_id)s LIMIT %(row_limit)s)"
+
+    # A row can match both the team and a foreign-key path. Deduplicate IDs before hashing so
+    # each row counts once and PostgreSQL can use the indexes for each path.
+    def rows_for_ids(meta: "Options", candidates: str) -> str:
+        return f"{meta.db_table} AS r JOIN ({candidates}) AS matching ON r.id = matching.id"
+
+    source_ids = f"{team_ids(source)} UNION SELECT external_data_source_id FROM team_tables"
     inputs = {
         "warehouse_table": f"{table.db_table} AS r WHERE r.{team_id} = %(team_id)s",
         # A view's backing table can belong to another team.
         "saved_query_table": f"{table.db_table} AS r WHERE r.id IN (SELECT table_id FROM team_saved_queries)",
         # The fetch loads schemas by table id alone, so a schema row of another team counts too.
-        "external_data_schema": (
-            f"{schema.db_table} AS r WHERE r.{column(schema, 'team')} = %(team_id)s"
-            f" OR r.{column(schema, 'table')} IN (SELECT id FROM team_tables)"
+        "external_data_schema": rows_for_ids(
+            schema,
+            f"{team_ids(schema)} UNION (SELECT s.id FROM team_tables AS tt"
+            f" JOIN {schema.db_table} AS s ON s.{column(schema, 'table')} = tt.id LIMIT %(row_limit)s)",
         ),
-        "external_data_source": (
-            f"{source.db_table} AS r WHERE r.{column(source, 'team')} = %(team_id)s"
-            " OR r.id IN (SELECT external_data_source_id FROM team_tables)"
-        ),
+        "external_data_source": rows_for_ids(source, source_ids),
         "revenue_analytics_config": (
-            f"{revenue_config.db_table} AS r WHERE r.{column(revenue_config, 'external_data_source')} IN"
-            f" (SELECT id FROM {source.db_table} WHERE {column(source, 'team')} = %(team_id)s"
-            " UNION SELECT external_data_source_id FROM team_tables)"
+            f"{revenue_config.db_table} AS r WHERE r.{column(revenue_config, 'external_data_source')} IN ({source_ids})"
         ),
-        "credential": (
-            f"{credential.db_table} AS r WHERE r.{column(credential, 'team')} = %(team_id)s"
-            " OR r.id IN (SELECT credential_id FROM team_tables)"
-            f" OR r.id IN (SELECT {column(table, 'credential')} FROM {table.db_table}"
-            " WHERE id IN (SELECT table_id FROM team_saved_queries))"
+        "credential": rows_for_ids(
+            credential,
+            f"{team_ids(credential)} UNION SELECT credential_id FROM team_tables"
+            f" UNION SELECT t.{column(table, 'credential')} FROM team_saved_queries AS sq"
+            f" JOIN {table.db_table} AS t ON t.id = sq.table_id",
         ),
         "saved_query": f"{saved_query.db_table} AS r WHERE r.{column(saved_query, 'team')} = %(team_id)s",
-        "managed_viewset": (
-            f"{managed_viewset.db_table} AS r WHERE r.{column(managed_viewset, 'team')} = %(team_id)s"
-            " OR r.id IN (SELECT managed_viewset_id FROM team_saved_queries)"
+        "managed_viewset": rows_for_ids(
+            managed_viewset,
+            f"{team_ids(managed_viewset)} UNION SELECT managed_viewset_id FROM team_saved_queries",
         ),
         "join": f"{join.db_table} AS r WHERE r.{column(join, 'team')} = %(team_id)s",
         "expression": f"{expression.db_table} AS r WHERE r.{column(expression, 'team')} = %(canonical_team_id)s",
     }
     ctes = (
-        "WITH team_tables AS ("
+        "WITH team_tables AS MATERIALIZED ("
         f"SELECT id, {column(table, 'credential')} AS credential_id,"
         f" {column(table, 'external_data_source')} AS external_data_source_id"
-        f" FROM {table.db_table} WHERE {team_id} = %(team_id)s"
-        "), team_saved_queries AS ("
+        f" FROM {table.db_table} WHERE {team_id} = %(team_id)s LIMIT %(row_limit)s"
+        "), team_saved_queries AS MATERIALIZED ("
         f"SELECT {column(saved_query, 'table')} AS table_id,"
         f" {column(saved_query, 'managed_viewset')} AS managed_viewset_id"
-        f" FROM {saved_query.db_table} WHERE {column(saved_query, 'team')} = %(team_id)s"
+        f" FROM {saved_query.db_table} WHERE {column(saved_query, 'team')} = %(team_id)s LIMIT %(row_limit)s"
         ")"
     )
+    # A truncated root is also counted as its own input, so its dependent paths cannot yield
+    # a cacheable fingerprint. Each branch includes one extra row to distinguish the boundary.
     selects = " UNION ALL ".join(
-        f"SELECT '{name}' AS input, count(*) AS row_count, {row_hash} AS row_hash FROM {source_sql}"
+        f"SELECT '{name}' AS input, count(*) AS row_count, {row_hash} AS row_hash FROM"
+        f" (SELECT r.xmin AS row_xmin, r.ctid AS row_ctid FROM {source_sql} LIMIT %(row_limit)s) AS versions"
         for name, source_sql in inputs.items()
     )
     return f"{ctes} {selects}"
@@ -257,30 +259,58 @@ def database_alias() -> str | None:
     return aliases.pop()
 
 
+class _OversizedFingerprint(Exception):
+    """The fingerprint hit a row limit, so the catalog has to be fetched without caching."""
+
+
+class _CacheSetupError(RuntimeError):
+    """A cache-only failure that requires leaving the snapshot before fetching fresh rows."""
+
+
 @contextmanager
 def _one_snapshot(alias: str) -> Iterator[None]:
     """Run the block in one REPEATABLE READ transaction, so the fingerprint and the fetch read one snapshot.
 
     A transaction also keeps every statement on one server connection under pgbouncer transaction pooling.
     """
-    with transaction.atomic(using=alias):
-        with connections[alias].cursor() as cursor:
-            # Postgres accepts this only as the transaction's first statement.
-            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        # The fetch reads through default managers, which route by model rather than by this block.
-        if database_alias() != alias:
-            raise RuntimeError(f"warehouse models no longer route to {alias}")
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(transaction.atomic(using=alias))
+            with connections[alias].cursor() as cursor:
+                # Postgres accepts this only as the transaction's first statement.
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            # The fetch reads through default managers, which route by model rather than by this block.
+            if database_alias() != alias:
+                raise RuntimeError(f"warehouse models no longer route to {alias}")
+        except Exception as error:
+            raise _CacheSetupError from error
         yield
 
 
-def fingerprint(team: "Team", *, alias: str) -> Fingerprint:
+def fingerprint(team: "Team", *, alias: str) -> Fingerprint | None:
     with connections[alias].cursor() as cursor:
         cursor.execute(
             fingerprint_sql(),
-            {"team_id": team.pk, "canonical_team_id": team.parent_team_id or team.pk},
+            {
+                "team_id": team.pk,
+                "canonical_team_id": team.parent_team_id or team.pk,
+                "row_limit": WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT + 1,
+            },
         )
         rows = cursor.fetchall()
+    if any(count > WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT for _, count, _ in rows):
+        return None
     return tuple(sorted((str(name), int(count), Decimal(row_hash)) for name, count, row_hash in rows))
+
+
+def _cache_fingerprint(team: "Team", *, alias: str) -> Fingerprint:
+    try:
+        current = fingerprint(team, alias=alias)
+    except Exception as error:
+        raise _CacheSetupError from error
+    if current is None:
+        raise _OversizedFingerprint
+    return current
 
 
 def _record(mode: WarehouseRowsCacheMode, result: str) -> None:
@@ -292,70 +322,102 @@ def record_bypass(mode: WarehouseRowsCacheMode) -> None:
         _record(mode, "bypass")
 
 
+def _record_error(mode: WarehouseRowsCacheMode, error: BaseException) -> None:
+    _record(mode, "error")
+    logger.warning("hogql_warehouse_rows_cache_error", mode=mode.value, error_type=type(error).__name__)
+
+
 def get_warehouse_rows(
     team: "Team",
     fetch: Callable[[], WarehouseRows],
     *,
     mode: WarehouseRowsCacheMode,
-) -> WarehouseRowsResult:
+) -> WarehouseRows:
     """The team's warehouse rows, from the cache when its fingerprint still matches the database."""
     if mode == WarehouseRowsCacheMode.OFF:
-        return WarehouseRowsResult(rows=fetch(), shared=False)
-    alias = database_alias()
-    if alias is None:
+        return fetch()
+    try:
+        alias = database_alias()
+        can_cache = alias is not None and not connections[alias].in_atomic_block
+    except Exception as error:
+        _record_error(mode, error)
+        return fetch()
+    if alias is None or not can_cache:
         record_bypass(mode)
-        return WarehouseRowsResult(rows=fetch(), shared=False)
-    if connections[alias].in_atomic_block:
-        # An enclosing transaction has already run its first statement, so its isolation level is fixed.
-        record_bypass(mode)
-        return WarehouseRowsResult(rows=fetch(), shared=False)
+        return fetch()
+
     key = WarehouseRowsCacheKey(team_id=team.pk, canonical_team_id=team.parent_team_id or team.pk)
-    if mode == WarehouseRowsCacheMode.SHADOW:
-        return WarehouseRowsResult(rows=_shadow(team, key, fetch, alias=alias), shared=False)
-    return _serve(team, key, fetch, alias=alias)
+    try:
+        if mode == WarehouseRowsCacheMode.SHADOW:
+            return _shadow(team, key, fetch, alias=alias)
+        return _serve(team, key, fetch, alias=alias)
+    except _OversizedFingerprint:
+        _record(mode, "bypass_oversized")
+    except _CacheSetupError as error:
+        _record_error(mode, error.__cause__ or error)
+    return fetch()
 
 
 def _serve(
     team: "Team", key: WarehouseRowsCacheKey, fetch: Callable[[], WarehouseRows], *, alias: str
-) -> WarehouseRowsResult:
+) -> WarehouseRows:
     mode = WarehouseRowsCacheMode.ON
-    with _one_snapshot(alias):
-        current = fingerprint(team, alias=alias)
-        flight_key = (key, current)
-        while True:
-            with _cache_lock:
-                entry = _cache.get(key)
-                if entry is not None and entry.fingerprint == current:
-                    _record(mode, "hit")
-                    return WarehouseRowsResult(rows=entry.rows, shared=True)
-                flight = _inflight_fetches.get(flight_key)
-                is_owner = flight is None
-                if is_owner:
-                    flight = _InflightFetch()
-                    _inflight_fetches[flight_key] = flight
-            assert flight is not None
-
-            if not is_owner:
-                flight.done.wait()
-                if flight.result is not None:
-                    _record(mode, "hit")
-                    return WarehouseRowsResult(rows=flight.result, shared=True)
-                # The owner's fetch raised; loop so this request fetches for itself.
+    deadline = time.monotonic() + WAREHOUSE_ROWS_CACHE_WAIT_SECONDS
+    while True:
+        result = _serve_snapshot(team, key, fetch, alias=alias)
+        if isinstance(result, WarehouseRows):
+            return result
+        if result.done.wait(timeout=max(0.0, deadline - time.monotonic())):
+            if result.result is not None:
+                _record(mode, "hit")
+                return result.result
+            if time.monotonic() < deadline:
                 continue
+        _record(mode, "wait_timeout")
+        return fetch()
 
+
+def _serve_snapshot(
+    team: "Team", key: WarehouseRowsCacheKey, fetch: Callable[[], WarehouseRows], *, alias: str
+) -> WarehouseRows | _InflightFetch:
+    mode = WarehouseRowsCacheMode.ON
+    owned_key: tuple[WarehouseRowsCacheKey, Fingerprint] | None = None
+    flight: _InflightFetch | None = None
+    try:
+        with _one_snapshot(alias):
+            current = _cache_fingerprint(team, alias=alias)
+            flight_key = (key, current)
             try:
-                rows = fetch()
-                flight.result = rows
-                if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
-                    with _cache_lock:
-                        _cache[key] = _Entry(fingerprint=current, rows=rows)
-            finally:
-                # Waiters must always wake and the flight must always leave the registry, whatever raised.
                 with _cache_lock:
-                    _inflight_fetches.pop(flight_key, None)
-                flight.done.set()
+                    entry = _cache.get(key)
+                    if entry is not None and entry.fingerprint == current:
+                        _record(mode, "hit")
+                        return entry.rows
+                    flight = _inflight_fetches.get(flight_key)
+                    if flight is not None:
+                        return flight
+                    flight = _InflightFetch()
+                    owned_key = flight_key
+                    _inflight_fetches[flight_key] = flight
+            except Exception as error:
+                raise _CacheSetupError from error
+            rows = fetch()
+
+        try:
+            if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
+                with _cache_lock:
+                    _cache[key] = _Entry(fingerprint=current, rows=rows)
             _record(mode, "miss")
-            return WarehouseRowsResult(rows=rows, shared=True)
+        except Exception as error:
+            _record_error(mode, error)
+        flight.result = rows
+        return rows
+    finally:
+        if owned_key is not None and flight is not None:
+            with _cache_lock:
+                if _inflight_fetches.get(owned_key) is flight:
+                    del _inflight_fetches[owned_key]
+            flight.done.set()
 
 
 def _shadow(
@@ -363,29 +425,36 @@ def _shadow(
 ) -> WarehouseRows:
     mode = WarehouseRowsCacheMode.SHADOW
     with _one_snapshot(alias):
-        current = fingerprint(team, alias=alias)
-        with _cache_lock:
-            entry = _cache.get(key)
+        current = _cache_fingerprint(team, alias=alias)
+        try:
+            with _cache_lock:
+                entry = _cache.get(key)
+        except Exception as error:
+            raise _CacheSetupError from error
         rows = fetch()
-    if entry is not None and entry.fingerprint == current:
-        differing = first_difference(entry.rows, rows)
-        if differing is None:
-            _record(mode, "hit_match")
+    try:
+        if entry is not None and entry.fingerprint == current:
+            differing = first_difference(entry.rows, rows)
+            if differing is None:
+                _record(mode, "hit_match")
+            else:
+                _record(mode, "hit_mismatch")
+                logger.warning("hogql_warehouse_rows_cache_mismatch", team_id=team.pk, model=differing)
         else:
-            _record(mode, "hit_mismatch")
-            logger.warning("hogql_warehouse_rows_cache_mismatch", team_id=team.pk, model=differing)
-        return rows
-    if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
-        # The request builds from `rows`, and a schema serialization can then write prefetched
-        # relations onto them. The cache keeps its own copy so that later comparisons read clean rows.
-        stored = copy.deepcopy(rows)
-        with _cache_lock:
-            _cache[key] = _Entry(fingerprint=current, rows=stored)
-    _record(mode, "miss")
+            if rows.weight <= WAREHOUSE_ROWS_CACHE_MAX_ENTRY_WEIGHT:
+                stored = copy.deepcopy(rows)
+                with _cache_lock:
+                    _cache[key] = _Entry(fingerprint=current, rows=stored)
+            _record(mode, "miss")
+    except Exception as error:
+        _record_error(mode, error)
     return rows
 
 
-def _field_values(row: Optional["Model"]) -> tuple[tuple[str, Any], ...] | None:
+type _FieldValues = tuple[tuple[str, Any], ...]
+
+
+def _field_values(row: Optional["Model"]) -> _FieldValues | None:
     if row is None:
         return None
     deferred = row.get_deferred_fields()
@@ -402,11 +471,17 @@ def _attached(row: "Model", relation: str) -> Optional["Model"]:
     return related
 
 
+def _snapshot_source(source: Optional["Model"]) -> tuple[_FieldValues | None, _FieldValues | None] | None:
+    if source is None:
+        return None
+    return _field_values(source), _field_values(_attached(source, "revenue_analytics_config"))
+
+
 def _snapshot_tables(tables: Iterable["DataWarehouseTable"]) -> list[Any]:
     return [
         (
             _field_values(table),
-            _field_values(_attached(table, "external_data_source")),
+            _snapshot_source(_attached(table, "external_data_source")),
             _field_values(_attached(table, "credential")),
             [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
         )

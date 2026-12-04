@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
-from django.db.models import Q, QuerySet, prefetch_related_objects
+from django.db.models import Q, QuerySet
 
 import structlog
 import posthoganalytics
@@ -168,7 +168,6 @@ from posthog.hogql.database.utils import get_join_field_chain, qualify_join_key_
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
 from posthog.hogql.database.warehouse_rows_cache import (
     WarehouseRows,
-    WarehouseRowsResult,
     get_warehouse_rows,
     record_bypass as record_warehouse_rows_bypass,
     warehouse_rows_cache_mode,
@@ -294,9 +293,6 @@ class HogQLDatabaseSources:
     # synced S3 copies, so the build derives virtual DirectSQLTables from these schema rows instead.
     virtual_source: Optional[ExternalDataSource] = None
     virtual_schemas: list[ExternalDataSchema] = dataclasses.field(default_factory=list)
-    # The warehouse rows came from, or went into, the warehouse-rows cache, so other requests read
-    # the same row objects and nothing may write to them.
-    warehouse_rows_shared: bool = False
 
     def copy_for_request(
         self,
@@ -1966,10 +1962,8 @@ class Database(BaseModel):
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.revenue_analytics.backend.views import RevenueAnalyticsBaseView  # noqa: PLC0415
-        from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
-            ExternalDataSource,
-            latest_completed_job_prefetch,
-        )
+        from products.warehouse_sources.backend.facade.api import latest_completed_job_timestamps  # noqa: PLC0415
+        from products.warehouse_sources.backend.facade.models import ExternalDataSource  # noqa: PLC0415
 
         tables: dict[str, DatabaseSchemaTable] = {}
 
@@ -2039,19 +2033,12 @@ class Database(BaseModel):
             warehouse_tables_with_data = self._built_warehouse_tables_to_serialize(
                 self._warehouse_table_models, warehouse_table_names, include_only
             )
-        prefetch_related_objects(
-            warehouse_tables_with_data,
-            latest_completed_job_prefetch(
-                context.team_id,
-                "external_data_source__jobs",
-                to_attr="latest_completed_job",
-                source_ids={
-                    table.external_data_source_id
-                    for table in warehouse_tables_with_data
-                    if table.external_data_source_id
-                },
-            ),
-        )
+        source_ids = {
+            table.external_data_source_id
+            for table in warehouse_tables_with_data
+            if table.external_data_source_id is not None
+        }
+        latest_completed_at_by_source = latest_completed_job_timestamps(context.team_id, source_ids)
         if self._is_direct_query():
             warehouse_tables_with_data = [
                 warehouse_table
@@ -2085,18 +2072,14 @@ class Database(BaseModel):
                 source = None
             else:
                 db_source = warehouse_table.external_data_source
-                latest_completed_run = (
-                    db_source.latest_completed_job[0]
-                    if hasattr(db_source, "latest_completed_job") and db_source.latest_completed_job
-                    else None
-                )
+                latest_completed_at = latest_completed_at_by_source.get(db_source.id)
                 source = DatabaseSchemaSource(
                     id=str(db_source.id),
                     status=db_source.status,
                     source_type=db_source.source_type,
                     access_method=db_source.access_method,
                     prefix=db_source.prefix or "",
-                    last_synced_at=str(latest_completed_run.created_at) if latest_completed_run else None,
+                    last_synced_at=str(latest_completed_at) if latest_completed_at else None,
                 )
 
             for table_key in _get_warehouse_table_keys(warehouse_table, direct_query=self._is_direct_query()):
@@ -2443,9 +2426,7 @@ class Database(BaseModel):
             database = Database._build_from_sources(
                 sources, timings=timings, build_postgres_foreign_keys=build_postgres_foreign_keys
             )
-        # serialize() prefetches each source's latest job onto these rows, which must not happen to
-        # rows that other requests share.
-        if cache_key is None and connection_id is None and not sources.warehouse_rows_shared:
+        if cache_key is None and connection_id is None:
             database._warehouse_table_models = sources.warehouse_tables
 
         total_seconds = time.perf_counter() - build_started
@@ -2748,33 +2729,30 @@ class Database(BaseModel):
             )
         else:
             record_warehouse_rows_bypass(warehouse_rows_mode)
-            warehouse_rows = WarehouseRowsResult(
-                rows=Database._fetch_warehouse_rows(
-                    team,
-                    timings=timings,
-                    connection_id=connection_id,
-                    # Dual-mode: the source's physical rows are synced S3 copies, deliberately excluded
-                    # from the direct catalog. The build derives virtual tables from schema rows instead.
-                    include_tables=virtual_source is None,
-                    narrow_tables=(
-                        narrow_to_schema_scope
-                        if schema_table_names and not is_direct_query and not modifiers.dataWarehouseEventsModifiers
-                        else None
-                    ),
+            warehouse_rows = Database._fetch_warehouse_rows(
+                team,
+                timings=timings,
+                connection_id=connection_id,
+                # Dual-mode: the source's physical rows are synced S3 copies, deliberately excluded
+                # from the direct catalog. The build derives virtual tables from schema rows instead.
+                include_tables=virtual_source is None,
+                narrow_tables=(
+                    narrow_to_schema_scope
+                    if schema_table_names and not is_direct_query and not modifiers.dataWarehouseEventsModifiers
+                    else None
                 ),
-                shared=False,
             )
 
         saved_queries: list[DataWarehouseSavedQuery] = [
             sq
-            for sq in warehouse_rows.rows.saved_queries
+            for sq in warehouse_rows.saved_queries
             if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
             and sq.engine.referenceable_from_clickhouse.available
         ]
-        endpoint_saved_queries = list(warehouse_rows.rows.endpoint_saved_queries)
-        data_warehouse_joins = list(warehouse_rows.rows.joins)
-        data_warehouse_expressions = list(warehouse_rows.rows.expressions)
-        warehouse_tables = list(warehouse_rows.rows.tables)
+        endpoint_saved_queries = list(warehouse_rows.endpoint_saved_queries)
+        data_warehouse_joins = list(warehouse_rows.joins)
+        data_warehouse_expressions = list(warehouse_rows.expressions)
+        warehouse_tables = list(warehouse_rows.tables)
 
         virtual_schemas: list[ExternalDataSchema] = []
         if virtual_source is not None:
@@ -2840,7 +2818,6 @@ class Database(BaseModel):
             event_modifier_saved_queries=event_modifier_saved_queries,
             virtual_source=virtual_source,
             virtual_schemas=virtual_schemas,
-            warehouse_rows_shared=warehouse_rows.shared,
         )
 
     @staticmethod

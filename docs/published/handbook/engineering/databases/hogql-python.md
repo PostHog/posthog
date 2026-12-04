@@ -78,6 +78,16 @@ The setting defaults to `true` and overrides the `optimizeProjections` query mod
 Workers pick up the change within about a minute; it affects newly compiled queries, not running queries or cached results.
 Disabling these optimizations can increase query time and memory use. Set the instance setting back to `true` to restore the normal per-query behavior.
 
+## Experimental warehouse catalog cache
+
+Set the `HOGQL_WAREHOUSE_ROWS_CACHE_MODE` environment variable to control the warehouse catalog reads used to build a HogQL database.
+
+- `off` (default) fetches the catalog from Postgres on every eligible build.
+- `shadow` fetches the catalog from Postgres and compares it with the cached rows when the fingerprint matches.
+- `on` reuses cached rows when their fingerprint matches the current Postgres snapshot.
+
+The cache is local to each process. Builds fetch the catalog directly from Postgres when the fingerprint inputs exceed the cache's size limit or a cache lookup fails.
+
 ## Experimental count-query batching
 
 `posthog.hogql.batch.CountBatchPlanner` builds an opt-in execution plan for a mapping of query IDs to HogQL strings.

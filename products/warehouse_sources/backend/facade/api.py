@@ -102,6 +102,7 @@ __all__ = [
     "warehouse_catalog_read_db_alias",
     "list_sources",
     "list_source_health",
+    "latest_completed_job_timestamps",
     "redact_source_error_messages",
     "list_revenue_sources",
     "list_revenue_source_settings",
@@ -342,6 +343,15 @@ def list_sources(
 
 
 UNMASKABLE_SOURCE_ERROR = "Sync failed. The error is hidden because the source's credentials could not be read."
+
+
+def latest_completed_job_timestamps(team_id: int, source_ids: Collection[UUID]) -> dict[UUID, datetime | None]:
+    return dict(
+        _ExternalDataSource.objects.filter(team_id=team_id, id__in=source_ids)
+        .exclude(deleted=True)
+        .annotate(last_run_at=latest_completed_job_subquery(team_id, "created_at"))
+        .values_list("pk", "last_run_at")
+    )
 
 
 def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]:
