@@ -8,6 +8,7 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import {
@@ -180,6 +181,26 @@ describe('CdpEventsConsumer', () => {
                 expect(mockQueueInvocations).toHaveBeenCalledWith([expect.objectContaining({ teamId: team.id })])
             }
         )
+
+        it('fails the batch only once a hog flow lookup that hangs while the team lookup fails has settled', async () => {
+            const teamError = new DependencyUnavailableError('query_wait_timeout', 'Postgres', new Error('timeout'))
+            jest.spyOn(processor['deps'].teamManager, 'getTeam').mockRejectedValueOnce(teamError)
+            let releaseHogFlows: () => void = () => {}
+            const hogFlowLookup = jest
+                .spyOn(processor['hogFlowManager'], 'getHogFlowsForTeam')
+                .mockImplementationOnce(() => new Promise((resolve) => (releaseHogFlows = () => resolve([]))))
+            let settled = false
+            const batch = handleBatch([createKafkaMessage(createIncomingEvent(team.id, {}))]).finally(() => {
+                settled = true
+            })
+
+            await waitForExpect(() => expect(hogFlowLookup).toHaveBeenCalled())
+            await new Promise((resolve) => setImmediate(resolve))
+            expect(settled).toBe(false)
+
+            releaseHogFlows()
+            await expect(batch).rejects.toBe(teamError)
+        })
     })
 
     describe('general event processing', () => {

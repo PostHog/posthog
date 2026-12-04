@@ -3,7 +3,7 @@ import { RedisV2 } from '~/common/redis/redis-v2'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { GeoIPService } from '~/common/utils/geoip'
 import { logger } from '~/common/utils/logger'
-import { failureToThrow } from '~/common/utils/settle-all'
+import { failureToThrow, settleAll } from '~/common/utils/settle-all'
 
 import type { CommonConfig } from '../../common/config'
 import { HealthCheckResult, PluginServerService, Team, TeamId } from '../../types'
@@ -219,7 +219,9 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         hogTypes: HogFunctionTypeType[],
         hogFlowTriggerTypes: readonly HogFlowTriggerType[] | undefined
     ): Promise<TeamWork | null> {
-        const [loaded, hogFlows] = await Promise.all([
+        // Settles every read before it fails, so a read that hangs while its sibling fails fast is
+        // waited on here. A held batch would otherwise read again and add a waiter on each attempt.
+        const [loaded, hogFlows] = await settleAll([
             this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes),
             this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes),
         ])
@@ -230,7 +232,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[]
     ): Promise<Omit<TeamWork, 'hogFlows'> | null> {
-        const [hogFunctions, hogFlowIds, team] = await Promise.all([
+        const [hogFunctions, hogFlowIds, team] = await settleAll([
             this.hogFunctionManager.getHogFunctionsForTeam(teamId, hogTypes),
             this.hogFlowManager.getHogFlowIdsForTeams([teamId]),
             this.deps.teamManager.getTeam(teamId),

@@ -4,21 +4,15 @@ import { isDependencyError } from '../kafka/error-handling'
  * Like Promise.all, but rejects only once every promise settled, so no promise records a side
  * effect after a caller discards the side effects of the failed call.
  */
-export async function settleAll<T>(promises: Promise<T>[]): Promise<T[]> {
-    const settled = await Promise.allSettled(promises)
-    const values: T[] = []
-    const failures: unknown[] = []
-    for (const result of settled) {
-        if (result.status === 'rejected') {
-            failures.push(result.reason)
-        } else {
-            values.push(result.value)
-        }
-    }
+export async function settleAll<T extends readonly unknown[]>(promises: {
+    readonly [K in keyof T]: Promise<T[K]>
+}): Promise<T> {
+    const settled = await Promise.allSettled(promises as readonly Promise<unknown>[])
+    const failures = settled.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
     if (failures.length > 0) {
         throw failureToThrow(failures)
     }
-    return values
+    return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as unknown as T
 }
 
 /**
