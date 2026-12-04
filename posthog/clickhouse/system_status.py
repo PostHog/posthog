@@ -13,7 +13,7 @@ from posthog.cache_utils import cache_for
 from posthog.clickhouse.client import query_with_columns, sync_execute
 from posthog.models.event.util import get_event_count, get_event_count_for_last_month, get_event_count_month_to_date
 
-from products.session_replay.backend.system_status_queries import get_recording_status_month_to_date
+from products.session_replay.backend.facade import api as session_replay_api
 
 SLOW_THRESHOLD_MS = 10000
 SLOW_AFTER = relativedelta(hours=6)
@@ -57,7 +57,7 @@ def system_status() -> Generator[SystemStatusRow]:
 
     recordings_status = None
     try:
-        recordings_status = get_recording_status_month_to_date()
+        recordings_status = session_replay_api.recording_status_month_to_date()
     except Exception as ex:
         posthoganalytics.capture_exception(ex)
 

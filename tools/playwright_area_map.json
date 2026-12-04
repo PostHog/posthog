@@ -243,7 +243,6 @@
         ],
         "products/cohorts/backend/**": ["playwright/e2e/product-analytics/cohorts.spec.ts"],
         "posthog/models/person/**": ["playwright/e2e/persons/persons.spec.ts"],
-        "posthog/session_recordings/**": ["products/session_replay/frontend/e2e/"],
         "products/session_replay/backend/**": ["products/session_replay/frontend/e2e/"],
         "products/feature_flags/backend/**": ["playwright/e2e/feature-flags.spec.ts"],
         "products/experiments/backend/**": ["playwright/e2e/experiments/"],
@@ -262,8 +261,7 @@
             "playwright/e2e/workflows-property-filter-category-dropdown.spec.ts",
             "playwright/e2e/webhook-secret-headers.spec.ts"
         ],
-        "products/ai_observability/backend/**": ["products/ai_observability/frontend/e2e/"],
-        "products/posthog_ai/backend/**": ["products/posthog_ai/frontend/e2e/"]
+        "products/ai_observability/backend/**": ["products/ai_observability/frontend/e2e/"]
     },
     "scenes_smoke_only": [
         "integrations",
@@ -307,14 +305,11 @@
     ],
     "products": {
         "ai_observability": ["products/ai_observability/frontend/e2e/"],
-        "billing": ["products/billing/frontend/e2e/"],
-        "posthog_ai": ["products/posthog_ai/frontend/e2e/"],
         "session_replay": ["products/session_replay/frontend/e2e/"],
         "surveys": ["products/surveys/frontend/e2e/"]
     },
     "scenes": {
         "hog-functions": ["playwright/e2e/webhook-secret-headers.spec.ts"],
-        "billing": ["products/billing/frontend/e2e/"],
         "surveys": ["products/surveys/frontend/e2e/"],
         "session-recordings": ["products/session_replay/frontend/e2e/"],
         "sessions": ["products/session_replay/frontend/e2e/"],
@@ -435,7 +430,6 @@
         "products/messaging/frontend/e2e/**": ["products/messaging/frontend/e2e/"],
         "products/messaging/backend/templates/message_preferences/**": ["products/messaging/frontend/e2e/"],
         "frontend/public/message-preferences.css": ["products/messaging/frontend/e2e/"],
-        "frontend/src/mocks/fixtures/_billing*.tsx": ["products/billing/frontend/e2e/"],
         "products/messaging/frontend/**": [
             "playwright/e2e/workflows-hidden-templates-load.spec.ts",
             "playwright/e2e/workflows-property-filter-category-dropdown.spec.ts",
@@ -464,7 +458,6 @@
             "playwright/e2e/invite-signup.spec.ts",
             "playwright/e2e/settings-danger-zone.spec.ts"
         ],
-        "products/billing_alerts/frontend/**": ["products/billing/frontend/e2e/"],
         "products/cross_project_dashboards/frontend/**": [
             "playwright/e2e/product-analytics/dashboards.spec.ts",
             "playwright/e2e/shared-dashboard-styling.spec.ts",
@@ -472,5 +465,9 @@
         ],
         "products/exports/frontend/**": ["products/surveys/frontend/e2e/"]
     },
-    "full_suite_only": ["playwright/e2e/ingestion-capture.spec.ts"]
+    "full_suite_only": [
+        "playwright/e2e/ingestion-capture.spec.ts",
+        "products/billing/frontend/e2e/billing-usage-api.spec.ts",
+        "products/billing/frontend/e2e/organization-billing-api.spec.ts"
+    ]
 }

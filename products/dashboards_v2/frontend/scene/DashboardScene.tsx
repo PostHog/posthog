@@ -215,7 +215,7 @@ function DashboardV2(): JSX.Element {
                   })
                 : runSampleQuery
         return [
-            createChartPanel({ runQuery, sampleData, backgroundColor: kitchenSinkBackgroundColor }),
+            createChartPanel({ runQuery, sampleData, editor: true, backgroundColor: kitchenSinkBackgroundColor }),
             markdownPanel,
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
