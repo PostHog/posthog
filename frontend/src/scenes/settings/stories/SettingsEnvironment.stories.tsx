@@ -13,6 +13,8 @@ import { mswDecorator } from '~/mocks/browser'
 import { billingJson } from '~/mocks/fixtures/_billing'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
+import { ISSUE_ALERT } from 'products/error_tracking/frontend/scenes/ErrorTrackingConfigurationScene/platform_alerts/errorTrackingAlertFixture'
+
 import { SettingSectionId } from '../types'
 import { SETTINGS_STORY_TEST_OPTIONS, SettingsStoryApp } from './SettingsStoryApp'
 import { withTodayRailNav } from './withTodayRailNav'
@@ -227,11 +229,24 @@ export const SettingsEnvironmentErrorTracking: Story = {
 
 export const SettingsEnvironmentErrorTrackingQuill: Story = withTodayRailNav(SettingsEnvironmentErrorTracking)
 
+const settingsIssueAlert = { ...ISSUE_ALERT, name: 'Checkout issues', destination_types: ['webhook'] }
+
 export const SettingsEnvironmentErrorTrackingConfiguration: Story = {
     args: { sectionId: 'environment-error-tracking-configuration' },
+    parameters: {
+        testOptions: {
+            waitForSelector: [SETTINGS_STORY_TEST_OPTIONS.waitForSelector, `text=${settingsIssueAlert.name}`],
+        },
+    },
     decorators: [
         mswDecorator({
             get: {
+                '/api/projects/:id/platform_alerts/': {
+                    count: 1,
+                    next: null,
+                    previous: null,
+                    results: [settingsIssueAlert],
+                },
                 '/api/projects/:id/error_tracking/settings/retrieve_settings/': {
                     project_rate_limit_value: null,
                     project_rate_limit_bucket_size_minutes: null,
