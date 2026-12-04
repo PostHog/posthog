@@ -63,9 +63,29 @@ export type HogFlowTeamInfo = Pick<HogFlow, 'id' | 'team_id' | 'version'> & { tr
 const ROW_VERSION = "f.xmin::text || '/' || f.ctid::text"
 const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
-const HOG_FLOW_COLUMNS = HOG_FLOW_FIELDS.map((field) =>
-    field === 'id' ? 'f.id' : `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE f.${field} END AS ${field}`
-)
+// Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
+// named `design`. Workers never send the design; the editor reads it through Django, not through here.
+const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array'
+    AND jsonb_path_exists(f.actions, '$[*].config.inputs.email.value.design') THEN to_jsonb(ARRAY(
+    SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
+                     AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
+                THEN a #- '{config,inputs,email,value,design}'
+                ELSE a END
+    FROM jsonb_array_elements(f.actions) WITH ORDINALITY AS e(a, ord)
+    ORDER BY ord
+)) ELSE f.actions END`
+
+// Every consumer builds its own manager, so a process would otherwise log this once per consumer.
+let loggedLoadWithoutEmailDesign = false
+
+const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
+    HOG_FLOW_FIELDS.map((field) => {
+        if (field === 'id') {
+            return 'f.id'
+        }
+        const value = field === 'actions' && withoutEmailDesign ? ACTIONS_WITHOUT_EMAIL_DESIGN : `f.${field}`
+        return `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE ${value} END AS ${field}`
+    })
 
 const FULL_READ_MAX_AGE_MS = 10 * 60 * 1000
 const PRIMARY_RESULT_TTL_MS = 60 * 1000
@@ -81,12 +101,20 @@ export class HogFlowManagerService {
     private primaryReads = new Map<HogFlow['id'], Promise<HogFlow | null>>()
     private primaryResults = new Map<HogFlow['id'], { flow: HogFlow | null; until: number }>()
     private fullReads = new WeakMap<HogFlow, { rowVersion: string; at: number }>()
+    private columns: string
 
     constructor(
         private postgres: PostgresRouter,
         private pubSub: PubSub,
-        private encryptedFields: EncryptedFields
+        private encryptedFields: EncryptedFields,
+        loadWithoutEmailDesign = false
     ) {
+        this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
+        if (loadWithoutEmailDesign && !loggedLoadWithoutEmailDesign) {
+            loggedLoadWithoutEmailDesign = true
+            logger.info('[HogFlowManager]', 'Loading workflows without the email editor design')
+        }
+
         // The reload-hog-flows pub/sub below is the primary invalidation; these ages bound how
         // stale a worker can run when it misses the publish (pod restart, Redis blip). Live edits
         // are expected to reach in-flight runs, so a hot flow self-heals within ~30s via a
@@ -366,7 +394,7 @@ export class HogFlowManagerService {
 
         const response = await this.postgres.query<HogFlowRow>(
             use,
-            `SELECT ${HOG_FLOW_COLUMNS.join(', ')}, ${ROW_VERSION} AS row_version, (${ROW_UNCHANGED}) IS TRUE AS unchanged
+            `SELECT ${this.columns}, ${ROW_VERSION} AS row_version, (${ROW_UNCHANGED}) IS TRUE AS unchanged
              FROM posthog_hogflow f
              LEFT JOIN unnest($2::uuid[], $3::text[]) AS cached(id, row_version) ON cached.id = f.id
              WHERE f.id = ANY($1)`,
