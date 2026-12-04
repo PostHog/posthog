@@ -98,8 +98,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     flag_payload_codec,
     get_decrypted_flag_payload,
 )
-from products.feature_flags.backend.facade.api import create_flag
-from products.feature_flags.backend.facade.api import update_flag
+from products.feature_flags.backend.facade.api import create_flag, update_flag
 from products.feature_flags.backend.flag_status import FeatureFlagStatus
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
@@ -5858,6 +5857,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             # The evaluator rejects a boolean index, so `false` and 0 differ even though Python hashes them alike.
             ("fix_boolean_aggregation", "fix_boolean_aggregation", True, 400, False),
             ("fix_boolean_group_type_index", "fix_boolean_group_type_index", True, 400, False),
+            # The evaluator reads group_type_index as an i32.
+            ("fix_out_of_range_group_type_index", "fix_out_of_range_group_type_index", True, 400, False),
             ("resend_with_explicit_false_negation", "resend_with_explicit_false_negation", True, 200),
             ("viewable_create", "create", False, 201),
             ("viewable_add_group", "add_group", False, 200),
@@ -5882,8 +5883,12 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         stored_cohort_condition = (
             cohort_condition if stored_operator is None else {**cohort_condition, "operator": stored_operator}
         )
-        if save == "fix_boolean_group_type_index":
-            stored_cohort_condition = {**stored_cohort_condition, "group_type_index": True}
+        stored_group_type_index = {
+            "fix_boolean_group_type_index": True,
+            "fix_out_of_range_group_type_index": 2**31,
+        }.get(save)
+        if stored_group_type_index is not None:
+            stored_cohort_condition = {**stored_cohort_condition, "group_type_index": stored_group_type_index}
         email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
         cohort_group: dict[str, Any] = {
             "properties": [stored_cohort_condition, email_condition],
@@ -5944,7 +5949,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters = {"groups": [{**cohort_group, "aggregation_group_type_index": 0}, other_group]}
             with override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set()):
                 response = self.client.patch(flag_url, {"filters": filters}, format="json")
-        elif save == "fix_boolean_group_type_index":
+        elif save in ("fix_boolean_group_type_index", "fix_out_of_range_group_type_index"):
             with override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set()):
                 response = self.client.patch(
                     flag_url, {"filters": with_cohort_condition(cohort_condition)}, format="json"

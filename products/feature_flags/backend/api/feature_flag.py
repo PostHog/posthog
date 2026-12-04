@@ -139,6 +139,7 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    FlagPropertySerializer,
     PropertyKeyField,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
@@ -1619,23 +1620,23 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
+# The evaluator parses these fields and keeps every other key, display keys included, without checking it.
+_EVALUATED_PROPERTY_FIELDS = ("key", "value", "type", "operator", "negation", "group_type_index")
+
+
 def _cohort_condition_effect(prop: Mapping[str, Any]) -> tuple[str, bool]:
     """Return how the evaluator applies a cohort condition: its operator effect and its negation.
 
-    The evaluator rejects a property whose key, negation, or group_type_index has the wrong type, and an
-    ORM write can store one. It reads an absent operator as `in`, and any operator except `in` or `not_in`
-    matches nobody.
+    The evaluator rejects a property that FlagPropertySerializer rejects, and an ORM write can store one.
+    It reads an absent operator as `in`, and any operator except `in` or `not_in` matches nobody.
     """
-    key, negation, group_type_index = prop.get("key"), prop.get("negation"), prop.get("group_type_index")
-    parses = (
-        (isinstance(key, str) or (isinstance(key, int | float) and not isinstance(key, bool)))
-        and (negation is None or isinstance(negation, bool))
-        and (group_type_index is None or (isinstance(group_type_index, int) and not isinstance(group_type_index, bool)))
-    )
     operator = prop.get("operator")
-    if not parses or operator not in (None, "in", "not_in"):
+    if operator not in (None, "in", "not_in"):
         return "matches_nobody", False
-    return operator or "in", bool(negation)
+    evaluated = {field: prop[field] for field in _EVALUATED_PROPERTY_FIELDS if field in prop}
+    if not FlagPropertySerializer(data=evaluated).is_valid():
+        return "matches_nobody", False
+    return operator or "in", bool(prop.get("negation"))
 
 
 def _aggregation_key(aggregation: Any) -> Any:
@@ -3055,7 +3056,8 @@ class FeatureFlagSerializer(
         if unknown:
             cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
             viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
-            self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts})
+            # A missing cohort fails with its own error, so it counts as viewable here and is not looked up again.
+            self._cohort_viewable.update({pk: pk not in cohorts or pk in viewable_ids for pk in unknown})
         return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
 
     def _recheck_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
