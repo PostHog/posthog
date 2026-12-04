@@ -1,18 +1,47 @@
 import './ChartTypePreview.css'
 
-import { Suspense } from 'react'
+import { type ReactNode, Suspense } from 'react'
 
 import { Badge } from '@posthog/quill'
 
 import type { DataFrame } from '../../../query/queryTypes'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../../core/ErrorBoundary'
-import { hasNoValues } from '../ChartPanel'
 import { ChartPreviewContext } from '../chartPreviewContext'
 import { SAMPLE_FRAMES } from '../data/sampleFrames'
 import type { VizDefinition } from '../vizTypes'
+import { drawableFrames } from './drawableFrames'
 
-function NoFit(): JSX.Element {
-    return <span className="ChartTypePreview__message">Can't show this data</span>
+function NoPreview(): JSX.Element {
+    return <span className="ChartTypePreview__message">No preview</span>
+}
+
+function Drawing({
+    viz,
+    frames,
+    options,
+    fallback,
+    children,
+}: {
+    viz: VizDefinition
+    frames: DataFrame[]
+    options: unknown
+    fallback: ReactNode
+    children?: ReactNode
+}): JSX.Element {
+    const Loading = viz.Loading
+    return (
+        <ErrorBoundary resetKey={frames} tag={PANEL_ERROR_TAG} fallback={fallback}>
+            {/* Drawn at twice the size and scaled down, so it looks like a tile rather than a cramped chart. */}
+            <span className="ChartTypePreview__canvas">
+                <Suspense fallback={Loading ? <Loading options={options} /> : null}>
+                    <ChartPreviewContext.Provider value>
+                        <viz.Component frames={frames} options={options} />
+                    </ChartPreviewContext.Provider>
+                </Suspense>
+            </span>
+            {children}
+        </ErrorBoundary>
+    )
 }
 
 export function ChartTypePreview({
@@ -21,35 +50,24 @@ export function ChartTypePreview({
     options: chartOptions,
 }: {
     viz: VizDefinition
-    /** Left out, the preview draws sample data and is tagged as a sample. */
+    /** The preview draws sample data, tagged as a sample, when these are left out or this kind cannot draw them. */
     frames?: DataFrame[]
     options: unknown
 }): JSX.Element {
     const parsed = viz.optionsSchema.safeParse(chartOptions ?? {})
     if (!parsed.success) {
-        return <NoFit />
+        return <NoPreview />
     }
     const options = parsed.data
-    const shown = frames ?? SAMPLE_FRAMES
-    const isEmpty = viz.isEmpty ?? hasNoValues
-    const Loading = viz.Loading
+    const drawable = drawableFrames(viz, frames, options)
+    const sample = (
+        <Drawing viz={viz} frames={SAMPLE_FRAMES} options={options} fallback={<NoPreview />}>
+            <Badge className="ChartTypePreview__sample">Sample</Badge>
+        </Drawing>
+    )
     return (
         <span className="ChartTypePreview">
-            {isEmpty(shown, options) ? (
-                <NoFit />
-            ) : (
-                // Drawn at twice the size and scaled down, so it looks like a tile rather than a cramped chart.
-                <span className="ChartTypePreview__canvas">
-                    <ErrorBoundary resetKey={shown} tag={PANEL_ERROR_TAG} fallback={<NoFit />}>
-                        <Suspense fallback={Loading ? <Loading options={options} /> : null}>
-                            <ChartPreviewContext.Provider value>
-                                <viz.Component frames={shown} options={options} />
-                            </ChartPreviewContext.Provider>
-                        </Suspense>
-                    </ErrorBoundary>
-                </span>
-            )}
-            {!frames && <Badge className="ChartTypePreview__sample">Sample</Badge>}
+            {drawable ? <Drawing viz={viz} frames={drawable} options={options} fallback={sample} /> : sample}
         </span>
     )
 }

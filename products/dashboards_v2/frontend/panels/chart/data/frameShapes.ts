@@ -113,12 +113,24 @@ export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLa
     }
 }
 
+function plotsOverTime(frames: DataFrame[]): boolean {
+    return frames.some((frame) => fieldsOf(frame, 'number').length < 2)
+}
+
+/** Whether `scatterFromFrames` has nothing to plot the numbers against: no times and no second number. */
+export function hasNoScatterAxis(frames: DataFrame[]): boolean {
+    const overTime = plotsOverTime(frames)
+    return frames.every(
+        (frame) => (overTime ? fieldValues(frame, 'time') : fieldsOf(frame, 'number')[1].values).length === 0
+    )
+}
+
 /**
  * One series per frame. When every frame has two number fields, each plots the first against the second. Otherwise
  * each plots its number against time, in milliseconds.
  */
 export function scatterFromFrames(frames: DataFrame[]): { series: ScatterSeries[]; overTime: boolean } {
-    const overTime = frames.some((frame) => fieldsOf(frame, 'number').length < 2)
+    const overTime = plotsOverTime(frames)
     const series = frames.map((frame, index) => {
         const [first, second] = fieldsOf(frame, 'number')
         const xs = overTime ? fieldValues(frame, 'time').map((time) => timeOf(String(time))) : first.values

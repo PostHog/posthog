@@ -16,7 +16,7 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
-import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
+import { categoriesFromFrames, hasNoScatterAxis, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
 import { shownFramesOf } from './shownFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
@@ -119,8 +119,8 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...proportionSpec, Component: ProportionViz, Loading: ProportionLoading }),
     defineViz({ ...funnelSpec, Component: FunnelViz, Loading: FunnelLoading }),
     defineViz({ ...gaugeSpec, Component: GaugeViz, Loading: GaugeLoading }),
-    defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading }),
-    defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading }),
+    defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading, isEmpty: hasNoTimes }),
+    defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading, isEmpty: hasNoScatterAxis }),
     defineViz({ ...boxPlotSpec, Component: BoxPlotViz, Loading: BoxPlotLoading }),
     defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
