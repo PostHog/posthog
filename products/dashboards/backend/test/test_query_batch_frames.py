@@ -599,6 +599,51 @@ class TestFrameConverters(SimpleTestCase):
 
     @parameterized.expand(
         [
+            (
+                "days",
+                "Day",
+                "2026-09-20T12:00:00Z",
+                ["2026-09-18T00:00:00Z", "2026-09-19T00:00:00Z", "2026-09-20T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "calendar_months",
+                "Month",
+                "2026-03-01T00:00:00Z",
+                ["2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "hours",
+                "Hour",
+                "2026-09-20T01:30:00Z",
+                ["2026-09-20T00:00:00Z", "2026-09-20T01:00:00Z", "2026-09-20T02:00:00Z"],
+                [[4, 4, None], [3, None, None], [None, None, None]],
+            ),
+        ]
+    )
+    def test_retention_periods_that_have_not_started_are_null(
+        self, _name: str, period: str, now: str, cohort_dates: list[str], expected_rows: list[list[int | None]]
+    ) -> None:
+        rows = [
+            {
+                "date": date,
+                "breakdown_value": None,
+                "values": [{"count": size, "label": f"{period} {index}"} for index in range(3)],
+            }
+            for date, size in zip(cohort_dates, (4, 3, 2))
+        ]
+        query = {"kind": "RetentionQuery", "retentionFilter": {"period": period}}
+
+        with time_machine.travel(dt.datetime.fromisoformat(now), tick=False):
+            [frame] = frames_for(QueryBatchLanguage.QUERY, query, {"results": rows}, timezone="UTC") or []
+
+        periods = [field["values"] for field in frame["fields"][1:]]
+        assert [list(row) for row in zip(*periods)] == expected_rows
+        assert frame["meta"]["interval"] == period.lower()
+
+    @parameterized.expand(
+        [
             ("records_become_a_table", {"results": [{"source": "1_/a", "value": 3}]}, [(None, {}, [["1_/a"], [3]])]),
             ("no_rows_is_no_frames", {"results": []}, []),
             ("rows_that_are_not_records", {"results": [1, 2]}, None),
