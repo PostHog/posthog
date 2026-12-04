@@ -448,6 +448,13 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # `get_non_retryable_errors`. A fresh connect after backoff succeeds once Neon finishes assigning
     # a primary. Match the stable phrase and exclude the volatile branch id.
     "no primary available for branch",
+    # PlanetScale Postgres (psdb.cloud) refuses a connect with "FATAL:  no running members
+    # available for branch <branch-id>" when the branch currently has no Postgres member
+    # running to serve it — the same failover/scaling-window shape as Neon's "no primary
+    # available for branch" above, worded by a different provider. A fresh connect after
+    # backoff succeeds once the provider brings a member back up. Match the stable phrase
+    # and exclude the volatile branch id.
+    "no running members available for branch",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a

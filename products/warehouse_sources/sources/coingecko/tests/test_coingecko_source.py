@@ -5,8 +5,10 @@ from products.warehouse_sources.sources.coingecko._config import CoinGeckoSource
 from products.warehouse_sources.sources.coingecko.settings import (
     ENDPOINTS,
     MAX_COINS,
+    MAX_EXCHANGES,
     MERGE_ONLY_ENDPOINTS,
     PER_COIN_ENDPOINTS,
+    PER_EXCHANGE_ENDPOINTS,
     PRO_ONLY_ENDPOINTS,
 )
 from products.warehouse_sources.sources.coingecko.source import CoinGeckoSource
@@ -26,11 +28,11 @@ class TestCoinGeckoSource:
         # holding the last synced day, so append would duplicate every day in that overlap.
         assert {name for name, schema in schemas.items() if schema.supports_incremental} == set(MERGE_ONLY_ENDPOINTS)
         assert all(not schema.supports_append for schema in schemas.values())
-        # On a Demo key the per-coin endpoints can't sync until coin IDs are configured and the
-        # Pro-only ones can't sync at all, so one-shot setup must not enable either.
+        # On a Demo key the per-coin and per-exchange endpoints can't sync until their IDs are
+        # configured and the Pro-only ones can't sync at all, so one-shot setup must not enable them.
         assert {name for name, schema in schemas.items() if not schema.should_sync_default} == set(
             PER_COIN_ENDPOINTS
-        ) | set(PRO_ONLY_ENDPOINTS)
+        ) | set(PER_EXCHANGE_ENDPOINTS) | set(PRO_ONLY_ENDPOINTS)
 
     @pytest.mark.parametrize(
         "mock_return, expected_valid, expected_message",
@@ -55,12 +57,29 @@ class TestCoinGeckoSource:
         assert error_message == expected_message
         mock_validate.assert_called_once_with("demo", "CG-test")
 
-    @pytest.mark.parametrize("schema_name", PER_COIN_ENDPOINTS)
-    def test_per_coin_schema_needs_coin_ids(self, schema_name: str) -> None:
-        is_valid, error_message = self.source.validate_credentials(self.config, self.team_id, schema_name)
+    @pytest.mark.parametrize(
+        "schema_name, config_kwargs, expected_message",
+        [
+            # Each fan-out needs its own list: the other list being set must not let it through.
+            *[
+                (name, {"exchange_ids": "binance"}, "Add at least one coin ID to sync this table.")
+                for name in PER_COIN_ENDPOINTS
+            ],
+            *[
+                (name, {"coin_ids": "bitcoin"}, "Add at least one exchange ID to sync this table.")
+                for name in PER_EXCHANGE_ENDPOINTS
+            ],
+        ],
+    )
+    def test_fan_out_schema_needs_its_ids(
+        self, schema_name: str, config_kwargs: dict[str, str], expected_message: str
+    ) -> None:
+        config = CoinGeckoSourceConfig(api_key="CG-test", plan="pro", **config_kwargs)
+
+        is_valid, error_message = self.source.validate_credentials(config, self.team_id, schema_name)
 
         assert is_valid is False
-        assert error_message == "Add at least one coin ID to sync this table."
+        assert error_message == expected_message
 
     @pytest.mark.parametrize("schema_name", PRO_ONLY_ENDPOINTS)
     def test_pro_only_schema_is_refused_on_a_demo_key(self, schema_name: str) -> None:
@@ -73,7 +92,7 @@ class TestCoinGeckoSource:
     @mock.patch("products.warehouse_sources.sources.coingecko.source.validate_coingecko_credentials")
     def test_pro_only_schema_connects_on_a_pro_key(self, mock_validate: mock.MagicMock, schema_name: str) -> None:
         mock_validate.return_value = True
-        config = CoinGeckoSourceConfig(api_key="CG-test", plan="pro")
+        config = CoinGeckoSourceConfig(api_key="CG-test", plan="pro", coin_ids="bitcoin", exchange_ids="binance")
 
         assert self.source.validate_credentials(config, self.team_id, schema_name) == (True, None)
 
@@ -99,6 +118,10 @@ class TestCoinGeckoSource:
             (
                 {"coin_ids": ",".join(f"coin-{i}" for i in range(MAX_COINS + 1))},
                 f"Too many coin IDs. List at most {MAX_COINS}.",
+            ),
+            (
+                {"exchange_ids": ",".join(f"exchange-{i}" for i in range(MAX_EXCHANGES + 1))},
+                f"Too many exchange IDs. List at most {MAX_EXCHANGES}.",
             ),
             ({"start_date": "1970-01-01"}, "CoinGecko has no data before 2018-01-01. Enter that date or a later one."),
             (

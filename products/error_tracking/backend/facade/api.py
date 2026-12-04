@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
 from django.db.models import QuerySet
 
 import posthoganalytics
@@ -49,6 +48,7 @@ from ..logic.sentry_migration import (
 from ..logic.team_purge import delete_stack_frames_and_symbol_sets_for_team as _delete_frames_and_symbol_sets
 from ..models import (
     ErrorTrackingIssue,
+    ErrorTrackingSettings,
     override_error_tracking_issue_fingerprint as override_error_tracking_issue_fingerprint,
     resolve_fingerprints_for_issues,
     sync_issues_to_clickhouse as sync_issues_to_clickhouse,
@@ -309,7 +309,7 @@ def resolve_fingerprints(team_id: int, issue_ids: list[str]) -> list[str]:
     return resolve_fingerprints_for_issues(team_id=team_id, issue_ids=issue_ids)
 
 
-def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
+def _to_settings(settings: ErrorTrackingSettings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
     return contracts.ErrorTrackingSettings(
         adaptive_ingestion_enabled=settings.adaptive_ingestion_enabled,
         project_rate_limit_value=settings.project_rate_limit_value,
@@ -318,6 +318,7 @@ def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSe
         per_issue_rate_limit_bucket_size_minutes=settings.per_issue_rate_limit_bucket_size_minutes,
         ai_issue_summaries_enabled=settings.ai_issue_summaries_enabled,
         ingestion_enabled=ingestion_enabled,
+        auto_resolve_after_days=settings.auto_resolve_after_days,
     )
 
 
@@ -341,12 +342,12 @@ def available_ai_features(team_id: int) -> list[contracts.ErrorTrackingAIFeature
     ]
 
 
+def auto_resolve_available(team_id: int) -> bool:
+    return team_flags.team_flag_enabled(team_flags.AUTO_RESOLVE_FLAG, team_id)
+
+
 def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> contracts.ErrorTrackingSettings:
-    ingestion_enabled = fields.get("ingestion_enabled")
-    with transaction.atomic():
-        if isinstance(ingestion_enabled, bool):
-            logic.set_exception_ingestion_enabled(team_id, ingestion_enabled)
-        settings = logic.update_settings(team_id=team_id, fields=fields)
+    settings = logic.update_settings(team_id=team_id, fields=fields)
     return _to_settings(settings, logic.is_exception_ingestion_enabled(team_id))
 
 

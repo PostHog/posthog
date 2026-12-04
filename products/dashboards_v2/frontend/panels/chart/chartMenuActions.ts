@@ -1,10 +1,13 @@
+import { createElement } from 'react'
 import { z } from 'zod'
+
+import { ChartDisplayIcon } from 'lib/components/ChartFilter/ChartDisplayIcon'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import type { ChartConfig } from './chartSpec'
-import type { VizSpec } from './vizTypes'
+import { VIZ_SECTIONS, type VizSpec } from './vizTypes'
 
 type Options = Record<string, unknown>
 
@@ -90,6 +93,10 @@ function clickChoiceAction(
     }
 }
 
+function sectionRank(viz: VizSpec): number {
+    return viz.section ? VIZ_SECTIONS.indexOf(viz.section) : VIZ_SECTIONS.length
+}
+
 export function chartMenuActions(
     vizTypes: VizSpec[],
     context: PanelMenuContext<ChartConfig>,
@@ -106,14 +113,18 @@ export function chartMenuActions(
             label: 'Chart type',
             dataAttr: 'dashboard-v2-chart-type',
             disabledReason,
-            submenu: vizTypes.map((viz) => ({
-                key: viz.type,
-                label: viz.label,
-                dataAttr: `dashboard-v2-chart-type-${viz.type}`,
-                disabledReason,
-                checked: viz.type === panel.config.viz.type,
-                onSelect: () => setConfig({ ...panel.config, viz: { type: viz.type } }),
-            })),
+            submenu: [...vizTypes]
+                .sort((a, b) => sectionRank(a) - sectionRank(b))
+                .map((viz) => ({
+                    key: viz.type,
+                    label: viz.label,
+                    section: viz.section,
+                    icon: viz.icon ? createElement(ChartDisplayIcon, { icon: viz.icon }) : undefined,
+                    dataAttr: `dashboard-v2-chart-type-${viz.type}`,
+                    disabledReason,
+                    checked: viz.type === panel.config.viz.type,
+                    onSelect: () => setConfig({ ...panel.config, viz: { type: viz.type } }),
+                })),
         },
     ]
     if (current?.clickable && clickActions.length > 0) {

@@ -9,3 +9,4 @@ class MarketstackSourceConfig(config.Config):
     access_key: str
     symbols: str | None = None
     cik_codes: str | None = None
+    commodity_names: str | None = None

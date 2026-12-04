@@ -18,7 +18,6 @@ from posthog.hogql import ast
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models import User
-from posthog.session_recordings.queries.sub_queries.group_key_resolver import GROUP_KEY_RESOLUTION_MAX_SECONDS
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
@@ -39,6 +38,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     estimate_scanner_session_volume,
     project_monthly_observations,
 )
+from products.session_replay.backend.queries.sub_queries.group_key_resolver import GROUP_KEY_RESOLUTION_MAX_SECONDS
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -248,7 +248,7 @@ def _windowed_query(team, **kwargs) -> WindowedCandidateQuery:
 )
 def test_group_key_lookup_gets_the_callers_time_budget(make_query, expected_seconds: int, team) -> None:
     with patch(
-        "posthog.session_recordings.queries.sub_queries.group_key_resolver._query_group_keys",
+        "products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys",
         return_value=["org-1"],
     ) as resolve:
         make_query(team).get_query()

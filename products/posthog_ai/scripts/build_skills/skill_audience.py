@@ -13,15 +13,15 @@ SERVED_SKILLS_FILE = "services/mcp/src/generated/served-skills.json"
 CUSTOMER_AUDIENCE = "customer"
 SCOUT_AUDIENCE = "scout"
 INTERNAL_AUDIENCE = "internal"
-SERVED_AUDIENCES = (CUSTOMER_AUDIENCE, SCOUT_AUDIENCE)
-AUDIENCES = (*SERVED_AUDIENCES, INTERNAL_AUDIENCE)
+SERVED_AUDIENCES = (CUSTOMER_AUDIENCE,)
+AUDIENCES = (*SERVED_AUDIENCES, SCOUT_AUDIENCE, INTERNAL_AUDIENCE)
 # The PostHog-run agents that read skills through `learn`. No caller identifies as any other name, so
 # a skill limited to a misspelled consumer would be served to nobody.
 KNOWN_CONSUMERS = ("slack", "posthog_ai")
 FIX_COMMAND = "hogli lint:skills -- --fix"
 
 
-def _skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
+def skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
     """Return the `metadata` map from the entry point's frontmatter, or an empty map if it has none."""
     match = frontmatter._FRONTMATTER_RE.match(skill.source_file.read_text())
     if not match:
@@ -37,18 +37,18 @@ def _skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
 
 
 def _consumers(metadata: dict[str, str]) -> list[str]:
-    return [consumer.strip() for consumer in metadata.get("consumers", "").split(",") if consumer.strip()]
+    return frontmatter.comma_list(metadata.get("consumers", ""))
 
 
 def _is_served(skill: skill_manifest.DiscoveredSkill) -> bool:
-    return _skill_metadata(skill).get("audience") in SERVED_AUDIENCES
+    return skill_metadata(skill).get("audience") in SERVED_AUDIENCES
 
 
 def _render_served_skills(skills: list[skill_manifest.DiscoveredSkill]) -> str:
     """Return the text of the served-skills file for these skill headers."""
     served: dict[str, dict[str, object]] = {}
     for skill in skills:
-        metadata = _skill_metadata(skill)
+        metadata = skill_metadata(skill)
         audience = metadata.get("audience")
         if audience not in SERVED_AUDIENCES:
             continue
@@ -74,14 +74,13 @@ def _check_skill_audience(repo_root: Path, skills: list[skill_manifest.Discovere
     errors: list[str] = []
     for skill in skills:
         label = skill.source_file.relative_to(repo_root)
-        metadata = _skill_metadata(skill)
+        metadata = skill_metadata(skill)
         audience = metadata.get("audience")
         if audience is None:
             errors.append(
                 f"{label}: the frontmatter has no `metadata.audience`. Use `{CUSTOMER_AUDIENCE}` for a customer's "
                 f"agent, `{SCOUT_AUDIENCE}` for a scheduled scout run, or `{INTERNAL_AUDIENCE}` for any other "
-                f"PostHog job or for staff. The MCP `learn` command serves `{CUSTOMER_AUDIENCE}` and "
-                f"`{SCOUT_AUDIENCE}` skills."
+                f"PostHog job or for staff. The MCP `learn` command serves only `{CUSTOMER_AUDIENCE}` skills."
             )
         elif audience not in AUDIENCES:
             errors.append(

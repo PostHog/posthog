@@ -17,7 +17,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
-from posthog.permissions import TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -322,7 +322,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "Importing contacts writes people and cohorts, so this key needs the person:write and "
                     "cohort:write scopes. Leave out Contacts, or use a key that has them."
                 )
-            if not self.user_access_control.check_access_level_for_resource("person", "editor"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.PERSON, project_id=self.team_id), action=Action.EDIT
+            ):
                 raise PermissionDenied("You need edit access to persons to import contacts.")
             # The Customer.io key stays stored for the project, so anyone else could read every profile with it.
             if data["provider"] == CUSTOMERIO_PROVIDER:
@@ -346,7 +348,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
-        # A step whose feature flag is off isn't offered. `start_provider_import` doesn't know the flags.
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
@@ -358,8 +359,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 request.user.id,
                 data.get("settings"),
                 template_image_access(
-                    str(self.team.uuid),
-                    str(self.team.organization_id),
                     can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
                 ),
             )
@@ -420,10 +419,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(DomainSetupCheckSerializer(check).data)
 
     def _providers(self) -> Sequence[ImportProviderOption]:
-        return list_import_providers(str(self.team.uuid), str(self.team.organization_id))
+        return list_import_providers()
 
     def _require_project_access(self, level: Literal["viewer", "editor"]) -> None:
         # Runs cover the whole project, not one workflow. Without this check, access to a single workflow would be
         # enough to read or start every import.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", level):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action=REQUIRED_LEVEL_ACTIONS[level],
+        ):
             raise PermissionDenied(f"You need project-wide workflow {level} access to use messaging imports.")

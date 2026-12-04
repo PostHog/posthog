@@ -1,6 +1,7 @@
 import type { z } from 'zod'
 
 import type { DashboardFilter, SavedFilter } from '../dashboard/document/dashboardTypes'
+import { parseOnce } from '../schema/parseOnce'
 
 export type AddFilterOption<Config = unknown> = {
     label: string
@@ -31,6 +32,8 @@ export type FilterSpec<Config = unknown> = {
     pinned?: boolean
     /** A dashboard input, such as a variable: it shows on the bar until unpinned, where other filters need pinning. */
     input?: boolean
+    /** The heading the add menu lists this kind under, apart from the filters that narrow panels, such as `Time`. */
+    addMenuGroup?: string
     /** Splits the panels rather than narrowing them, such as a breakdown, so lists group it apart. */
     splits?: boolean
 }
@@ -40,11 +43,25 @@ export function hasFilterOn(
     filter: Omit<SavedFilter, 'id'>,
     kinds: FilterSpec[]
 ): boolean {
-    const field = (candidate: Omit<SavedFilter, 'id'>): string => {
-        const spec = findFilterKind(kinds, candidate.type)
-        return spec?.fieldOf ? spec.fieldOf(candidate.config) : JSON.stringify(candidate.config)
-    }
-    return filters.some((existing) => existing.type === filter.type && field(existing) === field(filter))
+    return findFilterOn(filters, filter, kinds) !== undefined
+}
+
+/** The filter that narrows the same field as `filter`, such as a board's own filter on a field a preset sets. */
+export function findFilterOn<T extends Omit<SavedFilter, 'id'>>(
+    filters: T[],
+    filter: Omit<SavedFilter, 'id'>,
+    kinds: FilterSpec[]
+): T | undefined {
+    const field = filterField(filter, kinds)
+    return filters.find((existing) => filterField(existing, kinds) === field)
+}
+
+/** One string per field a filter narrows, the same for every filter on that field. */
+export function filterField(filter: Omit<SavedFilter, 'id'>, kinds: FilterSpec[]): string {
+    const spec = findFilterKind(kinds, filter.type)
+    // A saved document can hold a config its kind rejects, which the filter bar shows as invalid rather than crashing.
+    const parsed = spec?.fieldOf ? parseOnce(spec.configSchema, filter.config) : undefined
+    return `${filter.type}:${spec?.fieldOf && parsed?.success ? spec.fieldOf(parsed.data) : JSON.stringify(filter.config)}`
 }
 
 export function findFilterKind<T extends FilterSpec>(kinds: T[], type: string): T | undefined {
