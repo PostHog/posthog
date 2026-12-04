@@ -60,7 +60,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "conversation_notes": {
-        "description": "A note that an agent adds to a conversation in Dixa.",
+        "description": "A note that an agent adds to a conversation in Dixa. Each sync reads the full conversation history and requests notes for each conversation.",
         "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/conversations/getconversationsconversationidnotes",
         "columns": {
             "id": "Unique identifier for the note.",
@@ -162,8 +162,12 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "identifier": "Name that the API uses to identify the attribute.",
             "label": "Name that Dixa displays for the attribute.",
             "inputDefinition": "Definition of the input, including its type and options.",
+            "description": "Description that the organization sets for the attribute.",
             "createdAt": "Time at which the definition was created.",
             "updatedAt": "Time at which the definition last changed.",
+            "isRequired": "Whether the attribute requires a value.",
+            "isArchived": "Whether the organization archived the attribute.",
+            "isDeactivated": "Whether the organization deactivated the attribute.",
         },
     },
 }

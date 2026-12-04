@@ -31,6 +31,7 @@ class DixaEndpointConfig:
     # Stable creation-time field used for datetime partitioning (Unix ms).
     partition_key: Optional[str] = None
     fanout: Optional[DixaFanoutConfig] = None
+    channels: tuple[str, ...] = ()
     # Main-surface query param carrying the incremental watermark, when the
     # endpoint has a server-side time filter of its own.
     incremental_param: Optional[str] = None
@@ -120,6 +121,7 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         name="conversation_flows",
         path="/conversations/flows",
         surface="main",
+        channels=DIXA_FLOW_CHANNELS,
     ),
     "conversation_activity_log": DixaEndpointConfig(
         name="conversation_activity_log",

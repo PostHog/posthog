@@ -1,8 +1,11 @@
 from datetime import UTC, date, datetime
+from itertools import count
 from typing import Any
 
 import pytest
 from unittest import mock
+
+import requests
 
 from products.warehouse_sources.sources.dixa._config import DixaSourceConfig
 from products.warehouse_sources.sources.dixa.dixa import (
@@ -112,19 +115,24 @@ class TestGetRowsExport:
 
 
 class TestGetRowsMain:
-    def test_paginates_via_meta_next_and_absolutizes(self) -> None:
+    @pytest.mark.parametrize("second_page_status", [200, 400])
+    def test_paginates_via_meta_next_and_absolutizes(self, second_page_status: int) -> None:
         result = _driver().run(
             "endusers",
             [
                 ScriptedResponse(json={"data": [{"id": "1"}], "meta": {"next": "/v1/endusers?pageKey=abc"}}),
-                ScriptedResponse(json={"data": [{"id": "2"}], "meta": {}}),
+                ScriptedResponse(status=second_page_status, json={"data": [{"id": "2"}], "meta": {}}),
             ],
         )
 
-        assert result.raised is None
-        assert [item["id"] for item in result.rows] == ["1", "2"]
+        if second_page_status == 200:
+            assert result.raised is None
+            assert [item["id"] for item in result.rows] == ["1", "2"]
+        else:
+            assert isinstance(result.raised, requests.HTTPError)
+            assert [item["id"] for item in result.rows] == ["1"]
         saved_url = "https://dev.dixa.io/v1/endusers?pageKey=abc"
-        assert result.saved_states == [DixaResumeConfig(next_url=saved_url)]
+        assert result.committed_states == [DixaResumeConfig(next_url=saved_url)]
         assert result.urls[1] == saved_url
 
     def test_resumes_from_saved_url(self) -> None:
@@ -272,7 +280,8 @@ class TestActivityLog:
 class TestFanOutOverConversations:
     @mock.patch("products.warehouse_sources.sources.dixa.dixa._now_ms")
     def test_conversation_notes_joins_rows_to_the_exported_conversation(self, mock_now: mock.MagicMock) -> None:
-        mock_now.return_value = EXPORT_EPOCH_MS + 1000
+        export_end = EXPORT_EPOCH_MS + 1000
+        mock_now.side_effect = count(export_end, 1000)
         result = _driver().run(
             "conversation_notes",
             [
@@ -295,6 +304,7 @@ class TestFanOutOverConversations:
         )
 
         assert result.raised is None
+        assert result.requests[0].param("updated_before") == str(export_end)
         assert result.paths == ["/v1/conversation_export", "/v1/conversations/11/notes", "/v1/conversations/12/notes"]
         assert result.rows == [
             {
