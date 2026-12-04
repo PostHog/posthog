@@ -65,7 +65,8 @@ const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 // Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
 // named `design`. Workers never send the design; the editor reads it through Django, not through here.
-const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array' THEN to_jsonb(ARRAY(
+const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array'
+    AND jsonb_path_exists(f.actions, '$[*].config.inputs.email.value.design') THEN to_jsonb(ARRAY(
     SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
                      AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
                 THEN a #- '{config,inputs,email,value,design}'
