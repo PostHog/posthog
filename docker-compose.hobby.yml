@@ -204,6 +204,9 @@ services:
             # Must match INTERNAL_REQUEST_TOKEN on the feature-flags service; flag test
             # evaluation otherwise fails with "Internal request token not configured".
             INTERNAL_REQUEST_TOKEN: ${INTERNAL_REQUEST_TOKEN:-}
+            # Signs the OAuth provider's RS256 tokens (toolbar sign-in, MCP clients, dynamic client
+            # registration). The installers generate it.
+            OIDC_RSA_PRIVATE_KEY: ${OIDC_RSA_PRIVATE_KEY:-}
             # The logs product uses a dedicated ClickHouse cluster config (separate
             # from CLICKHOUSE_HOST) whose host defaults to localhost and whose SECURE
             # defaults to true outside DEBUG. Point it at the stack's ClickHouse over
@@ -294,6 +297,9 @@ services:
             # Must match INTERNAL_REQUEST_TOKEN on the feature-flags service; flag test
             # evaluation otherwise fails with "Internal request token not configured".
             INTERNAL_REQUEST_TOKEN: ${INTERNAL_REQUEST_TOKEN:-}
+            # Signs the OAuth provider's RS256 tokens (toolbar sign-in, MCP clients, dynamic client
+            # registration). The installers generate it.
+            OIDC_RSA_PRIVATE_KEY: ${OIDC_RSA_PRIVATE_KEY:-}
             # The logs product uses a dedicated ClickHouse cluster config (separate
             # from CLICKHOUSE_HOST) whose host defaults to localhost and whose SECURE
             # defaults to true outside DEBUG. Point it at the stack's ClickHouse over
@@ -901,6 +907,9 @@ services:
             # Must match INTERNAL_REQUEST_TOKEN on the feature-flags service; flag test
             # evaluation otherwise fails with "Internal request token not configured".
             INTERNAL_REQUEST_TOKEN: ${INTERNAL_REQUEST_TOKEN:-}
+            # Signs the OAuth provider's RS256 tokens (toolbar sign-in, MCP clients, dynamic client
+            # registration). The installers generate it.
+            OIDC_RSA_PRIVATE_KEY: ${OIDC_RSA_PRIVATE_KEY:-}
             # The logs product uses a dedicated ClickHouse cluster config (separate
             # from CLICKHOUSE_HOST) whose host defaults to localhost and whose SECURE
             # defaults to true outside DEBUG. Point it at the stack's ClickHouse over

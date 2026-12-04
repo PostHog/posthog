@@ -1,6 +1,9 @@
 package core
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
 	"strings"
@@ -254,6 +257,75 @@ func TestEnvHasKeyCountsAnEmptyValueAsSet(t *testing.T) {
 			}
 			if got := envHasKey("BATCH_EXPORTS_ENABLED"); got != c.want {
 				t.Errorf("envHasKey = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestOIDCSigningKeyIsGeneratedAndKept(t *testing.T) {
+	cases := []struct {
+		name     string
+		existing string
+		want     string
+	}{
+		{name: "fresh install generates it"},
+		{name: "upgrade adds it when missing", existing: "POSTHOG_SECRET=s3cret\nDOMAIN=example.com\n"},
+		{name: "upgrade fills an empty line", existing: "POSTHOG_SECRET=s3cret\nDOMAIN=example.com\nOIDC_RSA_PRIVATE_KEY=\n"},
+		{
+			name:     "upgrade keeps an existing key",
+			existing: "POSTHOG_SECRET=s3cret\nDOMAIN=example.com\nOIDC_RSA_PRIVATE_KEY=\"keep-me\"\n",
+			want:     "keep-me",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			if tc.existing == "" {
+				config, err := NewEnvConfig("example.com", "latest")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := config.WriteEnvFile(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(".env", []byte(tc.existing), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := UpdateEnvForUpgrade(""); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			data, err := os.ReadFile(".env")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(string(data), "OIDC_RSA_PRIVATE_KEY="); n != 1 {
+				t.Fatalf(".env has %d OIDC_RSA_PRIVATE_KEY lines, want 1", n)
+			}
+
+			value := ReadEnvValue("OIDC_RSA_PRIVATE_KEY")
+			if tc.want != "" {
+				if value != tc.want {
+					t.Fatalf("OIDC_RSA_PRIVATE_KEY = %q, want %q", value, tc.want)
+				}
+				return
+			}
+
+			// Django replaces the literal "\n" separators with newlines before it reads the key.
+			block, rest := pem.Decode([]byte(strings.ReplaceAll(value, `\n`, "\n")))
+			if block == nil || strings.TrimSpace(string(rest)) != "" {
+				t.Fatalf("OIDC_RSA_PRIVATE_KEY = %q, want one PEM block", value)
+			}
+			key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rsaKey, ok := key.(*rsa.PrivateKey); !ok || rsaKey.N.BitLen() != 2048 {
+				t.Fatalf("OIDC_RSA_PRIVATE_KEY is %T, want a 2048-bit RSA key", key)
 			}
 		})
 	}

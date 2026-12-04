@@ -167,6 +167,12 @@ if [ -f .env ]; then
         # The leading newline keeps the key off an unterminated last line.
         printf '\nCDP_SEALED_STATE_KEYS=%s\n' "$(openssl rand -base64 24)" >> .env
     fi
+    # bin/upgrade-hobby adds the OAuth signing key the same way. An empty line is dropped first,
+    # and a key that is set is never replaced.
+    if ! grep -qE "^OIDC_RSA_PRIVATE_KEY=[\"']?[^\"'[:space:]]" .env; then
+        sed -i -E "/^OIDC_RSA_PRIVATE_KEY=/d" .env
+        printf '\nOIDC_RSA_PRIVATE_KEY="%s"\n' "$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')" >> .env
+    fi
 else
     # Optional AI provider keys. PostHog's AI features (the Max assistant, SQL/regex assist)
     # run on your own LLM provider key. These are safe to leave blank now — you can add them
@@ -204,6 +210,10 @@ else
     # against the bucket from the internet. Every install needs keys of its own.
     OBJECT_STORAGE_ACCESS_KEY_ID=$(openssl rand -hex 32)
     OBJECT_STORAGE_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
+    # PostHog's OAuth provider signs RS256 tokens with this key, for toolbar sign-in, MCP clients and
+    # dynamic client registration. One line with literal "\n" separators, which settings turn back
+    # into newlines.
+    OIDC_RSA_PRIVATE_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
     cat > .env <<EOF
 POSTHOG_SECRET=$POSTHOG_SECRET
 ENCRYPTION_SALT_KEYS=$ENCRYPTION_SALT_KEYS
@@ -213,6 +223,7 @@ INTERNAL_REQUEST_TOKEN=$INTERNAL_REQUEST_TOKEN
 RECORDING_API_JWT_SECRET=$RECORDING_API_JWT_SECRET
 OBJECT_STORAGE_ACCESS_KEY_ID=$OBJECT_STORAGE_ACCESS_KEY_ID
 OBJECT_STORAGE_SECRET_ACCESS_KEY=$OBJECT_STORAGE_SECRET_ACCESS_KEY
+OIDC_RSA_PRIVATE_KEY="$OIDC_RSA_PRIVATE_KEY"
 DOMAIN=$DOMAIN
 TLS_BLOCK=$TLS_BLOCK
 REGISTRY_URL=$REGISTRY_URL

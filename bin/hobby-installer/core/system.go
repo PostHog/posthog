@@ -3,9 +3,12 @@ package core
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +33,21 @@ func GenerateSealKey() (string, error) {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+// GenerateOIDCKey returns the RSA key PostHog's OAuth provider signs RS256 tokens with, as PEM on
+// one line with literal "\n" separators. posthog/settings/web.py turns them back into newlines.
+func GenerateOIDCKey() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	return strings.ReplaceAll(strings.TrimSpace(string(block)), "\n", `\n`), nil
 }
 
 func GenerateEncryptionKey() (string, error) {
