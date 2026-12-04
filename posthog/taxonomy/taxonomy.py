@@ -2449,7 +2449,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "$ai_content_removal_reason": {
             "label": "AI content removal reason (LLM)",
-            "description": "Why the SDK or PostHog removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
             "examples": ["event_too_large"],
             "type": "String",
         },

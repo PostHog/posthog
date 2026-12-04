@@ -190,7 +190,7 @@
             "type": "Numeric"
         },
         "$ai_content_removal_reason": {
-            "description": "Why the SDK or PostHog removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
             "examples": ["event_too_large"],
             "label": "AI content removal reason (LLM)",
             "type": "String"
@@ -4293,7 +4293,7 @@
             "type": "Numeric"
         },
         "$ai_content_removal_reason": {
-            "description": "Why the SDK or PostHog removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
             "examples": ["event_too_large"],
             "label": "AI content removal reason (LLM)",
             "type": "String"
