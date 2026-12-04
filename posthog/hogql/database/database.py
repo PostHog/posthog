@@ -1579,11 +1579,8 @@ class Database(BaseModel):
             try:
                 with tracer.start_as_current_span("warehouse_foreign_keys"):
                     for deferred_table, warehouse_table_model in self._deferred_foreign_key_tables:
-                        hogql_table = (
-                            deferred_table.load() if isinstance(deferred_table, LazyTableSlot) else deferred_table
-                        )
                         add_postgres_foreign_key_lazy_joins(
-                            hogql_table=cast(Table, hogql_table),
+                            hogql_table=deferred_table,
                             warehouse_table=warehouse_table_model,
                             database=self,
                             schemas=_get_active_external_data_schemas(warehouse_table_model),
@@ -4298,19 +4295,27 @@ def _foreign_key_join_entry_points(database: Database, joins: Sequence[DataWareh
     `persons.orders.customer` reaches `orders` without ever calling `get_table` on it. Arming on the
     join's source table keeps the foreign-key fields behind such a join present.
     """
-    entry_points: set[str] = set()
+    resolved_joins: list[tuple[DataWarehouseJoin, Table]] = []
     for join in joins:
         if not database.has_table(join.joining_table_name):
             continue
         try:
-            joining_table = database.get_table(join.joining_table_name)
+            resolved_joins.append((join, database.get_table(join.joining_table_name)))
         except QueryError:
             continue
-        # Compared after get_table, which has loaded the joining table if it was lazy.
-        if not any(
-            (deferred.loaded_table() if isinstance(deferred, LazyTableSlot) else deferred) is joining_table
-            for deferred, _ in database._deferred_foreign_key_tables
-        ):
+    if not resolved_joins:
+        return set()
+
+    # Resolving the targets can load lazy slots that the identity index needs to include.
+    deferred_table_ids: set[int] = set()
+    for deferred, _ in database._deferred_foreign_key_tables:
+        table = deferred.loaded_table() if isinstance(deferred, LazyTableSlot) else deferred
+        if table is not None:
+            deferred_table_ids.add(id(table))
+
+    entry_points: set[str] = set()
+    for join, joining_table in resolved_joins:
+        if id(joining_table) not in deferred_table_ids:
             continue
         source_table_name = _root_table_name(join.source_table_name)
         entry_points.add(source_table_name)

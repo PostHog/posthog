@@ -46,6 +46,7 @@ from posthog.hogql.database.database import (
     _CatalogUnpickler,
     _compute_system_table_access_decision,
     _construct_database_root_node,
+    _foreign_key_join_entry_points,
     _preload_active_external_data_schemas,
     build_database_root_node,
     get_data_warehouse_table_name,
@@ -246,6 +247,53 @@ class TestBuildDatabaseRootNode(TestCase):
 
         assert LAZY_TABLE_KEY not in copied.__dict__
         assert copied.table == _construct_database_root_node(include_posthog_tables=True).children["events"].table
+
+    @parameterized.expand([("python", TableNode.model_dump), ("json", TableNode.model_dump_json)])
+    def test_serializing_a_parent_preserves_its_lazy_child_table(self, _name: str, dump: Callable[..., Any]) -> None:
+        table = Table(name="child", fields={"id": StringDatabaseField(name="id")})
+        child = TableNode(name="child")
+        child.set_lazy_table(LazyTableSlot(LazyTableGroup(loader=lambda: [table]), 0, ()))
+        parent = TableNode(children={"child": child})
+        eager = TableNode(children={"child": TableNode(name="child", table=table)})
+
+        assert dump(parent, exclude_unset=True) == dump(eager, exclude_unset=True)
+
+    def test_pruning_a_lazy_alias_uses_the_shared_tables_live_joins(self) -> None:
+        table = Table(name="original", fields={"id": StringDatabaseField(name="id")})
+        slot = LazyTableSlot(LazyTableGroup(loader=lambda: [table]), 0, ())
+        original, alias = TableNode(name="original"), TableNode(name="alias")
+        original.set_lazy_table(slot)
+        alias.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"original": original, "alias": alias})
+
+        loaded = original.table
+        assert isinstance(loaded, Table)
+        loaded.fields["gone"] = LazyJoin(from_field=["id"], to_field=["id"], join_table="gone", resolver=FOREIGN_KEY)
+
+        database.prune_to_table_names({"alias"})
+
+        assert "gone" not in database.get_table("alias").fields
+
+    def test_foreign_key_join_entry_points_index_loaded_targets_once(self) -> None:
+        target = TableNode(name="target")
+        slot = LazyTableSlot(LazyTableGroup(loader=lambda: [Table(name="target", fields={})]), 0, ())
+        target.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"target": target})
+        database._deferred_foreign_key_tables = [(slot, DataWarehouseTable(name="target"))]
+        joins = [
+            DataWarehouseJoin(source_table_name="persons", joining_table_name="target"),
+            DataWarehouseJoin(source_table_name="elsewhere", joining_table_name="target"),
+        ]
+
+        with patch.object(
+            LazyTableSlot, "loaded_table", autospec=True, side_effect=LazyTableSlot.loaded_table
+        ) as lookup:
+            entry_points = _foreign_key_join_entry_points(database, joins)
+
+        assert entry_points == {"persons", "events", "posthog.persons", "posthog.events", "elsewhere"}
+        lookup.assert_called_once_with(slot)
 
     def test_lazy_table_group_loads_once_for_concurrent_readers(self):
         release = threading.Event()
@@ -3993,6 +4041,17 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             },
         )
 
+        unrelated_table = DataWarehouseTable.objects.create(
+            name="unrelated",
+            format="Parquet",
+            team=self.team,
+            credential=credentials,
+            external_data_source=source,
+            url_pattern="s3://test/unrelated/*",
+            columns=team_table.columns,
+        )
+        ExternalDataSchema.objects.create(name="unrelated", team=self.team, source=source, table=unrelated_table)
+
         database = Database.create_for(team=self.team)
 
         # Reading through the tree directly does not resolve via get_table, so it never arms the build.
@@ -4011,10 +4070,19 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         next(fields_walk)
 
         # The first warehouse-table access wires the whole graph — forward and reverse joins.
-        activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+        with (
+            patch.object(
+                DataWarehouseTable, "hogql_definition", autospec=True, side_effect=DataWarehouseTable.hogql_definition
+            ) as build_definition,
+            self.assertNumQueries(0),
+        ):
+            team = database.get_table("postgres.ph3.posthog_team")
+            activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+
         list(fields_walk)
         assert isinstance(activitylog.fields.get("team"), LazyJoin)
-        assert isinstance(database.get_table("postgres.ph3.posthog_team").fields.get("posthog_activitylogs"), LazyJoin)
+        assert isinstance(team.fields.get("posthog_activitylogs"), LazyJoin)
+        assert [call.args[0].pk for call in build_definition.call_args_list] == [team_table.pk]
 
     def test_deferred_foreign_keys_do_not_replace_event_modifier_field_mappings(self):
         credentials = DataWarehouseCredential.objects.create(

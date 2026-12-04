@@ -11,6 +11,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field as PydanticField,
+    SerializerFunctionWrapHandler,
+    model_serializer,
     model_validator,
 )
 
@@ -522,7 +524,7 @@ class TableNode(BaseModel):
     def lazy_join_targets(self) -> Optional[tuple[tuple[str, bool], ...]]:
         """The lazy joins of a table that has not loaded yet, as LazyTableSlot describes them, or None once it has."""
         slot = self.__dict__.get(LAZY_TABLE_KEY)
-        return slot.join_targets if slot is not None else None
+        return slot.join_targets if slot is not None and slot.group.tables is None else None
 
     def __copy__(self) -> Self:
         self._materialize_table()
@@ -546,13 +548,11 @@ class TableNode(BaseModel):
         self._materialize_table()
         return super().__iter__()
 
-    def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    # A return annotation would replace the model's serialization schema.
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
         self._materialize_table()
-        return super().model_dump(*args, **kwargs)
-
-    def model_dump_json(self, *args: Any, **kwargs: Any) -> str:
-        self._materialize_table()
-        return super().model_dump_json(*args, **kwargs)
+        return handler(self)
 
     def _take_table_of(self, other: "TableNode") -> None:
         """Hold the table `other` holds. A table that has not loaded stays lazy: both nodes share its slot, and load
