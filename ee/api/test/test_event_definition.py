@@ -867,8 +867,7 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
         assert not EventDefinition.objects.filter(name="half_created_event", team=self.demo_team).exists()
 
-    @patch("posthoganalytics.capture")
-    def test_create_event_definition_with_description(self, mock_capture):
+    def test_create_event_definition_with_description(self):
         """Test creating an event definition with enterprise fields"""
         License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
 
@@ -901,15 +900,43 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         ).first()
         assert activity_log is not None
 
+    @parameterized.expand(
+        [
+            ("session", "signed_up", False, True, None),
+            ("personal api key", "$custom_pageview", True, False, "personal_api_key"),
+        ]
+    )
+    @patch("posthoganalytics.capture")
+    def test_create_sends_event_definition_created(
+        self,
+        _name: str,
+        event_name: str,
+        use_api_key: bool,
+        is_custom_event: bool,
+        access_method: str | None,
+        mock_capture: Mock,
+    ):
+        License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
+        if use_api_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Test", user=self.user, secure_value=hash_key_value(token), scopes=["event_definition:write"]
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post("/api/projects/@current/event_definitions/", {"name": event_name})
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
         created_captures = [
             c.kwargs["properties"]
             for c in mock_capture.call_args_list
             if c.kwargs["event"] == "event definition created"
         ]
         assert len(created_captures) == 1
-        assert created_captures[0]["name"] == "conversion_event"
-        assert created_captures[0]["is_custom_event"] is True
-        assert "access_method" in created_captures[0]
+        assert created_captures[0]["name"] == event_name
+        assert created_captures[0]["is_custom_event"] is is_custom_event
+        assert created_captures[0]["access_method"] == access_method
 
     def test_create_event_definition_with_verified(self):
         """Test creating a verified event definition"""
