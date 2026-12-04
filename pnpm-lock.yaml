@@ -6538,8 +6538,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/llm-normalizer
       '@posthog/mcp-analytics':
-        specifier: npm:@posthog/mcp@1.11.0
-        version: '@posthog/mcp@1.11.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2))'
+        specifier: npm:@posthog/mcp@1.12.0
+        version: '@posthog/mcp@1.12.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2))'
       '@posthog/quill':
         specifier: workspace:*
         version: link:../../packages/quill/packages/quill
@@ -11582,9 +11582,9 @@ packages:
       react: 18.3.1
       react-dom: 18.3.1
 
-  '@posthog/mcp@1.11.0':
-    resolution: {integrity: sha512-GBY4+w96Hw8qRHyBo3agjSnpd0+x19pCSB0GVS8nsaNmnSCJFiec+VrCYs230D/yF8xW64hpoO452rpcxGnSLg==}
-    engines: {node: ^20.20.0 || >=22.22.0}
+  '@posthog/mcp@1.12.0':
+    resolution: {integrity: sha512-iTNl3Gz3LLcIqIPHh2DUQBd4xnY0g9tzlm7tPBIUVTWk1Pz+VIA8VT+LdEwZ3oyL4FE3O2i3b5X5E24SrOXEqA==}
+    engines: {node: '>=22.22.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.29.0
       '@modelcontextprotocol/server': '>=2.0.0'
@@ -31184,9 +31184,9 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@posthog/mcp@1.11.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2))':
+  '@posthog/mcp@1.12.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2))':
     dependencies:
-      '@posthog/core': 1.70.0
+      '@posthog/core': 1.71.2
       posthog-node: 6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6)
