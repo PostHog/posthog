@@ -95,8 +95,10 @@ def load_state(directory: Path | None = None) -> dict[str, Any]:
 def save_state(state: dict[str, Any]) -> None:
     path = run_dir() / "state.json"
     staged = path.with_suffix(".tmp")
-    staged.write_text(json.dumps(state, indent=2))
-    staged.chmod(0o600)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(state, indent=2))
     os.replace(staged, path)
 
 
