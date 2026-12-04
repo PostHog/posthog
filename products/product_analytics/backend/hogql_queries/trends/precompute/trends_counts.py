@@ -240,6 +240,44 @@ class _Bucket:
 
 
 @frozen
+class _TimeRangeAndFilters:
+    lower: datetime
+    lower_index: int
+    upper: datetime
+    filters: list[ast.Expr]
+    features: frozenset[Feature]
+
+    @classmethod
+    def of(cls, where: ast.Expr | None, timezone: ZoneInfo) -> "_TimeRangeAndFilters | Blocker":
+        conditions = _conditions(where)
+        if conditions is None:
+            return Blocker.UNSUPPORTED_TIME_RANGE
+        lower: datetime | None = None
+        lower_index = -1
+        upper: datetime | None = None
+        filters: list[ast.Expr] = []
+        features: set[Feature] = set()
+        for index, condition in enumerate(conditions):
+            if isinstance(condition, ast.CompareOperation) and _is_field(condition.left, "timestamp"):
+                instant = _constant_instant(condition.right, timezone)
+                if instant is not None and condition.op == CompareOperationOp.GtEq and lower is None:
+                    lower, lower_index = instant, index
+                elif instant is not None and condition.op == CompareOperationOp.LtEq and upper is None:
+                    upper = instant
+                else:
+                    return Blocker.UNSUPPORTED_TIME_RANGE
+                continue
+            feature = _filter_feature(condition)
+            if feature is None:
+                return Blocker.UNSUPPORTED_FILTER
+            filters.append(condition)
+            features.add(feature)
+        if lower is None or upper is None:
+            return Blocker.UNSUPPORTED_TIME_RANGE
+        return cls(lower=lower, lower_index=lower_index, upper=upper, filters=filters, features=frozenset(features))
+
+
+@frozen
 class _CountQuery:
     """The count query that Trends generates for one series, reduced to what the rewrite needs."""
 
@@ -264,76 +302,22 @@ class _CountQuery:
 
         if "breakdown_value" in aliases:
             return Blocker.BREAKDOWN
-        if not (
-            isinstance(bucket, ast.Call)
-            and bucket.name in _BUCKET_FUNCTIONS
-            and len(bucket.args) == 1
-            and _is_field(bucket.args[0], "timestamp")
-        ):
+        bucket_function = _bucket_function(bucket)
+        if bucket_function is None:
             return Blocker.OTHER_INTERVAL
-        if not (isinstance(total, ast.Call) and total.name == "count" and not total.args and not total.distinct):
-            return Blocker.OTHER_AGGREGATE
-        if table.sample is not None and not table.sample.samples_all_rows():
-            return Blocker.SAMPLING
-        other_clauses = (
-            table.next_join,
-            node.ctes,
-            node.distinct,
-            node.array_join_op,
-            node.window_exprs,
-            node.prewhere,
-            node.having,
-            node.qualify,
-            node.group_by_mode,
-            node.limit,
-            node.limit_by,
-            node.offset,
-        )
-        # The executor gives every top-level query a limit before the rewrite runs, so only a subquery matches.
-        if len(node.select) != 2 or any(other_clauses):
-            return Blocker.UNSUPPORTED_CLAUSE
-        if not (node.group_by and len(node.group_by) == 1 and _is_field(node.group_by[0], "day_start")):
-            return Blocker.UNSUPPORTED_CLAUSE
-        conditions = _conditions(node.where)
-        if conditions is None:
-            return Blocker.UNSUPPORTED_TIME_RANGE
-
-        lower: datetime | None = None
-        lower_index = -1
-        upper: datetime | None = None
-        filters: list[ast.Expr] = []
-        features: set[Feature] = set()
-        for index, condition in enumerate(conditions):
-            if isinstance(condition, ast.CompareOperation) and _is_field(condition.left, "timestamp"):
-                instant = _constant_instant(condition.right, timezone)
-                if instant is None:
-                    return Blocker.UNSUPPORTED_TIME_RANGE
-                if condition.op == CompareOperationOp.GtEq and lower is None:
-                    lower, lower_index = instant, index
-                elif condition.op == CompareOperationOp.LtEq and upper is None:
-                    upper = instant
-                else:
-                    return Blocker.UNSUPPORTED_TIME_RANGE
-                continue
-            # The table that flag calls are read from follows the organization's flag evaluations mode, which
-            # is not part of a stored job's identity. A stored count of them would outlive a change of mode.
-            if names_flag_called_event(condition):
-                return Blocker.UNSUPPORTED_FILTER
-            feature = next((kind.feature for kind in _FILTER_FEATURES if kind.accepts(condition)), None)
-            if feature is None:
-                return Blocker.UNSUPPORTED_FILTER
-            filters.append(condition)
-            features.add(feature)
-        if lower is None or upper is None:
-            return Blocker.UNSUPPORTED_TIME_RANGE
+        if (blocker := _shape_blocker(node, table, total)) is not None:
+            return blocker
+        where = _TimeRangeAndFilters.of(node.where, timezone)
+        if isinstance(where, Blocker):
+            return where
         return cls(
             columns=[expr.alias for expr in node.select if isinstance(expr, ast.Alias)],
-            bucket_function=bucket.name,
-            lower=lower,
-            lower_index=lower_index,
-            upper=upper,
-            filters=filters,
-            features=frozenset(features),
+            bucket_function=bucket_function,
+            lower=where.lower,
+            lower_index=where.lower_index,
+            upper=where.upper,
+            filters=where.filters,
+            features=where.features,
         )
 
     def stored_until(self, settled_until: datetime) -> datetime:
@@ -732,6 +716,52 @@ def _is_field(expr: ast.Expr | None, name: str) -> bool:
     return isinstance(expr, ast.Field) and [str(part) for part in expr.chain] == [name]
 
 
+def _bucket_function(bucket: ast.Expr) -> str | None:
+    if (
+        isinstance(bucket, ast.Call)
+        and bucket.name in _BUCKET_FUNCTIONS
+        and len(bucket.args) == 1
+        and _is_field(bucket.args[0], "timestamp")
+    ):
+        return bucket.name
+    return None
+
+
+def _shape_blocker(node: ast.SelectQuery, table: ast.JoinExpr, total: ast.Expr) -> Blocker | None:
+    if not (isinstance(total, ast.Call) and total.name == "count" and not total.args and not total.distinct):
+        return Blocker.OTHER_AGGREGATE
+    if table.sample is not None and not table.sample.samples_all_rows():
+        return Blocker.SAMPLING
+    other_clauses = (
+        table.next_join,
+        node.ctes,
+        node.distinct,
+        node.array_join_op,
+        node.window_exprs,
+        node.prewhere,
+        node.having,
+        node.qualify,
+        node.group_by_mode,
+        node.limit,
+        node.limit_by,
+        node.offset,
+    )
+    # The executor gives every top-level query a limit before the rewrite runs, so only a subquery matches.
+    if len(node.select) != 2 or any(other_clauses):
+        return Blocker.UNSUPPORTED_CLAUSE
+    if not (node.group_by and len(node.group_by) == 1 and _is_field(node.group_by[0], "day_start")):
+        return Blocker.UNSUPPORTED_CLAUSE
+    return None
+
+
+def _filter_feature(condition: ast.Expr) -> Feature | None:
+    # The table that flag calls are read from follows the organization's flag evaluations mode, which
+    # is not part of a stored job's identity. A stored count of them would outlive a change of mode.
+    if names_flag_called_event(condition):
+        return None
+    return next((kind.feature for kind in _FILTER_FEATURES if kind.accepts(condition)), None)
+
+
 def _conditions(where: ast.Expr | None) -> list[ast.Expr] | None:
     if isinstance(where, ast.And):
         return where.exprs
@@ -740,15 +770,20 @@ def _conditions(where: ast.Expr | None) -> list[ast.Expr] | None:
     return None
 
 
+def _interval_floor(interval: ast.Expr) -> str | None:
+    if not (isinstance(interval, ast.Call) and interval.name in _INTERVAL_FLOORS and len(interval.args) == 1):
+        return None
+    if not (isinstance(interval.args[0], ast.Constant) and interval.args[0].value == 1):
+        return None
+    return _INTERVAL_FLOORS[interval.name]
+
+
 def _constant_instant(expr: ast.Expr, timezone: ZoneInfo) -> datetime | None:
     floor: str | None = None
     if isinstance(expr, ast.Call) and expr.name == "toStartOfInterval" and len(expr.args) == 2:
-        interval = expr.args[1]
-        if not (isinstance(interval, ast.Call) and interval.name in _INTERVAL_FLOORS and len(interval.args) == 1):
+        floor = _interval_floor(expr.args[1])
+        if floor is None:
             return None
-        if not (isinstance(interval.args[0], ast.Constant) and interval.args[0].value == 1):
-            return None
-        floor = _INTERVAL_FLOORS[interval.name]
         expr = expr.args[0]
     if isinstance(expr, ast.Call) and expr.name == "assumeNotNull" and len(expr.args) == 1:
         expr = expr.args[0]
