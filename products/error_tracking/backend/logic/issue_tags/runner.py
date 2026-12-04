@@ -44,12 +44,12 @@ def run_issue_taggers(
     *,
     taggers: tuple[Tagger, ...] | None = None,
     keys: Collection[str] | None = None,
-    jev_answers: JevTagAnswers | None = None,
+    jev_tag_answers: JevTagAnswers | None = None,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     """Run every tagger that applies to the team on the enabled tags that list it, and store the answers.
 
     `taggers` (default `TAGGERS`) and `keys` (default every enabled tag) limit what runs, for a re-run.
-    `jev_answers` are the decision model's answers from the severity request, when it asked the tag questions.
+    `jev_tag_answers` are the decision model's answers from the severity request, when it asked the tag questions.
     A tagger that raises does not stop the others. Its run carries the error, and the caller decides whether to retry.
     `load_event_properties` runs only when a tagger applies, so a team without one reads no event.
     """
@@ -59,7 +59,7 @@ def run_issue_taggers(
         Q(id=issue_id),
         load_event_properties,
         keys=keys,
-        jev_answers=jev_answers,
+        jev_tag_answers=jev_tag_answers,
     )
 
 
@@ -83,7 +83,7 @@ def _run_issue_taggers(
     load_event_properties: Callable[[Team], dict[str, object]],
     *,
     keys: Collection[str] | None = None,
-    jev_answers: JevTagAnswers | None = None,
+    jev_tag_answers: JevTagAnswers | None = None,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     if not issue_tags_enabled(team_id):
         return IssueTaggingSkipReason.DISABLED
@@ -97,7 +97,7 @@ def _run_issue_taggers(
 
     try:
         issue = ErrorTrackingIssue.objects.get(issue_filter, team_id=team_id)
-        context = TagContext(issue=issue, event_properties=load_event_properties(team), jev_answers=jev_answers)
+        context = TagContext(issue=issue, event_properties=load_event_properties(team), jev_tag_answers=jev_tag_answers)
         return tuple(_run_tagger(context, tagger, definitions) for tagger, definitions in applicable)
     except ErrorTrackingIssue.DoesNotExist:
         # The writer raises this too when a merge removes the issue while a tagger runs.

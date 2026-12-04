@@ -3,8 +3,10 @@ import uuid
 import asyncio
 import dataclasses
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -21,7 +23,11 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 from posthog.helpers.tiktoken_encoding import LLM_TOKEN_COUNT_PROXY_MODEL, get_tiktoken_encoding_for_model
 
 from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswer, JevTagAnswers
-from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
+from products.error_tracking.backend.logic.severity_inference import (
+    SEVERITY_INFERENCE_MODEL,
+    ask_severity,
+    build_exception_state,
+)
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.types import (
     AutoMergeReopenedTarget,
     FingerprintEmbeddingMergeResult,
@@ -62,9 +68,11 @@ from products.ml_inference.backend.facade.contracts import (
     ChoiceAnswer,
     DecisionGatewayError,
     DecisionGatewayUnreachableError,
+    DecisionQuestion,
     DecisionResult,
     DecisionsDisabledError,
 )
+from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 
 def _inputs(fingerprint: str) -> IssueCreatedWorkflowInputs:
@@ -112,6 +120,46 @@ async def _persist_embedding(_: GeneratedIssueEmbedding) -> None:
 TAG_ANSWERS = JevTagAnswers(
     model="jev-model", answers=(JevTagAnswer(key="rule_a", question_version=1, probability=0.9),)
 )
+
+
+@activity.defn(name="dispatch_issue_created_alert_activity")
+async def _dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="emit_issue_created_internal_event_activity")
+async def _emit_event(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="emit_issue_created_signal_activity")
+async def _emit_signal(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="generate_issue_created_summary_activity")
+async def _generate_summary(_: IssueCreatedWorkflowInputs) -> str:
+    return "generated"
+
+
+@activity.defn(name="tag_issue_created_activity")
+async def _tag_issue(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="record_lifecycle_change_activity")
+async def _record_change(_: LifecycleChangeInputs) -> None:
+    return None
+
+
+_NO_OP_ACTIVITIES: list[Callable[..., Any]] = [
+    _dispatch_alert,
+    _emit_event,
+    _emit_signal,
+    _generate_summary,
+    _tag_issue,
+    _record_change,
+]
 
 
 def test_parse_inputs_accepts_cymbal_issue_created_notification() -> None:
@@ -162,6 +210,19 @@ def test_decode_token_prefix_does_not_emit_replacement_characters() -> None:
 )
 def test_severity_state(properties: dict[str, object], expected: str) -> None:
     assert build_exception_state("TypeError: boom\n", properties) == expected
+
+
+@patch("products.error_tracking.backend.logic.severity_inference.ml_inference.decide_when_available")
+def test_an_extra_question_cannot_replace_the_severity_question(decide: MagicMock) -> None:
+    extra = DecisionQuestion(type=DecisionQuestionType.NOUL, instructions="Did a network request time out?")
+
+    ask_severity(1, "TypeError: boom", extra_questions={"severity": extra, "rule_a": extra})
+
+    questions = decide.call_args.args[0].questions
+    assert [(question_id, question.type) for question_id, question in questions.items()] == [
+        ("severity", DecisionQuestionType.CHOICE),
+        ("rule_a", DecisionQuestionType.NOUL),
+    ]
 
 
 def test_stacktrace_rendering_matches_cymbal_embedding_content() -> None:
@@ -789,32 +850,8 @@ async def test_replays_a_history_recorded_before_a_patched_activity(
     async def merge(inputs: FingerprintEmbeddingResultInputs) -> FingerprintEmbeddingMergeResult:
         return FingerprintEmbeddingMergeResult(merged_count=int(inputs.fingerprint == "merged"))
 
-    @activity.defn(name="dispatch_issue_created_alert_activity")
-    async def dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_internal_event_activity")
-    async def emit_event(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_signal_activity")
-    async def emit_signal(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="generate_issue_created_summary_activity")
-    async def generate_summary(_: IssueCreatedWorkflowInputs) -> str:
-        return "generated"
-
-    @activity.defn(name="tag_issue_created_activity")
-    async def tag_issue(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
     @activity.defn(name="tag_issue_created_merge_target_activity")
     async def tag_merge_target(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="record_lifecycle_change_activity")
-    async def record_change(_: LifecycleChangeInputs) -> None:
         return None
 
     original_patched = issue_created_workflow.workflow.patched
@@ -832,13 +869,8 @@ async def test_replays_a_history_recorded_before_a_patched_activity(
                 generate,
                 _persist_embedding,
                 merge,
-                dispatch_alert,
-                emit_event,
-                emit_signal,
-                generate_summary,
-                tag_issue,
                 tag_merge_target,
-                record_change,
+                *_NO_OP_ACTIVITIES,
             ],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
@@ -875,30 +907,6 @@ async def test_replays_a_history_whose_severity_result_predates_tag_answers() ->
     async def infer_severity(_: IssueCreatedWorkflowInputs) -> IssueSeverityInferenceResult:
         return IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
 
-    @activity.defn(name="dispatch_issue_created_alert_activity")
-    async def dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_internal_event_activity")
-    async def emit_event(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_signal_activity")
-    async def emit_signal(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="generate_issue_created_summary_activity")
-    async def generate_summary(_: IssueCreatedWorkflowInputs) -> str:
-        return "generated"
-
-    @activity.defn(name="tag_issue_created_activity")
-    async def tag_issue(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="record_lifecycle_change_activity")
-    async def record_change(_: LifecycleChangeInputs) -> None:
-        return None
-
     task_queue = str(uuid.uuid4())
     async with await WorkflowEnvironment.start_time_skipping() as environment:
         async with Worker(
@@ -908,12 +916,7 @@ async def test_replays_a_history_whose_severity_result_predates_tag_answers() ->
             activities=[
                 generate,
                 infer_severity,
-                dispatch_alert,
-                emit_event,
-                emit_signal,
-                generate_summary,
-                tag_issue,
-                record_change,
+                *_NO_OP_ACTIVITIES,
             ],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):

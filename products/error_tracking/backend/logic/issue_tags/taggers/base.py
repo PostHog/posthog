@@ -45,7 +45,7 @@ class TagContext:
     issue: ErrorTrackingIssue
     event_properties: dict[str, object]
     # With these answers the Jev tagger asks the model nothing.
-    jev_answers: JevTagAnswers | None = None
+    jev_tag_answers: JevTagAnswers | None = None
 
 
 class Tagger(Protocol):

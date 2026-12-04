@@ -8,6 +8,7 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 from posthog.temporal.common.base import PostHogWorkflow
 
+from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswers
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.types import (
     AutoMergeReopenedTarget,
     FingerprintEmbeddingMergeResult,
@@ -152,7 +153,7 @@ class ErrorTrackingIssueCreatedWorkflow(PostHogWorkflow):
                         await tags
 
         # Runs before the alert and the side effects so that they carry the inferred severity.
-        inputs = await self._with_inferred_severity(inputs)
+        inputs, jev_tag_answers = await self._with_inferred_severity(inputs)
 
         # Only an issue that stayed on its own gets a created row: a merged one no longer exists.
         change_log = asyncio.create_task(
@@ -204,7 +205,8 @@ class ErrorTrackingIssueCreatedWorkflow(PostHogWorkflow):
             asyncio.create_task(
                 self._tag_issue(
                     "tag_issue_created_activity",
-                    inputs,
+                    # Only this activity reads the answers, so only its input carries them.
+                    dataclasses.replace(inputs, jev_tag_answers=jev_tag_answers),
                     fail_open_counter="error_tracking_issue_created_tags_fail_open",
                     description="Issue-created workflows whose tag activity failed",
                 )
@@ -238,10 +240,13 @@ class ErrorTrackingIssueCreatedWorkflow(PostHogWorkflow):
             embedding_skipped_reason=preparation.skipped_reason,
         )
 
-    async def _with_inferred_severity(self, inputs: IssueCreatedWorkflowInputs) -> IssueCreatedWorkflowInputs:
+    async def _with_inferred_severity(
+        self, inputs: IssueCreatedWorkflowInputs
+    ) -> tuple[IssueCreatedWorkflowInputs, JevTagAnswers | None]:
+        """The inputs with the inferred severity, and the tag answers that the severity activity returned."""
         # The patch preserves deterministic replay for histories that do not contain this activity.
         if not inputs.severity_is_overridable() or not workflow.patched(SEVERITY_INFERENCE_PATCH):
-            return inputs
+            return inputs, None
         try:
             result = await workflow.execute_activity(
                 "infer_issue_created_severity_activity",
@@ -261,12 +266,13 @@ class ErrorTrackingIssueCreatedWorkflow(PostHogWorkflow):
                 )
                 .add(1)
             )
-            return inputs
-        # The tag activity applies these answers without a model call. They do not depend on the severity.
-        inputs = dataclasses.replace(inputs, jev_tag_answers=result.jev_tag_answers)
+            return inputs, None
         if not result.resolved or result.stored_severity == inputs.issue.severity:
-            return inputs
-        return dataclasses.replace(inputs, issue=dataclasses.replace(inputs.issue, severity=result.stored_severity))
+            return inputs, result.jev_tag_answers
+        return (
+            dataclasses.replace(inputs, issue=dataclasses.replace(inputs.issue, severity=result.stored_severity)),
+            result.jev_tag_answers,
+        )
 
     async def _tag_issue(
         self, activity: str, inputs: IssueCreatedWorkflowInputs, *, fail_open_counter: str, description: str

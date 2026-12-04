@@ -4,7 +4,7 @@ import structlog
 
 from products.error_tracking.backend.logic.issue_summaries import is_ai_data_processing_approved
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
-from products.error_tracking.backend.logic.issue_tags.jev_questions import jev_questions, read_jev_answers
+from products.error_tracking.backend.logic.issue_tags.jev_questions import build_jev_questions, read_jev_answers
 from products.error_tracking.backend.logic.issue_tags.registry import (
     JEV_STATE_PROPERTIES,
     MAX_JEV_RULES_PER_TEAM,
@@ -12,7 +12,11 @@ from products.error_tracking.backend.logic.issue_tags.registry import (
     JevTaggerConfig,
 )
 from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswers, TagAnswer, TagContext
-from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
+from products.error_tracking.backend.logic.severity_inference import (
+    SEVERITY_INFERENCE_MAX_TOKENS,
+    SEVERITY_INFERENCE_MODEL,
+    build_exception_state,
+)
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssueTag
 from products.error_tracking.backend.temporal.lifecycle.rendering import render_stacktrace
@@ -21,7 +25,6 @@ from products.ml_inference.backend.facade.contracts import DecisionRequest
 
 logger = structlog.get_logger(__name__)
 
-TAG_STATE_MAX_TOKENS = 2000
 ISSUE_TAGS_AI_PRODUCT = "error_tracking_issue_tags"
 
 
@@ -47,7 +50,7 @@ class JevTagger:
                 issue_id=str(context.issue.id),
                 left_out=[definition.key for definition in left_out],
             )
-        answers = context.jev_answers if context.jev_answers is not None else self._ask(context, asked)
+        answers = context.jev_tag_answers if context.jev_tag_answers is not None else self._ask(context, asked)
         if answers is None:
             return {}
         answers_by_key = {answer.key: answer for answer in answers.answers}
@@ -83,14 +86,14 @@ class JevTagger:
 
     def _ask(self, context: TagContext, definitions: Sequence[IssueTagDefinition]) -> JevTagAnswers | None:
         properties = {name: value for name, value in context.event_properties.items() if name in JEV_STATE_PROPERTIES}
-        stacktrace = render_stacktrace(properties, TAG_STATE_MAX_TOKENS)
+        stacktrace = render_stacktrace(properties, SEVERITY_INFERENCE_MAX_TOKENS)
         if not stacktrace:
             return None
         result = ml_inference.decide_when_available(
             DecisionRequest(
                 team_id=context.issue.team_id,
                 state=build_exception_state(stacktrace, properties),
-                questions=jev_questions(definitions),
+                questions=build_jev_questions(definitions),
                 model=SEVERITY_INFERENCE_MODEL,
                 ai_product=ISSUE_TAGS_AI_PRODUCT,
                 privacy_mode=True,

@@ -1,5 +1,6 @@
 import json
 import threading
+import dataclasses
 from collections.abc import Callable
 from datetime import UTC
 from typing import TYPE_CHECKING
@@ -28,14 +29,12 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 from posthog.temporal.common.worker import DEFAULT_MAX_CONCURRENT_TASKS
 
-from products.error_tracking.backend.logic.issue_tags.jev_questions import (
-    jev_definitions_for_severity_request,
-    jev_questions,
-    read_jev_answers,
-)
+from products.error_tracking.backend.logic.issue_tags.enabled import enabled_jev_tag_definitions
+from products.error_tracking.backend.logic.issue_tags.jev_questions import build_jev_questions, read_jev_answers
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
 from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswers
 from products.error_tracking.backend.logic.severity_inference import (
+    SEVERITY_INFERENCE_MAX_TOKENS,
     apply_inferred_severity,
     ask_severity,
     build_exception_state,
@@ -86,7 +85,6 @@ logger = structlog.get_logger(__name__)
 EMBEDDING_MODEL = "text-embedding-3-large-3072"
 EMBEDDING_RENDERING = "type_message_and_stack"
 EMBEDDING_MAX_TOKENS = 7000
-SEVERITY_INFERENCE_MAX_TOKENS = 2000
 
 ERROR_TRACKING_SEVERITY_INFERENCE_OUTCOMES = Counter(
     "error_tracking_issue_created_severity_inference_total",
@@ -275,7 +273,7 @@ def _severity_request_tag_definitions(inputs: IssueCreatedWorkflowInputs) -> tup
     if current_activity_attempt() > 1:
         return ()
     try:
-        return jev_definitions_for_severity_request(inputs.team_id)
+        return enabled_jev_tag_definitions(inputs.team_id)
     except Exception as error:
         # Alerts wait for this activity and tags are best effort, so a failed read of the rules must not fail it.
         logger.warning(
@@ -297,7 +295,7 @@ def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _Severit
     definitions = _severity_request_tag_definitions(inputs)
     if definitions:
         try:
-            result = ask_severity(inputs.team_id, state, extra_questions=jev_questions(definitions))
+            result = ask_severity(inputs.team_id, state, extra_questions=build_jev_questions(definitions))
         except DecisionGatewayError as error:
             if error.status_code == 429 or error.status_code >= 500:
                 raise
@@ -317,6 +315,33 @@ def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _Severit
     )
 
 
+def _apply_severity_answer(
+    inputs: IssueCreatedWorkflowInputs, answer: ChoiceAnswer | None
+) -> IssueSeverityInferenceResult:
+    if answer is None:
+        return IssueSeverityInferenceResult(skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER)
+
+    logger.info(
+        "error_tracking_severity_inferred",
+        team_id=inputs.team_id,
+        issue_id=inputs.issue_id,
+        severity=answer.choice,
+        confidence=answer.confidence,
+        ingestion_severity=inputs.issue.severity,
+        ingestion_severity_source=inputs.severity_source,
+    )
+    if answer.choice == inputs.issue.severity:
+        return IssueSeverityInferenceResult(resolved=True, stored_severity=answer.choice)
+    write = apply_inferred_severity(
+        inputs.team_id, inputs.issue_id, expected=inputs.issue.severity, inferred=answer.choice
+    )
+    return IssueSeverityInferenceResult(
+        resolved=True,
+        stored_severity=write.stored_severity,
+        skipped_reason=None if write.applied else SeverityInferenceSkipReason.SEVERITY_CHANGED,
+    )
+
+
 def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSeverityInferenceResult:
     state = _severity_state(inputs)
     if isinstance(state, SeverityInferenceSkipReason):
@@ -330,33 +355,9 @@ def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSe
         DecisionGatewayUnreachableError,
     ) as error:
         return IssueSeverityInferenceResult(skipped_reason=_decision_error_skip_reason(inputs, error))
-    answer = decision.severity
-    if answer is None:
-        return IssueSeverityInferenceResult(
-            skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER, jev_tag_answers=decision.jev_tag_answers
-        )
-
-    logger.info(
-        "error_tracking_severity_inferred",
-        team_id=inputs.team_id,
-        issue_id=inputs.issue_id,
-        severity=answer.choice,
-        confidence=answer.confidence,
-        ingestion_severity=inputs.issue.severity,
-        ingestion_severity_source=inputs.severity_source,
-    )
-    if answer.choice == inputs.issue.severity:
-        return IssueSeverityInferenceResult(
-            resolved=True, stored_severity=answer.choice, jev_tag_answers=decision.jev_tag_answers
-        )
-    write = apply_inferred_severity(
-        inputs.team_id, inputs.issue_id, expected=inputs.issue.severity, inferred=answer.choice
-    )
-    return IssueSeverityInferenceResult(
-        resolved=True,
-        stored_severity=write.stored_severity,
-        skipped_reason=None if write.applied else SeverityInferenceSkipReason.SEVERITY_CHANGED,
-        jev_tag_answers=decision.jev_tag_answers,
+    # The tag answers do not depend on what becomes of the severity answer, so every outcome carries them.
+    return dataclasses.replace(
+        _apply_severity_answer(inputs, decision.severity), jev_tag_answers=decision.jev_tag_answers
     )
 
 
@@ -418,7 +419,7 @@ def tag_issue_created_activity(inputs: IssueCreatedWorkflowInputs) -> None:
         ISSUE_TAG_WORKER_SLOTS,
         ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES,
         lambda load_event_properties: run_issue_taggers(
-            inputs.team_id, inputs.issue_id, load_event_properties, jev_answers=inputs.jev_tag_answers
+            inputs.team_id, inputs.issue_id, load_event_properties, jev_tag_answers=inputs.jev_tag_answers
         ),
     )
 

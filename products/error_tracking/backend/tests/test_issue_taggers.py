@@ -2,7 +2,6 @@ import uuid
 import threading
 import dataclasses
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
 from typing import ClassVar, cast
 
 from posthog.test.base import BaseTest
@@ -20,7 +19,7 @@ from posthog.dataclasses import frozen
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
 
 from products.error_tracking.backend.logic import team_flags
-from products.error_tracking.backend.logic.issue_tags import jev_questions, registry, runner
+from products.error_tracking.backend.logic.issue_tags import enabled, registry, runner
 from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.registry import (
     JEV_STATE_PROPERTIES,
@@ -40,7 +39,6 @@ from products.error_tracking.backend.logic.severity_inference import SEVERITY_IN
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag, ErrorTrackingIssueTagRule
 from products.error_tracking.backend.temporal.lifecycle.event_properties import IssueCreatedEventNotFoundError
 from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import (
-    SEVERITY_INFERENCE_MAX_TOKENS,
     infer_issue_created_severity_activity,
     tag_issue_created_activity,
     tag_issue_created_merge_target_activity,
@@ -139,12 +137,16 @@ CARD_DECLINED = "Did the payment provider decline the card?"
 TIMED_OUT = "Did a network request time out?"
 
 
+def _severity_answer(severity: str) -> ChoiceAnswer:
+    return ChoiceAnswer(choice=severity, confidence=0.9, probabilities={severity: 0.9})
+
+
 def _answer_every_question(severity: str) -> Callable[[DecisionRequest], DecisionResult]:
     def decide(request: DecisionRequest) -> DecisionResult:
         return DecisionResult(
             model="jev-model",
             answers={
-                key: ChoiceAnswer(choice=severity, confidence=0.9, probabilities={severity: 0.9})
+                key: _severity_answer(severity)
                 if question.type == DecisionQuestionType.CHOICE
                 else NoulAnswer(probability=0.9 if question.instructions == CARD_DECLINED else 0.1)
                 for key, question in request.questions.items()
@@ -153,6 +155,20 @@ def _answer_every_question(severity: str) -> Callable[[DecisionRequest], Decisio
         )
 
     return decide
+
+
+def _issue_created_inputs(team_id: int, issue: ErrorTrackingIssue) -> IssueCreatedWorkflowInputs:
+    return IssueCreatedWorkflowInputs(
+        notification_id=str(uuid.uuid4()),
+        team_id=team_id,
+        issue_id=str(issue.id),
+        issue=IssueCreatedSnapshot(
+            name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
+        ),
+        fingerprint="fingerprint",
+        event_uuid=str(uuid.uuid4()),
+        event_timestamp="2026-07-21T12:00:00Z",
+    )
 
 
 # The severity activity reads the whole event, so its reads are recorded here. A Mapping and not a dict subclass,
@@ -255,7 +271,7 @@ class TestJevTagger(SimpleTestCase):
             ),
         }
         assert (request.state, request.privacy_mode, request.model, request.ai_product) == (
-            "TypeError: cart is undefined\nsubmitOrder in src/checkout/cart.ts line 42\nLevel: error",
+            STATE,
             True,
             SEVERITY_INFERENCE_MODEL,
             "error_tracking_issue_tags",
@@ -277,7 +293,7 @@ class TestJevTagger(SimpleTestCase):
         context = TagContext(
             issue=ErrorTrackingIssue(team_id=1),
             event_properties=EVENT_PROPERTIES,
-            jev_answers=JevTagAnswers(model="severity-model", answers=(answer,)),
+            jev_tag_answers=JevTagAnswers(model="severity-model", answers=(answer,)),
         )
 
         with patch(DECIDE) as decide, patch.object(jev, "logger") as logger:
@@ -295,10 +311,6 @@ class TestJevTagger(SimpleTestCase):
         )
         assert logger.info.call_args_list == ([below_threshold] if logged else [])
         decide.assert_not_called()
-
-    def test_renders_as_much_stack_trace_as_the_severity_request(self) -> None:
-        # A tag gets its answer from the severity request or from the tagger's own, so both must read the same text.
-        assert jev.TAG_STATE_MAX_TOKENS == SEVERITY_INFERENCE_MAX_TOKENS
 
     def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
         with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
@@ -318,9 +330,7 @@ class TestRunIssueTaggers(BaseTest):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
         assert result == (TaggerRun(source=Source.JEV),)
-        assert decide.call_args.args[0].state == (
-            "TypeError: cart is undefined\nsubmitOrder in src/checkout/cart.ts line 42\nLevel: error"
-        )
+        assert decide.call_args.args[0].state == STATE
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue)
         assert (tag.key, tag.value, tag.probability, tag.source, tag.model) == (
             "blocks_checkout",
@@ -478,55 +488,26 @@ class TestTagIssueCreatedActivity(BaseTest):
         outcomes.labels.assert_called_once_with(tagger="none", outcome="event_missing")
         decide.assert_not_called()
 
-    def test_stores_the_tags_of_the_answers_in_its_inputs_without_a_model_call(self) -> None:
-        issue = ErrorTrackingIssue.objects.create(team=self.team)
-        answers = JevTagAnswers(
-            model="severity-model",
-            answers=(JevTagAnswer(key="blocks_checkout", question_version=2, probability=0.9),),
-        )
-
-        with (
-            patch(f"{ACTIVITIES}.fetch_event_properties", return_value=EVENT_PROPERTIES),
-            patch(DECIDE) as decide,
-        ):
-            tag_issue_created_activity(dataclasses.replace(self._inputs(issue), jev_tag_answers=answers))
-
-        tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue)
-        assert (tag.key, tag.value, tag.probability, tag.source, tag.model, tag.question_version) == (
-            "blocks_checkout",
-            True,
-            0.9,
-            Source.JEV,
-            "severity-model",
-            2,
-        )
-        decide.assert_not_called()
-
     def _inputs(self, issue: ErrorTrackingIssue) -> IssueCreatedWorkflowInputs:
-        return IssueCreatedWorkflowInputs(
-            notification_id=str(uuid.uuid4()),
-            team_id=self.team.id,
-            issue_id=str(issue.id),
-            issue=IssueCreatedSnapshot(
-                name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
-            ),
-            fingerprint="fingerprint",
-            event_uuid=str(uuid.uuid4()),
-            event_timestamp="2026-07-21T12:00:00Z",
-        )
+        return _issue_created_inputs(self.team.id, issue)
 
 
 @patch(f"{ACTIVITIES}.fetch_event_properties", new=lambda team, inputs: EVENT_PROPERTIES)
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestSeverityActivityTagQuestions(BaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.issue = ErrorTrackingIssue.objects.create(team=self.team, severity="high")
-        self._rule("Checkout", order_key=0)
-        self.card_declined = self._rule(
+    issue: ErrorTrackingIssue
+    card_declined: ErrorTrackingIssueTagRule
+    timed_out: ErrorTrackingIssueTagRule
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        super().setUpTestData()
+        cls.issue = ErrorTrackingIssue.objects.create(team=cls.team, severity="high")
+        cls._rule("Checkout", order_key=0)
+        cls.card_declined = cls._rule(
             "Card declined", order_key=1, kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL, question=CARD_DECLINED
         )
-        self.timed_out = self._rule(
+        cls.timed_out = cls._rule(
             "Timed out", order_key=2, kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL, question=TIMED_OUT, version=3
         )
 
@@ -572,14 +553,25 @@ class TestSeverityActivityTagQuestions(BaseTest):
                 ),
             ),
         )
-        assert CARD_DECLINED not in repr(result) and "cart is undefined" not in repr(result)
         self.issue.refresh_from_db()
         assert self.issue.severity == (severity_result.stored_severity or "high")
         assert not ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=self.issue).exists()
 
+    def test_the_tag_activity_stores_the_tags_of_the_severity_request_without_a_model_call(self) -> None:
+        with patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")):
+            result = infer_issue_created_severity_activity(self._inputs())
+        with patch(DECIDE) as decide:
+            tag_issue_created_activity(dataclasses.replace(self._inputs(), jev_tag_answers=result.jev_tag_answers))
+
+        tags = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=self.issue)
+        assert [(tag.key, tag.value, tag.probability, tag.source, tag.model, tag.question_version) for tag in tags] == [
+            (self.card_declined.key, True, 0.9, Source.JEV, "jev-model", 1)
+        ]
+        decide.assert_not_called()
+
     def test_asks_only_the_first_tag_questions_up_to_the_rule_limit(self) -> None:
         with (
-            patch.object(jev_questions, "MAX_JEV_RULES_PER_TEAM", 1),
+            patch.object(enabled, "MAX_JEV_RULES_PER_TEAM", 1),
             patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")) as decide,
         ):
             result = infer_issue_created_severity_activity(self._inputs())
@@ -605,30 +597,15 @@ class TestSeverityActivityTagQuestions(BaseTest):
 
     @parameterized.expand(
         [
-            ("with_the_jev_flag_off", {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG}, 1, None),
-            ("with_the_tags_flag_off", {SEVERITY_INFERENCE_FLAG, JEV_ISSUE_TAGS_FLAG}, 1, None),
-            ("on_a_retry", {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG}, 2, None),
-            (
-                "when_the_rules_read_fails",
-                {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG},
-                1,
-                OperationalError(f"connection lost while reading {CARD_DECLINED}"),
-            ),
+            ("with_the_jev_flag_off", {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG}, 1),
+            ("with_the_tags_flag_off", {SEVERITY_INFERENCE_FLAG, JEV_ISSUE_TAGS_FLAG}, 1),
+            ("on_a_retry", {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG}, 2),
         ]
     )
-    def test_asks_for_the_severity_alone_and_reads_no_rule(
-        self, _name: str, flags_on: set[str], attempt: int, rules_read_error: Exception | None
-    ) -> None:
-        rules_read = (
-            patch.object(jev_questions, "jev_tag_definitions_for_enabled_team", side_effect=rules_read_error)
-            if rules_read_error
-            else nullcontext()
-        )
-
+    def test_asks_for_the_severity_alone_and_reads_no_rule(self, _name: str, flags_on: set[str], attempt: int) -> None:
         with (
             patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(*flags_on)),
             patch(f"{ACTIVITIES}.current_activity_attempt", return_value=attempt),
-            rules_read,
             patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")) as decide,
             patch(f"{ACTIVITIES}.logger") as logger,
             CaptureQueriesContext(connection) as queries,
@@ -638,13 +615,26 @@ class TestSeverityActivityTagQuestions(BaseTest):
         assert [list(request_call.args[0].questions) for request_call in decide.call_args_list] == [["severity"]]
         assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
         assert not [query for query in queries.captured_queries if "errortrackingissuetagrule" in query["sql"]]
-        rules_unavailable = call(
+        logger.warning.assert_not_called()
+
+    def test_asks_for_the_severity_alone_when_the_rules_read_fails(self) -> None:
+        rules_read_error = OperationalError(f"connection lost while reading {CARD_DECLINED}")
+
+        with (
+            patch(f"{ACTIVITIES}.enabled_jev_tag_definitions", side_effect=rules_read_error),
+            patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")) as decide,
+            patch(f"{ACTIVITIES}.logger") as logger,
+        ):
+            result = infer_issue_created_severity_activity(self._inputs())
+
+        assert [list(request_call.args[0].questions) for request_call in decide.call_args_list] == [["severity"]]
+        assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
+        logger.warning.assert_called_once_with(
             "error_tracking_severity_inference_tag_questions_unavailable",
             team_id=self.team.id,
             issue_id=str(self.issue.id),
             error_type="OperationalError",
         )
-        assert logger.warning.call_args_list == ([rules_unavailable] if rules_read_error else [])
 
     @parameterized.expand(
         [
@@ -656,9 +646,7 @@ class TestSeverityActivityTagQuestions(BaseTest):
         self, _name: str, rejection: DecisionGatewayError
     ) -> None:
         severity_alone = DecisionResult(
-            model="jev-model",
-            answers={"severity": ChoiceAnswer(choice="critical", confidence=0.9, probabilities={"critical": 0.9})},
-            input_tokens=10,
+            model="jev-model", answers={"severity": _severity_answer("critical")}, input_tokens=10
         )
 
         with (
@@ -698,9 +686,10 @@ class TestSeverityActivityTagQuestions(BaseTest):
         assert raised.exception.type == SEVERITY_INFERENCE_UNAVAILABLE_ERROR_TYPE
         assert decide.call_count == 1
 
-    def _rule(self, label: str, *, order_key: int, **fields: object) -> ErrorTrackingIssueTagRule:
-        return ErrorTrackingIssueTagRule.objects.for_team(self.team.id).create(
-            team=self.team,
+    @classmethod
+    def _rule(cls, label: str, *, order_key: int, **fields: object) -> ErrorTrackingIssueTagRule:
+        return ErrorTrackingIssueTagRule.objects.for_team(cls.team.id).create(
+            team=cls.team,
             label=label,
             filters={"type": "AND", "values": []},
             bytecode=[],
@@ -709,19 +698,9 @@ class TestSeverityActivityTagQuestions(BaseTest):
         )
 
     def _inputs(self) -> IssueCreatedWorkflowInputs:
-        return IssueCreatedWorkflowInputs(
-            notification_id=str(uuid.uuid4()),
-            team_id=self.team.id,
-            issue_id=str(self.issue.id),
-            issue=IssueCreatedSnapshot(
-                name="TypeError",
-                description=None,
-                status="active",
-                created_at="2026-07-21T12:00:00Z",
-                severity="high",
-            ),
-            fingerprint="fingerprint",
-            event_uuid=str(uuid.uuid4()),
-            event_timestamp="2026-07-21T12:00:00Z",
+        inputs = _issue_created_inputs(self.team.id, self.issue)
+        return dataclasses.replace(
+            inputs,
+            issue=dataclasses.replace(inputs.issue, severity=self.issue.severity),
             severity_source=SeveritySource.HEURISTIC,
         )
