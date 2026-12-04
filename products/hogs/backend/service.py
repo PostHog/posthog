@@ -40,18 +40,19 @@ def _details(topic: Topic) -> TopicDetails:
     )
 
 
-def list_topics(team_id: int, owner_id: int, conversation: UUID | None) -> list[TopicDetails]:
+def _active_topics(team_id: int, owner_id: int, conversation: UUID | None) -> QuerySet[Topic]:
     topics = _topics(team_id, owner_id).filter(archived=False, deleted=False)
     if conversation is not None:
         topics = topics.filter(Q(conversation_id=conversation) | Q(board_runs__task_id=conversation)).distinct()
-    return [_details(t) for t in topics]
+    return topics
+
+
+def list_topics(team_id: int, owner_id: int, conversation: UUID | None) -> list[TopicDetails]:
+    return [_details(topic) for topic in _active_topics(team_id, owner_id, conversation)]
 
 
 def read_topic(team_id: int, owner_id: int, topic_id: UUID, conversation: UUID | None) -> TopicDetails:
-    topics = _topics(team_id, owner_id).filter(archived=False, deleted=False)
-    if conversation is not None:
-        topics = topics.filter(Q(conversation_id=conversation) | Q(board_runs__task_id=conversation)).distinct()
-    return _details(get_object_or_404(topics, pk=topic_id))
+    return _details(get_object_or_404(_active_topics(team_id, owner_id, conversation), pk=topic_id))
 
 
 @transaction.atomic

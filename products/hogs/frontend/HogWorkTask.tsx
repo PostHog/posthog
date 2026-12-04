@@ -28,6 +28,7 @@ import { QuillAssistantBubble, QuillHumanBubble } from 'products/posthog_ai/fron
 import { ChatAttachment, uploadChatFile } from './chatFiles'
 import { HogComposerFrame } from './HogChatComposer'
 import { HogDecisionOption } from './HogDecisionOption'
+import { actionName } from './hogRules'
 import { hogUrl } from './hogSections'
 import { HogTaskMark } from './HogTaskMark'
 import { HogTime } from './HogTime'
@@ -622,8 +623,16 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                     )}
                     {hold && task.action && (
                         <label className="HogsDecision__always">
-                            <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
-                            Always allow this action
+                            <input
+                                type="checkbox"
+                                data-attr="hogs-task-always-allow"
+                                checked={always}
+                                onChange={(e) => setAlways(e.target.checked)}
+                            />
+                            <span>
+                                Always allow {actionName(task.action.kind)}
+                                <small>Adds a rule for every action of this kind in this Hog, not just this one.</small>
+                            </span>
                         </label>
                     )}
                     <div className="HogsDecision__options">

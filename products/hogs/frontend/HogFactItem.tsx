@@ -1,0 +1,102 @@
+import './hogKnowledge.scss'
+
+import { IconChevronRight, IconTrash } from '@posthog/icons'
+import { Button } from '@posthog/quill'
+
+import { dayjs } from 'lib/dayjs'
+import { Link } from 'lib/lemon-ui/Link'
+
+import { Fact, HogContext, hogUrl } from './hogSections'
+
+const channels: Record<string, string> = { 'topic chat': 'chat', topic: 'the Hog' }
+
+function factSource(fact: Fact): string {
+    const where = channels[fact.provenance.via] ?? fact.provenance.via
+    return [where && `From ${where}`, dayjs(fact.provenance.at).fromNow()].filter(Boolean).join(' · ')
+}
+
+export function HogFactItem({
+    fact,
+    context,
+    hog,
+    open,
+    busy,
+    onToggle,
+    onRemove,
+}: {
+    fact: Fact
+    context: HogContext
+    hog: string
+    open: boolean
+    busy: boolean
+    onToggle: () => void
+    onRemove: () => void
+}): JSX.Element {
+    const source = fact.provenance.thread ? context.threads.find((t) => t.id === fact.provenance.thread) : undefined
+    const quote = source?.messages.find((m) => m.author === fact.provenance.author)
+    const replaces = (context.topic.facts ?? []).filter((f) => f.superseded_by === fact.id)
+    const sourceLink = source?.report_sources
+        ? { to: hogUrl(hog, 'inbox', source.id), label: 'Open source report' }
+        : source && source.messages[0]?.id === source.id && source.messages[0]?.producer === 'User'
+          ? { to: hogUrl(hog, 'chat', source.id), label: 'Open original request' }
+          : null
+    const expandable = !!source || replaces.length > 0
+    const body = (
+        <span className="HogsKnowledgeRow__body">
+            <span className="HogsKnowledgeRow__text">{fact.text}</span>
+            <span className="HogsKnowledgeRow__meta">{factSource(fact)}</span>
+        </span>
+    )
+    return (
+        <div id={`hogs-fact-${fact.id}`} className="HogsListRow" data-highlighted={open ? '' : undefined}>
+            <div className="HogsListRow__head">
+                {expandable ? (
+                    <button
+                        type="button"
+                        className="HogsListRow__main"
+                        aria-expanded={open}
+                        data-attr="hogs-fact-expand"
+                        onClick={onToggle}
+                    >
+                        {body}
+                        <IconChevronRight className="HogsListRow__chevron" />
+                    </button>
+                ) : (
+                    <div className="HogsListRow__main">{body}</div>
+                )}
+                <Button
+                    size="icon-sm"
+                    variant="link-muted"
+                    aria-label="Remove fact"
+                    title="Remove fact"
+                    data-attr="hogs-fact-remove"
+                    disabled={busy}
+                    onClick={onRemove}
+                >
+                    <IconTrash />
+                </Button>
+            </div>
+            {expandable && open && (
+                <div className="HogsListRow__more">
+                    {source && (
+                        <div>
+                            {!quote && <p className="HogsListRow__label">{source.subject || source.summary}</p>}
+                            {quote && (
+                                <blockquote>
+                                    {quote.text}
+                                    <cite>{quote.author}</cite>
+                                </blockquote>
+                            )}
+                            {sourceLink && <Link to={sourceLink.to}>{sourceLink.label}</Link>}
+                        </div>
+                    )}
+                    {replaces.map((old) => (
+                        <p key={old.id} className="HogsListRow__label">
+                            Replaces “{old.text}”
+                        </p>
+                    ))}
+                </div>
+            )}
+        </div>
+    )
+}

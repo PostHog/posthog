@@ -46,6 +46,7 @@ export interface WorkThread {
     unseen: boolean
     review_version: number
     state: string | { NeedsYou?: { reason: string; suggestions: Variant[] } }
+    pending_questions?: { reason: string; summary: string; suggestions: Variant[] }[]
     report_sources?: {
         priority?: string
         impact?: string
@@ -118,6 +119,24 @@ export function groupedReviews(tasks: WorkTask[]): { kind: NeedsKind; title: str
     }
     return [...groups.values()].sort((a, b) => attentionKinds.indexOf(a.kind) - attentionKinds.indexOf(b.kind))
 }
+export function reviewThreads(state: WorkState): WorkThread[] {
+    return state.threads.filter(
+        (thread) =>
+            typeof thread.state === 'object' && thread.state?.NeedsYou && !state.archived_threads?.includes(thread.id)
+    )
+}
+
+export function selectedReviewThread(state: WorkState, id: string | null | undefined): WorkThread | undefined {
+    return state.threads.find(
+        (thread) => thread.id === id && typeof thread.state === 'object' && !!thread.state.NeedsYou
+    )
+}
+
+export function unopenedScoutReports(state: WorkState): NonNullable<Scout['reports']> {
+    const filed = new Set(state.threads.map((thread) => thread.report_sources?.external?.id))
+    return (state.scouts ?? []).flatMap((scout) => scout.reports ?? []).filter((report) => !filed.has(report.id))
+}
+
 export function reportThreads(state: WorkState): WorkThread[] {
     return state.threads
         .filter((thread) => {

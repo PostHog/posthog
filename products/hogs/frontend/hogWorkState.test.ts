@@ -1,4 +1,4 @@
-import { WorkThread, reportThreads } from './hogWorkState'
+import { WorkState, WorkThread, reportThreads, reviewThreads, selectedReviewThread } from './hogWorkState'
 
 jest.mock('lib/api', () => ({}))
 jest.mock('./hogsLogic', () => ({}))
@@ -32,4 +32,29 @@ it('keeps published reports, orders urgent reports first, and excludes archived 
     expect(
         reportThreads({ topic: { name: 'Research' }, threads, archived_threads: ['archived'] }).map((t) => t.id)
     ).toEqual(['urgent', 'weekly', 'scout'])
+})
+
+it('opens an archived review only when it is selected, never from the default list', () => {
+    const base = {
+        subject: 's',
+        summary: 's',
+        updated_at: '2026-12-01T00:00:00Z',
+        unseen: false,
+        review_version: 0,
+        messages: [],
+    }
+    const state: WorkState = {
+        topic: { name: 'Hog' },
+        threads: [
+            { ...base, id: 'archived', state: { NeedsYou: { reason: 'r', suggestions: ['Leave'] } } },
+            { ...base, id: 'handled', state: 'Handled' },
+        ],
+        archived_threads: ['archived', 'handled'],
+    }
+    expect(reviewThreads(state).map((t) => t.id)).toEqual([])
+    expect(['archived', 'handled', 'missing'].map((id) => selectedReviewThread(state, id)?.id ?? null)).toEqual([
+        'archived',
+        null,
+        null,
+    ])
 })

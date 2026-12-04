@@ -106,7 +106,16 @@
 .HogsDecision__always {
     display: inline-flex;
     gap: 6px;
-    align-items: center;
+    align-items: flex-start;
     font-size: 12px;
     color: var(--muted-foreground);
+
+    input {
+        margin-top: 2px;
+    }
+
+    small {
+        display: block;
+        color: var(--color-text-tertiary);
+    }
 }

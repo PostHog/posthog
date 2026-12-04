@@ -17,17 +17,21 @@ import { urls } from 'scenes/urls'
 import { HogArchived } from './HogArchived'
 import { HogConversation } from './HogConversation'
 import { HogDeskSkeleton } from './HogDeskSkeleton'
+import { HogFacts } from './HogFacts'
 import { HogFiles } from './HogFiles'
 import { HogFloat } from './HogFloat'
 import { HogKnowledge } from './HogKnowledge'
 import { HogOverview } from './HogOverview'
 import { HogPortrait } from './HogPortrait'
+import { HogRuleList } from './HogRuleList'
 import { HogSectionComposer } from './HogSectionComposer'
 import { HogSection, hogContext, hogUrl, sectionItems, sections } from './hogSections'
 import { HogSettings } from './HogSettings'
 import { hogsLogic } from './hogsLogic'
 import { HogSources } from './HogSources'
-import { HogBoard, HogInbox, HogNeeds, HogRoutines } from './HogWork'
+import { HogBoard, HogInbox, HogNeeds } from './HogWork'
+import { HogRoutines } from './HogWorkRoutines'
+import { selectedReviewThread } from './hogWorkState'
 
 const panels = {
     chat: HogConversation,
@@ -134,14 +138,16 @@ export function HogWorkspace({
     const creating = (section === 'tasks' || section === 'routines') && (item === 'new' || item === 'new-running')
     const parentTask = selectedTask?.parent ? context.tasks?.find((task) => task.id === selectedTask.parent) : undefined
     const detailTitle =
-        item && section !== 'chat'
+        item && section !== 'chat' && section !== 'facts' && section !== 'sources'
             ? section === 'files'
                 ? item.split('/').at(-1)
                 : creating
                   ? section === 'tasks'
                       ? 'New task'
                       : 'New routine'
-                  : (selectedTask?.title ?? sectionItems(context, section).find((row) => row.id === item)?.label)
+                  : (selectedTask?.title ??
+                    sectionItems(context, section).find((row) => row.id === item)?.label ??
+                    (section === 'needs' ? selectedReviewThread(context, item)?.subject : undefined))
             : null
     return (
         <div ref={desk} className="HogsDesk" data-overview={overview} data-overlay={overlay}>
@@ -214,8 +220,12 @@ export function HogWorkspace({
                         <HogArchived project={project} hog={hog} onSettings={() => setSettings(true)} />
                     ) : Panel ? (
                         <Panel {...props} />
+                    ) : section === 'facts' ? (
+                        <HogFacts {...props} context={context} />
+                    ) : section === 'rules' ? (
+                        <HogRuleList {...props} context={context} />
                     ) : (
-                        <HogKnowledge {...props} section={section as 'mission' | 'facts' | 'rules'} context={context} />
+                        <HogKnowledge {...props} context={context} />
                     )}
                 </div>
                 {!snapshot.state.archived && selectedTask && (

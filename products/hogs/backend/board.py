@@ -76,6 +76,47 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
     return {"status": status, "brief": brief, "attempts": attempts}
 
 
+def resume_board_run(
+    topic: Topic,
+    owner: User,
+    previous: BoardRun,
+    text: str,
+    *,
+    model: str | None = None,
+    request_id: UUID | None = None,
+) -> BoardRun | None:
+    from products.hogs.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
+
+    apply_command(
+        topic.team_id,
+        owner,
+        request_id or uuid4(),
+        topic.pk,
+        {"kind": "MoveTask", "task": str(previous.item_id), "column": "InProgress"},
+    )
+    result = api.run_task(
+        previous.task_id,
+        topic.team_id,
+        owner.pk,
+        validated_data={
+            "resume_from_run_id": str(previous.run_id),
+            "pending_user_message": text,
+            "mode": "background",
+            **({"model": model} if model else {}),
+        },
+    )
+    if result is None or result.run_id is None:
+        return None
+    return BoardRun.objects.create(
+        topic=topic,
+        item_id=previous.item_id,
+        task_id=previous.task_id,
+        run_id=result.run_id,
+        parent_turn_id=previous.parent_turn_id,
+        request_id=request_id,
+    )
+
+
 @transaction.atomic
 def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID, text: str, model: str | None) -> None:
     owner = User.objects.select_for_update().get(pk=owner_id)
@@ -114,25 +155,8 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
-    from products.hogs.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
-
-    apply_command(team_id, owner, uuid4(), topic_id, {"kind": "MoveTask", "task": str(item_id), "column": "InProgress"})
-    result = api.run_task(
-        job.task_id,
-        team_id,
-        owner_id,
-        validated_data={
-            "resume_from_run_id": str(job.run_id),
-            "pending_user_message": text,
-            "mode": "background",
-            **({"model": model} if model else {}),
-        },
-    )
-    if result is None or result.run_id is None:
+    if resume_board_run(topic, owner, job, text, model=model) is None:
         raise ValidationError("Couldn’t resume the task.")
-    BoardRun.objects.create(
-        topic=topic, item_id=item_id, task_id=job.task_id, run_id=result.run_id, parent_turn_id=job.parent_turn_id
-    )
 
 
 def check_child_capacity(topic: Topic) -> None:

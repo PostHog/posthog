@@ -62,7 +62,11 @@ def check_action_evidence(state: JsonObject, action: JsonObject) -> None:
         active = status.get("NeedsYou", {}).get("suggestions", []) if isinstance(status, dict) else []
         for suggestions in [active, *(q["suggestions"] for q in thread.get("pending_questions", []))]:
             for choice in suggestions:
-                if isinstance(choice, dict) and (review := choice.get("ResolveFacts")) is not None:
+                if (
+                    isinstance(choice, dict)
+                    and (review := choice.get("ResolveFacts")) is not None
+                    and can_resolve_facts(state, review["changed"], review["other"], review["resolution"])
+                ):
                     disputes.update((review["changed"], review["other"]))
 
     evidence = action.get("depends_on_facts")

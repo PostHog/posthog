@@ -1,4 +1,4 @@
-import './hogResources.scss'
+import './hogKnowledge.scss'
 
 import { IconDeskHog, IconLogomark, IconPlug } from '@posthog/icons'
 

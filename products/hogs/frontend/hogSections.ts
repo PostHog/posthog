@@ -1,7 +1,14 @@
 import { stripMarkdown } from 'lib/utils/markdown'
 import { urls } from 'scenes/urls'
 
-import { groupedReviews, reportThreads, visibleTask, type WorkState } from './hogWorkState'
+import {
+    groupedReviews,
+    reportThreads,
+    reviewThreads,
+    unopenedScoutReports,
+    visibleTask,
+    type WorkState,
+} from './hogWorkState'
 import type { HogSnapshot } from './replica'
 
 export const sections = {
@@ -88,6 +95,7 @@ export interface Rule {
     text: string
     created_at: string
     from_task?: string | null
+    effect?: unknown
 }
 
 export interface HogContext extends Omit<WorkState, 'topic'> {
@@ -100,6 +108,7 @@ export interface HogContext extends Omit<WorkState, 'topic'> {
             context_sources?: { id: string; key: string; label: string }[]
         }
     removed_facts?: Record<string, Fact>
+    history?: { kind: unknown }[]
     removed_rules?: Record<string, [string, number, Rule]>
 }
 
@@ -125,24 +134,14 @@ export function sectionItems(context: HogContext, section: keyof typeof sections
         case 'needs':
             return [
                 ...groupedReviews(tasks).map((group) => ({ id: group.tasks[0].id, label: group.title })),
-                ...context.threads
-                    .filter(
-                        (thread) =>
-                            !context.archived_threads?.includes(thread.id) &&
-                            typeof thread.state === 'object' &&
-                            !!thread.state?.NeedsYou
-                    )
-                    .map((thread) => ({ id: thread.id, label: thread.subject || thread.summary })),
+                ...reviewThreads(context).map((thread) => ({ id: thread.id, label: thread.subject || thread.summary })),
             ]
         case 'tasks':
             return tasks.filter(visibleTask).map((task) => ({ id: task.id, label: task.title }))
         case 'inbox':
             return [
                 ...reportThreads(context).map((thread) => ({ id: thread.id, label: thread.subject || thread.summary })),
-                ...(context.scouts ?? [])
-                    .flatMap((s) => s.reports ?? [])
-                    .filter((report) => !context.threads.some((t) => t.report_sources?.external?.id === report.id))
-                    .map((r) => ({ id: r.id, label: r.title })),
+                ...unopenedScoutReports(context).map((report) => ({ id: report.id, label: report.title })),
             ]
         case 'files':
             return []

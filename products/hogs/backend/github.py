@@ -1,6 +1,5 @@
 import re
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from rest_framework.exceptions import ValidationError
@@ -11,24 +10,6 @@ from posthog.models.github_integration_base import GitHubIntegrationError, Reaut
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
 
 REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
-URL = re.compile(r"https?://[^\s<>\[\]()]+", re.IGNORECASE)
-
-
-def mission_repository(text: str) -> str | None:
-    repositories = set()
-    for match in URL.finditer(text):
-        try:
-            url = urlsplit(match[0].rstrip(".,;:!?"))
-        except ValueError:
-            continue
-        if url.netloc.lower() != "github.com":
-            continue
-        parts = url.path.strip("/").split("/")
-        if len(parts) == 2 or (len(parts) == 4 and parts[2] in {"issues", "pull"} and parts[3].isdigit()):
-            name = "/".join(parts[:2]).removesuffix(".git").lower()
-            if REPOSITORY.fullmatch(name) and name.split("/")[1] not in {".", ".."}:
-                repositories.add(name)
-    return repositories.pop() if len(repositories) == 1 else None
 
 
 def selected_repositories(state: dict[str, Any]) -> list[str]:

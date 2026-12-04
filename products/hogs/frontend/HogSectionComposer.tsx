@@ -1,6 +1,6 @@
 import './hogChat.scss'
 
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 import { router } from 'kea-router'
 
 import api from 'lib/api'
@@ -21,7 +21,7 @@ const placeholders: Record<HogSection, string> = {
     mission: 'Tell it how the mission should change',
     facts: 'Tell it something it should know',
     sources: 'Link a dashboard, flag or channel',
-    rules: 'Ask it to always, or never, do something',
+    rules: 'Ask which actions need your approval',
     needs: 'Ask, or tell it what to do',
     chat: 'Message this Hog',
 }
@@ -37,15 +37,13 @@ export function HogSectionComposer({
     section: HogSection
     item?: string
 }): JSX.Element | null {
-    const logic = hogsLogic({ project })
-    const { hogs } = useValues(logic)
-    const { refresh } = useActions(logic)
+    const { hogs } = useValues(hogsLogic({ project }))
     const { location } = useValues(router)
     const revision = hogFileRevision(new URLSearchParams(location.search).get('revision'))
     const fileSelected = section === 'files' && !!item && !item.endsWith('/')
     const files = useHogFiles(project, hog, fileSelected)
     const snapshot = hogs?.[hog]
-    if (!snapshot || !hogs || section === 'chat') {
+    if (!snapshot || section === 'chat') {
         return null
     }
     const state = hogContext(snapshot)
@@ -103,11 +101,7 @@ export function HogSectionComposer({
                 hog={hog}
                 draft=""
                 draftScope={[hog, section, item ?? ''].join(':')}
-                refresh={refresh}
                 waiting={conversation(snapshot).some((message) => message.waiting)}
-                mentionables={Object.values(hogs)
-                    .filter((other) => other !== snapshot)
-                    .map((other) => other.state.topic)}
                 starters={[]}
                 context={subject}
                 placeholder={placeholder}

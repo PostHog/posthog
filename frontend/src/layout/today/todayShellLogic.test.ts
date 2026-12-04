@@ -156,7 +156,6 @@ describe('todayShellLogic', () => {
         ['home', false, '/home'],
         ['spaces', true, '/ai/new'],
         ['spaces', false, '/ai'],
-        ['hogs', false, '/hogs'],
         ['analytics', false, '/analytics/all'],
         ['products', false, '/airplane'],
     ] as const)('opens the %s section when its rail item is picked, sandbox %s', (pane, sandbox, pathname) => {
@@ -187,8 +186,8 @@ describe('todayShellLogic', () => {
     })
 
     test.each([
-        [true, 'monitor', 'analytics', ['home', 'spaces', 'hogs', 'analytics', 'people', 'monitor', 'products']],
-        [false, 'products', 'products', ['home', 'spaces', 'hogs', 'analytics', 'people', 'products']],
+        [true, 'monitor', 'analytics', ['home', 'spaces', 'analytics', 'people', 'monitor', 'products']],
+        [false, 'products', 'products', ['home', 'spaces', 'analytics', 'people', 'products']],
     ] as const)(
         'with monitor-area %s, a Monitor pick shows %s and an issue opened from an insight shows %s',
         (enabled, pickedPane, issuePane, railPanes) => {
@@ -261,8 +260,8 @@ describe('todayShellLogic', () => {
     })
 
     test.each([
-        [true, ['home', 'spaces', 'hogs', 'analytics', 'people', 'automate', 'data', 'products'], 'analytics'],
-        [false, ['home', 'spaces', 'hogs', 'analytics', 'people', 'products'], 'products'],
+        [true, ['home', 'spaces', 'analytics', 'people', 'automate', 'data', 'products'], 'analytics'],
+        [false, ['home', 'spaces', 'analytics', 'people', 'products'], 'products'],
     ] as const)(
         'with data-area %s, the rail shows %o and an event opened from an insight shows %s',
         (enabled, railPanes, eventPane) => {
@@ -510,9 +509,17 @@ describe('todayShellLogic', () => {
 
         logic.actions.pickPane('analytics')
         expect(logic.values.sidebarVisible).toBe(true)
+    })
 
-        router.actions.push('/project/1/hogs')
-        logic.actions.setSidebarOpen(true)
+    it('opens the enabled Hogs pane and keeps its unpinned sidebar open between Hogs', () => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.HOGS], { [FEATURE_FLAGS.HOGS]: true })
+        const logic = todayShellLogic()
+        logic.mount()
+        logic.actions.toggleSidebarPinned()
+        logic.actions.pickPane('hogs')
+        expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe('/hogs')
+        expect(logic.values.activePane).toBe('hogs')
+
         router.actions.push('/project/1/hogs/a')
         expect(logic.values.sidebarVisible).toBe(true)
     })

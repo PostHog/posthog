@@ -8,6 +8,7 @@ from django.db import transaction
 from pydantic import JsonValue
 from rest_framework.exceptions import APIException, NotFound
 
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.models.integration.gitlab import GitLabIntegration
@@ -20,7 +21,7 @@ from products.hogs.backend.facade.contracts import ServerSearch, SourceCandidate
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
 from products.mcp_store.backend.facade import api as mcp_store
-from products.mcp_store.backend.facade.contracts import ConnectorCallOutcome
+from products.mcp_store.backend.facade.contracts import ConnectorCallOutcome, ConnectorTool
 
 POSTHOG_KINDS = {
     "dashboard": "dashboard",
@@ -172,28 +173,35 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "server"
 
 
-def _text_argument(tool: object) -> str | None:
-    properties = (getattr(tool, "input_schema", None) or {}).get("properties") or {}
+@frozen
+class _SearchTool:
+    name: str
+    argument: str
+
+
+def _text_argument(tool: ConnectorTool) -> str | None:
+    properties = (tool.input_schema or {}).get("properties") or {}
     return next((a for a in TEXT_ARGUMENTS if a in properties), None)
 
 
-def _search_tool(tools: list, host: str = "") -> tuple[str, str] | None:
+def _search_tool(tools: list[ConnectorTool], host: str = "") -> _SearchTool | None:
     preferred = next((t for t in tools if t.name == PREFERRED_SEARCH_TOOLS.get(host)), None)
     if preferred is not None and (argument := _text_argument(preferred)) is not None:
-        return preferred.name, argument
+        return _SearchTool(name=preferred.name, argument=argument)
     found: list[tuple[int, int, str, str]] = []
     for tool in tools:
         words = set(re.split(r"[^a-z]+", tool.name.lower()))
         if not words & SEARCH_VERBS:
             continue
-        schema = tool.input_schema or {}
-        properties = schema.get("properties") or {}
-        required = schema.get("required") or []
-        argument = next((a for a in TEXT_ARGUMENTS if a in properties), None)
+        required = (tool.input_schema or {}).get("required") or []
+        argument = _text_argument(tool)
         if argument is None or any(name != argument for name in required):
             continue
         found.append((len(required), len(tool.name), tool.name, argument))
-    return (min(found)[2], min(found)[3]) if found else None
+    if not found:
+        return None
+    _, _, name, argument = min(found)
+    return _SearchTool(name=name, argument=argument)
 
 
 def source_servers(team_id: int, user_id: int) -> list[SourceServer]:
@@ -211,7 +219,7 @@ def source_servers(team_id: int, user_id: int) -> list[SourceServer]:
                 name=name,
                 connection=_slug(name),
                 installation_id=str(installation.id),
-                tool=tool[0] if tool else None,
+                tool=tool.name if tool else None,
             )
         )
     return sorted(servers, key=lambda s: s.name.lower())
@@ -277,11 +285,11 @@ def search_server(team_id: int, user_id: int, host: str, query: str) -> ServerSe
     chosen = _search_tool(tools, host)
     if chosen is None:
         return ServerSearch(status="no_search", detail="", tool=None, items=[])
-    tool, argument = chosen
+    tool = chosen.name
     if not query.strip():
         return ServerSearch(status="ok", detail="", tool=tool, items=[])
     outcome = mcp_store.call_member_server_tool(
-        team_id, user_id, host, tool, {argument: query.strip()}, actor_label="Hogs source picker"
+        team_id, user_id, host, tool, {chosen.argument: query.strip()}, actor_label="Hogs source picker"
     )
     if outcome.status != "ok":
         return ServerSearch(status=outcome.status, detail=outcome.detail, tool=tool, items=[])

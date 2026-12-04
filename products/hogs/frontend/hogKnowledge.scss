@@ -48,27 +48,6 @@
     color: var(--foreground);
 }
 
-.HogsFactDetail {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.HogsFactDetail h2 {
-    font-size: 17px;
-    line-height: 1.45;
-}
-
-.HogsFactDetail__credit {
-    margin: 0;
-    font-size: 12px;
-    color: var(--muted-foreground);
-}
-
-.HogsFactDetail .HogsActions {
-    justify-content: flex-start;
-}
-
 .HogsKnowledge .HogsCard:has(.HogsRowGlyph) {
     padding: 4px;
 }
@@ -98,4 +77,392 @@
 
 .HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord + .HogsRecord {
     border-top: 0;
+}
+
+.HogsRuleLink {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+    background: none;
+    border: 0;
+}
+
+.HogsKnowledge[data-section='facts'],
+.HogsKnowledge[data-section='rules'] {
+    gap: 20px;
+
+    > header > p,
+    > header + p {
+        margin: 4px 0 0;
+    }
+}
+
+.HogsKnowledgeList {
+    display: flex;
+    flex-direction: column;
+}
+
+.HogsKnowledgeRow {
+    box-sizing: border-box;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    padding: 10px 8px;
+    color: inherit;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+}
+
+.HogsKnowledgeList > .HogsKnowledgeRow + .HogsKnowledgeRow {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    box-shadow: inset 0 1px 0 var(--border);
+}
+
+button.HogsKnowledgeRow {
+    cursor: pointer;
+
+    &:hover {
+        background: var(--fill-hover);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: -2px;
+    }
+}
+
+.HogsKnowledgeRow__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.HogsKnowledgeRow__text {
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--foreground);
+}
+
+.HogsKnowledgeRow__meta {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+}
+
+.HogsKnowledgeRow[data-muted] .HogsKnowledgeRow__text {
+    color: var(--muted-foreground);
+}
+
+.HogsKnowledgeLabel {
+    margin: 0 0 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsFactConflict {
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--warning-foreground) 35%, transparent);
+}
+
+.HogsFactConflict__row {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.HogsFactConflict__fact {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 0;
+    color: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+}
+
+button.HogsFactConflict__fact {
+    cursor: pointer;
+
+    &:hover .HogsKnowledgeRow__text {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+    }
+}
+
+.HogsFactConflict__footer {
+    gap: 8px;
+    padding-block: 8px;
+}
+
+.HogsKnowledgeMore {
+    > summary {
+        width: fit-content;
+        padding: 4px 0;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted-foreground);
+        cursor: pointer;
+    }
+
+    > summary:hover {
+        color: var(--foreground);
+    }
+
+    > .HogsKnowledgeList {
+        margin-top: 4px;
+    }
+}
+
+.HogsListRow {
+    & + & {
+        border-top: 1px solid var(--border);
+    }
+
+    &[data-highlighted],
+    &[data-highlighted] + & {
+        border-top-color: transparent;
+    }
+
+    &[data-highlighted] {
+        background: var(--fill-hover);
+        border-radius: 1px;
+        box-shadow: 0 0 0 8px var(--fill-hover);
+    }
+}
+
+.HogsListRow__head {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    padding-block: 12px;
+}
+
+.HogsListRow__main {
+    display: flex;
+    flex: 1;
+    gap: 12px;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 0;
+    color: inherit;
+    text-align: left;
+    background: none;
+    border: 0;
+}
+
+button.HogsListRow__main,
+a.HogsListRow__main {
+    cursor: pointer;
+
+    &:hover .HogsKnowledgeRow__text {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    &:focus-visible {
+        border-radius: 4px;
+        outline: 2px solid var(--ring);
+        outline-offset: 4px;
+    }
+}
+
+.HogsListRow__head > button:last-child {
+    flex-shrink: 0;
+    margin-top: -2px;
+}
+
+.HogsListRow__chevron {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 3px;
+    color: var(--muted-foreground);
+    transition: transform 0.15s ease;
+
+    [aria-expanded='true'] > & {
+        transform: rotate(90deg);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
+    }
+}
+
+.HogsListRow__more {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+    font-size: 13px;
+
+    blockquote {
+        padding: 2px 0 2px 10px;
+        margin: 4px 0;
+        color: var(--foreground);
+        border-inline-start: 2px solid var(--border);
+    }
+
+    cite {
+        display: block;
+        margin-top: 2px;
+        font-size: 12px;
+        font-style: normal;
+        color: var(--muted-foreground);
+    }
+}
+
+.HogsListRow__label {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsFactConflict__row[data-highlighted] {
+    background: var(--fill-hover);
+}
+
+a.HogsListRow__main {
+    text-decoration: none;
+}
+
+.HogsSourceIcon {
+    display: inline-grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--foreground);
+
+    svg,
+    img {
+        width: 16px;
+        height: 16px;
+        object-fit: contain;
+    }
+}
+
+.HogsSourceSearch {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.HogsSourceSearch__scopes {
+    flex-wrap: wrap;
+
+    .HogsSourceIcon {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+
+        svg,
+        img {
+            width: 14px;
+            height: 14px;
+        }
+    }
+}
+
+.HogsSourceSearch__count {
+    margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+}
+
+.HogsKnowledge[data-section='sources'] > section,
+.HogsSourceResults > section {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+
+    > .HogsKnowledgeList {
+        align-self: stretch;
+    }
+}
+
+.HogsSourceResults {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.HogsSourceResults__note {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsSourceSearch__links {
+    display: flex;
+    gap: 16px;
+    margin: 8px 0 0;
+    font-size: 12px;
+}
+
+.HogsListRow[data-compact] {
+    .HogsListRow__head {
+        align-items: center;
+        padding-block: 7px;
+    }
+
+    .HogsListRow__main {
+        align-items: center;
+    }
+
+    .HogsSourceIcon {
+        margin-top: 0;
+    }
+
+    .HogsKnowledgeRow__body {
+        flex-direction: row;
+        gap: 10px;
+        align-items: baseline;
+    }
+
+    .HogsKnowledgeRow__text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .HogsKnowledgeRow__meta {
+        flex-shrink: 0;
+    }
+
+    .HogsListRow__head > button:last-child {
+        margin-top: 0;
+    }
+}
+
+.HogsInlineAction {
+    align-self: flex-start;
+    padding-inline: 0;
+    margin-top: 4px;
 }

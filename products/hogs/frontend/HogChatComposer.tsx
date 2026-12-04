@@ -31,7 +31,7 @@ import {
 import { QueuedMessageList } from 'products/posthog_ai/frontend/api/primitives'
 
 import { attachExisting, type ChatAttachment, listChatFiles, uploadChatFile } from './chatFiles'
-import { HogMentionable, HogMentionMenu } from './HogMentionMenu'
+import { HogMentionMenu } from './HogMentionMenu'
 import { HogModelPicker } from './HogModelPicker'
 import { hogsLogic } from './hogsLogic'
 import { type CommandEnvelope, submitCommand } from './replica'
@@ -128,9 +128,7 @@ export function HogChatComposer({
     project,
     hog,
     waiting,
-    refresh,
     draft,
-    mentionables,
     starters,
     stop,
     context,
@@ -141,9 +139,7 @@ export function HogChatComposer({
     project: number
     hog: string
     waiting: boolean
-    refresh: () => void
     draft: string
-    mentionables: HogMentionable[]
     starters: string[]
     stop?: ReactNode
     context?: { label: string; text: () => string | Promise<string> }
@@ -160,7 +156,7 @@ export function HogChatComposer({
     const [paths, setPaths] = useState<string[]>()
     const logic = hogsLogic({ project })
     const { queuedChats } = useValues(logic)
-    const { setQueuedChat, flushQueuedChats, steerQueuedChat } = useActions(logic)
+    const { refresh, setQueuedChat, flushQueuedChats, steerQueuedChat } = useActions(logic)
     const queued = queuedChats[hog]
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
@@ -169,8 +165,11 @@ export function HogChatComposer({
     const field = useRef<HTMLTextAreaElement>(null)
     const pending = useRef<{ text: string; envelope: CommandEnvelope }>()
     useEffect(() => {
-        if (draft) {
-            field.current?.focus()
+        const textarea = field.current
+        if (draft && textarea) {
+            textarea.focus()
+            const end = textarea.value.length
+            textarea.setSelectionRange(end, end)
         }
     }, [draft])
 
@@ -324,7 +323,7 @@ export function HogChatComposer({
                 </Callout>
             )}
             <div className="HogsChatComposer__anchor">
-                <HogMentionMenu text={text} hogs={mentionables} textAreaRef={field} onSelect={setText} />
+                <HogMentionMenu project={project} hog={hog} text={text} textAreaRef={field} onSelect={setText} />
             </div>
             <HogComposerFrame
                 value={text}

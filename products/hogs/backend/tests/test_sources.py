@@ -21,19 +21,24 @@ class TestServerSources(SimpleTestCase):
                 "mcp.linear.app",
                 [tool("search_documentation", ["query"]), tool("list_issues", ["query"])],
                 "list_issues",
+                "query",
             ),
             (
                 "other required input is skipped",
                 "",
                 [tool("search_jql", ["query", "jql"], ["jql"]), tool("find_pages", ["q"])],
                 "find_pages",
+                "q",
             ),
-            ("no search verb", "", [tool("get_page", ["query"])], None),
+            ("no search verb", "", [tool("get_page", ["query"])], None, None),
         ]
     )
-    def test_picks_the_search_tool(self, _: str, host: str, tools: list, expected: str | None) -> None:
+    def test_picks_the_search_tool(
+        self, _: str, host: str, tools: list[ConnectorTool], name: str | None, argument: str | None
+    ) -> None:
         chosen = _search_tool(tools, host)
-        assert (chosen[0] if chosen else None) == expected
+        assert (chosen.name if chosen else None) == name
+        assert (chosen.argument if chosen else None) == argument
 
     @parameterized.expand(
         [

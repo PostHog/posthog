@@ -841,25 +841,14 @@ class GitHubSandboxCredential:
         # one mid-run. This holds for a run that cloned repositories too, because the pinned
         # repositories decide what the sandbox can read, never what it can write. Re-mint the same
         # read-only grant instead; best-effort like the original.
-        linked = linked_repository_token(task, ctx.repositories)
-        if linked is not None:
-            if linked and _loop_owner_credentials_revoked(task, ctx.state):
-                linked = ""
-            if linked:
-                apply_github_credentials_to_sandbox(sandbox, ctx.repositories, linked)
-            return CredentialRefreshOutcome(
-                self.kind,
-                refreshed=bool(linked),
-                next_refresh_seconds=github_refresh_interval_seconds(linked)
-                if linked
-                else DEFAULT_REFRESH_INTERVAL_SECONDS,
-            )
-        if ctx.github_read_access:
-            token = (
-                personal_readonly_token(task, ctx.repositories)
-                if task.profile == "hogs_repository"
-                else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
-            )
+        token = linked_repository_token(task, ctx.repositories)
+        if token is not None or ctx.github_read_access:
+            if token is None:
+                token = (
+                    personal_readonly_token(task, ctx.repositories)
+                    if task.profile == "hogs_repository"
+                    else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
+                )
             if token and _loop_owner_credentials_revoked(task, ctx.state):
                 token = None
             if token:

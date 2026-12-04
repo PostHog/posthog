@@ -26,3 +26,30 @@ export function sourceMatches(watches: Watch[], source: Source): { linked?: Watc
         ),
     }
 }
+
+const kindLabels: Record<string, string> = {
+    topic: 'Hog',
+    flag: 'Feature flag',
+    repository: 'Repository',
+    resource: 'Repository',
+    event: 'Event',
+    action: 'Action',
+}
+
+const serviceLabels: Record<string, string> = {
+    posthog: 'PostHog',
+    github: 'GitHub',
+    topic: 'Hogs',
+    slack: 'Slack',
+    linear: 'Linear',
+    gitlab: 'GitLab',
+    jira: 'Jira',
+}
+
+export function sourceKindLabel(source: Pick<Source, 'kind'>): string {
+    return kindLabels[source.kind] ?? source.kind.charAt(0).toUpperCase() + source.kind.slice(1)
+}
+
+export function sourceServiceLabel(source: Pick<Source, 'connection'>): string {
+    return serviceLabels[source.connection] ?? source.connection
+}

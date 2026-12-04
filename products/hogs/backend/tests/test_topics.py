@@ -1,6 +1,5 @@
 from uuid import UUID, uuid4
 
-import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
@@ -12,30 +11,12 @@ from products.hogs.backend.board import finish_board
 from products.hogs.backend.chat import finish_turn
 from products.hogs.backend.child_input import answer_child
 from products.hogs.backend.delegation import spawn_child, wait_for_children
-from products.hogs.backend.github import mission_repository
 from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.tasks import reconcile_topic_tasks, schedule_delegated_task_recovery
 from products.tasks.backend.facade import access, api
 from products.tasks.backend.facade.contracts import TaskRunDTO
 from products.tasks.backend.facade.testing import complete_task_run
-
-
-@pytest.mark.parametrize(
-    ("mission", "expected"),
-    [
-        (
-            "Read https://github.com/Example/Atlas/pull/5 and https://github.com/example/atlas/issues/7.",
-            "example/atlas",
-        ),
-        ("Compare https://github.com/example/atlas to https://github.com/example/delta", None),
-        ("Read https://example.com/example/atlas", None),
-        ("Read https://example.com/?redirect=https://github.com/example/atlas", None),
-        ("Review the new feature", None),
-    ],
-)
-def test_mission_repository(mission: str, expected: str | None) -> None:
-    assert mission_repository(mission) == expected
 
 
 class TestTopics(APIBaseTest):

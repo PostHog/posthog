@@ -43,6 +43,9 @@ import {
     columns,
     groupedReviews,
     reportThreads,
+    reviewThreads,
+    selectedReviewThread,
+    unopenedScoutReports,
     useWorkState,
     variantName,
     visibleTask,
@@ -51,8 +54,6 @@ import { HogTaskDetail, NewHogTask } from './HogWorkTask'
 import { HogThreadDetail } from './HogWorkThread'
 import { useHogCommand } from './useHogCommand'
 import { useHogHeaderActions } from './useHogHeaderActions'
-
-export { HogRoutines } from './HogWorkRoutines'
 
 const groupOrder: Column[] = ['NeedsYou', 'InProgress', 'Todo', 'Done']
 
@@ -307,14 +308,10 @@ export function HogNeeds(props: WorkProps): JSX.Element {
     if (!state) {
         return <HogLoading label="Loading reviews…" />
     }
-    const tasks = (state.tasks ?? []).filter(
-        (t) => t.column === 'NeedsYou' && (t.assignment !== 'ChatAnswer' || !!t.action)
-    )
-    const threads = state.threads.filter(
-        (t) => typeof t.state === 'object' && t.state.NeedsYou && !state.archived_threads?.includes(t.id)
-    )
-    const task = tasks.find((t) => t.id === props.item)
-    const thread = threads.find((t) => t.id === props.item)
+    const reviews = groupedReviews(state.tasks ?? [])
+    const threads = reviewThreads(state)
+    const task = reviews.flatMap((group) => group.tasks).find((task) => task.id === props.item)
+    const thread = selectedReviewThread(state, props.item)
     if (task) {
         return task.assignment === 'ChatAnswer' ? (
             <Link to={hogUrl(props.hog)}>Reply in chat</Link>
@@ -327,14 +324,14 @@ export function HogNeeds(props: WorkProps): JSX.Element {
     }
     return (
         <section>
-            {!tasks.length && !threads.length && (
+            {!reviews.length && !threads.length && (
                 <div className="HogsWorkZero">
                     <HogFloat size={112} />
                     <h3>All caught up</h3>
                     <p>Nothing needs you right now.</p>
                 </div>
             )}
-            {groupedReviews(tasks).map(({ kind, title, tasks: attempts }, i, groups) => {
+            {reviews.map(({ kind, title, tasks: attempts }, i, groups) => {
                 const latest = attempts[0]
                 return (
                     <div key={latest.id}>
@@ -391,10 +388,7 @@ export function HogInbox(props: WorkProps): JSX.Element {
     if (thread) {
         return <HogThreadDetail key={thread.id} {...props} thread={thread} />
     }
-    const unopened = (state.scouts ?? [])
-        .flatMap((s) => s.reports ?? [])
-        .filter((f) => !state.threads.some((t) => t.report_sources?.external?.id === f.id))
-        .sort((a, b) => b.filed_at.localeCompare(a.filed_at))
+    const unopened = unopenedScoutReports(state).sort((a, b) => b.filed_at.localeCompare(a.filed_at))
     const rows = (closed: boolean): JSX.Element[] =>
         reports
             .filter((t) => !!t.report_sources?.verdict === closed)
@@ -412,6 +406,7 @@ export function HogInbox(props: WorkProps): JSX.Element {
                     <IconChevronRight />
                 </button>
             ))
+    const closedRows = rows(true)
     return (
         <section>
             {!reports.length && !unopened.length && (
@@ -443,30 +438,11 @@ export function HogInbox(props: WorkProps): JSX.Element {
                 </Link>
             ))}
             {rows(false)}
-            {rows(true).length > 0 && (
+            {closedRows.length > 0 && (
                 <Collapsible variant="folder">
-                    <CollapsibleTrigger>{rows(true).length} resolved or dismissed</CollapsibleTrigger>
-                    <CollapsibleContent>{rows(true)}</CollapsibleContent>
+                    <CollapsibleTrigger>{closedRows.length} resolved or dismissed</CollapsibleTrigger>
+                    <CollapsibleContent>{closedRows}</CollapsibleContent>
                 </Collapsible>
-            )}
-        </section>
-    )
-}
-export function HogActivity({ project, hog }: WorkProps): JSX.Element {
-    const entries = useWorkState(project, hog)?.activity ?? []
-    return (
-        <section>
-            {entries.length ? (
-                entries
-                    .slice()
-                    .reverse()
-                    .map((entry, i) => (
-                        <div key={i} className="border-b py-2">
-                            {entry.text} <small>{new Date(entry.at).toLocaleString()}</small>
-                        </div>
-                    ))
-            ) : (
-                <p>No activity yet.</p>
             )}
         </section>
     )

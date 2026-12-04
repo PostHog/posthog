@@ -6,11 +6,9 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.models import Team, User
 
-from products.hogs.backend.board import check_child_capacity
+from products.hogs.backend.board import check_child_capacity, resume_board_run
 from products.hogs.backend.chat import check_access
 from products.hogs.backend.delegation import _parent
-from products.hogs.backend.models import BoardRun
-from products.hogs.backend.replication import apply_command
 from products.tasks.backend.facade import api
 
 
@@ -50,23 +48,7 @@ def answer_child(
 
     check_child_capacity(topic)
     check_access(team, user)
-    apply_command(
-        team.pk, user, replay_key, topic_id, {"kind": "MoveTask", "task": str(item_id), "column": "InProgress"}
-    )
-    result = api.run_task(
-        job.task_id,
-        team.pk,
-        user.pk,
-        validated_data={"resume_from_run_id": str(job.run_id), "pending_user_message": answer, "mode": "background"},
-    )
-    if result is None or result.run_id is None:
+    resumed = resume_board_run(topic, user, job, answer, request_id=replay_key)
+    if resumed is None:
         raise ValidationError("The task could not resume. Try again.")
-    BoardRun.objects.create(
-        topic=topic,
-        parent_turn_id=job.parent_turn_id,
-        item_id=item_id,
-        task_id=job.task_id,
-        run_id=result.run_id,
-        request_id=replay_key,
-    )
-    return {"item_id": str(item_id), "task_id": str(job.task_id), "run_id": str(result.run_id)}
+    return {"item_id": str(resumed.item_id), "task_id": str(resumed.task_id), "run_id": str(resumed.run_id)}

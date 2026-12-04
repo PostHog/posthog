@@ -126,24 +126,25 @@ def test_withdrawn_evidence_can_retire_a_dependent_fact(topic_state: dict[str, A
     ("action", "held"),
     [({}, True), ({"depends_on_facts": ["under_review"]}, True), ({"depends_on_facts": ["independent"]}, False)],
 )
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
 def test_active_or_queued_fact_review_holds_only_dependent_actions(
-    topic_state: dict[str, Any], action: dict[str, Any], held: bool
+    topic_state: dict[str, Any], action: dict[str, Any], held: bool, queued: bool, stale: bool
 ) -> None:
     _apply(topic_state, "AddFact", fact=_fact("independent"))
     _apply(topic_state, "AddFact", fact=_fact("under_review"))
+    if not stale:
+        _apply(topic_state, "AddFact", fact=_fact("rival"))
+    question = {
+        "suggestions": [{"ResolveFacts": {"changed": "under_review", "other": "rival", "resolution": "KeepBoth"}}]
+    }
     topic_state["threads"] = [
         {
-            "state": "Sorting",
-            "pending_questions": [
-                {
-                    "suggestions": [
-                        {"ResolveFacts": {"changed": "under_review", "other": "rival", "resolution": "KeepBoth"}}
-                    ]
-                }
-            ],
+            "state": "Sorting" if queued else {"NeedsYou": question},
+            "pending_questions": [question] if queued else [],
         }
     ]
-    if held:
+    if held and not stale:
         with pytest.raises(ValidationError, match="Resolve the disputed evidence"):
             context.check_action_evidence(topic_state, action)
     else:

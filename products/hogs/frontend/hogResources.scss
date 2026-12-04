@@ -1,101 +1,3 @@
-.HogsSources h3 {
-    margin: 0 0 7px;
-    font-size: 13px;
-    font-weight: 600;
-}
-
-.HogsSourceGroup {
-    overflow: hidden;
-    background: color-mix(in sRGB, currentColor 3%, transparent);
-    border-radius: 12px;
-}
-
-.HogsSourceGroup + h3 {
-    margin-top: 18px;
-}
-
-.HogsSourceRow {
-    position: relative;
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    width: 100%;
-    min-height: 60px;
-    padding: 10px 16px;
-    text-align: left;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-}
-
-.HogsSourceRow + .HogsSourceRow::before {
-    position: absolute;
-    inset: 0 16px auto;
-    height: 1px;
-    content: '';
-    background: color-mix(in sRGB, currentColor 7%, transparent);
-}
-
-.HogsSourceRow:hover {
-    background: color-mix(in sRGB, currentColor 3%, transparent);
-}
-
-.HogsSourceRow > span:last-child,
-.HogsSourceRow > svg:last-child {
-    margin-left: auto;
-    color: var(--muted-foreground);
-}
-
-.HogsSourceRow strong {
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 18px;
-}
-
-.HogsSourceRow small {
-    margin-top: 2px;
-    font-size: 12px;
-    line-height: 17px;
-}
-
-.HogsSourceIcon {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    background: var(--hogs-paper);
-    border-radius: 8px;
-}
-
-.HogsSourceIcon svg,
-.HogsSourceIcon img {
-    width: 16px;
-    height: 16px;
-    object-fit: contain;
-}
-
-.HogsSources__heading {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: flex-start;
-    margin: 0 0 36px;
-}
-
-.HogsSources__heading h2 {
-    margin: 0 0 4px;
-    font-size: 18px;
-    font-weight: 600;
-    line-height: 24px;
-}
-
-.HogsSources__heading p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted-foreground);
-}
-
 .HogsDesk__page:has(> .HogsFiles .HogsFiles__preview) {
     padding: 0;
     overflow: hidden;
@@ -356,11 +258,6 @@
     opacity: 1;
 }
 
-.HogsSourceRow > svg:last-child {
-    width: 14px;
-    height: 14px;
-}
-
 .HogsFiles__empty {
     display: grid;
     justify-items: center;
@@ -401,25 +298,6 @@
     .HogsDesk__bar .HogsDesk__detail {
         min-width: 4em;
     }
-}
-
-.HogsSourceEmpty {
-    display: grid;
-    gap: 4px;
-    justify-items: center;
-    padding: 20px 16px;
-    font-size: 13px;
-    text-align: center;
-}
-
-.HogsSourceEmpty p {
-    margin: 0;
-    font-size: 12px;
-    color: var(--hogs-muted);
-}
-
-.HogsSources__heading a {
-    color: inherit;
 }
 
 .HogsFiles__preview .LemonMarkdown h1,

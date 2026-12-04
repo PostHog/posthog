@@ -111,17 +111,16 @@ const ComposerRoot = forwardRef<HTMLFormElement, ComposerRootProps>(function Com
     const generatedId = useId()
     const id = idProp ?? generatedId
 
+    const hasDraft = !!value.trim() || hasAttachments
     const sendDisabledReason = stopLoading
         ? 'Stopping…'
-        : !value.trim() && !hasAttachments
+        : !hasDraft
           ? 'Type a message first'
           : loading
             ? 'Sending…'
             : disabledReason
 
-    // While a turn is active with no drafted text, the send button becomes a Stop button (cancel the run)
-    // rather than a disabled "Type a message first" — a follow-up with text still sends/queues as usual.
-    const showStop = !!onStop && (stopLoading || (isTurnActive && !value.trim() && !hasAttachments && !loading))
+    const showStop = !!onStop && (stopLoading || (isTurnActive && !hasDraft && !loading))
 
     // Focuses the textarea when blocked, otherwise submits — shared by the native form submit and the
     // textarea keyboard shortcuts.

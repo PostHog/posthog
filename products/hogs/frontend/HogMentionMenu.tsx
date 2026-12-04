@@ -1,3 +1,4 @@
+import { useValues } from 'kea'
 import { type RefObject, useEffect, useState } from 'react'
 
 import { Button, MenuLabel } from '@posthog/quill'
@@ -5,27 +6,31 @@ import { Button, MenuLabel } from '@posthog/quill'
 import { COMPOSER_MENU_CLASS } from 'products/posthog_ai/frontend/api/composer'
 
 import { HogPortrait } from './HogPortrait'
-
-export interface HogMentionable {
-    id: string
-    name: string
-    icon?: { hedgehog: string; color?: string } | null
-}
+import { hogsLogic } from './hogsLogic'
 
 export function HogMentionMenu({
     text,
-    hogs,
+    project,
+    hog,
     textAreaRef,
     onSelect,
 }: {
     text: string
-    hogs: HogMentionable[]
+    project: number
+    hog: string
     textAreaRef: RefObject<HTMLTextAreaElement>
     onSelect: (text: string) => void
 }): JSX.Element | null {
+    const { hogs } = useValues(hogsLogic({ project }))
     const mention = /(^|\s)@([^@\n]*)$/.exec(text)
     const query = mention && !mention[2].endsWith(' ') ? mention[2].toLowerCase() : null
-    const matches = query === null ? [] : hogs.filter((hog) => hog.name.toLowerCase().includes(query)).slice(0, 6)
+    const matches =
+        query === null || !hogs
+            ? []
+            : Object.values(hogs)
+                  .map((snapshot) => snapshot.state.topic)
+                  .filter((topic) => topic.id !== hog && topic.name.toLowerCase().includes(query))
+                  .slice(0, 6)
     const [active, setActive] = useState(0)
     const [dismissedFor, setDismissedFor] = useState<string | null>(null)
     const visible = matches.length > 0 && dismissedFor !== text
@@ -33,11 +38,11 @@ export function HogMentionMenu({
 
     useEffect(() => setActive(0), [query])
 
-    const select = (hog: HogMentionable | undefined): void => {
-        if (!hog || !mention) {
+    const select = (name: string): void => {
+        if (!mention) {
             return
         }
-        onSelect(`${text.slice(0, mention.index + mention[1].length)}@${hog.name} `)
+        onSelect(`${text.slice(0, mention.index + mention[1].length)}@${name} `)
         textAreaRef.current?.focus()
     }
 
@@ -56,7 +61,7 @@ export function HogMentionMenu({
             } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
                 event.preventDefault()
                 event.stopPropagation()
-                select(matches[activeIndex])
+                select(matches[activeIndex].name)
             } else if (event.key === 'Escape') {
                 event.preventDefault()
                 event.stopPropagation()
@@ -89,7 +94,7 @@ export function HogMentionMenu({
                         className="w-full"
                         onMouseDown={(event) => event.preventDefault()}
                         onMouseEnter={() => setActive(index)}
-                        onClick={() => select(hog)}
+                        onClick={() => select(hog.name)}
                     >
                         <HogPortrait topic={hog} size={16} />
                         <span className="truncate">{hog.name}</span>
