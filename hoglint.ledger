@@ -369,7 +369,6 @@ core-internals	products.ai_observability.backend.activity_logging.prompt_activit
 core-internals	products.ai_observability.backend.api.metrics.llma_track_latency	posthog.api.llm_prompt	import	1
 core-internals	products.ai_observability.backend.api.personal_spend.PersonalSpendEUProxyViewSet	posthog.test.test_urls	import	1
 core-internals	products.ai_observability.backend.api.personal_spend.PersonalSpendEUProxyViewSet	posthog.urls	import	1
-core-internals	products.ai_observability.backend.api.proxy.LLMProxyViewSet	posthog.api.scope_resolution	dotted-path	1
 core-internals	products.ai_observability.backend.models.datasets.Dataset	posthog.hogql.database.schema.test.test_system_tables	import	1
 core-internals	products.ai_observability.backend.models.datasets.DatasetItem	posthog.hogql.database.schema.test.test_system_tables	import	1
 core-internals	products.ai_observability.backend.models.datasets.DatasetItemVersion	posthog.hogql.database.schema.test.test_system_tables	import	1
@@ -964,22 +963,7 @@ core-internals	products.cohorts.backend.static_reconciliation.reconcile_static_c
 core-internals	products.cohorts.backend.static_reconciliation.run_reconciliation_pass	posthog.tasks.calculate_cohort	import	1
 core-internals	products.conversations.backend.api.ai_context.validate_ai_context_conversations_settings	posthog.api.team.conversations_settings	import	1
 core-internals	products.conversations.backend.api.ai_reply_playbook.validate_playbook_conversations_settings	posthog.api.team.conversations_settings	import	1
-core-internals	products.conversations.backend.api.github_setup.GithubConnectView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.github_setup.GithubCreateIssueView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.github_setup.GithubDisconnectView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.github_setup.GithubReposView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.github_setup.GithubSelectReposView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.github_setup.GithubStatusView	posthog.api.scope_resolution	dotted-path	1
 core-internals	products.conversations.backend.api.internal.InternalTicketView	posthog.urls	import	1
-core-internals	products.conversations.backend.api.slack_channels.SlackChannelsView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.slack_oauth.SupportSlackAuthorizeView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.slack_oauth.SupportSlackDisconnectView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_channels.TeamsChannelsView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_channels.TeamsInstallAppView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_channels.TeamsSelectChannelView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_channels.TeamsTeamsView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_oauth.TeamsAuthorizeView	posthog.api.scope_resolution	dotted-path	1
-core-internals	products.conversations.backend.api.teams_oauth.TeamsDisconnectView	posthog.api.scope_resolution	dotted-path	1
 core-internals	products.conversations.backend.api.urls	posthog.urls	dotted-path	1
 core-internals	products.conversations.backend.models.assignment.TicketAssignment	posthog.hogql.database.schema.test.test_system_tables	import	1
 core-internals	products.conversations.backend.models.constants.AUTOMATED_UPDATE_SLACK_CHANNEL_IDS	posthog.api.team.conversations_settings	import	1
@@ -1878,7 +1862,6 @@ core-internals	products.signals.backend.temporal.agentic.scout_coordinator	posth
 core-internals	products.signals.backend.temporal.agentic.scout_scheduler	posthog.temporal.tests.ai.test_module_integrity	import	1
 core-internals	products.signals.backend.temporal.agentic.scout_trial_evaluation	posthog.temporal.tests.ai.test_module_integrity	import	1
 core-internals	products.signals.backend.temporal.summary.mark_report_failed_activity	posthog.temporal.common.test_scoped	import	1
-core-internals	products.signals.backend.views.SignalUserAutonomyConfigView	posthog.api.scope_resolution	dotted-path	1
 core-internals	products.skills.backend.tools.skills.ArchiveLLMSkillTool	ee.hogai.core.agent_modes.presets.ai_observability	import	1
 core-internals	products.skills.backend.tools.skills.CreateLLMSkillTool	ee.hogai.core.agent_modes.presets.ai_observability	import	1
 core-internals	products.skills.backend.tools.skills.GetLLMSkillFileTool	ee.hogai.chat_agent.toolkit	import	1
@@ -1970,7 +1953,6 @@ core-internals	products.tasks.backend.models.TaskRun	posthog.tasks.test.test_kil
 core-internals	products.tasks.backend.models.TaskRun	posthog.tasks.test.test_redispatch_orphaned_queued_task_runs	import	1
 core-internals	products.tasks.backend.models.TaskRun	posthog.tasks.test.test_task_run_state_metrics	import	1
 core-internals	products.tasks.backend.presentation.views.agent_egress.AgentEgressRegistrationView	posthog.urls	import	1
-core-internals	products.tasks.backend.presentation.views.api.LegacyDesktopAccessViewSet	posthog.api.scope_resolution	dotted-path	1
 core-internals	products.tasks.backend.presentation.views.artifact_preview.task_artifact_preview	posthog.urls	import	1
 core-internals	products.tasks.backend.presentation.views.gateway_generation_requests.gateway_generation_request	posthog.urls	import	1
 core-internals	products.tasks.backend.push_dispatcher.notify_task_run_completed	posthog.tasks.test.test_kill_stale_queued_task_runs	dotted-path	1

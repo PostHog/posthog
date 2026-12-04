@@ -21,6 +21,7 @@ from posthog.schema import ProductKey
 from posthog import cloud_utils
 from posthog.api import project_tags
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.scoped_related_fields import ProjectScopedPrimaryKeyRelatedField
 from posthog.api.shared import ProjectBackwardCompatBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
@@ -2399,6 +2400,7 @@ class ProjectViewSet(
         return UserPermissions(cast(User, self.request.user), team)
 
 
+@state_dependent_view(actions=("create",))
 class RootProjectViewSet(ProjectViewSet):
     # NOTE: We don't want people creating projects via the "current_organization" concept, but rather specify the org ID
     # in the URL - hence this is hidden from the API docs, but used in the app

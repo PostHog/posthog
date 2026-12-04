@@ -16,7 +16,7 @@ from django.db.models import Count
 from django.db.models.functions import Lower
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import URLResolver, get_resolver, include, path, resolve
+from django.urls import ResolverMatch, include, path, resolve
 from django.utils import timezone
 
 import structlog
@@ -36,7 +36,7 @@ from posthog.api.current_alias_deprecation import (
 )
 from posthog.api.request_scope import ScopeLevel, resolve_request_scope
 from posthog.api.routing import DefaultRouterPlusPlus, PathParameter, RouterRegistry, TeamAndOrgViewSetMixin
-from posthog.api.scope_resolution import STATE_DEPENDENT_VIEWS, reads_user_state, view_name
+from posthog.api.scope_resolution import reads_user_state, state_dependent_view
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -908,35 +908,106 @@ class TestCurrentAliasDeprecationHeaders(APIBaseTest):
 
 
 class TestStateDependentViews(SimpleTestCase):
-    def test_every_entry_names_a_routed_view(self) -> None:
-        routed: set[str] = set()
-        patterns = list(get_resolver().url_patterns)
-        while patterns:
-            pattern = patterns.pop()
-            if isinstance(pattern, URLResolver):
-                patterns.extend(pattern.url_patterns)
-                continue
-            name = view_name(pattern.callback)
-            routed.add(name)
-            routed.update(f"{name}.{action}" for action in (getattr(pattern.callback, "actions", None) or {}).values())
+    @parameterized.expand(
+        [
+            ("debug_ch_queries", "GET", "/api/debug_ch_queries/", True),
+            ("debug_ch_queries_action", "GET", "/api/debug_ch_queries/slowest_queries/", True),
+            ("root_project_create", "POST", "/api/projects/", True),
+            ("root_project_list", "GET", "/api/projects/", False),
+            ("organization_project_create", "POST", "/api/organizations/@current/projects/", False),
+            ("sdk_health", "GET", "/api/sdk_health/", True),
+            ("saml_metadata", "GET", "/api/saml/metadata/", True),
+            ("toolbar_entitlements", "GET", "/api/user/toolbar_entitlements/", True),
+            ("scene_personalisation", "POST", "/api/users/@me/scene_personalisation/", True),
+            ("user_retrieve", "GET", "/api/users/@me/", False),
+            ("get_toolbar_preloaded_flags", "GET", "/api/user/get_toolbar_preloaded_flags/", True),
+            ("prepare_toolbar_preloaded_flags", "POST", "/api/user/prepare_toolbar_preloaded_flags/", True),
+            ("redirect_to_site", "GET", "/api/user/redirect_to_site/", True),
+            ("redirect_to_website", "GET", "/api/user/redirect_to_website/", True),
+            ("user_facet_settings", "PATCH", "/api/user_facet_settings/@me/", True),
+            ("user_home_settings", "GET", "/api/user_home_settings/@me/", True),
+            ("codex", "GET", "/api/users/@me/integrations/codex/", True),
+            ("codex_connect", "POST", "/api/users/@me/integrations/codex/", False),
+            ("codex_destroy", "DELETE", "/api/users/@me/integrations/codex/", False),
+            ("user_integrations_list", "GET", "/api/users/@me/integrations/", False),
+            ("llm_proxy_completion", "POST", "/api/llm_proxy/completion/", True),
+            ("llm_proxy_models", "GET", "/api/llm_proxy/models/", True),
+            ("github_connect", "POST", "/api/conversations/v1/github/connect/", True),
+            ("github_create_issue", "POST", "/api/conversations/v1/github/create-issue/", True),
+            ("github_disconnect", "POST", "/api/conversations/v1/github/disconnect/", True),
+            ("github_repos", "GET", "/api/conversations/v1/github/repos/", True),
+            ("github_select_repos", "POST", "/api/conversations/v1/github/select-repos/", True),
+            ("github_status", "GET", "/api/conversations/v1/github/status/", True),
+            ("slack_channels", "GET", "/api/conversations/v1/slack/channels/", True),
+            ("slack_authorize", "POST", "/api/conversations/v1/slack/authorize/", True),
+            ("slack_disconnect", "POST", "/api/conversations/v1/slack/disconnect/", True),
+            ("teams_channels", "POST", "/api/conversations/v1/teams/channels/", True),
+            ("teams_install", "POST", "/api/conversations/v1/teams/install/", True),
+            ("teams_select_channel", "POST", "/api/conversations/v1/teams/select-channel/", True),
+            ("teams_teams", "GET", "/api/conversations/v1/teams/teams/", True),
+            ("teams_authorize", "POST", "/api/conversations/v1/teams/authorize/", True),
+            ("teams_disconnect", "POST", "/api/conversations/v1/teams/disconnect/", True),
+            ("signal_autonomy", "GET", "/api/users/@me/signal_autonomy/", True),
+            ("legacy_desktop_check_access", "GET", "/api/code/invites/check-access/", True),
+        ]
+    )
+    def test_routed_view_reads_user_state(self, _name: str, method: str, path: str, expected: bool) -> None:
+        request = RequestFactory().generic(method, path)
+        request.resolver_match = resolve(path)
 
-        assert sorted(STATE_DEPENDENT_VIEWS - routed) == []
+        assert reads_user_state(request, SimpleNamespace(data={})) is expected
 
     @parameterized.expand(
         [
             ("github_without_a_team", "github", {}, True),
+            ("github_with_a_none_team", "github", {"team_id": None}, True),
             ("github_with_a_blank_team", "github", {"team_id": ""}, True),
             ("github_with_a_team", "github", {"team_id": 5}, False),
+            ("github_with_team_zero", "github", {"team_id": 0}, False),
+            ("github_with_a_list_body", "github", [{"team_id": 5}], True),
+            ("slack_without_a_team", "slack", {"slack_team_id": "T1"}, True),
             ("slack_with_a_team", "slack", {"team_id": 5, "slack_team_id": "T1"}, False),
         ]
     )
     def test_integration_start_reads_user_state_only_without_a_team_in_the_body(
-        self, _name: str, provider: str, body: dict[str, Any], expected: bool
+        self, _name: str, provider: str, body: Any, expected: bool
     ) -> None:
         request = RequestFactory().post(f"/api/users/@me/integrations/{provider}/start/")
         request.resolver_match = resolve(request.path)
 
         assert reads_user_state(request, SimpleNamespace(data=body)) is expected
+
+
+@state_dependent_view()
+class _MarkedViewSet(viewsets.ViewSet):
+    def list(self, request: Request) -> Response:
+        return Response()
+
+    @state_dependent_view()
+    def retrieve(self, request: Request, pk: str) -> Response:
+        return Response()
+
+
+class _SubclassOfMarkedViewSet(_MarkedViewSet):
+    pass
+
+
+class TestStateDependentViewMarker(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("marked_class", _MarkedViewSet, "list", True),
+            ("marked_action", _MarkedViewSet, "retrieve", True),
+            ("subclass_of_marked_class", _SubclassOfMarkedViewSet, "list", False),
+            ("inherited_marked_action", _SubclassOfMarkedViewSet, "retrieve", False),
+        ]
+    )
+    def test_subclass_does_not_inherit_the_marker(
+        self, _name: str, view_class: type[viewsets.ViewSet], action_name: str, expected: bool
+    ) -> None:
+        request = RequestFactory().get("/")
+        request.resolver_match = ResolverMatch(view_class.as_view({"get": action_name}), args=(), kwargs={})
+
+        assert reads_user_state(request) is expected
 
 
 class TestResolveRequestScope(SimpleTestCase):

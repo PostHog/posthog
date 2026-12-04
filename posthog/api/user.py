@@ -65,6 +65,7 @@ from posthog.api.oauth.toolbar_service import (
 )
 from posthog.api.oauth.toolbar_views import redirect_to_toolbar_oauth_error
 from posthog.api.organization import OrganizationSerializer
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.services.flags_service import get_flags_from_service
 from posthog.api.shared import OrganizationBasicSerializer, OrganizationNotificationLockSerializer, TeamBasicSerializer
 from posthog.api.user_settings_viewset import CurrentUserLookupMixin
@@ -1631,6 +1632,7 @@ class UserViewSet(
 
         return Response(self.get_serializer(instance=instance).data)
 
+    @state_dependent_view()
     @action(methods=["POST"], detail=True)
     def scene_personalisation(self, request, **kwargs):
         instance = self.get_object()
@@ -2116,6 +2118,7 @@ class ToolbarOAuthRefreshView(APIView):
 toolbar_oauth_refresh = ToolbarOAuthRefreshView.as_view()
 
 
+@state_dependent_view()
 @session_auth_required
 def get_toolbar_preloaded_flags(request):
     """Retrieve cached feature flags for toolbar"""
@@ -2170,6 +2173,7 @@ class ToolbarEntitlementsErrorSerializer(serializers.Serializer):
     error = serializers.CharField(help_text="Why toolbar entitlements could not be retrieved.")
 
 
+@state_dependent_view()
 class ToolbarEntitlementsView(APIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [IsAuthenticated]
@@ -2198,6 +2202,7 @@ class ToolbarEntitlementsView(APIView):
 get_toolbar_entitlements = session_auth_required(ToolbarEntitlementsView.as_view())
 
 
+@state_dependent_view()
 @session_auth_required
 @require_http_methods(["POST"])
 def prepare_toolbar_preloaded_flags(request):
@@ -2255,6 +2260,7 @@ def prepare_toolbar_preloaded_flags(request):
         return JsonResponse({"error": "Invalid request"}, status=400)
 
 
+@state_dependent_view()
 @session_auth_required
 def redirect_to_site(request):
     # TODO: Now that toolbar uses OAuth, this endpoint mostly just redirects with toolbar params
@@ -2324,6 +2330,7 @@ def redirect_to_site(request):
         return redirect("{}#__posthog={}".format(app_url, state))
 
 
+@state_dependent_view()
 @session_auth_required
 def redirect_to_website(request):
     if is_impersonated(request):

@@ -10,6 +10,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from slack_sdk.errors import SlackApiError
 
+from posthog.api.scope_resolution import state_dependent_view
+
 from products.conversations.backend.support_slack_channels import (
     SupportSlackChannelsUnavailable,
     SupportSlackNotConfigured,
@@ -19,6 +21,7 @@ from products.conversations.backend.support_slack_channels import (
 logger = structlog.get_logger(__name__)
 
 
+@state_dependent_view()
 class SlackChannelsView(APIView):
     """Fetch Slack channels using the support bot token from env settings."""
 

@@ -59,6 +59,7 @@ from posthog.api.integration import github_rate_limited_response
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.auth import (
     InternalAPIAuthentication,
     OAuthAccessTokenAuthentication,
@@ -8536,6 +8537,7 @@ class SignalReportArtefactViewSet(
         )
 
 
+@state_dependent_view()
 class SignalUserAutonomyConfigView(APIView):
     """Per-user signal autonomy config (singleton keyed by user).
 

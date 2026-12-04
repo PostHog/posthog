@@ -11,6 +11,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.errors import CredentialsServiceFailure
 from posthog.credentials_service.instance_settings import get_many_or_instance_settings, get_or_instance_setting
@@ -81,6 +82,7 @@ def _error_response(next_path: str | None, error_message: str, status_code: int)
     return JsonResponse({"error": error_message}, status=status_code)
 
 
+@state_dependent_view()
 class SupportSlackAuthorizeView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -117,6 +119,7 @@ class SupportSlackAuthorizeView(APIView):
         return Response({"url": oauth_url})
 
 
+@state_dependent_view()
 class SupportSlackDisconnectView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 

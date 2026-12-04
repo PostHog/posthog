@@ -45,6 +45,7 @@ from posthog.schema import QuerySchemaRoot
 from posthog.api.mixins import validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.utils import ServerTimingsGathered
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
@@ -5522,6 +5523,7 @@ class LegacyDesktopAccessViewSet(viewsets.ViewSet):
     def get_permissions(self):
         return [IsAuthenticated()]
 
+    @state_dependent_view()
     @extend_schema(
         responses={
             200: OpenApiResponse(response=LegacyDesktopAccessResponseSerializer),
