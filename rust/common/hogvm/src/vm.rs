@@ -238,6 +238,7 @@ impl<'a> HogVM<'a> {
                 } else {
                     self.pop_stack()?
                 };
+                self.throw_frames.clear();
                 return self.finish(result);
             }
             Err(e) => return Err(e),
@@ -497,8 +498,17 @@ impl<'a> HogVM<'a> {
                 let result = self.pop_stack()?;
                 let last_frame = self.stack_frames.pop();
                 let Some(frame) = last_frame else {
+                    self.throw_frames.clear();
                     return self.finish(result);
                 };
+
+                while self
+                    .throw_frames
+                    .last()
+                    .is_some_and(|f| f.call_depth > self.stack_frames.len())
+                {
+                    self.throw_frames.pop();
+                }
 
                 // NOTE - this diverges from the TS impl
                 // if self.stack_frames.is_empty() {
@@ -1650,6 +1660,9 @@ impl<'a> HogVM<'a> {
 
         let mut throw_frames = Vec::with_capacity(snapshot.throw_stack.len());
         for t in &snapshot.throw_stack {
+            if t.call_stack_len > call_stack.len() {
+                continue;
+            }
             // callStackLen counts reference frames (root + our depth); recover our depth and the
             // chunk that depth ran in so we can restore catch_symbol.
             let call_depth = t.call_stack_len.saturating_sub(1);

@@ -612,6 +612,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/mcp-analytics',
     },
+    messaging: {
+        name: 'Transactional messages',
+        plural: 'transactional messages',
+        description: 'Sending push notifications and reading their status with a project secret key.',
+        group: 'Messaging',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/workflows/push-notifications',
+    },
     metrics: {
         name: 'Metrics',
         plural: 'metrics',

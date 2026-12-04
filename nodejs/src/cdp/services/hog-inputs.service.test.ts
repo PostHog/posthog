@@ -12,6 +12,7 @@ import { Hub, Team } from '~/types'
 
 import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
 import { createHogExecutionGlobals, createHogFunction, insertIntegration } from '../_tests/fixtures'
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from '../templates/compiler'
 import { HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { deadlineAfter } from '../utils/deadline'
@@ -930,6 +931,24 @@ describe('Hog Inputs', () => {
             expect(hogInputsService.acceptedAccessTokenPlaceholders(integrationId2)).toContain(inputs.auth.access_token)
         })
 
+        it('gives the Slack team member step only the integration id, also after a queued job resolves it', async () => {
+            hogFunction = createHogFunction({
+                ...hogFunction,
+                template_id: slackDmTeamMemberTemplate.id,
+                inputs: { slack_workspace: { value: integrationId1 } },
+                inputs_schema: [{ key: 'slack_workspace', type: 'integration', required: true }],
+            })
+
+            const built = await hogInputsService.buildInputs(hogFunction, globals)
+            const persisted = replaceIntegrationInputsWithRefs(built, (key, id) =>
+                signIntegrationRef(hub.encryptedFields, team.id, key, id)
+            )
+            const resolved = await hogInputsService.resolveIntegrationRefs(hogFunction, persisted)
+
+            expect(built.slack_workspace).toEqual({ $integration_id: integrationId1 })
+            expect(resolved.slack_workspace).toEqual({ $integration_id: integrationId1 })
+        })
+
         it('should coerce string results to booleans for boolean schema fields', async () => {
             hogFunction.inputs = {
                 is_enabled: {
@@ -1210,6 +1229,18 @@ describe('Hog Inputs', () => {
             const inputs = await hogInputsService.buildInputs(hogFunction, globals)
             const raw = `Logs & "Traces" <beta>`
             expect(inputs).toMatchObject({ title: `Try ${raw}`, body: raw, data: { url: `myapp://${raw}` } })
+        })
+
+        it('renders liquid in a Slack team member message without html escaping', async () => {
+            globals.event.properties.url = 'https://example.com/?a=1&b=2'
+            hogFunction.template_id = 'template-posthog-slack-dm-team-member'
+            hogFunction.inputs = {
+                text: { templating: 'liquid', value: 'Open {{ event.properties.url }}' },
+            }
+            hogFunction.inputs_schema = [{ key: 'text', type: 'string', required: true }]
+
+            const inputs = await hogInputsService.buildInputs(hogFunction, globals)
+            expect(inputs.text).toEqual('Open https://example.com/?a=1&b=2')
         })
 
         it('drops the editor design from a liquid email instead of rendering it', async () => {

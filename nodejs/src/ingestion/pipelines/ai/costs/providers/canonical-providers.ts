@@ -1,5 +1,5 @@
 // Auto-generated from the AI gateway cost export - Do not edit manually
-// Generated at: 2026-12-04 18:15:31 UTC
+// Generated at: 2026-12-04 18:19:47 UTC
 
 export type CanonicalProvider =
     | 'default'

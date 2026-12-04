@@ -63,7 +63,6 @@ export function WizardInstallStep(props: VariantProps): JSX.Element {
     const canContinue = props.installationComplete || (!!run && (wizardRunIsActive(run) || run.status === 'completed'))
     return (
         <WizardInstallShell
-            fullWidth={!!run}
             continueDisabledReason={canContinue ? undefined : 'Installation is not complete'}
             showSkip={!canContinue}
             props={props}
@@ -92,13 +91,11 @@ export function WizardInstallStep(props: VariantProps): JSX.Element {
 
 function WizardInstallShell({
     children,
-    fullWidth,
     continueDisabledReason,
     showSkip,
     props,
 }: {
     children: React.ReactNode
-    fullWidth: boolean
     continueDisabledReason: string | undefined
     showSkip: boolean
     props: VariantProps
@@ -124,7 +121,6 @@ function WizardInstallShell({
 
     return (
         <OnboardingStep
-            fullWidth={fullWidth}
             title={props.installTitle}
             stepKey={OnboardingStepKey.INSTALL}
             continueDisabledReason={continueDisabledReason}

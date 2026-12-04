@@ -139,6 +139,8 @@ class WizardRun(UUIDModel, TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     # we might want to have a log of task list changes,
     # so this fields holds what we consider to be the
     # latest and most correct snapshot of the task list
+    # The app a cloud run works in and the options its creator picks from. Null when the run asks nothing.
+    app_selection = models.JSONField(null=True, blank=True)
     tasks_snapshot = models.JSONField(null=True, blank=True)
     tasks_snapshot_updated_at = models.DateTimeField(null=True, blank=True)
 

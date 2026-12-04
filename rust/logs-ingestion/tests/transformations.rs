@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use common::record_from_js;
-use ingestion_framework::{IngestionOutputs, OutputMessage};
+use ingestion_framework_node_port::{IngestionOutputs, OutputMessage};
 use logs_ingestion::content_weights::StagedRecord;
 use logs_ingestion::js::{json_parse, JsValue};
 use logs_ingestion::pipeline::LogsTransformer;

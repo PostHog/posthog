@@ -43,6 +43,7 @@ The repository cache behind repository selection (`posthog/models/integration_re
 The branch picker serves its cached branch list at once. When the list is older than ten minutes, a background task lists the branches again on `BATCH`, waiting for the limiter's pace before each page. Only a repository with no cached list is listed inside the request.
 Workload identity looks up a repository's ID and exact name (source `workload_identity`) on `NORMAL`, because a person waits in the trusted workload settings or `hog ci setup`. It asks through the team's installation first, then identity-blind with PostHog's shared token, and reports a public repository only.
 Engineering analytics downloads one job's log (source `job_logs`) on `NORMAL` when a person opens that job in the CI explorer, and on `BATCH` in the scheduled failed-job log collection.
+Its daily test census downloads each connected repository's tarball (source `owners_census`) on `BATCH`, gated on the installation's budget. A shed download skips that repository until the next daily run.
 Code email source detection (source `transactional_email_source`) runs one exact code search per installation on `BATCH` after a team's code sends under a new `template_key`, then reads at most 20 candidate files per installation on `core`. A shed search does not link the key, and the task searches once more 50 minutes later. The same search runs on `NORMAL` when a person clicks **Find in GitHub** on the email's page and waits for the candidate files. A shed search there returns an error that asks them to try again in a minute.
 Stamphog reads the author-familiarity blame and history (GraphQL) and the pull request's commit messages on `BATCH`, because both signals are advisory: a shed call leaves them out of that review.
 Its merge base read (compare) stays on `CRITICAL`, because the review checkout needs it.
@@ -90,6 +91,7 @@ The `github-api-calls-go-through-egress` semgrep rule reads the URL argument onl
 Some callers have no installation in scope.
 The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (error tracking's public-repo path is the other).
 These record the counter only, under an empty `installation_id`, and skip both the limiter and the gauges.
+`GitHubClient` sets `unscoped_calls_skip_gate` for them; a gated client without it refuses a call with no scope.
 The counter still sums correctly, but identity-blind callers are **not distinguishable from one another**: every PAT lands on the same empty series, and writing headroom to a shared empty gauge would let unrelated tokens clobber each other.
 
 The scope line:

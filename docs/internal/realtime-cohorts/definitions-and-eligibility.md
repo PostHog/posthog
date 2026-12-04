@@ -103,6 +103,7 @@ The API serializer sets `cohort_type = 'realtime'` when all of the following hol
 The cohort API reports which of these kept a `daily` cohort off realtime, as its `realtime.reason` ([what readiness unlocks](completion-and-readiness.md#in-django)).
 The decision does not cover the processor's time range rules, so a cohort can be typed realtime and still have a criterion the pipeline drops for its window.
 The cohort API reports that case as `realtime.reason: unsupported_time_range` on an `off` or `needs_attention` cohort, and a turn-on of an `off` cohort refuses it.
+The decision does not cover a negated root either, which the API reports as `realtime.reason: negated_criteria` in the same states.
 
 A sliding window counts by its length, with a month as 30 days and a year as 365, the same lengths the Rust evaluator uses.
 An absolute start date counts from its written date to the team's current day, and a range with only an end date always counts as too long.
@@ -338,6 +339,9 @@ Django marks these shapes `realtime`, and Rust excludes them:
 - a cohort reference when cascades are disabled.
 
 Such a cohort gets `cohort_type = 'realtime'`, is loaded into the catalog, and produces no membership.
+A turn-on refuses the first three shapes.
+The cohort API reports a negated root as [`realtime.reason`](#the-realtime-decision) `negated_criteria` and a window Rust cannot represent as `unsupported_time_range`.
+It reports no reason for an empty group.
 Keep this in mind when a realtime cohort appears to match nobody.
 The `cohort_eligibility_total{class}` metric counts every loaded cohort by class, and an excluded class names its reason, for example `excluded_top_level_negation`.
 Both the processor and the seeder emit it, so filter by job.

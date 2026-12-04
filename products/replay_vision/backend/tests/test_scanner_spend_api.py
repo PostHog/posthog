@@ -16,7 +16,6 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -44,6 +43,7 @@ from products.replay_vision.backend.tests.helpers import (
     mark_edited_and_swept,
     snapshot_for as _snapshot_for,
 )
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 RECENT_RECORDINGS_PROBE = "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
 
@@ -556,6 +556,31 @@ class TestScannerSpend(_VisionAPITestCase):
 
         self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
         self.assertEqual(by_name["matching"]["status"], "running")
+
+    def test_a_never_edited_scanner_that_matched_nothing_reports_never_matched(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("no_matches", "never_matched"))
+
+    def test_an_edited_scanner_with_no_version_change_date_is_never_checked_for_matches(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None, scanner_version=2)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True), CaptureQueriesContext(connection) as queries:
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("running", None))
+        self.assertFalse([q for q in queries if "jsonb_typeof" in q["sql"]])
 
     @parameterized.expand(
         [

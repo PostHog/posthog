@@ -1,4 +1,4 @@
-import { LemonButton, Link } from '@posthog/lemon-ui'
+import { Link } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 
@@ -7,6 +7,7 @@ import {
     type ClusterRunSummaryApi,
     type LatestClusterRunApi,
 } from '../../../generated/api.schemas'
+import { SetupState } from '../../shared/components/SetupState'
 import { HomeSection } from './HomeSection'
 import { HomeSectionMessage } from './HomeSectionMessage'
 import { HomeSectionRetry } from './HomeSectionRetry'
@@ -21,13 +22,22 @@ export interface TopTopicsSectionProps {
     clusterHref: (clusterId: number) => string
     viewAllHref: string
     setupHref: string
+    docsUrl: string
 }
 
 const SKELETON_ROWS = 4
 
+const EXAMPLE_TOPICS = [
+    { id: 1, title: 'Backing up photos before hibernation', share: 0.31 },
+    { id: 2, title: 'Sharing foraging maps with family', share: 0.22 },
+    { id: 3, title: 'Restoring a deleted burrow plan', share: 0.14 },
+    { id: 4, title: 'Upgrading to a bigger plan', share: 0.09 },
+    { id: 5, title: 'Storage for night-time videos', share: 0.06 },
+]
+
 function runLabel(run: ClusterRunSummaryApi): string {
     const days = run.windowDays
-    return `Latest run · ${dayjs(run.ranAt).format('MMM D, YYYY')} · last ${days} ${days === 1 ? 'day' : 'days'}`
+    return `Latest run of ${run.jobName} · ${dayjs(run.ranAt).format('MMM D, YYYY')} · last ${days} ${days === 1 ? 'day' : 'days'}`
 }
 
 function percentage(share: number): string {
@@ -44,17 +54,12 @@ function TopicRow({
     title: string
     share: number
     topShare: number
-    href: string
+    /** Null for an example row, which links nowhere and carries no data-attr. */
+    href: string | null
 }): JSX.Element {
     const width = topShare > 0 ? (share / topShare) * 100 : 0
-    return (
-        <Link
-            to={href}
-            subtle
-            className="flex min-w-0 flex-col gap-1 rounded p-1 hover:bg-surface-secondary"
-            // pinned: data-attrs feed autocapture; dashboards and tests find the row by this value
-            data-attr="home-topic-row"
-        >
+    const content = (
+        <>
             <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="min-w-0 truncate" title={title}>
                     {title}
@@ -66,15 +71,48 @@ function TopicRow({
                     <div
                         className="h-1 rounded bg-accent"
                         style={{ width: `${width}%` }}
-                        data-attr="home-topic-row-bar"
+                        data-attr={href === null ? undefined : 'home-topic-row-bar'}
                     />
                 ) : null}
             </div>
+        </>
+    )
+    if (href === null) {
+        return <div className="flex min-w-0 flex-col gap-1 p-1">{content}</div>
+    }
+    return (
+        <Link
+            to={href}
+            subtle
+            className="flex min-w-0 flex-col gap-1 rounded p-1 hover:bg-surface-secondary"
+            // pinned: data-attrs feed autocapture; dashboards and tests find the row by this value
+            data-attr="home-topic-row"
+        >
+            {content}
         </Link>
     )
 }
 
-function Body({ latest, loading, failure, onRetry, clusterHref, setupHref }: TopTopicsSectionProps): JSX.Element {
+function ExampleTopics(): JSX.Element {
+    const topShare = Math.max(...EXAMPLE_TOPICS.map((topic) => topic.share))
+    return (
+        <div className="flex flex-col gap-1">
+            {EXAMPLE_TOPICS.map((topic) => (
+                <TopicRow key={topic.id} title={topic.title} share={topic.share} topShare={topShare} href={null} />
+            ))}
+        </div>
+    )
+}
+
+function Body({
+    latest,
+    loading,
+    failure,
+    onRetry,
+    clusterHref,
+    setupHref,
+    docsUrl,
+}: TopTopicsSectionProps): JSX.Element {
     if (failure === 'forbidden') {
         return <HomeSectionMessage text="You don't have access to topics" />
     }
@@ -93,21 +131,34 @@ function Body({ latest, loading, failure, onRetry, clusterHref, setupHref }: Top
     }
     if (latest.status === LatestClusterRunStatusApi.NotSetUp) {
         return (
-            <HomeSectionMessage text="Not set up">
-                <LemonButton
-                    size="xsmall"
-                    type="primary"
-                    to={setupHref}
+            <SetupState
+                title="See what people ask your AI about"
+                description="Clusters group your traces by topic once a day. Set them up and your top topics show here."
+                primaryAction={{
+                    label: 'Set up clusters',
+                    to: setupHref,
                     // pinned: data-attrs feed autocapture; dashboards find the link by this value
-                    data-attr="home-topics-set-up"
-                >
-                    Set up clusters
-                </LemonButton>
-            </HomeSectionMessage>
+                    'data-attr': 'home-topics-set-up',
+                }}
+                secondaryAction={{
+                    label: 'Learn more',
+                    to: docsUrl,
+                    targetBlank: true,
+                    'data-attr': 'home-topics-learn-more',
+                }}
+                example={<ExampleTopics />}
+            />
         )
     }
     if (latest.status === LatestClusterRunStatusApi.NoRun || !latest.run) {
-        return <HomeSectionMessage text="No cluster run yet" />
+        return (
+            <SetupState
+                title="No topics yet"
+                description="Clusters run once a day and need enough recent traces to find topics. Your topics show here once a run finds them."
+                secondaryAction={{ label: 'Go to clusters', to: setupHref, 'data-attr': 'home-topics-go-to-clusters' }}
+                example={<ExampleTopics />}
+            />
+        )
     }
     const { clusters } = latest.run
     if (clusters.length === 0) {

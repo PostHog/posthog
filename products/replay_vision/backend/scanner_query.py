@@ -25,10 +25,10 @@ from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
-from posthog.session_recordings.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 
 from products.actions.backend.facade.api import existing_action_ids, readable_action_ids
 from products.cohorts.backend.models.cohort import Cohort
+from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
