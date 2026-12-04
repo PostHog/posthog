@@ -453,6 +453,7 @@ export interface PostHogPermissionErrorOptions {
     url: string
     method: string
     remediation?: string | undefined
+    reason?: string | undefined
 }
 
 /**
@@ -468,6 +469,7 @@ export class PostHogPermissionError extends Error {
     public readonly url: string
     public readonly method: string
     public readonly remediation: string | undefined
+    public readonly reason: string | undefined
 
     constructor(options: PostHogPermissionErrorOptions) {
         const message = options.missingScope
@@ -481,6 +483,7 @@ export class PostHogPermissionError extends Error {
         this.url = options.url
         this.method = options.method
         this.remediation = options.remediation
+        this.reason = options.reason
     }
 
     get requiredScopes(): string[] | undefined {
@@ -506,22 +509,18 @@ export function wrapError(message: string, cause: unknown): Error {
 
 const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authenticate-with-the-posthog-api'
 
-// The backend sends these details when the user's organization role does not give the billing access that an
-// endpoint needs. Another call does not change the role, so the agent must stop calling the billing tools that need
-// it. Other billing denials, such as a project filter outside the user's projects, stay on the generic path because
-// the agent can change the request and try again.
-const BILLING_ROLE_DENIALS = [
-    {
-        detail: 'does not have access to billing usage and spend for this organization',
-        stopInstruction:
-            'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again in this conversation. Billing tools that any member can read still work.',
-    },
-    {
-        detail: 'does not have billing access for this organization',
-        stopInstruction:
-            'Do not call billing-overview-get, or other billing tools that need full billing access, again in this conversation.',
-    },
-]
+// Keyed by the reasons `BillingRoleDenied` in ee/api/billing.py sends. Another call does not change a role, so the
+// agent stops. A billing denial with no reason, such as a project filter, stays generic because a retry can succeed.
+const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
+    [
+        'billing_usage_spend_access_required',
+        'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again in this conversation. Billing tools that any member can read still work.',
+    ],
+    [
+        'billing_access_required',
+        'Do not call billing-overview-get, or other billing tools that need full billing access, again in this conversation.',
+    ],
+])
 
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
     const callTarget =
@@ -554,16 +553,14 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
         ].join('\n')
     }
 
-    const billingDenial = formatSafeRequestTarget(error.url).includes('/billing/')
-        ? BILLING_ROLE_DENIALS.find(({ detail }) => error.detail.includes(detail))
-        : undefined
-    if (billingDenial) {
+    const billingStopInstruction = error.reason ? BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS.get(error.reason) : undefined
+    if (billingStopInstruction) {
         return [
             'PostHog API permission denied',
             '',
             `The request to ${callTarget} was rejected with HTTP 403. Your PostHog user's role in this organization does not give this billing access. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
             '',
-            `${billingDenial.stopInstruction} The tool descriptions say which access each tool needs. Call these tools again only if the user says that their access changed.`,
+            `${billingStopInstruction} The tool descriptions say which access each tool needs. Call these tools again only if the user says that their access changed.`,
             '',
             'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role. You can ask the user one time if they can give you the billing figures they need.',
         ].join('\n')

@@ -112,39 +112,41 @@ describe('formatPermissionErrorMessage', () => {
 
     it.each([
         [
-            'https://us.posthog.com/api/billing/usage/?usage_types=events',
-            'Your PostHog user does not have access to billing usage and spend for this organization. Ask someone with billing access to run this or update your role.',
+            'billing_usage_spend_access_required',
             'Do not call billing-usage-get, billing-spend-get, billing-overview-get',
         ],
         [
-            'https://us.posthog.com/api/billing/',
-            'Your PostHog user does not have billing access for this organization. Ask someone with billing access to run this or update your role.',
+            'billing_access_required',
             'Do not call billing-overview-get, or other billing tools that need full billing access',
         ],
-    ])(
-        'tells the agent to stop calling billing tools after a billing role denial on %s',
-        (url, detail, stopInstruction) => {
-            const text = formatPermissionErrorMessage(new PostHogPermissionError({ detail, url, method: 'GET' }))
+    ])('tells the agent to stop calling billing tools after a %s denial', (reason, stopInstruction) => {
+        const text = formatPermissionErrorMessage(
+            new PostHogPermissionError({
+                detail: 'Any wording the backend chooses.',
+                url: 'https://us.posthog.com/api/billing/usage/',
+                method: 'GET',
+                reason,
+            })
+        )
 
-            expect(text).toContain(stopInstruction)
-            expect(text).toContain('someone with billing access in this organization')
-            expect(text).not.toContain('have access to this project')
-        }
-    )
+        expect(text).toContain(stopInstruction)
+        expect(text).toContain('someone with billing access in this organization')
+        expect(text).not.toContain('have access to this project')
+    })
 
     it.each([
-        [
-            'a billing project filter denial',
-            'https://us.posthog.com/api/billing/usage/',
-            'The requested projects are not available to this PostHog user or token. Adjust the project filter or ask someone with billing access to run this.',
-        ],
-        [
-            'a billing role denial outside a billing endpoint',
-            'https://us.posthog.com/api/projects/47074/',
-            'Your PostHog user does not have billing access for this organization. Ask someone with billing access to run this or update your role.',
-        ],
-    ])('keeps %s retryable', (_name, url, detail) => {
-        const text = formatPermissionErrorMessage(new PostHogPermissionError({ detail, url, method: 'GET' }))
+        ['no reason, such as a billing project filter denial', undefined],
+        ['a reason the MCP does not know', 'some_future_reason'],
+        ['a reason that names an Object prototype key', 'constructor'],
+    ])('keeps a denial with %s retryable', (_name, reason) => {
+        const text = formatPermissionErrorMessage(
+            new PostHogPermissionError({
+                detail: 'Your PostHog user does not have billing access for this organization.',
+                url: 'https://us.posthog.com/api/billing/usage/',
+                method: 'GET',
+                reason,
+            })
+        )
 
         expect(text).toContain('Verify that your API key')
         expect(text).not.toContain('Do not call')
@@ -327,38 +329,51 @@ describe('ApiClient fetchJson on 403 permission_denied', () => {
         vi.unstubAllGlobals()
     })
 
-    it('still throws PostHogPermissionError when no scope is present in detail', async () => {
-        const body = JSON.stringify({
-            type: 'authentication_error',
-            code: 'permission_denied',
-            detail: 'You do not have access to this team.',
-            attr: null,
-        })
-        const mockFetch = vi.fn().mockResolvedValue(
-            new Response(body, {
-                status: 403,
-                statusText: 'Forbidden',
-                headers: { 'Content-Type': 'application/json' },
+    it.each([
+        { label: 'no extra', extra: undefined, reason: undefined },
+        {
+            label: 'a billing role reason',
+            extra: { reason: 'billing_access_required' },
+            reason: 'billing_access_required',
+        },
+        { label: 'a non-string reason', extra: { reason: 42 }, reason: undefined },
+    ])(
+        'still throws PostHogPermissionError when no scope is present in detail, with $label',
+        async ({ extra, reason }) => {
+            const body = JSON.stringify({
+                type: 'authentication_error',
+                code: 'permission_denied',
+                detail: 'You do not have access to this team.',
+                attr: null,
+                ...(extra ? { extra } : {}),
             })
-        )
-        vi.stubGlobal('fetch', mockFetch)
+            const mockFetch = vi.fn().mockResolvedValue(
+                new Response(body, {
+                    status: 403,
+                    statusText: 'Forbidden',
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            )
+            vi.stubGlobal('fetch', mockFetch)
 
-        const client = new ApiClient({
-            apiToken: 'phx_test',
-            baseUrl: 'https://us.posthog.com',
-        })
+            const client = new ApiClient({
+                apiToken: 'phx_test',
+                baseUrl: 'https://us.posthog.com',
+            })
 
-        const result = await client.users().me()
+            const result = await client.users().me()
 
-        expect(result.success).toBe(false)
-        if (result.success) {
-            throw new Error('expected failure')
+            expect(result.success).toBe(false)
+            if (result.success) {
+                throw new Error('expected failure')
+            }
+            expect(result.error).toBeInstanceOf(PostHogPermissionError)
+            expect((result.error as PostHogPermissionError).missingScope).toBeUndefined()
+            expect((result.error as PostHogPermissionError).reason).toBe(reason)
+
+            vi.unstubAllGlobals()
         }
-        expect(result.error).toBeInstanceOf(PostHogPermissionError)
-        expect((result.error as PostHogPermissionError).missingScope).toBeUndefined()
-
-        vi.unstubAllGlobals()
-    })
+    )
 
     it('leaves non-permission 403s on the existing error path', async () => {
         const body = 'forbidden'
