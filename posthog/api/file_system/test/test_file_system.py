@@ -2531,6 +2531,34 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         destination.refresh_from_db()
         self.assertEqual((destination.deleted, destination.enabled), (False, enabled))
 
+    @parameterized.expand([("another geoip enabled", True, False), ("another geoip paused", False, True)])
+    def test_undo_delete_restores_a_second_geoip_transformation_paused(self, _name, other_enabled, restored_enabled):
+        HogFunction.objects.create(
+            team=self.team,
+            type=HogFunctionType.TRANSFORMATION,
+            template_id="template-geoip",
+            hog="return event",
+            enabled=other_enabled,
+        )
+        restored = HogFunction.objects.create(
+            team=self.team,
+            type=HogFunctionType.TRANSFORMATION,
+            template_id="plugin-posthog-plugin-geoip",
+            hog="return event",
+            enabled=False,
+            deleted=True,
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/file_system/undo_delete/",
+            {"items": [{"type": "hog_function/transformation", "ref": str(restored.id)}]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        restored.refresh_from_db()
+        self.assertEqual((restored.deleted, restored.enabled), (False, restored_enabled))
+
     @parameterized.expand(
         [
             ("delete", "restricted", status.HTTP_403_FORBIDDEN),

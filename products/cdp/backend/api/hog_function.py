@@ -65,6 +65,7 @@ from products.cdp.backend.internal_events import (
 )
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import (
+    GEOIP_TEMPLATE_IDS,
     MAX_EXECUTION_ORDER,
     TYPES_THAT_CAN_RERUN,
     TYPES_WITH_EXECUTION_ORDER,
@@ -120,7 +121,6 @@ MAX_ENABLED_FUNCTIONS_PER_TEAM_BY_TYPE = {
     HogFunctionType.TRANSFORMATION: MAX_TRANSFORMATIONS_PER_TEAM,
     HogFunctionType.TRANSFORMATION_LOG: MAX_LOG_TRANSFORMATIONS_PER_TEAM,
 }
-GEOIP_TEMPLATE_IDS = ("template-geoip", "plugin-posthog-plugin-geoip")
 
 # Gates creation of log transformations while the feature rolls out; sync with
 # FEATURE_FLAGS.LOGS_TRANSFORMATIONS on the frontend
