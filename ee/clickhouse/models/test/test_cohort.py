@@ -24,8 +24,8 @@ from posthog.constants import AvailableFeature
 from posthog.models.team import Team
 from posthog.test.persons import create_person, delete_person, update_person
 
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
-from products.access_control.backend.property_access_control import PropertyAccessLevel
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.sql import GET_COHORTPEOPLE_BY_COHORT_ID, GET_STATIC_COHORTPEOPLE_BY_COHORT_ID
@@ -200,8 +200,8 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
         email = PropertyDefinition.objects.create(
             team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
         )
-        PropertyAccessControl.objects.create(
-            team=self.team, property_definition=email, access_level=PropertyAccessLevel.NONE.value
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=email.id, access_level=PropertyAccessLevel.NONE.value
         )
         staff = create_person(team_id=self.team.pk, distinct_ids=["1"], properties={"email": "jane@example.com"})
         create_person(team_id=self.team.pk, distinct_ids=["2"], properties={"email": "joe@example.org"})

@@ -316,7 +316,6 @@ class HogQLCohortQuery:
             limit_context=LimitContext.COHORT_CALCULATION,
             settings=HogQLGlobalSettings(),
             user=user,
-            bypass_warehouse_access_control=bypass_warehouse_access_control,
             context=HogQLContext(
                 team_id=self.team.pk,
                 user=user,

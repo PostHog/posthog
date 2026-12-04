@@ -1435,7 +1435,7 @@ def build_static_cohort_filters_query(cohort: Cohort, *, team: Team) -> tuple[st
     # it's being populated for the first time, so we evaluate the criteria rather than reading the
     # (still-empty) static cohort table — HogQLCohortQuery builds from cohort.properties regardless of is_static.
     # SECURITY-SENSITIVE: background population of a saved, team-owned definition with no acting
-    # user - warehouse access is enforced when the definition is saved (CohortSerializer).
+    # user - warehouse and property access are enforced when the definition is saved (CohortSerializer).
     cohort_query, hogql_context = hogql_cohort_subquery_sql(
         cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
     )
