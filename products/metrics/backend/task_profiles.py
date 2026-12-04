@@ -78,7 +78,6 @@ DASHBOARD_IMPORT = TaskProfile(
     inactivity_minutes=10,
     tool_call_minutes=None,
     max_wake_minutes=180,
-    # PostHog pays for the import. The daily limit in the importer bounds what one project can spend.
     billing_product="background_agents",
     bills_compute=False,
     max_cost_usd=None,

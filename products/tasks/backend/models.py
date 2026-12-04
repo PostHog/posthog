@@ -578,8 +578,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             OriginProduct.SLACK,
             # Internal business-knowledge sandbox runs. Only that product's sandbox endpoint sets it.
             OriginProduct.BUSINESS_KNOWLEDGE,
-            # Maps to the internally funded `background_agents` gateway product, so a forged origin would be
-            # free model access. Only the metrics dashboard import sets it, behind its daily limit.
+            # Maps to the unbilled `background_agents` gateway product. Only the metrics dashboard import sets it.
             OriginProduct.METRICS_IMPORT,
             # Owns the docs repository branch it pushes to. Only the knowledge writer intake sets it.
             OriginProduct.KNOWLEDGE_WRITER,

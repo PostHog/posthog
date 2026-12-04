@@ -155,7 +155,6 @@ RECENT_IMPORTS_WINDOW = dt.timedelta(days=7)
 MAX_RECENT_IMPORTS = 20
 MAX_LAYOUT_ROUNDS = 3
 # PostHog pays for the agent, so a project gets this many agent imports in each window.
-# An import that needs no agent does not count.
 FREE_AGENT_IMPORTS_PER_DAY = 5
 FREE_AGENT_IMPORTS_WINDOW = dt.timedelta(days=1)
 
