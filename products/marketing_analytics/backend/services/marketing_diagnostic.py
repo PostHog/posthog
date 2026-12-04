@@ -19,6 +19,7 @@ from posthog.models.user import User
 from posthog.sync import database_sync_to_async
 
 from products.marketing_analytics.backend.services.attribution_health import (
+    DEFAULT_LOOKBACK_DAYS,
     AttributionHealthEntry,
     AttributionHealthResponse,
     get_attribution_health,
@@ -102,6 +103,9 @@ class MarketingDiagnosticResponse:
     summary: str = ""
     conversion_goals: ConversionGoalsListResponse | None = None
     recommended_actions: list[RecommendedAction] = field(default_factory=list)
+    # Window behind the attribution counts and the diagnosis text. The attribution
+    # entries keep their `*_last_7d` field names for compatibility, but cover this window.
+    attribution_lookback_days: int = DEFAULT_LOOKBACK_DAYS
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -179,6 +183,7 @@ async def get_marketing_diagnostic(
         summary=summary,
         conversion_goals=goals,
         recommended_actions=top_actions,
+        attribution_lookback_days=attribution.lookback_days,
     )
 
 
@@ -204,7 +209,9 @@ def _build_integration_diagnostics(
         seen_keys.add(key)
         ds_entry = ds_by_source_type.get(source_type_str)
         attribution_entry = attribution_by_key.get(key)
-        diagnostics.append(_diagnose_one(source_type_str, key, ds_entry, attribution_entry))
+        diagnostics.append(
+            _diagnose_one(source_type_str, key, ds_entry, attribution_entry, lookback_days=attribution.lookback_days)
+        )
 
     # Surface attribution-only entries (events matching an integration the team
     # never connected) — that's the `events_only` corner case.
@@ -217,9 +224,15 @@ def _build_integration_diagnostics(
             (st for st, native in EXTERNAL_SOURCE_TYPE_TO_NATIVE.items() if NATIVE_TO_KEY[native] == key),
             key,
         )
-        diagnostics.append(_diagnose_one(source_type_str, key, None, attribution_entry))
+        diagnostics.append(
+            _diagnose_one(source_type_str, key, None, attribution_entry, lookback_days=attribution.lookback_days)
+        )
 
     return diagnostics
+
+
+def _window_label(lookback_days: int) -> str:
+    return "the last day" if lookback_days == 1 else f"the last {lookback_days} days"
 
 
 def _diagnose_one(
@@ -227,8 +240,11 @@ def _diagnose_one(
     key: NativeIntegration,
     ds: DataSourceHealthEntry | None,
     attr: AttributionHealthEntry | None,
+    *,
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
 ) -> IntegrationDiagnostic:
     display = display_name_for_key(key)
+    window = _window_label(lookback_days)
     actions: list[RecommendedAction] = []
 
     sync_ok = ds is not None and ds.connected and ds.last_sync_status == "ok"
@@ -256,7 +272,9 @@ def _diagnose_one(
             source_type=source_type_str,
             display_name=display,
             overall_status="not_connected",
-            diagnosis=f"{display} is not connected and no matching events with paid attribution were seen.",
+            diagnosis=(
+                f"{display} is not connected and no matching events with paid attribution were seen in {window}."
+            ),
             data_source=ds,
             attribution=attr,
             recommended_actions=[],
@@ -269,7 +287,7 @@ def _diagnose_one(
                 detail=(
                     f"Events with utm_source matching {display} include traffic with paid attribution "
                     f"({attr.events_matched_last_7d if attr else 0} matched, "
-                    f"{attr.events_unmatched_likely_yours_last_7d if attr else 0} likely-yours), "
+                    f"{attr.events_unmatched_likely_yours_last_7d if attr else 0} likely-yours in {window}), "
                     "but the platform is not connected. Connect it to enable cost/ROAS analysis."
                 ),
                 severity="warning",
@@ -340,7 +358,7 @@ def _diagnose_one(
             RecommendedAction(
                 title=f"Map UTM source variants to {display}",
                 detail=(
-                    f"{attr.events_unmatched_likely_yours_last_7d} events look like they belong to "
+                    f"{attr.events_unmatched_likely_yours_last_7d} events in {window} look like they belong to "
                     f"{display} (e.g. 'fb', 'facebook') but don't match exactly. Use suggest_utm_mappings to "
                     "propose custom_source_mappings entries, then add them at "
                     "/settings/environment-marketing-analytics#marketing-settings."
@@ -356,7 +374,7 @@ def _diagnose_one(
             overall_status="events_unmatched",
             diagnosis=(
                 f"{display} is syncing fine, but {attr.events_unmatched_likely_yours_last_7d} likely-{display} "
-                "events arrive with UTM values that don't match. Mapping them will fix attribution."
+                f"events in {window} arrived with UTM values that don't match. Mapping them will fix attribution."
             ),
             data_source=ds,
             attribution=attr,
@@ -368,8 +386,8 @@ def _diagnose_one(
             RecommendedAction(
                 title=f"Verify UTM tagging for {display}",
                 detail=(
-                    f"{display} is syncing fine but no events with matching utm_source arrived in the last 7 "
-                    "days. Check that ad URLs include the correct utm_source parameter, and that PostHog is "
+                    f"{display} is syncing fine but no events with matching utm_source arrived in {window}. "
+                    "Check that ad URLs include the correct utm_source parameter, and that PostHog is "
                     "capturing events on the landing pages."
                 ),
                 severity="warning",
@@ -382,8 +400,8 @@ def _diagnose_one(
             display_name=display,
             overall_status="events_broken",
             diagnosis=(
-                f"{display} is healthy on the data side but no UTM-matched events arrived in the last 7 "
-                "days. Either the platform isn't driving traffic, or UTMs aren't being captured."
+                f"{display} is healthy on the data side but no UTM-matched events arrived in {window}. "
+                "Either the platform isn't driving traffic, or UTMs aren't being captured."
             ),
             data_source=ds,
             attribution=attr,
@@ -397,7 +415,7 @@ def _diagnose_one(
         overall_status="healthy",
         diagnosis=(
             f"{display} is healthy: syncing on schedule and "
-            f"{attr.events_matched_last_7d if attr else 0} matched events in the last 7 days."
+            f"{attr.events_matched_last_7d if attr else 0} matched events in {window}."
         ),
         data_source=ds,
         attribution=attr,

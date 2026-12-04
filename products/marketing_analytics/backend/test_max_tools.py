@@ -344,10 +344,11 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
             summary="Healthy",
             conversion_goals=None,
             recommended_actions=[],
+            attribution_lookback_days=30,
         )
         result = _format_diagnostic_for_llm(response)
         # Must contain denominator phrasing — "matched N of M team events-with-utm_source"
-        assert "matched 750 of 1000 team events-with-utm_source" in result
+        assert "events (last 30d): matched 750 of 1000 team events-with-utm_source" in result
         # Must NOT emit a bare "matched_pct=75%"-only string without the denominator context
         assert "matched_pct=75.0%" not in result or "of" in result
 

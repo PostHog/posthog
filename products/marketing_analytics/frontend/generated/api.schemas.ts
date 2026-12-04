@@ -2234,11 +2234,11 @@ export interface AttributionHealthEntryApi {
     integration_key: string
     /** Human-readable integration name */
     display_name: string
-    /** Total events with any utm_source in the window */
+    /** Total events with any utm_source in the attribution lookback window, which is `attribution_lookback_days` on the diagnostic response. The `_last_7d` suffix is kept for compatibility and does not mean the window is 7 days. */
     events_with_utm_last_7d: number
-    /** Events whose utm_source matched this integration */
+    /** Events in the attribution lookback window whose utm_source matched this integration */
     events_matched_last_7d: number
-    /** Events that look like this integration's but don't match exactly */
+    /** Events in the attribution lookback window that look like this integration's but don't match exactly */
     events_unmatched_likely_yours_last_7d: number
     /**
      * Timestamp of the most recent matched event
@@ -2299,6 +2299,8 @@ export interface MarketingDiagnosticResponseApi {
     conversion_goals?: ConversionGoalsListResponseApi | null
     /** Top global recommended actions across all integrations */
     recommended_actions: RecommendedActionApi[]
+    /** Days of event history behind the attribution counts and the diagnosis text. Every attribution `*_last_7d` field covers this window, not a fixed 7 days. Sync fields such as `rows_last_7d` keep their own fixed windows. */
+    attribution_lookback_days: number
 }
 
 export interface GoalExplanationPeriodApi {

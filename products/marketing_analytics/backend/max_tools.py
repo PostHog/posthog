@@ -464,7 +464,7 @@ def _format_diagnostic_for_llm(response) -> str:
             attr = entry.attribution
             if attr is not None:
                 lines.append(
-                    f"- events: matched {attr.events_matched_last_7d} of "
+                    f"- events (last {response.attribution_lookback_days}d): matched {attr.events_matched_last_7d} of "
                     f"{attr.events_with_utm_last_7d} team events-with-utm_source ({attr.matched_pct}%), "
                     f"likely-yours-but-unmatched={attr.events_unmatched_likely_yours_last_7d}"
                 )

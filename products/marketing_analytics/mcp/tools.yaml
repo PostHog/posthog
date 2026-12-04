@@ -108,8 +108,10 @@ tools:
             overall_status (healthy / sync_broken / events_broken / events_unmatched / events_only /
             schema_misconfigured / not_connected), sync state, attribution state (UTM-tagged events arriving, matched vs
             likely-yours-but-unmatched), conversion goals with last-30d performance and misconfig flags, and recommended
-            next actions each pointing to the right follow-up tool. USE THIS TOOL FIRST whenever the user asks why
-            marketing analytics looks wrong, missing, or broken. Do NOT speculate about causes before calling this tool.
+            next actions each pointing to the right follow-up tool. Attribution counts cover the window returned in
+            attribution_lookback_days, even though their field names end in _last_7d. USE THIS TOOL FIRST whenever the
+            user asks why marketing analytics looks wrong, missing, or broken. Do NOT speculate about causes before
+            calling this tool.
         feature_flag: marketing-analytics-mcp
     marketing-analytics-explain-conversion-goal:
         operation: marketing_analytics_explain_conversion_goal_retrieve
