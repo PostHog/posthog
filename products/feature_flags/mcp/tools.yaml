@@ -396,9 +396,9 @@ tools:
             current one, and 422 when the activity log is missing entries needed to rebuild that version.
 
 
-            `version_number` is required. To read the current version, or to check that nobody changed the flag
-            since you read it, call `feature-flag-get-definition` and compare its `version`. To find out when a
-            change was made, use `feature-flags-activity-retrieve`.
+            `version_number` is required. To read the current version, or to check that nobody changed the flag since
+            you read it, call `feature-flag-get-definition` and compare its `version`. To find out when a change was
+            made, use `feature-flags-activity-retrieve`.
         param_overrides:
             id:
                 cast: string-int
