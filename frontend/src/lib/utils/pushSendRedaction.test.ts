@@ -28,6 +28,8 @@ describe('push send redaction', () => {
         ['the workflow list', '/api/projects/1/hog_flows/', BODY],
         ['an email send', '/api/projects/1/messaging/send/email/', BODY],
         ['the push numbers', '/api/projects/1/transactional_push_log/stats/', REDACTED],
+        ['the push log with a format suffix and a slash', '/api/projects/1/transactional_push_log.json/', REDACTED],
+        ['the email log with a format suffix and a slash', '/api/projects/1/transactional_email_log.json/', REDACTED],
         ['the email numbers', '/api/projects/1/transactional_email_log/stats/?date_from=-7d', BODY],
         ['the push page', '/api/projects/1/messaging_templates/push/', BODY],
     ])('redacts only the bodies of a push send: %s', (_name, name, body) => {
