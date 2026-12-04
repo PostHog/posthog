@@ -8,7 +8,6 @@ flag as it is now, so a window closes when it expires or when the flag leaves th
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from datetime import datetime, timedelta
 
 from posthog.constants import GROUP_TYPES_LIMIT
@@ -21,7 +20,7 @@ from products.feature_flags.backend.exposure_change import (
 )
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.edits import group_type_index
-from products.feature_flags.backend.flag_windows.history import FlagHistory
+from products.feature_flags.backend.flag_windows.history import FlagHistory, config_before
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.window import (
     CloseReason,
@@ -153,20 +152,18 @@ class _Tick:
             superseded = self._advance(history.flag_id, version.since, version.config)
             if version.activity_log_id in known_edits or not _has_group_column(version.config):
                 continue
-            previous = history.versions[index - 1].config if index else None
-            # A flag created in the range served nobody before.
-            before = previous if previous is not None else replace(version.config, active=False)
+            before = config_before(history.versions[index - 1].config if index else None, version.config)
             if _raises(before, version.config):
-                config_before = before
+                watched_from = before
             elif superseded is not None and _raises(superseded.successor_config_before, version.config):
-                config_before = superseded.successor_config_before
+                watched_from = superseded.successor_config_before
             else:
                 continue
             self._open(
                 flag_id=history.flag_id,
                 activity_log_id=version.activity_log_id,
                 edited_at=version.since,
-                config_before=config_before,
+                config_before=watched_from,
                 config_after=version.config,
                 previous=superseded.activity_log_id if superseded is not None else None,
             )
