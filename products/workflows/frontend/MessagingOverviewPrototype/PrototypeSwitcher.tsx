@@ -9,9 +9,8 @@ import { IconChevronLeft, IconChevronRight } from '@posthog/icons'
 export const PROTOTYPE_ENABLED = process.env.VITE_PROTOTYPE === '1'
 
 export const VARIANTS = [
-    { key: 'A', name: 'Impact & Performance Hub' },
-    { key: 'B', name: 'Message Studio' },
-    { key: 'C', name: 'Insights & Pulse First' },
+    { key: 'A1', name: 'Revamped Hub' },
+    { key: 'A2', name: 'Visual Signals' },
 ] as const
 export type VariantKey = (typeof VARIANTS)[number]['key']
 export type DataState = 'data' | 'empty'
@@ -21,9 +20,10 @@ const STATE_LABEL: Record<DataState, string> = { data: 'Has data', empty: 'No da
 export function usePrototypeParams(): { variant: VariantKey; state: DataState } {
     const { searchParams } = useValues(router)
     if (!PROTOTYPE_ENABLED) {
-        return { variant: 'A', state: 'data' }
+        return { variant: 'A1', state: 'data' }
     }
-    const variant = VARIANTS.find((v) => v.key === searchParams.variant)?.key ?? 'A'
+    const requested = searchParams.variant === 'A' ? 'A1' : searchParams.variant
+    const variant = VARIANTS.find((v) => v.key === requested)?.key ?? 'A1'
     const state: DataState = searchParams.state === 'empty' ? 'empty' : 'data'
     return { variant, state }
 }
@@ -80,7 +80,7 @@ export function PrototypeSwitcher(): JSX.Element | null {
                 <div className="flex min-w-48 flex-col items-center px-1 text-center leading-tight">
                     <span className="text-[10px] uppercase tracking-wider text-white/60">Prototype · Messaging</span>
                     <span className="text-sm font-semibold whitespace-nowrap">
-                        {current.key} ({current.name})
+                        {current.key} · {current.name}
                     </span>
                 </div>
                 <button type="button" aria-label="Next variant" className={iconButton} onClick={() => step(1)}>

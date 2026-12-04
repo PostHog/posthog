@@ -1,12 +1,13 @@
-// PROTOTYPE (throwaway): Variant A with no messages yet. Senders and a goal first, then three ways to start.
-import { IconBolt, IconCode, IconMegaphone } from '@posthog/icons'
+// PROTOTYPE (throwaway): the overview with no messages yet. Channels and a goal first, then three ways to start.
+import { IconCode, IconDecisionTree, IconMegaphone } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { GOAL_WINDOW_DAYS, LINKS } from '../prototypeData'
-import { GoalPicker } from '../shared/ControlsBar'
-import { SenderSetup } from '../shared/SenderSetup'
+import { LINKS } from '../prototypeData'
+import { ChannelSetup } from '../shared/ChannelSetup'
+import { usePrototypeState } from '../shared/PrototypeState'
 import { SendFromCodePanel } from '../shared/SendFromCodePanel'
 import { WaitingPreview } from '../shared/WaitingPreview'
+import { GoalInline } from './GoalInline'
 
 function Starter({
     icon,
@@ -45,25 +46,27 @@ function Starter({
 }
 
 export function HubEmpty(): JSX.Element {
+    const { window } = usePrototypeState()
     return (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-4" data-attr="messaging-empty">
             <div className="grid gap-4 @min-[56rem]/main-content:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
                 <div className="flex flex-col gap-4">
-                    <SenderSetup />
+                    <ChannelSetup />
                     <section className="flex flex-col gap-2 rounded-lg border bg-surface-primary p-4">
                         <h3 className="m-0 text-sm font-semibold">Activation goal</h3>
-                        <p className="m-0 text-xs text-secondary">
-                            The event that means a message worked. We count it if it happens within {GOAL_WINDOW_DAYS}{' '}
-                            days of a click.
+                        <p className="m-0 text-sm text-secondary">
+                            A message worked when someone does <GoalInline /> within {window} days of a click.
                         </p>
-                        <GoalPicker fullWidth />
+                        <p className="m-0 text-[11px] text-tertiary">
+                            Messaging health shows bounces and limits once your first message sends.
+                        </p>
                     </section>
                 </div>
                 <div className="flex flex-col gap-3">
                     <h3 className="m-0 text-base font-semibold">Send your first message</h3>
                     <div className="grid gap-3 @min-[48rem]/main-content:grid-cols-2">
                         <Starter
-                            icon={<IconBolt />}
+                            icon={<IconDecisionTree />}
                             title="Workflow"
                             body="Send an email or push when someone does something, like signing up. Start from the welcome series."
                             action="Start a workflow"

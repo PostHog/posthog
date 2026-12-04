@@ -1,14 +1,12 @@
 // PROTOTYPE (throwaway, branch prototype/messaging-overview only). Every value here is invented sample data.
-// Round 2: the overview lists messages, never individual sends. A message is one email or push notification
-// (a workflow step, a broadcast, or a transactional message) with stats for a timeframe against the one before.
+// The overview lists messages, never individual sends. A message is one email or push notification (a workflow
+// step, a broadcast, or a transactional message) with stats for a timeframe against the one before.
 import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 export type Timeframe = '24h' | '7d' | '30d' | '90d'
-export type ChannelFilter = 'all' | MessageChannel
 export type MessageChannel = 'email' | 'push'
 export type Source = 'workflow' | 'broadcast' | 'transactional'
-export type SourceFilter = 'all' | Source
 export type MessageGroup = 'attention' | 'live' | 'scheduled' | 'paused' | 'draft'
 export type CreatedVia = 'web' | 'mcp' | 'api'
 export type GoalEvent = 'user_activated' | 'upgraded_plan' | 'first_dashboard_created'
@@ -28,19 +26,6 @@ export const TIMEFRAME_LABEL: Record<Timeframe, string> = {
     '90d': 'last 90 days',
 }
 
-export const CHANNEL_OPTIONS: { value: ChannelFilter; label: string }[] = [
-    { value: 'all', label: 'All' },
-    { value: 'email', label: 'Email' },
-    { value: 'push', label: 'Push' },
-]
-
-export const SOURCE_OPTIONS: { value: SourceFilter; label: string }[] = [
-    { value: 'all', label: 'All types' },
-    { value: 'workflow', label: 'Workflows' },
-    { value: 'broadcast', label: 'Broadcasts' },
-    { value: 'transactional', label: 'Transactional' },
-]
-
 export const SOURCE_LABEL: Record<Source, string> = {
     workflow: 'Workflow',
     broadcast: 'Broadcast',
@@ -52,7 +37,10 @@ export const GOALS: { value: GoalEvent; label: string }[] = [
     { value: 'upgraded_plan', label: 'upgraded_plan' },
     { value: 'first_dashboard_created', label: 'first_dashboard_created' },
 ]
-export const GOAL_WINDOW_DAYS = 7
+export const GOAL_WINDOWS = [1, 3, 7, 14] as const
+export type GoalWindow = (typeof GOAL_WINDOWS)[number]
+/** A longer window counts more conversions. Invented curve. */
+const WINDOW_FACTOR: Record<GoalWindow, number> = { 1: 0.52, 3: 0.8, 7: 1, 14: 1.13 }
 
 export const GROUPS: { value: MessageGroup; label: string }[] = [
     { value: 'attention', label: 'Needs attention' },
@@ -62,10 +50,12 @@ export const GROUPS: { value: MessageGroup; label: string }[] = [
     { value: 'draft', label: 'Drafts' },
 ]
 
-export const CREATED_VIA_LABEL: Record<CreatedVia, string | null> = {
-    web: null,
-    mcp: 'MCP',
-    api: 'API',
+export const STATUS_LABEL: Record<MessageGroup, string> = {
+    attention: 'Live',
+    live: 'Live',
+    scheduled: 'Scheduled',
+    paused: 'Paused',
+    draft: 'Draft',
 }
 
 export interface Message {
@@ -469,7 +459,13 @@ function sendsInBucket(message: Message, indexFromEnd: number, spec: BucketSpec,
     return message.daily * spec.days * hourShape * (0.82 + rand() * 0.36)
 }
 
-export function messageStats(message: Message, timeframe: Timeframe, goal: GoalEvent): MessageStats {
+export function messageStats(
+    message: Message,
+    timeframe: Timeframe,
+    goal: GoalEvent,
+    window: GoalWindow = 7
+): MessageStats {
+    const windowFactor = WINDOW_FACTOR[window]
     const spec = BUCKETS[timeframe]
     const rand = seeded(`${message.id}-${timeframe}`)
     const anomalyDays = message.anomaly?.lastDays ?? 0
@@ -488,7 +484,7 @@ export function messageStats(message: Message, timeframe: Timeframe, goal: GoalE
         const delivered = message.channel === 'push' ? sent : Math.round(sent * (1 - bounce))
         const opened = Math.round(delivered * message.openRate * (0.93 + rand() * 0.14))
         const clicked = message.channel === 'push' ? opened : Math.round(delivered * click * (0.92 + rand() * 0.16))
-        const converted = Math.round(clicked * message.convClicked[goal])
+        const converted = Math.round(clicked * message.convClicked[goal] * windowFactor)
         series.push({
             label: spec.label(i),
             sent,
@@ -528,14 +524,10 @@ export function messageStats(message: Message, timeframe: Timeframe, goal: GoalE
         clickRate: delivered ? clicked / delivered : 0,
         conversionRate,
         prevConversionRate: conversionRate * (message.anomaly?.kind === 'click_drop' ? 1.9 : 0.92 + rand() * 0.12),
-        convClicked: message.convClicked[goal],
-        convNoClick: message.convNoClick[goal],
+        convClicked: message.convClicked[goal] * windowFactor,
+        convNoClick: message.convNoClick[goal] * windowFactor,
         series,
     }
-}
-
-export function matchesFilters(message: Message, channel: ChannelFilter, source: SourceFilter): boolean {
-    return (channel === 'all' || message.channel === channel) && (source === 'all' || message.source === source)
 }
 
 export interface ProjectStats {
@@ -552,8 +544,13 @@ export interface ProjectStats {
     liftNoClick: number
 }
 
-export function projectStats(messages: Message[], timeframe: Timeframe, goal: GoalEvent): ProjectStats {
-    const all = messages.map((m) => messageStats(m, timeframe, goal))
+export function projectStats(
+    messages: Message[],
+    timeframe: Timeframe,
+    goal: GoalEvent,
+    window: GoalWindow = 7
+): ProjectStats {
+    const all = messages.map((m) => messageStats(m, timeframe, goal, window))
     const count = BUCKETS[timeframe].count
     const series: FunnelPoint[] = []
     for (let i = 0; i < count; i++) {
@@ -593,26 +590,116 @@ export function projectStats(messages: Message[], timeframe: Timeframe, goal: Go
     }
 }
 
-// ---- Senders ----
+// ---- Channels and health ----
 
-export const SENDER_HEALTH = {
-    status: 'Healthy' as const,
+export const EMAIL_LIMIT = {
     tier: 'Tier 2',
     dailyLimit: 10000,
     usedToday: 3412,
-    tierExplanation: 'Your daily limit goes up after 14 days with bounces under 2% and spam complaints under 0.1%.',
-    bounceRate: 0.8,
-    rejectRate: 0.3,
-    email: [
-        { name: 'mail.acme.example', ok: true, detail: 'SPF, DKIM and DMARC pass' },
-        { name: 'news.acme.example', ok: true, detail: 'Used by broadcasts' },
-    ],
-    push: [
-        { name: 'iOS (APNs)', ok: true, detail: 'Key uploaded, production' },
-        { name: 'Android (FCM)', ok: true, detail: 'Service account connected' },
-    ],
-    sandboxFrom: 'Acme App <test@sandbox.posthog.example>',
+    explanation: 'Your daily limit goes up after 14 days with bounces under 2% and spam complaints under 0.1%.',
 }
+
+/** Share of sends we stopped before sending, like unsubscribed people or a missing variable. */
+const REJECT_RATE: Record<Source, number> = { workflow: 0.002, broadcast: 0.004, transactional: 0.006 }
+
+export interface Health {
+    sent: number
+    delivered: number
+    bounced: number
+    noDevice: number
+    failed: number
+    rejected: number
+    bounceRate: number
+    rejectRate: number
+    /** Share of all project sends that the selected messages make up. */
+    share: number
+    status: 'healthy' | 'attention'
+    reasons: string[]
+}
+
+export function healthFor(selected: Message[], timeframe: Timeframe): Health {
+    const stats = (list: Message[]): { m: Message; s: MessageStats }[] =>
+        list.map((m) => ({ m, s: messageStats(m, timeframe, 'user_activated') }))
+    const picked = stats(selected)
+    const all = stats(MESSAGES)
+    const sum = (rows: { m: Message; s: MessageStats }[], f: (r: { m: Message; s: MessageStats }) => number): number =>
+        rows.reduce((t, r) => t + f(r), 0)
+    const sent = sum(picked, (r) => r.s.sent)
+    const emailSent = sum(
+        picked.filter((r) => r.m.channel === 'email'),
+        (r) => r.s.sent
+    )
+    const bounced = sum(picked, (r) => r.s.bounced)
+    const noDevice = sum(picked, (r) => r.s.noDevice)
+    const failed = sum(picked, (r) => r.s.failed)
+    const rejected = Math.round(sum(picked, (r) => r.s.sent * REJECT_RATE[r.m.source]))
+    const bounceRate = emailSent ? bounced / emailSent : 0
+    const reasons = selected.filter((m) => m.anomaly).map((m) => `${m.anomaly?.title}: ${m.name}`)
+    if (bounceRate > 0.02) {
+        reasons.unshift('Bounce rate is over 2%')
+    }
+    return {
+        sent,
+        delivered: sent - bounced - noDevice - failed,
+        bounced,
+        noDevice,
+        failed,
+        rejected,
+        bounceRate,
+        rejectRate: sent ? rejected / (sent + rejected) : 0,
+        share:
+            sent /
+            Math.max(
+                1,
+                sum(all, (r) => r.s.sent)
+            ),
+        status: reasons.length ? 'attention' : 'healthy',
+        reasons,
+    }
+}
+
+export interface EmailDomain {
+    domain: string
+    usedBy: string
+    records: { name: 'SPF' | 'DKIM' | 'DMARC'; ok: boolean }[]
+}
+
+export const EMAIL_DOMAINS: EmailDomain[] = [
+    {
+        domain: 'mail.acme.example',
+        usedBy: 'Workflows and transactional emails',
+        records: [
+            { name: 'SPF', ok: true },
+            { name: 'DKIM', ok: true },
+            { name: 'DMARC', ok: true },
+        ],
+    },
+    {
+        domain: 'news.acme.example',
+        usedBy: 'Broadcasts',
+        records: [
+            { name: 'SPF', ok: true },
+            { name: 'DKIM', ok: true },
+            { name: 'DMARC', ok: true },
+        ],
+    },
+    {
+        domain: 'acme-app.example',
+        usedBy: 'Not used yet',
+        records: [
+            { name: 'SPF', ok: true },
+            { name: 'DKIM', ok: false },
+            { name: 'DMARC', ok: false },
+        ],
+    },
+]
+
+export const PUSH_CREDENTIALS = [
+    { id: 'apns', name: 'iOS (APNs)', detail: 'Auth key uploaded · production · app id com.acme.app', ok: true },
+    { id: 'fcm', name: 'Android (FCM)', detail: 'Service account connected · project acme-app-example', ok: true },
+]
+
+export const SANDBOX_FROM = 'Acme App <test@sandbox.posthog.example>'
 
 // ---- Replay Vision ----
 
@@ -695,23 +782,305 @@ export const VERDICT: Record<
     no: { label: 'No', type: 'muted' },
 }
 
-// ---- Individual sends (drill-down only) ----
+// ---- Sent logs (inside the Peek only) ----
 
-export function sampleSends(message: Message): { id: string; to: string; status: string; minutesAgo: number }[] {
+export type LogStatus = 'Delivered' | 'Opened' | 'Clicked' | 'Converted' | 'Bounced' | 'No device' | 'Failed' | 'Sent'
+
+export interface SentLog {
+    id: string
+    recipient: string
+    status: LogStatus
+    minutesAgo: number
+    opened: boolean
+    clicked: boolean
+    reason?: string
+    timeline: { label: string; minutesAfter: number }[]
+}
+
+const FIRST_NAMES = ['jamie', 'priya', 'sam', 'lee', 'alex', 'noor', 'kim', 'tomas', 'ada', 'ravi', 'mia', 'ben']
+const DOMAINS = ['example.com', 'example.org', 'example.net']
+const BOUNCE_REASONS = ['Mailbox does not exist', 'Mailbox full', 'Blocked by the receiving server']
+const PUSH_FAIL_REASONS = ['Device token expired', 'App uninstalled']
+
+export function sentLogs(message: Message, goal: GoalEvent): SentLog[] {
     if (message.daily === 0) {
         return []
     }
-    const people = ['jamie@example.com', 'priya@example.org', 'sam@example.net', 'lee@example.com', 'alex@example.org']
-    const statuses =
-        message.channel === 'push'
-            ? ['Opened', 'Sent', 'No device', 'Sent', 'Opened']
-            : ['Clicked', 'Delivered', 'Opened', 'Bounced', 'Delivered']
-    return people.map((to, i) => ({
-        id: `${message.id}-send-${i}`,
-        to: message.channel === 'push' ? `${to.split('@')[0]} · iPhone` : to,
-        status: statuses[i],
-        minutesAgo: 3 + i * 17,
-    }))
+    const rand = seeded(`${message.id}-logs`)
+    const isPush = message.channel === 'push'
+    const rows: SentLog[] = []
+    for (let i = 0; i < 28; i++) {
+        const name = FIRST_NAMES[i % FIRST_NAMES.length]
+        const recipient = isPush
+            ? `${name}-${100 + i} · ${rand() > 0.45 ? 'iPhone' : 'Android'}`
+            : `${name}${i > 11 ? i : ''}@${DOMAINS[i % 3]}`
+        const r = rand()
+        const bounceRate = message.anomaly?.kind === 'bounce_spike' ? 0.18 : isPush ? 0 : 0.05
+        const noDeviceRate = isPush ? (message.noDeviceRate ?? 0.15) : 0
+        let status: LogStatus
+        if (isPush && r < noDeviceRate) {
+            status = 'No device'
+        } else if (isPush && r < noDeviceRate + 0.04) {
+            status = 'Failed'
+        } else if (!isPush && r < bounceRate) {
+            status = 'Bounced'
+        } else {
+            const engaged = rand()
+            const click = message.anomaly?.kind === 'click_drop' ? 0.05 : message.clickRate * 1.6
+            status =
+                engaged < click * 0.45
+                    ? 'Converted'
+                    : engaged < click
+                      ? 'Clicked'
+                      : engaged < message.openRate
+                        ? 'Opened'
+                        : isPush
+                          ? 'Sent'
+                          : 'Delivered'
+        }
+        const minutesAgo = Math.round(4 + i * 37 + rand() * 30)
+        const timeline = [{ label: isPush ? 'Accepted by Apple or Google' : 'Sent', minutesAfter: 0 }]
+        let reason: string | undefined
+        if (status === 'Bounced') {
+            reason = BOUNCE_REASONS[i % BOUNCE_REASONS.length]
+            timeline.push({ label: `Bounced: ${reason}`, minutesAfter: 0 })
+        } else if (status === 'No device') {
+            reason = 'No registered phone for this person'
+            timeline.length = 0
+            timeline.push({ label: 'Skipped: no registered phone', minutesAfter: 0 })
+        } else if (status === 'Failed') {
+            reason = PUSH_FAIL_REASONS[i % PUSH_FAIL_REASONS.length]
+            timeline.push({ label: `Failed: ${reason}`, minutesAfter: 0 })
+        } else {
+            if (!isPush) {
+                timeline.push({ label: 'Delivered to inbox', minutesAfter: 0 })
+            }
+            if (status === 'Opened' || status === 'Clicked' || status === 'Converted') {
+                timeline.push({ label: isPush ? 'Tapped the notification' : 'Opened', minutesAfter: 3 })
+            }
+            if (status === 'Clicked' || status === 'Converted') {
+                if (!isPush) {
+                    timeline.push({ label: `Clicked “${message.cta ?? 'link'}”`, minutesAfter: 4 })
+                }
+                timeline.push({ label: 'Visited a page with PostHog installed', minutesAfter: 4 })
+            }
+            if (status === 'Converted') {
+                timeline.push({ label: `Did ${goal}`, minutesAfter: 11 })
+            }
+        }
+        rows.push({
+            id: `${message.id}-log-${i}`,
+            recipient,
+            status,
+            minutesAgo,
+            opened: status === 'Opened' || status === 'Clicked' || status === 'Converted',
+            clicked: status === 'Clicked' || status === 'Converted',
+            reason,
+            timeline,
+        })
+    }
+    return rows
+}
+
+// ---- Workflow flows (Workflow tab in the Peek) ----
+
+export interface FlowStep {
+    id: string
+    kind: 'trigger' | 'wait' | 'branch' | 'email' | 'push' | 'exit'
+    label: string
+    detail: string
+    /** People who reached this step in the last 7 days. */
+    count: number
+    current?: boolean
+}
+
+const FLOWS: Record<string, FlowStep[]> = {
+    'm-welcome': [
+        { id: 't', kind: 'trigger', label: 'user_signed_up', detail: 'Starts when someone signs up.', count: 2030 },
+        {
+            id: 'e1',
+            kind: 'email',
+            label: 'Welcome to Acme App',
+            detail: 'Sends right away.',
+            count: 2030,
+            current: true,
+        },
+        { id: 'w1', kind: 'wait', label: 'Wait 2 days', detail: 'Gives people time to try the product.', count: 1984 },
+        {
+            id: 'b1',
+            kind: 'branch',
+            label: 'Created a project?',
+            detail: 'Yes exits the workflow. No continues to the tips email.',
+            count: 1984,
+        },
+        {
+            id: 'e2',
+            kind: 'email',
+            label: 'Three tips for day 3',
+            detail: 'Only people without a project.',
+            count: 1050,
+        },
+        { id: 'x', kind: 'exit', label: 'Exit', detail: 'Everyone leaves here.', count: 1984 },
+    ],
+    'm-day3': [
+        { id: 't', kind: 'trigger', label: 'user_signed_up', detail: 'Starts when someone signs up.', count: 2030 },
+        { id: 'e1', kind: 'email', label: 'Welcome to Acme App', detail: 'Sends right away.', count: 2030 },
+        { id: 'w1', kind: 'wait', label: 'Wait 2 days', detail: 'Gives people time to try the product.', count: 1984 },
+        {
+            id: 'b1',
+            kind: 'branch',
+            label: 'Created a project?',
+            detail: 'Yes exits the workflow. No continues to this email.',
+            count: 1984,
+        },
+        {
+            id: 'e2',
+            kind: 'email',
+            label: 'Three tips for day 3',
+            detail: 'Only people without a project. The button link changed on Monday.',
+            count: 1050,
+            current: true,
+        },
+        { id: 'x', kind: 'exit', label: 'Exit', detail: 'Everyone leaves here.', count: 1984 },
+    ],
+    'm-trial': [
+        { id: 't', kind: 'trigger', label: 'trial_started', detail: 'Starts when a trial begins.', count: 520 },
+        { id: 'w1', kind: 'wait', label: 'Wait 11 days', detail: 'Three days before the trial ends.', count: 470 },
+        { id: 'b1', kind: 'branch', label: 'Already upgraded?', detail: 'Yes exits. No gets the nudge.', count: 470 },
+        {
+            id: 'e1',
+            kind: 'email',
+            label: 'Your trial ends in 3 days',
+            detail: 'Only people still on trial.',
+            count: 448,
+            current: true,
+        },
+        { id: 'x', kind: 'exit', label: 'Exit', detail: 'Everyone leaves here.', count: 470 },
+    ],
+    'p-onboard': [
+        { id: 't', kind: 'trigger', label: 'user_signed_up', detail: 'Starts when someone signs up.', count: 2030 },
+        {
+            id: 'w1',
+            kind: 'wait',
+            label: 'Wait 1 hour',
+            detail: 'Lets people finish their first session.',
+            count: 2011,
+        },
+        {
+            id: 'b1',
+            kind: 'branch',
+            label: 'Invited a teammate?',
+            detail: 'Yes exits. No gets the push if they have the app.',
+            count: 2011,
+        },
+        {
+            id: 'p1',
+            kind: 'push',
+            label: 'Finish setting up your workspace',
+            detail: 'Push to iOS and Android.',
+            count: 1260,
+            current: true,
+        },
+        { id: 'x', kind: 'exit', label: 'Exit', detail: 'Everyone leaves here.', count: 2011 },
+    ],
+}
+
+export function flowFor(message: Message): FlowStep[] {
+    return (
+        FLOWS[message.id] ?? [
+            {
+                id: 't',
+                kind: 'trigger',
+                label: 'Trigger event',
+                detail: 'Starts when the trigger event happens.',
+                count: 0,
+            },
+            {
+                id: 'c',
+                kind: message.channel === 'push' ? 'push' : 'email',
+                label: message.name,
+                detail: message.group === 'draft' ? 'Draft step, not sending yet.' : 'This message.',
+                count: 0,
+                current: true,
+            },
+            { id: 'x', kind: 'exit', label: 'Exit', detail: 'Everyone leaves here.', count: 0 },
+        ]
+    )
+}
+
+// ---- Broadcast audiences (Audience & schedule tab) ----
+
+export function audienceFor(message: Message): {
+    cohort: string
+    size: number
+    excluded: { label: string; count: number }[]
+    schedule: { label: string; when: string; done: boolean }[]
+} {
+    const push = message.channel === 'push'
+    const size = message.id === 'm-digest' ? 4380 : message.daily ? Math.round(message.daily * 1.08) : 2600
+    return {
+        cohort: message.id === 'm-digest' ? 'Active users, last 30 days' : 'Everyone on a paid or trial plan',
+        size,
+        excluded: [
+            { label: 'Unsubscribed from product news', count: Math.round(size * 0.03) },
+            ...(push
+                ? [{ label: 'No registered phone', count: Math.round(size * (message.noDeviceRate ?? 0.2)) }]
+                : [{ label: 'On the suppression list', count: Math.round(size * 0.006) }]),
+        ],
+        schedule:
+            message.id === 'm-digest'
+                ? [
+                      { label: 'Sent to 4,210 people', when: 'Monday 09:00', done: true },
+                      { label: 'Next send', when: 'Monday 09:00, in each person’s time zone', done: false },
+                  ]
+                : message.group === 'draft'
+                  ? [{ label: 'Not scheduled', when: 'Pick an audience first', done: false }]
+                  : [{ label: `Sent to ${formatNumber(message.daily)} people`, when: '2 days ago, 10:00', done: true }],
+    }
+}
+
+// ---- Code sends (Code & trigger tab) ----
+
+export function templateKey(message: Message): string {
+    return message.sourceName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+}
+
+export function payloadVariables(message: Message): { name: string; example: string; required: boolean }[] {
+    if (message.channel === 'push') {
+        return [
+            { name: 'device_name', example: 'Chrome on macOS', required: true },
+            { name: 'sign_in_city', example: 'Example City', required: false },
+        ]
+    }
+    if (message.id === 'm-reset') {
+        return [
+            { name: 'reset_url', example: 'https://acme-app.example/reset?token=…', required: true },
+            { name: 'first_name', example: 'Jamie', required: false },
+        ]
+    }
+    return [
+        { name: 'sign_in_url', example: 'https://acme-app.example/login?code=…', required: true },
+        { name: 'expires_in_minutes', example: '15', required: false },
+    ]
+}
+
+export function rejections(message: Message): { reason: string; count: number; fix: string }[] {
+    return [
+        {
+            reason: 'Recipient unsubscribed',
+            count: message.id === 'm-magic' ? 4 : 2,
+            fix: 'Transactional emails still send to unsubscribed people only if you mark them as essential.',
+        },
+        {
+            reason: `Missing variable ${payloadVariables(message)[0].name}`,
+            count: 3,
+            fix: 'Pass every required variable in the send call.',
+        },
+        { reason: 'Invalid address', count: 1, fix: 'Check the address before you call send.' },
+    ]
 }
 
 // ---- Code snippets ----
@@ -721,6 +1090,10 @@ export const MCP_PROMPT =
 
 export const MCP_PUSH_PROMPT =
     'Use the PostHog MCP to create a push notification workflow that sends "Finish setting up your workspace" one hour after user_signed_up if the person has not invited a teammate.'
+
+export function nodeSnippet(message: Message): string {
+    return NODE_SNIPPET.replace("'password-reset'", `'${templateKey(message)}'`)
+}
 
 export const NODE_SNIPPET = `import { PostHog } from 'posthog-node'
 
@@ -769,7 +1142,7 @@ export const LINKS = {
     transactional: urls.transactional(),
     transactionalNew: urls.transactionalNew(),
     transactionalLog: urls.transactionalLog(),
-    senders: urls.workflows('channels'),
+    channels: urls.workflows('channels'),
     reputation: urls.workflows('reputation'),
     replay: urls.replay(),
     replayVision: urls.replay(),

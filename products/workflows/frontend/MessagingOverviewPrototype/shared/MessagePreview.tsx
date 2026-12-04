@@ -1,14 +1,14 @@
 // PROTOTYPE (throwaway): what the person sees. A rendered email, or a push on a lock screen.
 import { IconBell } from '@posthog/icons'
 
-import { Message, SENDER_HEALTH } from '../prototypeData'
+import { EMAIL_DOMAINS, Message } from '../prototypeData'
 
 function EmailPreview({ message, compact }: { message: Message; compact: boolean }): JSX.Element {
     return (
         <div className="overflow-hidden rounded-lg border bg-surface-primary">
             <div className="border-b bg-surface-secondary px-3 py-2 text-xs">
                 <div className="truncate">
-                    <span className="text-tertiary">From</span> Acme App &lt;hello@{SENDER_HEALTH.email[0].name}&gt;
+                    <span className="text-tertiary">From</span> Acme App &lt;hello@{EMAIL_DOMAINS[0].domain}&gt;
                 </div>
                 <div className="truncate font-semibold">{message.subject}</div>
             </div>

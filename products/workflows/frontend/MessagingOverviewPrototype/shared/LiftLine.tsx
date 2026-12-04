@@ -2,24 +2,26 @@
 import { IconInfo } from '@posthog/icons'
 import { Tooltip } from '@posthog/lemon-ui'
 
-import { GOAL_WINDOW_DAYS, liftLabel, pct } from '../prototypeData'
+import { liftLabel, pct } from '../prototypeData'
 
 export function LiftLine({
     clicked,
     noClick,
     goal,
+    window,
     action = 'clicked',
 }: {
     clicked: number
     noClick: number
     goal: string
+    window: number
     action?: 'clicked' | 'tapped'
 }): JSX.Element {
     const lift = liftLabel(clicked, noClick)
     return (
         <p className="m-0 text-sm text-secondary">
             <strong className="text-primary">{pct(clicked, 0)}</strong> of people who {action} did{' '}
-            <code className="text-primary">{goal}</code> within {GOAL_WINDOW_DAYS} days, against{' '}
+            <code className="text-primary">{goal}</code> within {window} {window === 1 ? 'day' : 'days'}, against{' '}
             <strong className="text-primary">{pct(noClick, 0)}</strong> of people who got it and didn’t
             {lift && (
                 <>

@@ -1,69 +1,66 @@
-// PROTOTYPE (throwaway): page-level state shared by every card in a variant: timeframe, filters, goal,
-// the open message, and the Replay Vision scanner.
+// PROTOTYPE (throwaway): page-level state shared by every card: timeframe, the message filter, the goal and its
+// window, the Peek overlay, and the Replay Vision scanner.
 import { createContext, useContext, useMemo, useState } from 'react'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
-import { ChannelFilter, GoalEvent, MESSAGES, Message, SourceFilter, Timeframe, matchesFilters } from '../prototypeData'
+import { GoalEvent, GoalWindow, MESSAGES, Message, Timeframe } from '../prototypeData'
+
+export type PeekTab = 'overview' | 'logs' | 'flow' | 'audience' | 'code'
 
 export interface PrototypeState {
     timeframe: Timeframe
     setTimeframe: (value: Timeframe) => void
-    channel: ChannelFilter
-    setChannel: (value: ChannelFilter) => void
-    source: SourceFilter
-    setSource: (value: SourceFilter) => void
+    /** Ids of the messages the filter keeps. All of them by default. */
+    selectedIds: Set<string>
+    setSelectedIds: (ids: Set<string>) => void
     goal: GoalEvent
     setGoal: (value: GoalEvent) => void
-    selectedId: string | null
-    select: (id: string | null) => void
+    window: GoalWindow
+    setWindow: (value: GoalWindow) => void
     scannerOn: boolean
     setScannerOn: (value: boolean) => void
-    /** Messages that pass the channel and source filters. */
+    /** Messages that pass the filter. */
     visible: Message[]
-    selected: Message | null
-    createSimilar: (message: Message) => void
+    peek: { message: Message; tab: PeekTab } | null
+    openPeek: (id: string, tab?: PeekTab) => void
+    setPeekTab: (tab: PeekTab) => void
+    closePeek: () => void
+    duplicate: (message: Message) => void
 }
 
 const Context = createContext<PrototypeState | null>(null)
 
-export function PrototypeStateProvider({
-    children,
-    initialSelectedId = null,
-}: {
-    children: React.ReactNode
-    initialSelectedId?: string | null
-}): JSX.Element {
+export function PrototypeStateProvider({ children }: { children: React.ReactNode }): JSX.Element {
     const [timeframe, setTimeframe] = useState<Timeframe>('7d')
-    const [channel, setChannel] = useState<ChannelFilter>('all')
-    const [source, setSource] = useState<SourceFilter>('all')
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(MESSAGES.map((m) => m.id)))
     const [goal, setGoal] = useState<GoalEvent>('user_activated')
-    const [selectedId, select] = useState<string | null>(initialSelectedId)
+    const [window, setWindow] = useState<GoalWindow>(7)
     const [scannerOn, setScannerOn] = useState(true)
+    const [peekState, setPeekState] = useState<{ id: string; tab: PeekTab } | null>(null)
 
     const value = useMemo<PrototypeState>(() => {
-        const visible = MESSAGES.filter((m) => matchesFilters(m, channel, source))
+        const peekMessage = peekState ? MESSAGES.find((m) => m.id === peekState.id) : undefined
         return {
             timeframe,
             setTimeframe,
-            channel,
-            setChannel,
-            source,
-            setSource,
+            selectedIds,
+            setSelectedIds,
             goal,
             setGoal,
-            selectedId,
-            select,
+            window,
+            setWindow,
             scannerOn,
             setScannerOn,
-            visible,
-            selected: MESSAGES.find((m) => m.id === selectedId) ?? null,
-            createSimilar: (message) =>
-                lemonToast.success(`Draft created from “${message.name}”. It keeps the audience, layout and goal.`, {
-                    button: { label: 'Open draft', action: () => select(message.id) },
-                }),
+            visible: MESSAGES.filter((m) => selectedIds.has(m.id)),
+            peek: peekState && peekMessage ? { message: peekMessage, tab: peekState.tab } : null,
+            openPeek: (id, tab = 'overview') => setPeekState({ id, tab }),
+            setPeekTab: (tab) => setPeekState((current) => (current ? { ...current, tab } : current)),
+            closePeek: () => setPeekState(null),
+            duplicate: (message) =>
+                lemonToast.success(`Duplicated “${message.name}” as a draft. It keeps the content, audience and goal.`),
         }
-    }, [timeframe, channel, source, goal, selectedId, scannerOn])
+    }, [timeframe, selectedIds, goal, window, scannerOn, peekState])
 
     return <Context.Provider value={value}>{children}</Context.Provider>
 }

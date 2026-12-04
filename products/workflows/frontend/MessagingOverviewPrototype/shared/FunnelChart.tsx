@@ -5,30 +5,30 @@ import { useMemo, useState } from 'react'
 import { FunnelPoint, formatNumber } from '../prototypeData'
 
 export const FUNNEL_LAYERS = [
-    { key: 'sent', label: 'Sent', color: 'var(--data-color-10)', help: 'Messages that left PostHog.' },
+    { key: 'sent', label: 'Sent', color: '#64748b', help: 'Messages that left PostHog.' },
     {
         key: 'delivered',
         label: 'Delivered',
-        color: 'var(--data-color-1)',
+        color: '#2563eb',
         help: 'Accepted by the inbox provider, or by Apple or Google for push.',
     },
     {
         key: 'opened',
         label: 'Opened',
-        color: 'var(--data-color-2)',
+        color: '#8b5cf6',
         help: 'Emails opened, plus push notifications tapped.',
     },
     {
         key: 'clicked',
         label: 'Clicked',
-        color: 'var(--data-color-11)',
+        color: '#f59e0b',
         help: 'People who clicked a link in the email or tapped the push.',
     },
     {
         key: 'converted',
         label: 'Converted',
-        color: 'var(--data-color-7)',
-        help: 'People who did your goal event within 7 days of clicking.',
+        color: '#10b981',
+        help: 'People who did your goal event after clicking.',
     },
 ] as const
 
@@ -108,7 +108,7 @@ export function FunnelChart({
                         .filter((p) => !hidden.has(p.key))
                         .map((p) => (
                             <g key={p.key}>
-                                <path d={p.area} fill={p.color} fillOpacity={0.28} />
+                                <path d={p.area} fill={p.color} fillOpacity={0.5} />
                                 <path
                                     d={p.line}
                                     fill="none"
@@ -119,15 +119,6 @@ export function FunnelChart({
                             </g>
                         ))}
                 </svg>
-                {series.map((p, i) =>
-                    p.anomaly && !muted ? (
-                        <div
-                            key={`a-${i}`}
-                            className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--color-bg-surface-primary)] bg-danger"
-                            style={{ left: `${(x(i) / W) * 100}%`, top: y(p.sent) }}
-                        />
-                    ) : null
-                )}
                 {point && hover !== null && (
                     <>
                         <div
@@ -157,12 +148,11 @@ export function FunnelChart({
                                     </div>
                                 )
                             })}
-                            {point.anomaly && <div className="mt-1 text-danger">{point.anomaly}</div>}
                         </div>
                     </>
                 )}
             </div>
-            <div className="relative h-4 text-[10px] text-tertiary">
+            <div className="relative h-4 text-[11px] text-tertiary">
                 {series.map((p, i) =>
                     i % labelEvery === 0 || i === series.length - 1 ? (
                         <span
@@ -195,10 +185,6 @@ export function FunnelChart({
                             {layer.label}
                         </button>
                     ))}
-                    <span className="flex items-center gap-1.5 text-tertiary">
-                        <span className="size-2 rounded-full bg-danger" /> Anomaly
-                    </span>
-                    <span className="ml-auto text-tertiary">Square-root scale, so small steps stay visible</span>
                 </div>
             )}
         </div>
