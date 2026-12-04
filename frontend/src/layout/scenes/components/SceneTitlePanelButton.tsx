@@ -60,7 +60,7 @@ export function SceneTitlePanelButton({
     return (
         <>
             {/* The Today rail's top bar opens PostHog AI for the scene, but not with an embedded editor's tool. */}
-            {((!sceneMenuBarEnabled && !todayRailEnabled) || (todayRailEnabled && embedded)) && (
+            {(todayRailEnabled ? embedded : !sceneMenuBarEnabled) && (
                 <ButtonPrimitive
                     className={cn(buttonClassName, maxButtonLabel && 'w-auto px-2')}
                     onClick={(e) => {
