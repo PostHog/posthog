@@ -1,3 +1,5 @@
+import { register } from 'prom-client'
+
 import { compileHog } from '~/cdp/templates/compiler'
 import { parseJSON } from '~/common/utils/json-parse'
 
@@ -141,6 +143,22 @@ describe('hog-log-exec', () => {
                     1000
                 )
             ).toThrow(/memory/i)
+        })
+
+        it('does not count a boolean input as refused Hog VM input', async () => {
+            const refused = async (): Promise<number> => {
+                const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
+                return metric?.values.reduce((sum, v) => sum + v.value, 0) ?? 0
+            }
+            const before = await refused()
+            expect(() =>
+                resolveLogTransformationInputs(
+                    { inputs: { flag: { value: true, bytecode: true, order: 0 } }, encrypted_inputs: null } as any,
+                    buildLogRecordGlobals(createRecord(), PROJECT, {}),
+                    1000
+                )
+            ).toThrow("Could not resolve input 'flag'")
+            expect(await refused()).toBe(before)
         })
     })
 

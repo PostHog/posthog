@@ -1,5 +1,7 @@
 import { register } from 'prom-client'
 
+import { newHogCallable, newHogClosure } from '@posthog/hogvm'
+
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 
 import { compileHog } from '../templates/compiler'
@@ -43,6 +45,26 @@ describe('hog-exec', () => {
         ['invalid_call_frame', { callStack: [{ ip: -1, chunk: 'root', stackStart: 0, argCount: 0 }] }],
         ['invalid_upvalue', { upvalues: [{ id: 0, location: 0 }] }],
         ['invalid_vm_state', { bytecodes: {} }],
+        [
+            'invalid_upvalue_location',
+            {
+                // return the captured upvalue
+                bytecodes: { root: { bytecode: ['_H', 1, 55, 0, 38] } },
+                upvalues: [{ __hogUpValue__: true, id: 0, location: 99, closed: false, value: null }],
+                callStack: [
+                    {
+                        ip: 2,
+                        chunk: 'root',
+                        stackStart: 0,
+                        argCount: 0,
+                        closure: newHogClosure(
+                            newHogCallable('local', { name: '', chunk: 'root', argCount: 0, upvalueCount: 1, ip: 2 }),
+                            [0]
+                        ),
+                    },
+                ],
+            },
+        ],
     ])('counts a resume state refused as %s and does not run it', async (reason, override) => {
         // print('ran')
         const bytecode = ['_H', 1, 32, 'ran', 2, 'print', 1, 35]
@@ -63,7 +85,7 @@ describe('hog-exec', () => {
 
         const before = await rejectedCount(reason, 'hog_function')
         const result = await resumeHog(vmState as any, { functions: { print } }, { source: 'hog_function' })
-        expect(result.error).toBeDefined()
+        expect(result.error ?? result.execResult?.error).toBeDefined()
         expect(print).not.toHaveBeenCalled()
         expect(await rejectedCount(reason, 'hog_function')).toBe(before + 1)
     })

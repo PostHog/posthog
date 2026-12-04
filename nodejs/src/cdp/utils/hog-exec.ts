@@ -216,9 +216,11 @@ function runHogImmediate(
         })
     } catch (e) {
         error = e
-        if (e instanceof HogVMStateException) {
-            recordRejection(e.reason, input, context)
-        }
+    }
+    // A refusal raised inside the VM's main loop comes back in the result instead of being thrown.
+    const refusal = error ?? execResult?.error
+    if (refusal instanceof HogVMStateException) {
+        recordRejection(refusal.reason, input, context)
     }
 
     return {
