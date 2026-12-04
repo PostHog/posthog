@@ -83,7 +83,8 @@ Where the HIPAA page or the BAA says "platform package", it means the Boost, Sca
   The page's Internal subprocessors tab (PostHog's own companies) isn't in the JSON, so mention it.
   The PostHog AI FAQ lists only the main PostHog AI providers, not every AI subprocessor.
 - Link <https://trust.posthog.com> only for a document gated there, and name the document.
-  You can't read it, so describe only what a page you read says about it.
+  You can't read it through PostHog's MCP server, so describe only what a page you read says about it.
+  Once they've requested Trust Center access and been approved, they can connect SafeBase's Trust Center MCP server (separate from PostHog's) to their AI tool, so it can read the documents their access allows: <https://help.safebase.io/en/articles/16203034-safebase-vendor-trust-center-mcp-user-guide>
 
 ## Deleting data
 
