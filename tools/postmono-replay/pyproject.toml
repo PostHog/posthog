@@ -1,0 +1,6 @@
+# Pytest's settings for this directory, read as its rootdir config. The scripts and tests run in the root project's
+# environment with the `postmono` or `postmono-test` group, so they get the planner from the root pin.
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

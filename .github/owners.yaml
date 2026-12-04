@@ -32,6 +32,12 @@ rules:
       owners: team-devex
     - match: ['/scripts/hoglint_fact_cache.py', '/scripts/test_hoglint_fact_cache.py']
       owners: team-devex
+    # The links evidence tells PostMono which paths reach a symlinked product, so a quiet edit here can skip tests.
+    # The planner itself is PostHog/postmono, pinned in the root pyproject.toml. postmono.toml runs every backend test
+    # for a change to pyproject.toml or uv.lock, so a pin bump runs the full suite.
+    - match: ['/scripts/postmono_links.py', '/scripts/test_postmono_links.py']
+      owners: team-devex
+      sensitive: true
     - match: ['/scripts/verify-storybook-new-stories.sh', '/scripts/verify-storybook-new-stories.test.mjs']
       owners: team-devex
     - match: '/scripts/storybook-sequencer.test.js'

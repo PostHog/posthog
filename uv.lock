@@ -6309,6 +6309,13 @@ inbox-ranking = [
     { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
     { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' or sys_platform != 'darwin') and extra == 'group-7-posthog-inbox-ranking' or extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'" },
 ]
+postmono = [
+    { name = "postmono" },
+]
+postmono-test = [
+    { name = "postmono" },
+    { name = "pytest" },
+]
 proto-codegen = [
     { name = "grpcio-tools" },
     { name = "ruff" },
@@ -6610,6 +6617,11 @@ inbox-ranking = [
     { name = "onnxruntime", specifier = "~=1.31.1" },
     { name = "torch", specifier = "~=2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "posthog", group = "inbox-ranking" } },
 ]
+postmono = [{ name = "postmono", git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0" }]
+postmono-test = [
+    { name = "postmono", git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0" },
+    { name = "pytest", specifier = "~=9.1.1" },
+]
 proto-codegen = [
     { name = "grpcio-tools", specifier = "~=1.75.1" },
     { name = "ruff", specifier = "~=0.15.22" },
@@ -6646,6 +6658,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/7f/6b/32ed5f65f472daebf
 wheels = [
     { url = "https://files.pythonhosted.org/packages/57/9b/8fb64a845eb766eff7f84b7e189993bcc03fdbf47176e09bcaf9ac099c54/posthoganalytics-8.12.3-py3-none-any.whl", hash = "sha256:64a95b6ba534f1f88333346a5d51b3cf604266e6c24c5162e4b2eba6bed5e734", size = 665521, upload-time = "2026-12-04T13:36:27.9Z" },
 ]
+
+[[package]]
+name = "postmono"
+version = "0.1.0"
+source = { git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0#8e076415bc4bbd95759f1600cc605406c03bc0f0" }
 
 [[package]]
 name = "pprintpp"
