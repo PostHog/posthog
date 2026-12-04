@@ -1,7 +1,10 @@
+from typing import Any
+
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
 
 from django.db import OperationalError
+from django.db.models import QuerySet
 from django.test import override_settings
 
 from posthog.models.project import Project
@@ -47,7 +50,7 @@ class TestRelatedTeamsMetadataFanoutTask(BaseTest):
         real_filter = Team.objects.filter
         failures = [OperationalError("server closed the connection unexpectedly")]
 
-        def filter_failing_once(*args, **kwargs):
+        def filter_failing_once(*args: Any, **kwargs: Any) -> QuerySet[Team]:
             if failures:
                 raise failures.pop()
             return real_filter(*args, **kwargs)
