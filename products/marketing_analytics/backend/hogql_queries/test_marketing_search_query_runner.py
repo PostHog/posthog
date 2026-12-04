@@ -706,7 +706,6 @@ class TestMarketingAnalyticsSearchQueryRunner(ClickhouseTestMixin, BaseTest):
         self, model: AttributionMode, google_count: float, shared_sessions: bool
     ) -> None:
         self.team.modifiers = {"sessionTableVersion": SessionTableVersion.V3}
-        self.team._ma_multi_touch_flag = True  # type: ignore[attr-defined]
         self.team._ma_precompute_flags = {"conversion": False, "costs": False, "live_sessions": shared_sessions}  # type: ignore[attr-defined]
         config = self.team.marketing_analytics_config
         config.attribution_mode = model
