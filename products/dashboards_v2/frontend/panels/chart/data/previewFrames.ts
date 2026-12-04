@@ -1,13 +1,11 @@
 import type { DataFrame } from '../../../query/queryTypes'
 import { MAX_CATEGORIES } from './frameShapes'
-import { timeKey } from './timeSeriesFrames'
+import { fieldValues, timeKey } from './timeSeriesFrames'
 
 // A preview is a few hundred pixels wide, so more points than this draw the same picture.
 export const MAX_PREVIEW_POINTS = 120
 
-function timesOf(frame: DataFrame): unknown[] {
-    return frame.fields.find((field) => field.type === 'time')?.values ?? []
-}
+const timesOf = (frame: DataFrame): unknown[] => fieldValues(frame, 'time')
 
 function evenlySpaced(times: Set<string>): Set<string> {
     // The keys are epoch milliseconds. One that is not a time keeps its place.

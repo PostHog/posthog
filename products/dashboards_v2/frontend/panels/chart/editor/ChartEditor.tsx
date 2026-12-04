@@ -3,8 +3,7 @@ import './ChartEditor.css'
 import { Accordion } from '@posthog/quill'
 
 import type { PanelEditorProps } from '../../core/panelDefinition'
-import { withVizOption, withVizType } from '../chartConfigEdits'
-import { captureChartOptionChanged, captureChartTypeChanged } from '../chartEditTracking'
+import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
 import { chartOptionFields, chartOptionsSummary } from '../chartOptionFields'
 import type { ChartConfig } from '../chartSpec'
 import type { VizDefinition } from '../vizTypes'
@@ -22,7 +21,7 @@ export function ChartEditor({
     const frames = useShownFrames(panel)
     const current = vizTypes.find((viz) => viz.type === config.viz.type)
     const fields = current ? chartOptionFields(current) : []
-    const options = (config.viz.options ?? {}) as Record<string, unknown>
+    const options = vizOptionsOf(config)
     return (
         <Accordion multiple className="ChartEditor w-auto">
             <EditorSection value="chart-type" title="Chart type" summary={current?.label}>
@@ -31,13 +30,7 @@ export function ChartEditor({
                     current={config.viz.type}
                     frames={frames}
                     options={config.viz.options}
-                    onPick={(viz) => {
-                        if (viz.type === config.viz.type) {
-                            return
-                        }
-                        captureChartTypeChanged(config.viz.type, viz.type, 'editor')
-                        setConfig(withVizType(config, viz.type))
-                    }}
+                    onPick={(viz) => changeVizType(config, viz.type, 'editor', setConfig)}
                 />
             </EditorSection>
             <EditorSection
@@ -49,13 +42,10 @@ export function ChartEditor({
                     <ChartOptions
                         fields={fields}
                         values={options}
-                        onChange={(key, value) => {
-                            captureChartOptionChanged(config.viz.type, key, 'editor')
-                            setConfig(withVizOption(config, key, value))
-                        }}
+                        onChange={(key, value) => changeVizOption(config, key, value, 'editor', setConfig)}
                     />
                 ) : (
-                    <p className="ChartEditor__note">This chart type has no display options.</p>
+                    <p className="ChartEditor__note">This chart type has no options to change here.</p>
                 )}
             </EditorSection>
         </Accordion>

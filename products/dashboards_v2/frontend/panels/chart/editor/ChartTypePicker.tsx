@@ -43,7 +43,7 @@ export function ChartTypePicker({
                         <TabsTrigger
                             key={section.label}
                             value={section.label}
-                            data-attr={`dashboard-v2-chart-editor-section-${section.label.toLowerCase().replace(/\W+/g, '-')}`}
+                            data-attr={`dashboard-v2-chart-editor-type-group-${section.label.toLowerCase().replace(/\W+/g, '-')}`}
                         >
                             {section.label}
                         </TabsTrigger>

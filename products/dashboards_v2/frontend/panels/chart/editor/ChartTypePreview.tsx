@@ -53,8 +53,8 @@ export function ChartTypePreview({
     options: chartOptions,
 }: {
     viz: VizDefinition
-    /** The preview draws sample data, tagged as a sample, when these are left out or this kind cannot draw them. */
-    frames?: DataFrame[]
+    /** The preview draws sample data, tagged as a sample, when there are none or this kind cannot draw them. */
+    frames: DataFrame[] | undefined
     options: unknown
 }): JSX.Element {
     const parsed = viz.optionsSchema.safeParse(chartOptions ?? {})

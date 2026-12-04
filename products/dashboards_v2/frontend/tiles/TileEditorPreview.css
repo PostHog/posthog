@@ -20,6 +20,9 @@
     flex-shrink: 0;
     width: 32rem;
     height: 20rem;
+
+    /* Stands behind a tile that has no background of its own. */
+    background: var(--background);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-elevation-3000);
 }

@@ -5,9 +5,9 @@ import { drawableFrames } from './drawableFrames'
 
 const total: DataFrame[] = [{ fields: [{ name: 'value', type: 'number', values: [7] }] }]
 
-function draw(type: string): DataFrame[] | undefined {
+function draw(type: string, frames = total): DataFrame[] | undefined {
     const viz = DEFAULT_VIZ_TYPES.find((one) => one.type === type) as VizDefinition
-    return drawableFrames(viz, total, viz.optionsSchema.parse({}))
+    return drawableFrames(viz, frames, viz.optionsSchema.parse({}))
 }
 
 describe('drawableFrames', () => {
@@ -20,5 +20,9 @@ describe('drawableFrames', () => {
 
     it('gives a kind that draws a total its frames', () => {
         expect(draw('metric')).toBe(total)
+    })
+
+    it('gives no frames for a result without values', () => {
+        expect(draw('metric', [{ fields: [{ name: 'value', type: 'number', values: [] }] }])).toBeUndefined()
     })
 })

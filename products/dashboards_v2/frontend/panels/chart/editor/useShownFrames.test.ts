@@ -38,10 +38,4 @@ describe('useShownFrames', () => {
 
         expect(result.current).toBe(frames)
     })
-
-    it('gives nothing for a result without values, so the previews fall back to sample data', () => {
-        showFrames(panel, {}, framesOf([]))
-
-        expect(renderHook(() => useShownFrames(panel)).result.current).toBeUndefined()
-    })
 })
