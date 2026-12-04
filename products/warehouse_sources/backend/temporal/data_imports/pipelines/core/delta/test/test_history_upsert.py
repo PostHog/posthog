@@ -1,5 +1,3 @@
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +11,7 @@ import deltalake
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta import history_upsert
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.history_upsert import (
+    HISTORY_CALL_TOO_LARGE_ERROR,
     HistoryChunkTooLargeError,
     HistoryFinalizeResult,
     finalize,
@@ -106,14 +105,11 @@ def _disk_filled_by_chunk_files(*, times: int | None) -> Any:
 class _RowCappedHandle:
     """A deltalite handle that refuses a call above `max_rows`, as its source limit refuses a call too large."""
 
-    def __init__(self, handle: Any, max_rows: int, on_split: Callable[[], None] | None) -> None:
+    def __init__(self, handle: Any, max_rows: int) -> None:
         self._handle = handle
         self._max_rows = max_rows
-        self._on_split = on_split
 
     def key_buckets(self, *args: Any, **kwargs: Any) -> Any:
-        if self._on_split is not None:
-            self._on_split()
         return self._handle.key_buckets(*args, **kwargs)
 
     def scd2_upsert(self, data: pa.Table, *args: Any, **kwargs: Any) -> Any:
@@ -124,28 +120,11 @@ class _RowCappedHandle:
         return self._handle.scd2_upsert(data, *args, **kwargs)
 
 
-def _row_capped(max_rows: int, on_split: Callable[[], None] | None = None) -> Any:
+def _row_capped(max_rows: int) -> Any:
     open_deltalite = history_upsert._open_deltalite
     return patch.object(
-        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows, on_split)
+        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows)
     )
-
-
-class _AdmissionCounter:
-    """The process governor, counting the admissions open at a time."""
-
-    def __init__(self, governor: Any) -> None:
-        self._governor = governor
-        self.open = 0
-
-    @asynccontextmanager
-    async def admit(self, **kwargs: Any) -> AsyncIterator[Any]:
-        async with self._governor.admit(**kwargs) as admission:
-            self.open += 1
-            try:
-                yield admission
-            finally:
-                self.open -= 1
 
 
 class TestHistoryUpsert:
@@ -178,7 +157,7 @@ class TestHistoryUpsert:
         tables = _Tables(tmp_path)
 
         def changes(rows: list[tuple[str, int]]) -> pa.Table:
-            # One commit: every change shares its position and time, and capture numbers each change.
+            # One commit: every change shares its commit position and time, and has its own change position.
             batch = _batch([(1, name, _at(1)) for name, _ in rows])
             return batch.append_column("seq", pa.array([10] * len(rows), type=pa.int64())).append_column(
                 "change", pa.array([change for _, change in rows], type=pa.int64())
@@ -192,10 +171,9 @@ class TestHistoryUpsert:
                 naming=HISTORY_NAMING,
                 run_uuid=run_uuid,
                 batch_index=0,
-                order_columns=["seq"],
-                dedupe_column="change",
+                order_columns=["seq", "change"],
             )
-            return await tables.finalize(order_columns=["seq"], dedupe_column="change")
+            return await tables.finalize(order_columns=["seq", "change"])
 
         await run("run-1", changes([("pro", 101), ("team", 102)]))
         # The next run reads the commit's last change, which landed in a later file, and the change before it again.
@@ -208,46 +186,14 @@ class TestHistoryUpsert:
             (103, "admin", True),
         ]
         assert result is not None
-        assert (result.rows_redelivered, result.rows_order_mismatch) == (1, 0)
+        assert (result.rows_reread, result.rows_backwards) == (1, 0)
 
     @pytest.mark.asyncio
-    async def test_a_call_over_the_source_limit_splits_by_key(self, tmp_path: Path) -> None:
-        # The rows a call reads from the table count against the limit, so a chunk sized from staged rows can fail.
+    async def test_a_call_over_the_source_limit_fails_without_retries_and_stays_staged(self, tmp_path: Path) -> None:
+        # The open versions a call reads count against the limit too, so retrying the same rows fails the same way.
         tables = _Tables(tmp_path)
-        rows = [(key, f"v{key}", _at(1, key)) for key in range(1, 9)]
-        admissions = _AdmissionCounter(history_upsert.get_governor())
-        open_at_split: list[int] = []
-        with (
-            _row_capped(max_rows=2, on_split=lambda: open_at_split.append(admissions.open)),
-            patch.object(history_upsert, "get_governor", return_value=admissions),
-        ):
-            result = await tables.run("run-1", _batch(rows))
-
-        assert [(r[0], r[1], r[3]) for r in tables.rows()] == [(key, f"v{key}", None) for key in range(1, 9)]
-        assert result is not None and result.staged_rows == 8
-        # Splitting reloads the call and builds both halves, so it holds a memory reservation too.
-        assert open_at_split and all(count == 1 for count in open_at_split)
-
-    @pytest.mark.asyncio
-    async def test_a_split_that_fills_the_disk_is_refused_and_stays_staged(self, tmp_path: Path) -> None:
-        tables = _Tables(tmp_path)
-        await tables.stage(_batch([(key, f"v{key}", _at(1, key)) for key in range(1, 9)]), "run-1", 0)
-
-        with (
-            _row_capped(max_rows=2),
-            patch.object(history_upsert, "_free_bytes", _disk_filled_by_chunk_files(times=None)),
-            pytest.raises(HistoryChunkTooLargeError),
-        ):
-            await tables.finalize()
-
-        assert (await tables.finalize()) is not None
-        assert len(tables.rows()) == 8
-
-    @pytest.mark.asyncio
-    async def test_one_key_over_the_source_limit_fails_and_stays_staged(self, tmp_path: Path) -> None:
-        tables = _Tables(tmp_path)
-        with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError):
-            await tables.run("run-1", _batch([(1, "a", _at(1)), (1, "b", _at(2)), (1, "c", _at(3))]))
+        with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError, match=HISTORY_CALL_TOO_LARGE_ERROR):
+            await tables.run("run-1", _batch([(1, "a", _at(1)), (2, "b", _at(2)), (3, "c", _at(3))]))
 
         staged = deltalake.DeltaTable(str(tmp_path / "staging")).to_pyarrow_table()
         assert staged.num_rows == 3
