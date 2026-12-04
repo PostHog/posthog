@@ -993,6 +993,32 @@ class SentrySessionsRejectedError(Exception):
     """The sessions endpoint rejected our request with a non-recoverable 400."""
 
 
+# Sentry looks up the organization for this endpoint with an org-membership check. An internal
+# integration token acts as the integration's proxy user, which is not an org member, so Sentry
+# answers 404 "Could not find requested organization" even though the slug is correct. A 404 here
+# therefore points at the token type, not the slug or the plan that the generic 404 message names.
+# The wording never interpolates the org, URL, or response body.
+SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE = (
+    "Sentry couldn't find your organization for the sentry_app_installations table. Sentry only "
+    "returns this table to a personal token of an organization member, and internal integration "
+    "tokens don't qualify. Reconnect with a personal token, or turn off syncing for this table."
+)
+
+
+class SentryAppInstallationsNotFoundError(Exception):
+    """The sentry-app-installations endpoint 404ed, which an internal integration token causes."""
+
+
+def _explain_sentry_app_installations_404(resource: Iterable[Any]) -> Iterator[Any]:
+    try:
+        yield from resource
+    except HTTPError as exc:
+        response = exc.response
+        if response is not None and response.status_code == 404:
+            raise SentryAppInstallationsNotFoundError(SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE) from exc
+        raise
+
+
 def _iter_rows_tolerating_unavailable(
     rows: Iterator[dict[str, Any]],
     endpoint: str,
@@ -1733,4 +1759,6 @@ def sentry_source(
         resume_hook=resume_hook,
         initial_paginator_state=initial_paginator_state,
     )
+    if endpoint == "sentry_app_installations":
+        return _make_source_response(endpoint_config, lambda: _explain_sentry_app_installations_404(resource))
     return _make_source_response(endpoint_config, lambda: resource)
