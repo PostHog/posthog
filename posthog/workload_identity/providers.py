@@ -231,7 +231,7 @@ GITHUB_ACTIONS = WorkloadProvider(
     ),
     actor_label_template="{repository} · {workflow} run {run_id}",
     run_url_template="https://github.com/{repository}/actions/runs/{run_id}",
-    docs_url="https://posthog.com/docs/api/workload-identity/github-actions",
+    docs_url="https://posthog.com/docs/api/oidc/github-actions",
     resolve_subject=resolve_github_repository,
     condition_companions=(
         ConditionCompanions(
@@ -339,7 +339,7 @@ GITLAB = WorkloadProvider(
     actor_label_template="{project_path} · pipeline {pipeline_id}",
     # A merge request pipeline from a fork can run in the parent project, which job_project_path names.
     run_url_template="https://gitlab.com/{job_project_path}/-/jobs/{job_id}",
-    docs_url="https://posthog.com/docs/api/workload-identity/gitlab",
+    docs_url="https://posthog.com/docs/api/oidc/gitlab",
     resolve_subject=resolve_gitlab_project,
     # project_id names a merge request's source project, so a pipeline in another project would pair it with that project's environments.
     subject_also_in_claim="job_project_id",
@@ -455,7 +455,7 @@ DEPOT_CI = WorkloadProvider(
     actor_label_template="{repository} · {workflow} run {run_id}",
     # Depot run IDs don't build a stable URL, and the job URL is only in the job's environment.
     run_url_template=None,
-    docs_url="https://posthog.com/docs/api/workload-identity/depot",
+    docs_url="https://posthog.com/docs/api/oidc/depot",
     resolve_subject=resolve_github_repository,
     # The lookup asks GitHub, which knows nothing about another forge's repository IDs.
     subject_lookup_conditions=(("forge", "github"),),

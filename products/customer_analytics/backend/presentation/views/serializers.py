@@ -89,6 +89,7 @@ from products.customer_analytics.backend.facade.enums import (
     DefaultPinnedAccountPropertiesSourceKind,
     PinnedAccountPropertiesSourceKind,
     TaskDigestCadence,
+    WarehousePersonPropertyMissingRowBehavior,
 )
 
 
@@ -1545,6 +1546,11 @@ class AccountEmailThreadSerializer(DataclassSerializer):
         read_only=True,
         help_text="Participants included in the email thread.",
     )
+    senders = EmailThreadParticipantSerializer(
+        many=True,
+        read_only=True,
+        help_text="Participants who sent at least one captured message in the thread.",
+    )
 
     class Meta:
         dataclass = AccountEmailThreadSummary
@@ -1559,6 +1565,7 @@ class AccountEmailThreadSerializer(DataclassSerializer):
             "last_message",
             "message_count",
             "participants",
+            "senders",
         ]
 
 
@@ -1844,6 +1851,9 @@ class CustomPropertySyncRunSerializer(DataclassSerializer):
     produced = serializers.IntegerField(
         read_only=True, help_text="Property updates written or produced to the ingestion pipeline."
     )
+    removed = serializers.IntegerField(
+        read_only=True, help_text="People whose mapped properties were removed after they left the source table."
+    )
     skipped_missing_person = serializers.IntegerField(
         read_only=True,
         help_text="Changed rows skipped because no existing account, person, or group matched the key column value.",
@@ -1873,6 +1883,7 @@ class CustomPropertySyncRunSerializer(DataclassSerializer):
             "changed",
             "existing",
             "produced",
+            "removed",
             "skipped_missing_person",
             "error",
             "created_at",
@@ -1927,6 +1938,15 @@ class CustomPropertySourceSerializer(DataclassSerializer):
             "Person and group sources only: {warehouse_column: description} giving each mapped column a "
             "human-facing description, seeded from the warehouse column's information_schema "
             "description. Optional per column."
+        ),
+    )
+    missing_row_behavior = serializers.ChoiceField(
+        choices=WarehousePersonPropertyMissingRowBehavior.choices,
+        required=False,
+        default=WarehousePersonPropertyMissingRowBehavior.KEEP.value,
+        help_text=(
+            "Person sources only: keep the last synced values, or remove mapped properties when a key "
+            "is absent from a complete table read. Existing sources default to 'keep'."
         ),
     )
     key_column = serializers.CharField(
@@ -2016,6 +2036,7 @@ class CustomPropertySourceSerializer(DataclassSerializer):
             "source_column",
             "column_property_map",
             "column_descriptions",
+            "missing_row_behavior",
             "key_column",
             "is_enabled",
             "consecutive_failures",
@@ -2070,6 +2091,14 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
     name = serializers.CharField(
         max_length=400,
         help_text="Human-readable name of the custom property. Unique within the team.",
+    )
+    key = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Snake-cased name, set once on create and kept on rename. SQL queries reference the property "
+            "by it. Null only for properties created before keys existed and not yet backfilled."
+        ),
     )
     description = serializers.CharField(
         required=False,
@@ -2163,6 +2192,7 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
         fields = [
             "id",
             "name",
+            "key",
             "description",
             "display_type",
             "target_type",
@@ -2202,6 +2232,14 @@ class CustomPropertySourceUpdateSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Person and group sources only: {warehouse_column: description} for mapped columns. Optional per column."
+        ),
+    )
+    missing_row_behavior = serializers.ChoiceField(
+        choices=WarehousePersonPropertyMissingRowBehavior.choices,
+        required=False,
+        help_text=(
+            "Person sources only: keep the last synced values, or remove mapped properties when a key "
+            "is absent from a complete table read."
         ),
     )
     is_enabled = serializers.BooleanField(

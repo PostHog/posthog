@@ -292,6 +292,17 @@ export interface ExternalAccountListPermissionErrorApi {
 export type ExternalAccountListAuthErrorApi = ErrorResponseApi | ExternalAccountListPermissionErrorApi
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -335,6 +346,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -1847,6 +1863,9 @@ export const QueryScanFindingKindApi = {
     NoEventFilter: 'no_event_filter',
     NoStartDate: 'no_start_date',
     PersonsJoin: 'persons_join',
+    RepeatedCteExpansion: 'repeated_cte_expansion',
+    CrossJoinEquality: 'cross_join_equality',
+    DateArraysBeforeBreakdownLimit: 'date_arrays_before_breakdown_limit',
 } as const
 
 export interface QueryScanWarningApi {
@@ -2353,6 +2372,8 @@ export interface AccountEmailThreadApi {
     readonly message_count: number
     /** Participants included in the email thread. */
     readonly participants: readonly AccountEmailThreadParticipantApi[]
+    /** Participants who sent at least one captured message in the thread. */
+    readonly senders: readonly AccountEmailThreadParticipantApi[]
 }
 
 export interface PaginatedAccountEmailThreadListApi {
@@ -3323,6 +3344,18 @@ export interface CustomPropertyOptionApi {
 }
 
 /**
+ * * `keep` - Keep the last synced values
+ * * `remove` - Remove mapped properties
+ */
+export type WarehousePersonPropertyMissingRowBehaviorEnumApi =
+    (typeof WarehousePersonPropertyMissingRowBehaviorEnumApi)[keyof typeof WarehousePersonPropertyMissingRowBehaviorEnumApi]
+
+export const WarehousePersonPropertyMissingRowBehaviorEnumApi = {
+    Keep: 'keep',
+    Remove: 'remove',
+} as const
+
+/**
  * * `tracked` - tracked
  * * `ignored` - ignored
  */
@@ -3412,6 +3445,8 @@ export interface CustomPropertySyncRunApi {
     readonly existing: number
     /** Property updates written or produced to the ingestion pipeline. */
     readonly produced: number
+    /** People whose mapped properties were removed after they left the source table. */
+    readonly removed: number
     /** Changed rows skipped because no existing account, person, or group matched the key column value. */
     readonly skipped_missing_person: number
     /**
@@ -3453,6 +3488,11 @@ export interface CustomPropertySourceApi {
     column_property_map?: unknown
     /** Person and group sources only: {warehouse_column: description} giving each mapped column a human-facing description, seeded from the warehouse column's information_schema description. Optional per column. */
     column_descriptions?: unknown
+    /** Person sources only: keep the last synced values, or remove mapped properties when a key is absent from a complete table read. Existing sources default to 'keep'.
+     *
+     * * `keep` - Keep the last synced values
+     * * `remove` - Remove mapped properties */
+    missing_row_behavior?: WarehousePersonPropertyMissingRowBehaviorEnumApi
     /**
      * Column whose value identifies the target: an account's external_id for account sources, the person's distinct_id for person sources, or the group key for group sources.
      * @maxLength 400
@@ -3534,6 +3574,11 @@ export interface CustomPropertyDefinitionApi {
      */
     name: string
     /**
+     * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+     * @nullable
+     */
+    readonly key: string | null
+    /**
      * Optional description of what the property represents.
      * @nullable
      */
@@ -3607,6 +3652,11 @@ export interface PatchedCustomPropertyDefinitionApi {
      * @maxLength 400
      */
     name?: string
+    /**
+     * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+     * @nullable
+     */
+    readonly key?: string | null
     /**
      * Optional description of what the property represents.
      * @nullable
@@ -3708,6 +3758,11 @@ export interface CustomPropertySourceUpdateApi {
     column_property_map?: unknown
     /** Person and group sources only: {warehouse_column: description} for mapped columns. Optional per column. */
     column_descriptions?: unknown
+    /** Person sources only: keep the last synced values, or remove mapped properties when a key is absent from a complete table read.
+     *
+     * * `keep` - Keep the last synced values
+     * * `remove` - Remove mapped properties */
+    missing_row_behavior?: WarehousePersonPropertyMissingRowBehaviorEnumApi
     /** Whether the source syncs; re-enabling it resets the failure count. */
     is_enabled?: boolean
 }
@@ -3731,6 +3786,11 @@ export interface PatchedCustomPropertySourceUpdateApi {
     column_property_map?: unknown
     /** Person and group sources only: {warehouse_column: description} for mapped columns. Optional per column. */
     column_descriptions?: unknown
+    /** Person sources only: keep the last synced values, or remove mapped properties when a key is absent from a complete table read.
+     *
+     * * `keep` - Keep the last synced values
+     * * `remove` - Remove mapped properties */
+    missing_row_behavior?: WarehousePersonPropertyMissingRowBehaviorEnumApi
     /** Whether the source syncs; re-enabling it resets the failure count. */
     is_enabled?: boolean
 }

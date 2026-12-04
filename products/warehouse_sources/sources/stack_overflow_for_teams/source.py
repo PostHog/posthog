@@ -19,7 +19,11 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.stack_overflow_for_teams._config import StackOverflowForTeamsSourceConfig
-from products.warehouse_sources.sources.stack_overflow_for_teams.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.stack_overflow_for_teams.settings import (
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    STACK_OVERFLOW_FOR_TEAMS_ENDPOINTS,
+)
 from products.warehouse_sources.sources.stack_overflow_for_teams.stack_overflow_for_teams import (
     StackOverflowForTeamsResumeConfig,
     stack_overflow_for_teams_source,
@@ -106,7 +110,12 @@ Create a token under **Account Settings → Personal access tokens**, scoped to 
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            should_sync_default={name: c.should_sync_default for name, c in STACK_OVERFLOW_FOR_TEAMS_ENDPOINTS.items()},
+        )
 
     def validate_credentials(
         self,

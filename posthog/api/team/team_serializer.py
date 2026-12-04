@@ -39,12 +39,6 @@ from posthog.models.team.team import CURRENCY_CODE_CHOICES, DEFAULT_CURRENCY
 from posthog.models.team.team_caching import set_team_in_cache
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import get_instance_region, get_ip_address, get_week_start_for_country_code
 
@@ -64,6 +58,12 @@ from products.feature_flags.backend.facade.flags import (
 )
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.session_recording_links import locked_replay_gate_write
+from products.session_replay.backend.data_retention import (
+    VALID_RETENTION_PERIODS,
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
 
 from . import (
     conversations_settings,
@@ -96,11 +96,13 @@ def hide_team_secrets_from_workload_tokens(representation: dict[str, Any], reque
     return representation
 
 
-def flag_evaluations_read_config_for(context: dict[str, Any], organization_id: UUID) -> FlagEvaluationsConfig:
+def flag_evaluations_read_config_for(
+    context: dict[str, Any], organization_id: UUID, team_id: int
+) -> FlagEvaluationsConfig:
     # Two fields read the config. A list serializes every object with one context, so one lookup serves the list.
     configs: dict[UUID, FlagEvaluationsConfig] = context.setdefault("flag_evaluations_read_configs", {})
     if organization_id not in configs:
-        configs[organization_id] = get_flag_evaluations_read_config(organization_id)
+        configs[organization_id] = get_flag_evaluations_read_config(organization_id, team_id=team_id)
     return configs[organization_id]
 
 
@@ -112,16 +114,16 @@ class RealtimeCohortsAccess(models.TextChoices):
 class TeamRealtimeCohortsSerializer(serializers.Serializer):
     access = serializers.ChoiceField(
         choices=RealtimeCohortsAccess.choices,
-        help_text="`serving` when the request's user sees realtime cohorts in this project: whether feature flags "
-        "can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.",
+        help_text="`serving` when the request's user sees real-time cohorts in this project: whether feature flags "
+        "can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.",
     )
     cohorts_used = serializers.IntegerField(
         allow_null=True,
-        help_text="How many cohorts in this project have realtime on. Null when `access` is `off`.",
+        help_text="How many cohorts in this project have real-time on. Null when `access` is `off`.",
     )
     max_cohorts = serializers.IntegerField(
         allow_null=True,
-        help_text="How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, "
+        help_text="How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, "
         "or when the plan sets no limit.",
     )
 
@@ -150,7 +152,7 @@ AVAILABLE_ERROR_TRACKING_AI_FEATURES_FIELD_SCHEMA = serializers.ListField(
 
 
 REALTIME_COHORTS_FIELD_SCHEMA = TeamRealtimeCohortsSerializer(
-    help_text="Realtime cohorts as the request's user sees them in this project."
+    help_text="Real-time cohorts as the request's user sees them in this project."
 )
 
 
@@ -207,7 +209,8 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
     flag_evaluations_mode = serializers.SerializerMethodField(
         help_text=(
             "Which table this project's feature flag usage data is read from. PostHog sets it for the "
-            "whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table."
+            "whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. An "
+            "organization whose every project reads the native JSON events table reads as 2."
         )
     )
     flag_calls_only_in_flag_evaluations = serializers.SerializerMethodField(
@@ -237,7 +240,9 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
     marketing_analytics_config = marketing_config.TeamMarketingAnalyticsConfigSerializer(required=False)
     customer_analytics_config = team_config.TeamCustomerAnalyticsConfigSerializer(required=False)
     workflows_config = team_config.TeamWorkflowsConfigSerializer(required=False)
-    feature_flag_policy_config = team_config.TeamFeatureFlagPolicyConfigSerializer(required=False)
+    feature_flag_policy_config = team_config.TeamFeatureFlagPolicyConfigSerializer(
+        required=False, help_text=team_config.FEATURE_FLAG_POLICY_CONFIG_HELP_TEXT
+    )
     base_currency = serializers.ChoiceField(choices=CURRENCY_CODE_CHOICES, default=DEFAULT_CURRENCY)
     conversations_settings = conversations_settings.ConversationsSettingsField(
         required=False,
@@ -381,10 +386,12 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
 
     @extend_schema_field(serializers.ChoiceField(choices=FlagEvaluationsMode.choices))
     def get_flag_evaluations_mode(self, obj: Team) -> int:
-        return flag_evaluations_read_config_for(self.context, obj.organization_id).mode
+        return flag_evaluations_read_config_for(self.context, obj.organization_id, obj.id).mode
 
     def get_flag_calls_only_in_flag_evaluations(self, obj: Team) -> bool:
-        return events_lack_new_flag_calls(obj, flag_evaluations_read_config_for(self.context, obj.organization_id))
+        return events_lack_new_flag_calls(
+            obj, flag_evaluations_read_config_for(self.context, obj.organization_id, obj.id)
+        )
 
     @extend_schema_field(REALTIME_COHORTS_FIELD_SCHEMA)
     def get_realtime_cohorts(self, obj: Team) -> dict[str, str | int | None]:
@@ -656,6 +663,13 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
                 # but ClickHouse doesn't support Saturday as the first day of the week, so we fall back to Sunday
                 validated_data["week_start_day"] = 1 if week_start_day_for_user_ip_location == 1 else 0
 
+        if "session_recording_masking_config" in validated_data:
+            validated_data["session_recording_masking_config"] = (
+                session_recording_settings.merge_session_recording_masking_config(
+                    validated_data["session_recording_masking_config"], None
+                )
+            )
+
         team = Team.objects.create_with_data(
             initiating_user=request.user,
             organization=self.context["view"].organization,
@@ -778,6 +792,13 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
                 **instance.session_replay_config,
                 **validated_data["session_replay_config"],
             }
+
+        if "session_recording_masking_config" in validated_data:
+            validated_data["session_recording_masking_config"] = (
+                session_recording_settings.merge_session_recording_masking_config(
+                    validated_data["session_recording_masking_config"], instance.session_recording_masking_config
+                )
+            )
 
         # Merge modifiers with existing values so that updating one modifier doesn't wipe out others
         if "modifiers" in validated_data:

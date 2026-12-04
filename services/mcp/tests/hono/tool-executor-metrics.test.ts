@@ -148,6 +148,7 @@ describe('ToolExecutor metrics', () => {
         async ({ tool, useSingleExec, type, filtered, nesting }) => {
             const captureException = vi.spyOn(getPostHogClient(), 'captureException').mockImplementation(() => {})
             const capture = vi.spyOn(getPostHogClient(), 'capture').mockImplementation(() => {})
+            const captureAi = vi.spyOn(getPostHogClient(), 'captureAi').mockImplementation(() => undefined)
             if (filtered && tool === 'execute-sql') {
                 const analytics = await vi.importActual<typeof import('@/hono/analytics')>('@/hono/analytics')
                 vi.mocked(trackExecuteSqlGeneration).mockImplementationOnce(analytics.trackExecuteSqlGeneration)
@@ -221,6 +222,7 @@ describe('ToolExecutor metrics', () => {
                 expect(captureException.mock.calls[0]?.[1]?.properties).toMatchObject({ suppress_analytics: true })
             }
             expect(capture).not.toHaveBeenCalled()
+            expect(captureAi).not.toHaveBeenCalled()
             const properties = trackToolCallExtras(tool)
             expect(properties).toMatchObject({ $mcp_error_type: type, $mcp_error_message: `Tool failed: ${type}` })
             if (type === 'validation') {
@@ -906,7 +908,6 @@ describe('ToolExecutor metrics', () => {
                     $mcp_exec_verb: 'learn',
                     exec_learn_kind: 'search',
                     exec_search_query: 'funnel conversion',
-                    $mcp_error_code: 'unknown_command',
                 },
             ],
         ])('stamps the exec verb and target for "%s"', async (command, expected) => {

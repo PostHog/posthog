@@ -91,7 +91,7 @@ class PulumiCloudSource(ResumableSource[PulumiCloudSourceConfig, PulumiCloudResu
 
 Create a personal access token from your [Pulumi Cloud access tokens page](https://app.pulumi.com/account/tokens), or an organization access token from your organization's settings. The token inherits its owner's access, so no extra scopes are required.
 
-The organization name is the one shown in your Pulumi Cloud console URL (`app.pulumi.com/<organization>`). Audit logs additionally require a Pulumi Cloud plan with audit logs enabled.""",
+The organization name is the one shown in your Pulumi Cloud console URL (`app.pulumi.com/<organization>`). Audit logs and teams additionally require a Pulumi Cloud plan that includes them.""",
             iconPath="/static/services/pulumi_cloud.png",
             docsUrl="https://posthog.com/docs/cdp/sources/pulumi-cloud",
             keywords=["iac", "infrastructure as code", "deployments", "devops"],
@@ -126,7 +126,7 @@ The organization name is the one shown in your Pulumi Cloud console URL (`app.pu
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://api.pulumi.com": "Your Pulumi Cloud access token is invalid or has been revoked. Create a new access token in Pulumi Cloud, then reconnect.",
-            "403 Client Error: Forbidden for url: https://api.pulumi.com": "Your Pulumi Cloud access token does not have access to this data. Check the token's organization membership (audit logs also require a plan with audit logs enabled), then reconnect.",
+            "403 Client Error: Forbidden for url: https://api.pulumi.com": "Your Pulumi Cloud access token does not have access to this data. Check the token's organization membership (audit logs and teams also require a plan that includes them), then reconnect.",
         }
 
     def get_schemas(

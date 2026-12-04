@@ -63,18 +63,21 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     resolve_filter_test_accounts,
 )
 from products.experiments.backend.hogql_queries.metric_source_precompute import (
+    aggregate_metric_events_dedup_in_order,
     spread_metric_events_reads_across_replicas,
 )
-from products.experiments.backend.hogql_queries.precompute_policy import precompute_person_resolution_enabled
+from products.experiments.backend.hogql_queries.precompute_policy import (
+    metric_events_in_order_dedup_enabled,
+    precompute_person_resolution_enabled,
+)
 
 
 def resolve_exposure_config_for_builder(
     exposure_config: ExperimentEventExposureConfig | ActionsNode,
-    team: Team,
     start_date: Optional[datetime],
 ) -> ExperimentEventExposureConfig | ActionsNode:
     if isinstance(exposure_config, ExperimentEventExposureConfig) and exposure_config.event == DEFAULT_EXPOSURE_EVENT:
-        return exposure_config.model_copy(update={"event": resolve_default_exposure_event(team, start_date)})
+        return exposure_config.model_copy(update={"event": resolve_default_exposure_event(start_date)})
     return exposure_config
 
 
@@ -90,7 +93,6 @@ class ExposureQueryParams:
 
 def get_exposure_config_params_for_builder(
     exposure_criteria: Union[ExperimentExposureCriteria, dict, None],
-    team: Team,
     start_date: Optional[datetime],
 ) -> ExposureQueryParams:
     criteria = normalize_to_exposure_criteria(exposure_criteria)
@@ -101,14 +103,12 @@ def get_exposure_config_params_for_builder(
     if isinstance(stored_exposure, ExperimentWarehouseNativeExposureConfig):
         raise ExposedHogQLError("Warehouse-native sources cannot be calculated yet.")
     if criteria is None:
-        exposure_config = ExperimentEventExposureConfig(
-            event=resolve_default_exposure_event(team, start_date), properties=[]
-        )
+        exposure_config = ExperimentEventExposureConfig(event=resolve_default_exposure_event(start_date), properties=[])
         multiple_variant_handling = MultipleVariantHandling.EXCLUDE
     else:
         if stored_exposure is None:
             exposure_config = ExperimentEventExposureConfig(
-                event=resolve_default_exposure_event(team, start_date), properties=[]
+                event=resolve_default_exposure_event(start_date), properties=[]
             )
         elif (
             isinstance(stored_exposure, ExperimentEventExposureConfig)
@@ -117,7 +117,7 @@ def get_exposure_config_params_for_builder(
             # A config naming $feature_flag_called explicitly is the default exposure, not a
             # custom one (same convention as get_exposure_event_and_property), so it follows
             # the same event resolution while keeping its property filters.
-            exposure_config = resolve_exposure_config_for_builder(stored_exposure, team, start_date)
+            exposure_config = resolve_exposure_config_for_builder(stored_exposure, start_date)
         else:
             exposure_config = stored_exposure
         # Activation only composes with the default exposure; a custom exposure_config
@@ -186,7 +186,7 @@ class ExperimentQueryBuilder:
         cuped_config: CupedQueryConfig | None = None,
         activation_config: ExperimentEventExposureConfig | ActionsNode | None = None,
         feature_flag_rule_id: str | None = None,
-    ):
+    ) -> None:
         self.team = team
         self.metric = metric
         self.only_count_matured_users = only_count_matured_users
@@ -220,6 +220,7 @@ class ExperimentQueryBuilder:
             only_count_matured_users=self.only_count_matured_users,
             cuped_config=self.cuped_config,
             resolve_precomputed_persons=precompute_person_resolution_enabled(team),
+            in_order_metric_events_dedup=metric_events_in_order_dedup_enabled(team),
             activation_config=self.activation_config,
             read_exposure_copies=metric is None or not metric_reads_flag_call(team, metric),
             feature_flag_rule_id=feature_flag_rule_id,
@@ -271,6 +272,8 @@ class ExperimentQueryBuilder:
                 )
 
         query = spread_metric_events_reads_across_replicas(query)
+        if self.context.precomputed_metric_events_aggregate_in_order():
+            query = aggregate_metric_events_dedup_in_order(query)
         query.limit = ast.Constant(value=self.QUERY_RESULT_LIMIT)
         return query
 

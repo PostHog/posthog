@@ -1,3 +1,5 @@
+import { Fragment } from 'react'
+
 import { LemonButton, LemonCheckbox, LemonInput, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
@@ -5,7 +7,16 @@ import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
+import { NotebookAppBindingSettings } from './NotebookAppBindingSettings'
+import { NotebookAppChoiceSettings } from './NotebookAppChoiceSettings'
 import { appCellTitle } from './notebookAppLayout'
+import { NotebookAppSizeControls } from './NotebookAppSizeControls'
+
+const SLIDER_FIELDS = [
+    { key: 'min', label: 'Minimum', defaultValue: 0 },
+    { key: 'max', label: 'Maximum', defaultValue: 100 },
+    { key: 'step', label: 'Step', defaultValue: 1 },
+] as const
 
 export function NotebookAppInspector({
     layout,
@@ -26,6 +37,8 @@ export function NotebookAppInspector({
     onClose: () => void
     onSource: (id: string) => void
 }): JSX.Element {
+    const source = cells.find((cell) => cell.id === block?.node_id)
+    const variableType = variables.find((variable) => variable.name === block?.variable)?.type
     return (
         <aside
             className="NotebookAppBuilder__inspector border rounded bg-surface-primary p-3 flex flex-col gap-3"
@@ -75,19 +88,11 @@ export function NotebookAppInspector({
                         onChange={(title) => onBlock(block.id, { title })}
                         aria-label="Component title"
                     />
-                    <LemonLabel>Width</LemonLabel>
-                    <LemonSelect
-                        fullWidth
-                        value={block.width ?? 12}
-                        options={[
-                            { value: 3, label: 'Quarter' },
-                            { value: 4, label: 'Third' },
-                            { value: 6, label: 'Half' },
-                            { value: 8, label: 'Two thirds' },
-                            { value: 9, label: 'Three quarters' },
-                            { value: 12, label: 'Full' },
-                        ]}
-                        onChange={(width) => onBlock(block.id, { width })}
+                    <NotebookAppSizeControls
+                        key={block.id}
+                        width={block.width}
+                        height={block.height}
+                        onChange={(size) => onBlock(block.id, size)}
                     />
                     <LemonLabel>Tab</LemonLabel>
                     <LemonSelect
@@ -134,9 +139,22 @@ export function NotebookAppInspector({
                                 ]}
                                 onChange={(display) => onBlock(block.id, { display })}
                             />
+                            {source?.type === 'component' &&
+                                source.tagName === 'SQLV2' &&
+                                block.display !== 'source' && (
+                                    <NotebookAppBindingSettings
+                                        cell={source}
+                                        block={block}
+                                        layout={layout}
+                                        onChange={(selection) => onBlock(block.id, { selection })}
+                                    />
+                                )}
                             <LemonButton size="small" type="secondary" onClick={() => onSource(block.node_id || '')}>
                                 Open source cell
                             </LemonButton>
+                            <p className="text-xs text-secondary m-0">
+                                Change the component’s title and layout here. Open the notebook to edit its source.
+                            </p>
                         </>
                     )}
                     {block.kind === 'input' && (
@@ -146,7 +164,14 @@ export function NotebookAppInspector({
                                 fullWidth
                                 value={block.variable}
                                 options={variables.map((variable) => ({ value: variable.name, label: variable.name }))}
-                                onChange={(variable) => onBlock(block.id, { variable })}
+                                onChange={(variable) =>
+                                    onBlock(
+                                        block.id,
+                                        block.input_kind === 'table'
+                                            ? { variable, input_kind: 'auto', table_columns: [] }
+                                            : { variable }
+                                    )
+                                }
                             />
                             <LemonLabel>Control</LemonLabel>
                             <LemonSelect
@@ -154,52 +179,90 @@ export function NotebookAppInspector({
                                 value={block.input_kind ?? 'auto'}
                                 options={[
                                     { value: 'auto', label: 'Match variable type' },
-                                    { value: 'select', label: 'Dropdown' },
+                                    { value: 'query_select', label: 'Dropdown from query' },
+                                    {
+                                        value: 'table',
+                                        label: 'Editable table',
+                                        disabledReason:
+                                            variableType !== 'list' ? 'Choose a list variable first' : undefined,
+                                    },
+                                    {
+                                        value: 'date_range',
+                                        label: 'Date range',
+                                        disabledReason:
+                                            variableType !== 'date' ? 'Choose a date variable first.' : undefined,
+                                    },
+                                    {
+                                        value: 'select',
+                                        label: variableType === 'list' ? 'Multi-select dropdown' : 'Dropdown',
+                                    },
                                     {
                                         value: 'slider',
                                         label: 'Slider',
                                         disabledReason:
-                                            variables.find((variable) => variable.name === block.variable)?.type !==
-                                            'number'
-                                                ? 'Select a number variable first'
-                                                : undefined,
+                                            variableType !== 'number' ? 'Select a number variable first' : undefined,
                                     },
                                 ]}
-                                onChange={(input_kind) => onBlock(block.id, { input_kind })}
+                                onChange={(input_kind) => onBlock(block.id, { input_kind, table_columns: undefined })}
                             />
-                            {block.input_kind === 'select' && (
+                            {block.input_kind === 'table' && (
                                 <>
-                                    <LemonLabel>Options (one per line)</LemonLabel>
-                                    <LemonTextArea
-                                        value={(block.options ?? []).join('\n')}
-                                        onChange={(text) => onBlock(block.id, { options: text.split('\n') })}
-                                        aria-label="Dropdown options"
+                                    <LemonLabel>Additional columns</LemonLabel>
+                                    {variables
+                                        .filter((v) => v.type === 'list' && v.name !== block.variable)
+                                        .map((v) => (
+                                            <LemonCheckbox
+                                                key={v.name}
+                                                label={v.name}
+                                                checked={block.table_columns?.includes(v.name) ?? false}
+                                                onChange={(checked) =>
+                                                    onBlock(block.id, {
+                                                        table_columns: checked
+                                                            ? [...(block.table_columns ?? []), v.name]
+                                                            : block.table_columns?.filter((name) => name !== v.name),
+                                                    })
+                                                }
+                                            />
+                                        ))}
+                                    <p className="text-xs text-secondary">
+                                        Each column writes to a list variable. Add list variables in the notebook to
+                                        offer more columns.
+                                    </p>
+                                </>
+                            )}
+                            <NotebookAppChoiceSettings
+                                cells={cells}
+                                block={block}
+                                variableType={variableType}
+                                onChange={(patch) => onBlock(block.id, patch)}
+                            />
+                            {block.input_kind === 'date_range' && (
+                                <>
+                                    <LemonLabel>End date variable</LemonLabel>
+                                    <LemonSelect
+                                        fullWidth
+                                        aria-label="End date variable"
+                                        value={block.end_variable || undefined}
+                                        placeholder="Choose a second date variable"
+                                        options={variables
+                                            .filter((item) => item.type === 'date' && item.name !== block.variable)
+                                            .map((item) => ({ value: item.name, label: item.name }))}
+                                        onChange={(end_variable) => onBlock(block.id, { end_variable })}
                                     />
                                 </>
                             )}
-                            {block.input_kind === 'slider' && (
-                                <>
-                                    <LemonLabel>Minimum</LemonLabel>
-                                    <LemonInput
-                                        type="number"
-                                        value={block.min ?? 0}
-                                        onChange={(min) => onBlock(block.id, { min: min ?? 0 })}
-                                    />
-                                    <LemonLabel>Maximum</LemonLabel>
-                                    <LemonInput
-                                        type="number"
-                                        value={block.max ?? 100}
-                                        onChange={(max) => onBlock(block.id, { max: max ?? 100 })}
-                                    />
-                                    <LemonLabel>Step</LemonLabel>
-                                    <LemonInput
-                                        type="number"
-                                        value={block.step ?? 1}
-                                        min={0.000001}
-                                        onChange={(step) => onBlock(block.id, { step: step ?? 1 })}
-                                    />
-                                </>
-                            )}
+                            {block.input_kind === 'slider' &&
+                                SLIDER_FIELDS.map(({ key, label, defaultValue }) => (
+                                    <Fragment key={key}>
+                                        <LemonLabel>{label}</LemonLabel>
+                                        <LemonInput
+                                            type="number"
+                                            value={block[key] ?? defaultValue}
+                                            min={key === 'step' ? 0.000001 : undefined}
+                                            onChange={(value) => onBlock(block.id, { [key]: value ?? defaultValue })}
+                                        />
+                                    </Fragment>
+                                ))}
                             <p className="text-xs text-secondary">
                                 Changing this input updates the notebook variable. Run the notebook to refresh dependent
                                 results.

@@ -5,7 +5,7 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, models, router
-from django.db.models import Func, IntegerField, Q, QuerySet
+from django.db.models import BooleanField, F, Func, IntegerField, Q, QuerySet, Value
 from django.db.models.fields.json import KeyTransform
 from django.http import HttpRequest
 from django.utils import timezone
@@ -22,8 +22,19 @@ from posthog.models.utils import RootTeamManager, RootTeamMixin, RootTeamQuerySe
 
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.experiments.backend.facade.feature_flags import flag_ids_with_live_experiment
-from products.feature_flags.backend.facade.config import ConfigFormatError, ConfigV1, decode_config, require_v1_config
+from products.feature_flags.backend.facade.config import (
+    ConfigFormatError,
+    ConfigV1,
+    decode_config,
+    require_v1_config,
+    v2_config_lookup,
+)
 from products.feature_flags.backend.facade.references import InvalidIds, references
+from products.feature_flags.backend.facade.rules import (
+    ExperimentRuleError,
+    experiment_rule_variant_count_jsonpath,
+    experiment_rule_variant_counts,
+)
 from products.feature_flags.backend.reserved_variant_keys import non_string_variants, unheld_non_string_variant
 from products.feature_flags.backend.variant_rollout import format_variant_rollout_sum, variant_rollout_sum_is_100
 
@@ -109,6 +120,7 @@ def build_scheduled_change_serializer_data(flag: "FeatureFlag", payload: dict[st
 
 
 # The single flag-side rule for "this flag can back an experiment": multivariate with
+# 2-20 variants, or for a flag with rules (config version 2) an experiment rule with
 # 2-20 variants. No variant key is required — the baseline defaults to 'control' when
 # present, else the first variant (see get_baseline_variant_key). Enforced in three
 # matching shapes — experiment_eligibility_error (in-memory), FeatureFlagQuerySet.
@@ -120,25 +132,39 @@ EXPERIMENT_MAX_VARIANTS = 20
 
 def experiment_eligibility_error(variants: list[dict[str, Any]] | None) -> str | None:
     """Why these flag variants can't back an experiment, or None when they can."""
-    if not variants or len(variants) < EXPERIMENT_MIN_VARIANTS:
+    return experiment_variant_count_error(len(variants or []))
+
+
+def experiment_variant_count_error(variant_count: int) -> str | None:
+    """Why a flag or an experiment rule with this many variants can't back an experiment, or None when it can."""
+    if variant_count < EXPERIMENT_MIN_VARIANTS:
         return "Feature flag must have at least 2 variants (a baseline and at least one test variant)"
-    if len(variants) > EXPERIMENT_MAX_VARIANTS:
+    if variant_count > EXPERIMENT_MAX_VARIANTS:
         return f"Feature flag must have at most {EXPERIMENT_MAX_VARIANTS} variants"
     return None
 
 
 class FeatureFlagQuerySet(RootTeamQuerySet):
     def eligible_for_experiment(self) -> "FeatureFlagQuerySet":
-        """JSONB twin of experiment_eligibility_error: multivariate with 2-20 variants."""
+        """JSONB twin of FeatureFlag.is_eligible_for_experiment."""
         return self.annotate(
             _experiment_variant_count=Func(
                 KeyTransform("variants", KeyTransform("multivariate", "filters")),
                 function="jsonb_array_length",
                 output_field=IntegerField(),
-            )
+            ),
+            _has_eligible_experiment_rule=Func(
+                F("filters"),
+                Value(experiment_rule_variant_count_jsonpath(EXPERIMENT_MIN_VARIANTS, EXPERIMENT_MAX_VARIANTS)),
+                function="jsonb_path_exists",
+                output_field=BooleanField(),
+            ),
         ).filter(
-            _experiment_variant_count__gte=EXPERIMENT_MIN_VARIANTS,
-            _experiment_variant_count__lte=EXPERIMENT_MAX_VARIANTS,
+            Q(
+                _experiment_variant_count__gte=EXPERIMENT_MIN_VARIANTS,
+                _experiment_variant_count__lte=EXPERIMENT_MAX_VARIANTS,
+            )
+            | Q(_has_eligible_experiment_rule=True, **v2_config_lookup())
         )
 
 
@@ -199,8 +225,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
     analytics_dashboards: models.ManyToManyField = models.ManyToManyField(
         "dashboards.Dashboard",
         through="FeatureFlagDashboards",
-        related_name="analytics_dashboards",
-        related_query_name="analytics_dashboard",
+        related_name="+",
     )
     # whether a feature is sending us rich analytics, like views & interactions.
     has_enriched_analytics = models.BooleanField(default=False, null=True, blank=True)
@@ -262,6 +287,15 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
             # An archived flag must be disabled — keeps an archived flag from ever serving traffic,
             # regardless of which code path wrote it.
             models.CheckConstraint(condition=~Q(archived=True, active=True), name="archived_flag_must_be_disabled"),
+        ]
+        indexes = [
+            # The hourly flag definitions v2 upkeep looks up the teams that hold a live config version 2 flag.
+            # The planner uses the index only while its query repeats this condition.
+            models.Index(
+                fields=["team"],
+                name="featureflag_live_v2_team_idx",
+                condition=Q(**v2_config_lookup()) & ~Q(deleted=True),
+            ),
         ]
         db_table = "posthog_featureflag"
 
@@ -432,11 +466,15 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
     @property
     def is_eligible_for_experiment(self) -> bool:
         try:
-            variants = self.variants
+            return experiment_eligibility_error(self.variants) is None
         except ConfigFormatError:
-            # Only a v1 document carries the variants an experiment reads.
+            pass
+        # A flag with rules backs an experiment through one of its experiment rules.
+        try:
+            variant_counts = experiment_rule_variant_counts(self.filters or {})
+        except (ConfigFormatError, ExperimentRuleError):
             return False
-        return experiment_eligibility_error(variants) is None
+        return any(experiment_variant_count_error(count) is None for count in variant_counts)
 
     @property
     def usage_dashboard_has_enriched_insights(self) -> bool:

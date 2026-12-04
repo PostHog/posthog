@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from products.tasks.backend.facade.profiles import (
+    AgentPolicy,
     GithubAccess,
     GithubResolution,
     Read,
@@ -36,13 +37,42 @@ class TestTaskProfileRegistry(SimpleTestCase):
             ("read_without_channel", {"read_without_channel": Read.TEAM}),
             ("idle_minutes", {"idle_minutes": 5}),
             ("too_many_hidden_mcp_tools", {"mcp_exclude_tools": tuple(f"tool-{i}" for i in range(33))}),
+            ("resume_snapshot_ttl_below_one_day", {"resume_snapshot_ttl_days": 0}),
+            ("tool_only_with_full_scopes", {"agent_policy": AgentPolicy(tool_only=True), "mcp_scopes": "full"}),
+            (
+                "tool_only_with_a_write_scope_list",
+                {"agent_policy": AgentPolicy(tool_only=True), "mcp_scopes": ["dashboard:read", "dashboard:write"]},
+            ),
+            (
+                "tool_only_with_a_write_preset",
+                {"agent_policy": AgentPolicy(tool_only=True), "mcp_scopes": "signals_implementation"},
+            ),
+            (
+                "tool_only_with_store_servers",
+                {"agent_policy": AgentPolicy(tool_only=True), "mcp_scopes": "read_only", "mcp_store_servers": True},
+            ),
+            (
+                "tool_only_with_personal_mcp",
+                {"agent_policy": AgentPolicy(tool_only=True), "mcp_scopes": "read_only", "personal_mcp": True},
+            ),
         ]
     )
     def test_rejects_an_invalid_profile(self, _name: str, overrides: dict) -> None:
         conflicting = replace(BUSINESS_KNOWLEDGE, key="test.conflicting", **overrides)
 
-        with self.assertRaises(TaskProfileError):
+        with patch.dict("products.tasks.backend.facade.profiles._profiles"), self.assertRaises(TaskProfileError):
             register_task_profile(conflicting)
+
+    def test_accepts_a_tool_only_profile_with_reads_and_internal_writes(self) -> None:
+        tool_only = replace(
+            BUSINESS_KNOWLEDGE,
+            key="test.tool_only",
+            agent_policy=AgentPolicy(tool_only=True),
+            mcp_scopes=["dashboard:read", "internal_run:write", "context_layer_internal:write"],
+        )
+
+        with patch.dict("products.tasks.backend.facade.profiles._profiles"):
+            register_task_profile(tool_only)
 
     @parameterized.expand(
         [
@@ -106,7 +136,18 @@ class TestTaskProfileRegistry(SimpleTestCase):
     def test_only_the_reviewed_profiles_finish_on_turn_close(self) -> None:
         finishing = {profile.key for profile in task_profiles() if profile.done_on_turn_close}
 
-        self.assertEqual(finishing, {"conversations.support_reply", "review_hog", "signals.scout_suggestions"})
+        self.assertEqual(
+            finishing,
+            {
+                "conversations.support_reply",
+                "review_hog",
+                "signals.first_report_scout",
+                "signals.first_report_scout_full_network",
+                "signals.scout",
+                "signals.scout_full_network",
+                "signals.scout_suggestions",
+            },
+        )
 
     @parameterized.expand(
         [

@@ -9,11 +9,13 @@ The tier/plan computation here is pure; the Temporal reconcile that applies a pl
 alongside it and is the only part that touches the schedule API.
 """
 
+import re
 import dataclasses
 from collections import defaultdict
 from datetime import timedelta
 from typing import NamedTuple
 
+from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.freshness import format_cadence
 
 # An anchor is minutes past Monday 00:00 UTC. Every sub-weekly bucket divides the day,
@@ -21,6 +23,12 @@ from products.data_modeling.backend.logic.freshness import format_cadence
 # cadence reads the full value and gets day-of-week pinning from the same mod rule.
 MINUTES_PER_DAY = 24 * 60
 MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY
+
+AD_HOC_TIER = "ad_hoc"
+
+# Tier schedule runs are `execute-dag-{dag_id}:{seconds}[:{anchor}]-{timestamp}`, and their Trino
+# shadows are `execute-dag-trino-{dag_id}:{seconds}[:{anchor}]`.
+_TIER_WORKFLOW_ID = re.compile(r"^execute-dag-(?:trino-)?[0-9a-f-]{36}:(\d+)")
 
 
 class Tier(NamedTuple):
@@ -130,10 +138,19 @@ def interval_seconds_from_schedule_id(schedule_id: str) -> int | None:
     return None
 
 
-def anchor_minutes_from_schedule_id(schedule_id: str) -> int | None:
-    """The anchored cohort's pinned phase from its schedule id, or None when hash-spread."""
-    parts = schedule_id.split(":")
-    return int(parts[2]) if len(parts) > 2 else None
+def tier_label(dag_workflow_id: str | None) -> str:
+    """The cadence tier in seconds of the DAG run with this workflow id, or `ad_hoc` for any other run."""
+    match = _TIER_WORKFLOW_ID.match(dag_workflow_id or "")
+    return match.group(1) if match else AD_HOC_TIER
+
+
+def job_run_trigger(parent_workflow_id: str | None, manually_triggered: bool) -> MaterializationRunTrigger | None:
+    """Whether a job row came from a cadence tier's schedule or from a person, or None when neither."""
+    if tier_label(parent_workflow_id) != AD_HOC_TIER:
+        return MaterializationRunTrigger.SCHEDULED
+    if manually_triggered:
+        return MaterializationRunTrigger.MANUAL
+    return None
 
 
 @dataclasses.dataclass

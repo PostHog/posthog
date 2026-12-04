@@ -13,7 +13,7 @@ from products.ai_observability.backend import today_highlights
 from products.ai_observability.backend.facade.today_highlights import HIGHLIGHT_SOURCES
 from products.ai_observability.backend.models.evaluation_reports import EvaluationReport, EvaluationReportRun
 from products.ai_observability.backend.models.evaluations import Evaluation
-from products.today.backend.facade.contracts import HighlightFindings
+from products.highlights.backend.facade.contracts import HighlightFindings
 from products.today.backend.facade.testing import highlight_context
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)

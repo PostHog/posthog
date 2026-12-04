@@ -19,6 +19,23 @@ pub const MAX_PAYLOAD_SNIPPET_SIZE: usize = 20;
 
 pub const FORM_MIME_TYPE: &str = "application/x-www-form-urlencoded";
 
+const MAX_LOGGED_FORWARDED_FOR_BYTES: usize = 256;
+
+/// Returns the end of the `X-Forwarded-For` chain for logs, cut to a fixed length.
+///
+/// The sender controls the leftmost entries, so `client_ip` (the leftmost entry) can be
+/// spoofed. The entries that our own proxies append cannot, and they are at the end, so
+/// the cut keeps the end: a sender cannot push them out by padding the header.
+pub fn forwarded_for_for_logs(headers: &HeaderMap) -> &str {
+    let chain = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    chain
+        .get(chain.len().saturating_sub(MAX_LOGGED_FORWARDED_FOR_BYTES)..)
+        .unwrap_or(chain)
+}
+
 #[derive(PartialEq, Eq)]
 pub enum Base64Option {
     // hasn't been decoded from urlencoded payload; won't include spaces
@@ -243,5 +260,29 @@ mod tests {
     fn uuid_v7_from_datetime_floors_pre_epoch_to_zero() {
         let ts = DateTime::parse_from_rfc3339("1969-06-15T00:00:00Z").unwrap();
         assert_eq!(uuid_time_millis(uuid_v7_from_datetime(ts)), 0);
+    }
+
+    #[test]
+    fn forwarded_for_for_logs_keeps_the_end_of_the_chain() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(forwarded_for_for_logs(&headers), "");
+
+        headers.insert(
+            "x-forwarded-for",
+            "203.0.113.7, 198.51.100.2".parse().unwrap(),
+        );
+        assert_eq!(
+            forwarded_for_for_logs(&headers),
+            "203.0.113.7, 198.51.100.2"
+        );
+
+        let padded_chain = format!(
+            "{}, 192.0.2.10, 10.0.0.1",
+            vec!["198.51.100.2"; 40].join(", ")
+        );
+        headers.insert("x-forwarded-for", padded_chain.parse().unwrap());
+        let logged = forwarded_for_for_logs(&headers);
+        assert_eq!(logged.len(), 256);
+        assert!(logged.ends_with("198.51.100.2, 192.0.2.10, 10.0.0.1"));
     }
 }

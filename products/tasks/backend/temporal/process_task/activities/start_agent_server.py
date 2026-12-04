@@ -36,6 +36,7 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
+from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
     create_sandbox_event_ingest_token,
@@ -85,6 +86,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     loop_mcp_installation_allowlist,
     mark_sandbox_mcp_session,
     mcp_exclude_tools_for_task,
+    posthog_code_keeps_bundled_skills,
     unmounted_mcp_installations_log_fields,
     unmounted_mcp_installations_notice,
 )
@@ -411,7 +413,10 @@ def _launch_run_policy(task: Task, run_id: str, run_state: dict[str, Any] | None
 def _agentsh_domains_for(ctx: TaskProcessingContext) -> list[str] | None:
     if ctx.agentsh_domain_allowlist is not None:
         return list(ctx.agentsh_domain_allowlist)
-    return ctx.allowed_domains
+    if ctx.allowed_domains is None:
+        return None
+    infrastructure = enforced_egress_domains(shared_infrastructure=ctx.shared_infrastructure_egress)
+    return list(dict.fromkeys([*ctx.allowed_domains, *infrastructure]))
 
 
 def _network_enforcement_observation(ctx: TaskProcessingContext) -> str:
@@ -542,6 +547,7 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
         task_id=str(ctx.task_id),
         origin_product=task.origin_product,
         exclude_tools=mcp_exclude_tools_for_task(task, ctx.state),
+        bundled_skills=posthog_code_keeps_bundled_skills(task_run),
     )
     include_personal = include_personal_mcp_for_task(task, ctx.state)
     user_mcp = get_user_mcp_server_configs(

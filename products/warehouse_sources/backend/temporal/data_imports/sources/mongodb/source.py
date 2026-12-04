@@ -41,6 +41,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mongodb.mo
     get_index_keys_by_collection,
     get_schemas as get_mongo_schemas,
     get_server_metadata as get_mongo_server_metadata,
+    is_atlas_srv_name,
     mongo_client,
     mongo_source,
 )
@@ -69,6 +70,11 @@ _MONGO_UNESCAPED_CREDENTIALS_MESSAGE = (
     "Your MongoDB connection string is invalid: the username and password must be percent-encoded "
     "per RFC 3986. Escape any reserved characters (e.g. : / ? # [ ] @ %) in your credentials — for "
     "example with urllib.parse.quote_plus — and update the connection string."
+)
+
+_MONGO_PERCENT_ENCODED_HOST_MESSAGE = (
+    "A host name in your MongoDB connection string contains percent-encoding. Write the host name "
+    "with plain characters, then try again."
 )
 
 _MONGO_ATLAS_SQL_MESSAGE = (
@@ -107,6 +113,15 @@ _MONGO_HOST_UNRESOLVED_MESSAGE = (
     "string is spelled correctly."
 )
 
+_MONGO_SRV_SCHEME_REQUIRED_MESSAGE = (
+    "Your cluster address only works in a mongodb+srv:// connection string. In MongoDB Atlas, "
+    "click Connect on your cluster, copy the connection string it shows, then try again."
+)
+
+# The prefix the shared host check uses when a name has no addresses. Only then is the SRV probe
+# worth running: other refusals, such as a malformed host, must not reach the resolver.
+_HOST_UNRESOLVED_PREFIX = "Couldn't resolve the host"
+
 _MONGO_SRV_RECORD_MISSING_MESSAGE = (
     "PostHog couldn't find the DNS records that a mongodb+srv:// connection string needs. This "
     "scheme only works with a host that publishes SRV records, such as a MongoDB Atlas cluster. "
@@ -116,7 +131,7 @@ _MONGO_SRV_RECORD_MISSING_MESSAGE = (
 
 _MONGO_SERVER_TOO_OLD_MESSAGE = (
     "This MongoDB server runs a version PostHog no longer supports. Upgrade the cluster to "
-    "MongoDB 4.2 or newer, then try again."
+    "MongoDB 4.4 or newer, then try again."
 )
 
 # pymongo drops a server from the topology when its replica set name differs from the one the
@@ -215,6 +230,9 @@ _SRV_NO_ANSWER_MARKER = "The DNS response does not contain an answer to the ques
 # address and version numbers; this fragment stays fixed.
 _SERVER_TOO_OLD_MARKER = "version of PyMongo requires at least"
 
+# pymongo's InvalidURI for a percent-encoded host name, which only an edited connection string fixes.
+_PERCENT_ENCODED_HOST_MARKER = "not in hostnames"
+
 # pymongo's OP_MSG reply parser raises ProtocolError with one of four fixed "Unsupported OP_MSG
 # ..." messages (an unexpected checksum flag, an unrecognized flag, a non-zero payload type, or
 # more than one payload section) when the bytes it receives don't match the single-section OP_MSG
@@ -236,6 +254,16 @@ _GSSAPI_AUTH_UNSUPPORTED_MARKER = "must be installed to use GSSAPI authenticatio
 # isn't installed. We don't bundle that package, so the mechanism never works — a connection
 # string choice the user must change, not a transient failure that a retry could clear.
 _MONGO_AWS_AUTH_UNSUPPORTED_MARKER = "MONGODB-AWS authentication requires pymongo-auth-aws"
+
+_CONFIGURATION_ERROR_MESSAGES: tuple[tuple[str, str], ...] = (
+    (_SRV_DNS_NAME_NOT_FOUND_MARKER, _MONGO_HOST_UNRESOLVED_MESSAGE),
+    (_SRV_NO_ANSWER_MARKER, _MONGO_SRV_RECORD_MISSING_MESSAGE),
+    (_SERVER_TOO_OLD_MARKER, _MONGO_SERVER_TOO_OLD_MESSAGE),
+    ("must be escaped according to RFC 3986", _MONGO_UNESCAPED_CREDENTIALS_MESSAGE),
+    (_PERCENT_ENCODED_HOST_MARKER, _MONGO_PERCENT_ENCODED_HOST_MESSAGE),
+    (_GSSAPI_AUTH_UNSUPPORTED_MARKER, _MONGO_GSSAPI_UNSUPPORTED_MESSAGE),
+    (_MONGO_AWS_AUTH_UNSUPPORTED_MARKER, _MONGO_AWS_AUTH_UNSUPPORTED_MESSAGE),
+)
 
 
 @SourceRegistry.register
@@ -352,6 +380,7 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
             # reserved characters are ambiguous with the URI's own delimiters — so retrying never
             # recovers. Match the stable RFC-3986 fragment, not the volatile surrounding text.
             "must be escaped according to RFC 3986": _MONGO_UNESCAPED_CREDENTIALS_MESSAGE,
+            _PERCENT_ENCODED_HOST_MARKER: _MONGO_PERCENT_ENCODED_HOST_MESSAGE,
             # pymongo raises OperationFailure with codeName 'AuthenticationFailed' (code 18) and
             # errmsg 'Authentication failed.' when the credentials are wrong. Non-retryable error
             # matching is case-sensitive, so the previous lowercase "authentication failed" never
@@ -585,6 +614,10 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
             # This check allows an early failure for obviously invalid connection strings for non SRV connections.
             valid_host, host_errors = self.is_database_host_valid(connection_params["host"], team_id)
             if not valid_host:
+                if (host_errors or "").startswith(_HOST_UNRESOLVED_PREFIX) and is_atlas_srv_name(
+                    connection_params["host"]
+                ):
+                    return False, _MONGO_SRV_SCHEME_REQUIRED_MESSAGE
                 return False, host_errors
 
         try:
@@ -639,18 +672,9 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
             # so don't report them to error tracking as noise. Any other ConfigurationError is
             # unexpected, so capture it and fall back to a generic message.
             message = str(e)
-            if _SRV_DNS_NAME_NOT_FOUND_MARKER in message:
-                return False, _MONGO_HOST_UNRESOLVED_MESSAGE
-            if _SRV_NO_ANSWER_MARKER in message:
-                return False, _MONGO_SRV_RECORD_MISSING_MESSAGE
-            if _SERVER_TOO_OLD_MARKER in message:
-                return False, _MONGO_SERVER_TOO_OLD_MESSAGE
-            if "must be escaped according to RFC 3986" in message:
-                return False, _MONGO_UNESCAPED_CREDENTIALS_MESSAGE
-            if _GSSAPI_AUTH_UNSUPPORTED_MARKER in message:
-                return False, _MONGO_GSSAPI_UNSUPPORTED_MESSAGE
-            if _MONGO_AWS_AUTH_UNSUPPORTED_MARKER in message:
-                return False, _MONGO_AWS_AUTH_UNSUPPORTED_MESSAGE
+            for marker, user_message in _CONFIGURATION_ERROR_MESSAGES:
+                if marker in message:
+                    return False, user_message
             capture_exception(e)
             return False, _MONGO_CONNECT_FAILED_MESSAGE
         except ProtocolError as e:

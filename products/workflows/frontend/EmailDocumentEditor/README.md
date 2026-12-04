@@ -10,9 +10,11 @@ The editor's state lives in `design`, which is never compiled or sent:
 ```text
 design = {
   ...an old-editor design with one HTML block holding the rendered html,
-  emailDocument: { version: 1, doc: <TipTap JSON, page style in doc.attrs.page> }
+  emailDocument: { version: 1, 2 or 3, doc: <TipTap JSON, page style in doc.attrs.page> }
 }
 ```
+
+A document with a section has version 2, and one with social icons has version 3 (`emailDocumentVersion`). An editor from before that block would open it empty, so it skips a version it doesn't know and opens the stored html as one HTML block instead.
 
 This shape does three things:
 
@@ -37,6 +39,7 @@ Saving without editing keeps the stored html, text and design as they were.
 Every email converts, so the old editor can be removed once the flag is on everywhere:
 
 - Display conditions, blocks hidden on phones or desktops, button hover colors and the body's background image convert to the new editor's own settings.
+- A social block becomes the native social icons block when its style and every network are ones the editor hosts icons for. Otherwise it stays an HTML block. "Use old editor" turns the native block back into the old editor's social block.
 - Text the editor can't hold faithfully, such as right-to-left text, stays as an HTML block.
 - A row it can't rebuild (a video, a table, a row background image, a border on only some sides, a block type it doesn't know) becomes an HTML block holding that row's html from the old editor's export, and the export's styles go into the page CSS.
 - When the rows can't be matched to the export, the whole email becomes one HTML block holding the export, and is sent exactly as before.
@@ -48,7 +51,34 @@ The new editor reaches `emailTemplaterLogic` through `emailEditorAdapter`, which
 
 An email that is only one HTML block holding a whole document, or html from outside the editor such as an import, goes out exactly as written. `htmlSentAsWritten` decides. The canvas then shows that html on its own at desktop width, without the page's width and padding. The style panel leaves out Page style and the block's spacing and visibility, because none of them reach the sent html. A block that already has a visibility keeps that setting, because its condition still gates the plain text.
 
-`renderEmailHtml` writes tables and inline styles. Columns are inline-blocks capped at their width, so they stack on a phone without a media query, with ghost tables for Outlook. Liquid passes through unescaped outside attributes.
+`renderEmailHtml` writes tables and inline styles. Columns are inline-blocks capped at their width, so they stack on a phone without a media query, with ghost tables for Outlook. Liquid passes through unescaped outside attributes. A section is one table cell that carries the color and padding around its blocks, columns included. Sections don't nest.
+
+Line heights are multiples, so larger text in a block gets its own share instead of the height of the text around it.
+
+Social icons link to images under `/static/email/social/<style>/<network>.png`, served from `frontend/public/email/social/`. `scripts/generateSocialIcons.mjs` writes them; run it again after changing a network or a style in `emailSocialIcons.ts`.
+
+## Number limits
+
+`numberLimits` holds the range of each number setting. A number outside it is corrected when the person leaves the field, and the field says so. A saved number outside it opens, renders and saves as it is until someone types another one in that field.
+
+## Preview
+
+Preview shows what a save stores and a send uses, as the HTML view does.
+
+Line heights are multiples, so larger text in a block gets its own share instead of the height of the text around it.
+
+## Number limits
+
+`numberLimits` holds the range of each number setting. A number outside it is corrected when the person leaves the field, and the field says so. A saved number outside it opens, renders and saves as it is until someone types another one in that field.
+
+## Preview
+
+Preview shows what a save stores and a send uses, as the HTML view does.
+
+## The HTML view
+
+The HTML tab is read-only. It hands over a pending edit the way a save does, then shows `content.email.html`, so it matches what a save stores. An email nobody has edited shows its stored html, not a new render.
+When the latest edit can't be read, the tab says so instead of showing older html.
 
 ## Plain text
 

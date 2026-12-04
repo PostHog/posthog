@@ -1,5 +1,6 @@
 ---
 name: signals-scout-mcp-tool-calls
+disable-model-invocation: true
 scout-display-name: MCP tool calls
 description: >
   Signals scout for PostHog MCP tool calls. Watches `$mcp_tool_call` telemetry for tools that
@@ -17,6 +18,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: mcp_analytics
 scout-precheck-query: |
@@ -87,7 +89,7 @@ If the profile's `surfaces["signals-scout-mcp-tool-calls"]` entry reads `in_use:
 
 ## Orient
 
-- Governed baseline: when your run prompt has a _Governed metrics_ section and `metric-list` shows an approved metric for the project-wide MCP tool-call failure rate, run it via `data-catalog-metric-run` as the baseline and refresh `pattern:mcp_analytics:baseline` from its output. Per-tool, per-category, struggle, and latency numbers stay cookbook SQL.
+- Governed baseline: when your run prompt has a _Governed metrics_ section and `metric-list` with `search` set to `mcp_tool_call_fail_pct, mcp tool failure rate` shows an approved metric for the project-wide MCP tool-call failure rate, run it via `data-catalog-metric-run` as the baseline and refresh `pattern:mcp_analytics:baseline` from its output. Per-tool, per-category, struggle, and latency numbers stay cookbook SQL.
 - `scout-scratchpad-search` (`text=mcp`) — durable steering from past runs. `pattern:` entries hold the baseline rates and the captured **regime** (hono vs external-SDK) so you don't re-probe it cold; `noise:` / `addressed:` / `dedupe:` say what's benign, fixed, or already filed; `report:` / `reviewer:` entries point at the open report for a category and who owns it.
 - `scout-runs-list` (last 7d) — what prior MCP runs found and ruled out.
 - `scout-project-profile-get` — `surfaces["signals-scout-mcp-tool-calls"]` for whether MCP is in use, and `$mcp_tool_call` reach off `top_events` when it ranks there.

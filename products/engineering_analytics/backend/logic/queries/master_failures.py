@@ -10,6 +10,7 @@ from products.engineering_analytics.backend.logic.queries._curated import Curate
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     UNPAGED_SCAN_LIMIT,
+    branch_filter_clause,
     run_windowed_job_created_floor_constant,
 )
 
@@ -19,8 +20,7 @@ _RUN_CAP = 500
 _FAILED_RUNS_SELECT = f"""
     SELECT id, repo_owner, repo_name, workflow_name, run_started_at, ci_engine
     FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {{date_from}} __DATE_TO__
-        AND head_branch = {{branch}}
+    WHERE run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__
         AND status = 'completed' AND conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
     ORDER BY run_started_at DESC
     LIMIT {_RUN_CAP}
@@ -52,15 +52,15 @@ def query_master_failures(
     date_to_clause = "AND run_started_at <= {date_to}" if date_to is not None else ""
     placeholders: dict[str, ast.Expr] = {
         "date_from": ast.Constant(value=date_from),
-        "branch": ast.Constant(value=branch),
     }
     if date_to is not None:
         placeholders["date_to"] = ast.Constant(value=date_to)
+    branch_clause = branch_filter_clause(branch, placeholders)
 
     runs_response = curated.run(
-        _FAILED_RUNS_SELECT.replace("__RUNS_SOURCE__", curated.run_source(since=date_from)).replace(
-            "__DATE_TO__", date_to_clause
-        ),
+        _FAILED_RUNS_SELECT.replace("__RUNS_SOURCE__", curated.run_source(since=date_from))
+        .replace("__DATE_TO__", date_to_clause)
+        .replace("__BRANCH__", branch_clause),
         query_type="engineering_analytics.master_failures_runs",
         placeholders=placeholders,
     )

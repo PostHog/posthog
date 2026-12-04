@@ -203,7 +203,6 @@ frontend/src/lib/components/Scenes/InsightSubscribeProminentButton.tsx -> produc
 frontend/src/lib/components/Scenes/InsightSubscribeProminentButton.tsx -> products/subscriptions/frontend/components/Subscriptions/utils.tsx
 frontend/src/lib/components/Scenes/SceneMenuBarAddToNotebook.tsx -> frontend/src/scenes/notebooks/NotebookSelectButton/notebookSelectButtonLogic.ts
 frontend/src/lib/components/Scenes/SceneMenuBarAddToNotebook.tsx -> frontend/src/scenes/notebooks/types.ts
-frontend/src/lib/components/Scenes/SceneMenuBarPinItem.tsx -> frontend/src/scenes/analytics/analyticsPinnedLogic.ts
 frontend/src/lib/components/Search/searchItems.tsx -> products/customer_analytics/frontend/components/Accounts/accountStatusTags.ts
 frontend/src/lib/components/Search/searchListsLogic.tsx -> frontend/src/scenes/settings/flagGating.ts
 frontend/src/lib/components/Search/searchListsLogic.tsx -> frontend/src/scenes/settings/organization/organizationIntegrationsLogic.ts
@@ -275,7 +274,6 @@ frontend/src/lib/utils/accessControlUtils.ts -> frontend/src/scenes/sceneTypes.t
 frontend/src/lib/utils/deleteWithUndo.tsx -> frontend/src/layout/panel-layout/ProjectTree/projectTreeLogic.tsx
 frontend/src/lib/utils/deleteWithUndo.tsx -> frontend/src/scenes/dashboard/liveDashboardIds.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/lib/logic/preflightLogic.tsx
-frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/scenes/product-tours/constants.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/scenes/userLogic.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> products/experiments/frontend/experimentStatus.ts
 frontend/src/lib/utils/events.ts -> frontend/src/taxonomy/taxonomy.tsx

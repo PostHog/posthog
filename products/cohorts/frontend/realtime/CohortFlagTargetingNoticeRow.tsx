@@ -12,7 +12,7 @@ import { urls } from 'scenes/urls'
 import { cohortRealtimeReadinessLogic } from './cohortRealtimeReadinessLogic'
 import { RealtimeCohortsUsage } from './RealtimeCohortsUsage'
 import { RealtimePlanLimitsLink } from './RealtimePlanLimitsLink'
-import { dailyReasonSentence } from './realtimeReadiness'
+import { canTurnOnRealtime, dailyReasonSentence, unpreparableReasonSentence } from './realtimeReadiness'
 
 /** One cohort a condition set targets that feature flags can't target yet: why, and what to do about it. */
 export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number }): JSX.Element | null {
@@ -24,6 +24,7 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
     if (!cohort || !realtime) {
         return null
     }
+    const unpreparable = unpreparableReasonSentence(realtime)
 
     // A new tab, because leaving the flag editor would discard its unsaved conditions.
     const name = quillSurface ? (
@@ -53,18 +54,25 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
                 return (
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span>
-                            Feature flags can't target {name}.{' '}
-                            <span>{`Realtime cohorts on your plan can look back at most ${realtime.history_limit_days} days, and its criteria look back further. Shorten the time range in its criteria to turn realtime on.`}</span>
+                            Feature flags can't target {name}. <span>{unpreparable}</span>
                         </span>
                         <RealtimePlanLimitsLink limit="history_days" location="flag_editor" />
                     </div>
+                )
+            }
+            if (!canTurnOnRealtime(realtime)) {
+                return (
+                    <span>
+                        Feature flags can't target {name}.{' '}
+                        <span>{unpreparable ?? "Real-time can't be turned on for it."}</span>
+                    </span>
                 )
             }
             return (
                 <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span>
-                            Realtime is off for {name}, so feature flags can't target it yet. When you turn it on,
+                            Real-time is off for {name}, so feature flags can't target it yet. When you turn it on,
                             PostHog prepares the cohort from past events. This usually takes under 30 minutes. You can
                             save once it's ready.
                         </span>
@@ -72,22 +80,22 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
                             <Button
                                 variant="outline"
                                 loading={realtimeSwitchLoading}
-                                aria-label={`Turn on realtime for ${cohort.name}`}
+                                aria-label={`Turn on real-time for ${cohort.name}`}
                                 onClick={turnOn}
                                 data-attr="cohort-realtime-turn-on-flag-editor"
                             >
-                                Turn on realtime
+                                Turn on real-time
                             </Button>
                         ) : (
                             <LemonButton
                                 type="secondary"
                                 size="xsmall"
                                 loading={realtimeSwitchLoading}
-                                aria-label={`Turn on realtime for ${cohort.name}`}
+                                aria-label={`Turn on real-time for ${cohort.name}`}
                                 onClick={turnOn}
                                 data-attr="cohort-realtime-turn-on-flag-editor"
                             >
-                                Turn on realtime
+                                Turn on real-time
                             </LemonButton>
                         )}
                     </div>
@@ -117,12 +125,22 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
                 </div>
             )
         case 'needs_attention':
-            return realtime.reason === 'too_large_to_build' ? (
-                <span>
-                    Feature flags can't target {name} yet. The events in its criteria happen too often for PostHog to
-                    prepare it automatically. Contact support to have it prepared.
-                </span>
-            ) : (
+            if (realtime.reason === 'too_large_to_build') {
+                return (
+                    <span>
+                        Feature flags can't target {name} yet. The events in its criteria happen too often for PostHog
+                        to prepare it automatically. Contact support to have it prepared.
+                    </span>
+                )
+            }
+            if (unpreparable) {
+                return (
+                    <span>
+                        Feature flags can't target {name}. <span>{unpreparable}</span>
+                    </span>
+                )
+            }
+            return (
                 <span>
                     Feature flags can't target {name} yet, because PostHog hasn't prepared it. Contact support if this
                     doesn't change.

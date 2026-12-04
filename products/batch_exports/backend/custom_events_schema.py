@@ -18,6 +18,7 @@ from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.property_access_types import RestrictedProperty
+from posthog.hogql.property_metadata import get_restricted_query_properties
 from posthog.hogql.resolver import resolve_types
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
@@ -111,9 +112,21 @@ def prepare_serialized_export_query(
 
 
 def serialize_batch_export_query(
-    query: ast.SelectQuery, context: HogQLContext, *, for_native_table: bool = False
+    query: ast.SelectQuery,
+    context: HogQLContext,
+    *,
+    for_native_table: bool = False,
+    stored_aliases: list[str] | None = None,
 ) -> "BatchExportSchema":
-    """Compile a HogQL query into stable ClickHouse expressions and aliases."""
+    """Compile a HogQL query into stable ClickHouse expressions and aliases.
+
+    With `stored_aliases`, the fields keep those aliases, one for each select item, and no alias comes from the query.
+    A recompile needs this: the stored query text has no alias for an item that had a hidden alias, such as the
+    `toTimeZone` that HogQL wraps around `timestamp`, and an alias built from such an expression fails, because the
+    expression contains query parameters.
+    """
+    if stored_aliases is not None and len(stored_aliases) != len(query.select):
+        raise ValueError(f"Expected {len(query.select)} stored aliases, got {len(stored_aliases)}")
     if for_native_table or context.uses_new_events_schema():
         hogql = print_prepared_ast(query, context=context, dialect="hogql")
         query = prepare_serialized_export_query(
@@ -133,12 +146,15 @@ def serialize_batch_export_query(
         stack = []
         hogql = print_prepared_ast(query, context=context, dialect="hogql")
     fields: list[BatchExportField] = []
-    for field in query.select:
-        if isinstance(field, ast.Alias):
-            expression = print_prepared_ast(field.expr, context=context, dialect="clickhouse", stack=stack)
+    for index, field in enumerate(query.select):
+        expression = print_prepared_ast(
+            field.expr if isinstance(field, ast.Alias) else field, context=context, dialect="clickhouse", stack=stack
+        )
+        if stored_aliases is not None:
+            alias = stored_aliases[index]
+        elif isinstance(field, ast.Alias):
             alias = escape_clickhouse_identifier(field.alias)
         else:
-            expression = print_prepared_ast(field, context=context, dialect="clickhouse", stack=stack)
             # String constants get parameterized by the ClickHouse printer (e.g., 'hello' becomes
             # %(hogql_val_0)s), which escape_clickhouse_identifier rejects. Use the raw value instead.
             alias = escape_clickhouse_identifier(
@@ -171,6 +187,21 @@ def _from_stored_restricted_properties(stored: list["StoredRestrictedProperty"])
         )
         for restriction in stored
     }
+
+
+def _query_property_restrictions(team_id: int, user: "User | None") -> set[RestrictedProperty]:
+    # The Temporal worker imports this module before it initializes Django.
+    if user is None:
+        from products.access_control.backend.facade.api import (  # noqa: PLC0415
+            get_restricted_properties_with_group_type_index_for_team,
+        )
+
+        return get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
+
+    restrictions = get_restricted_query_properties(team_id=team_id, user=user)
+    if restrictions is None:
+        raise UnsupportedHogQLQueryError("Unsupported HogQL query")
+    return restrictions
 
 
 def recompile_stored_schema(
@@ -211,7 +242,10 @@ def recompile_stored_schema(
     )
     try:
         compiled = serialize_batch_export_query(
-            typing.cast(ast.SelectQuery, parse_select(hogql_query)), context, for_native_table=True
+            typing.cast(ast.SelectQuery, parse_select(hogql_query)),
+            context,
+            for_native_table=True,
+            stored_aliases=[field["alias"] for field in schema["fields"]],
         )
     except ExposedHogQLError as e:
         # The stored query passed the checks of the legacy tables when it was saved, but the native table can reject
@@ -219,34 +253,35 @@ def recompile_stored_schema(
         raise UnsupportedHogQLQueryError(
             f"This export's query can't read the new events table: {e}. Change the query and save the export again."
         )
-    fields: list[BatchExportField] = [
-        {"expression": compiled_field["expression"], "alias": stored_field["alias"]}
-        for stored_field, compiled_field in zip(schema["fields"], compiled["fields"], strict=True)
-    ]
-    return fields, compiled["values"]
+    return compiled["fields"], compiled["values"]
 
 
 def parse_events_hogql_query(
     hogql_query: str, team_id: int, user: "User | None"
 ) -> ast.SelectQuery | ast.SelectSetQuery:
     """Parse a HogQL SelectQuery from a string query."""
-    from products.access_control.backend.facade.api import (  # noqa: PLC0415 — keeps Django access-control imports off the batch worker import path
-        get_restricted_properties_with_group_type_index_for_team,
+    return _parse_events_hogql_query(
+        hogql_query, team_id, user, restrictions=_query_property_restrictions(team_id, user)
     )
 
+
+def _parse_events_hogql_query(
+    hogql_query: str, team_id: int, user: "User | None", *, restrictions: set[RestrictedProperty]
+) -> ast.SelectQuery | ast.SelectSetQuery:
     try:
         parsed_query = parse_select(hogql_query)
     except Exception:
         raise UnsupportedHogQLQueryError("Failed to parse query")
 
     try:
-        restricted_properties = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
         context = HogQLContext(
             team_id=team_id,
             user=user,
             enable_select_queries=True,
-            restricted_properties=restricted_properties,
-            use_new_events_schema=batch_exports_read_new_events_table(),
+            restricted_properties=restrictions,
+            # An export that opted in recompiles the stored query for events_json when it runs
+            # (recompile_stored_schema), so its opt-in does not apply when the schema is saved.
+            use_new_events_schema=batch_exports_read_new_events_table(team_id),
             modifiers=HogQLQueryModifiers(
                 # A materialized column would replace `properties` in the prepared query, and the field check below
                 # only accepts the columns an export reads. The native events table has no materialized columns.
@@ -287,7 +322,9 @@ class _DatabaseFieldFinder(TraversingVisitor):
         super().visit_field(node)
 
 
-def _check_events_hogql_query(team_id: int, user: "User | None", hogql_query: str) -> ast.SelectQuery:
+def _check_events_hogql_query(
+    team_id: int, user: "User | None", hogql_query: str, restrictions: set[RestrictedProperty]
+) -> ast.SelectQuery:
     """Validate a HogQL query being used for events batch exports.
 
     This function checks that a query is supported by batch exports:
@@ -297,7 +334,7 @@ def _check_events_hogql_query(team_id: int, user: "User | None", hogql_query: st
     4. Subqueries in SELECT expressions are not supported.
     5. Query must select only from those fields we expose from the events table.
     """
-    parsed = parse_events_hogql_query(hogql_query, team_id=team_id, user=user)
+    parsed = _parse_events_hogql_query(hogql_query, team_id=team_id, user=user, restrictions=restrictions)
 
     if isinstance(parsed, ast.SelectSetQuery):
         raise UnsupportedHogQLQueryError("UNIONs are not supported")
@@ -344,18 +381,22 @@ def serialize_events_query_schema(
     team_id: int, user: "User | None", hogql_query: ast.SelectQuery
 ) -> "BatchExportSchema":
     """Return a batch export schema from a HogQL query ast."""
-    from products.access_control.backend.facade.api import (  # noqa: PLC0415 — keeps Django access-control imports off the batch worker import path
-        get_restricted_properties_with_group_type_index_for_team,
-    )
+    return _serialize_events_query_schema(team_id, user, hogql_query, _query_property_restrictions(team_id, user))
 
-    restricted_properties = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+
+def _serialize_events_query_schema(
+    team_id: int,
+    user: "User | None",
+    hogql_query: ast.SelectQuery,
+    restrictions: set[RestrictedProperty],
+) -> "BatchExportSchema":
     context = HogQLContext(
         team_id=team_id,
         user=user,
         enable_select_queries=True,
         limit_top_select=False,
-        restricted_properties=restricted_properties,
-        use_new_events_schema=batch_exports_read_new_events_table(),
+        restricted_properties=restrictions,
+        use_new_events_schema=batch_exports_read_new_events_table(team_id),
         modifiers=HogQLQueryModifiers(
             materializationMode=MaterializationMode.DISABLED,
             personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS,
@@ -365,10 +406,12 @@ def serialize_events_query_schema(
         schema = serialize_batch_export_query(hogql_query, context)
     except ExposedHogQLError:
         raise UnsupportedHogQLQueryError("Unsupported HogQL query")
-    schema["restricted_properties"] = _to_stored_restricted_properties(restricted_properties)
+    schema["restricted_properties"] = _to_stored_restricted_properties(restrictions)
     return schema
 
 
 def build_events_query_schema(team_id: int, user: "User | None", hogql_query: str) -> "BatchExportSchema":
     """Check a legacy events model query, and return the schema an export stores for it."""
-    return serialize_events_query_schema(team_id, user, _check_events_hogql_query(team_id, user, hogql_query))
+    restrictions = _query_property_restrictions(team_id, user)
+    parsed = _check_events_hogql_query(team_id, user, hogql_query, restrictions)
+    return _serialize_events_query_schema(team_id, user, parsed, restrictions)

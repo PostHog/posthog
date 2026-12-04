@@ -46,7 +46,7 @@ inputs:
     store-key-prefix:
         description: |
             Prefix of the pnpm store cache key. Keep the default for an install that links most of
-            the workspace. A job whose filtered install links a small part of it can restore a
+            the workspace. A job whose filtered install links a small part of it can use a
             store of only those packages under its own prefix, which pnpm-store-cache.yml writes.
         required: false
         default: pnpm
@@ -67,8 +67,10 @@ runs:
           run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
         - name: Restore pnpm store
+          id: restore
           if: inputs.cache == 'true'
-          uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          continue-on-error: true
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ steps.pnpm-store.outputs.path }}
               key: ${{ inputs.store-key-prefix }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -85,8 +87,10 @@ runs:
           run: echo "path=$(pnpm cache path --silent)" >> "$GITHUB_OUTPUT"
 
         - name: Restore pnpm lockfile verdict
+          id: restore-verdict
           if: inputs.cache == 'true'
-          uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          continue-on-error: true
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
               key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}

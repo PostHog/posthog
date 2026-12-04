@@ -6,8 +6,11 @@ import posthog from 'posthog-js'
 
 import { navPanelProductPushLogic } from 'lib/components/NavPanelAdvertisement/navPanelProductPushLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import * as retryImportModule from 'lib/utils/retryImport'
 import { userLogic } from 'scenes/userLogic'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { recentItemsModel } from '~/models/recentItemsModel'
 import { initKeaTests } from '~/test/init'
@@ -56,7 +59,10 @@ describe('todayLogic', () => {
                 '/api/projects/:team_id/signals/reports/:id/state/': () => [200, {}],
             },
         })
+        sessionStorage.clear()
         initKeaTests()
+        aiPromptLogic.mount()
+        sidePanelStateLogic.mount()
     })
 
     it.each([
@@ -176,9 +182,16 @@ describe('todayLogic', () => {
                 '[checkout errors spike](http://localhost/project/997/inbox/reports/r-8)',
             ],
         },
+        {
+            shown: 'a report whose AI launch fails',
+            report: makeReport({ id: 'r-9' }),
+            fromReportPage: true,
+            launchFails: true,
+            expected: [],
+        },
     ])(
         'sends PostHog AI the question with $shown as context',
-        async ({ report, current, sample, fromReportPage, expected, absent }) => {
+        async ({ report, current, sample, fromReportPage, launchFails, expected, absent }) => {
             listResponse = [200, { results: [makeReport({ id: 'r-1' })], count: 1 }]
             reportResponse = current ?? (report ? [200, report] : null)
             const logic = todayLogic()
@@ -192,7 +205,12 @@ describe('todayLogic', () => {
             if (reportLogic) {
                 reportLogic.mount()
                 await expectLogic(reportLogic).toFinishAllListeners()
+                reportLogic.actions.setDraft('Why is signup broken?')
             }
+
+            const loadChunk = launchFails
+                ? jest.spyOn(retryImportModule, 'retryImport').mockRejectedValueOnce(new Error('Chunk unavailable'))
+                : null
 
             await expectLogic(logic, () => {
                 if (reportLogic) {
@@ -203,10 +221,17 @@ describe('todayLogic', () => {
             })
                 .toFinishAllListeners()
                 .toMatchValues({ askingAi: false })
+            loadChunk?.mockRestore()
+            if (launchFails) {
+                expect(reportLogic?.values.draft).toBe('Why is signup broken?')
+                expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
+                return
+            }
             // Sample mode is persisted, so it would leak into the next tests.
             logic.actions.setUseSampleData(false)
 
-            const prompt = router.values.searchParams.ask as string
+            const prompt = aiPromptLogic.values.pendingPrompts.scene!.prompt
+            expect(router.values.searchParams.ask).toBeUndefined()
             // The chat hides the context block, so the person sees only their question.
             expect(userMessageDisplayText(prompt)).toEqual('Why is signup broken?')
             expect(prompt).toContain('\n<posthog_context>\n')
@@ -218,6 +243,34 @@ describe('todayLogic', () => {
             }
         }
     )
+
+    it('drops the question when the home unmounts while the handoff chunk loads', async () => {
+        const realRetryImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunkLoaded = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementationOnce(async (factory) => {
+            await chunkLoaded
+            return realRetryImport(factory)
+        })
+        const logic = todayLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        const startPath = router.values.location.pathname
+
+        try {
+            logic.actions.askAi('Why is signup broken?', 'walk_through', undefined)
+            logic.unmount()
+            releaseChunk()
+            await new Promise((resolve) => setImmediate(resolve))
+
+            expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
+            expect(router.values.location.pathname).toBe(startPath)
+        } finally {
+            loadChunk.mockRestore()
+        }
+    })
 
     it('sends the Inbox ranking label events for the reports the home shows and acts on', async () => {
         const capture = jest.spyOn(posthog, 'capture')
@@ -590,8 +643,6 @@ describe('todayLogic', () => {
                           broadcast: 'beta',
                           title: 'Beta',
                           text: 'Try it.',
-                          emoji: '🧪',
-                          emojiLabel: 'test tube',
                       },
                   } as any)
                 : undefined

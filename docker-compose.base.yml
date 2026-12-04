@@ -2,6 +2,51 @@
 # docker-compose base file used for local development, hobby deploys, and other compose use cases.
 #
 
+x-ingestion-node-env: &ingestion-node-env
+    DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
+    PERSONS_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
+    BEHAVIORAL_COHORTS_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
+    KAFKA_HOSTS: 'kafka:9092'
+    REDIS_URL: 'redis://redis7:6379/'
+    CLICKHOUSE_HOST: 'clickhouse'
+    CLICKHOUSE_DATABASE: 'posthog'
+    CLICKHOUSE_SECURE: 'false'
+    CLICKHOUSE_VERIFY: 'false'
+    COOKIELESS_REDIS_HOST: redis7
+    COOKIELESS_REDIS_PORT: 6379
+    CDP_REDIS_HOST: redis7
+    ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00'
+
+x-ingestion-consumer-env: &ingestion-consumer-env
+    KAFKA_HOSTS: 'kafka:9092'
+    KAFKA_CONSUMER_AUTO_OFFSET_RESET: 'earliest'
+    CONSUMER_PARTITION_BUDGET_EVENTS: '10000'
+    CONSUMER_PARTITION_BUDGET_BYTES: '33554432'
+    CONSUMER_IN_FLIGHT_EVENTS: '100000'
+    CONSUMER_IN_FLIGHT_BYTES: '67108864'
+    RUST_LOG: 'info'
+
+x-ingestion-consumer: &ingestion-consumer
+    image: ghcr.io/posthog/posthog/ingestion-consumer:master
+    build:
+        context: rust/
+        args:
+            BIN: ingestion-consumer
+    restart: on-failure
+
+x-ingestion-processor: &ingestion-processor
+    command: node nodejs/dist/index.js
+    restart: on-failure
+
+# Identity and the publisher read the same six tables.
+x-personhog-tables: &personhog-tables
+    PERSON_TABLE: 'posthog_person'
+    PERSON_DISTINCT_ID_TABLE: 'posthog_persondistinctid'
+    FF_HASH_KEY_OVERRIDE_TABLE: 'posthog_featureflaghashkeyoverride'
+    LIFECYCLE_OP_TABLE: 'lifecycle_op'
+    LIFECYCLE_OP_PERSON_TABLE: 'lifecycle_op_person'
+    PERSON_PUBLISH_OUTBOX_TABLE: 'person_publish_outbox'
+
 services:
     proxy:
         image: caddy
@@ -194,7 +239,7 @@ services:
             retries: 10
 
     clickhouse:
-        image: ${CLICKHOUSE_SERVER_IMAGE:-ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-cf6928b17299}
+        image: ${CLICKHOUSE_SERVER_IMAGE:-ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-c73aad4ad67d}
         restart: on-failure
         environment:
             CLICKHOUSE_SKIP_USER_SETUP: 1
@@ -565,6 +610,8 @@ services:
             GRPC_ADDRESS: '0.0.0.0:50054'
             REPLICA_URL: 'http://personhog-replica:50051'
             ROUTER_MODE: 'leader'
+            IDENTITY_ENABLED: 'true'
+            IDENTITY_URL: 'http://personhog-identity:50055'
             ETCD_ENDPOINTS: 'http://etcd:2379'
             ETCD_PREFIX: '/personhog/'
             BACKEND_TIMEOUT_MS: '5000'
@@ -590,9 +637,7 @@ services:
             POD_NAME: 'personhog-leader'
             KAFKA_HOSTS: 'kafka:9092'
             FALLBACK_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog_persons'
-            # Must name the same table the identity service and the writer
-            # target (their defaults), or leader misses read the wrong table.
-            FALLBACK_TABLE: 'personhog_person_tmp'
+            FALLBACK_TABLE: 'posthog_person'
             RUST_LOG: 'info'
             METRICS_PORT: '9102'
 
@@ -609,6 +654,7 @@ services:
             ETCD_ENDPOINTS: 'http://etcd:2379'
             ETCD_PREFIX: '/personhog/'
             KAFKA_CONSUMER_GROUP: 'personhog-writer'
+            PG_TARGET_TABLE: 'posthog_person'
             FLUSH_INTERVAL_MS: '5000'
             FLUSH_BUFFER_SIZE: '1000'
             BUFFER_CAPACITY: '50000'
@@ -623,13 +669,60 @@ services:
                 BIN: personhog-identity
         restart: on-failure
         environment:
+            <<: *personhog-tables
             GRPC_ADDRESS: '0.0.0.0:50055'
             PRIMARY_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog_persons'
             ROUTER_URL: 'http://personhog-router-leader:50054'
             ETCD_ENDPOINTS: 'http://etcd:2379'
             ETCD_PREFIX: '/personhog/'
+            LIFECYCLE_OUTBOX_ENABLED: 'true'
             RUST_LOG: 'info'
             METRICS_PORT: '9108'
+
+    personhog-publisher:
+        image: ghcr.io/posthog/posthog/personhog-publisher:master
+        build:
+            context: rust/
+            args:
+                BIN: personhog-publisher
+        restart: on-failure
+        environment:
+            <<: *personhog-tables
+            PRIMARY_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog_persons'
+            KAFKA_HOSTS: 'kafka:9092'
+            PERSON_DISTINCT_ID_TOPIC: 'clickhouse_person_distinct_id'
+            RUST_LOG: 'info'
+            METRICS_PORT: '9109'
+
+    personhog-changelog-relay:
+        image: ghcr.io/posthog/posthog/personhog-changelog-relay:master
+        build:
+            context: rust/
+            args:
+                BIN: personhog-changelog-relay
+        restart: on-failure
+        environment:
+            KAFKA_HOSTS: 'kafka:9092'
+            OUTPUT_KAFKA_HOSTS: 'kafka:9092'
+            ETCD_ENDPOINTS: 'http://etcd:2379'
+            ETCD_PREFIX: '/personhog/'
+            RUST_LOG: 'info'
+            METRICS_PORT: '9111'
+
+    # Seeds the changelog config the PersonHog services read at boot. One partition matches
+    # the personhog_updates topic kafka-init creates, and the relay's group must be listed
+    # in retire_groups or the relay refuses to start.
+    personhog-etcd-init:
+        image: quay.io/coreos/etcd:v3.6.8
+        restart: 'no'
+        entrypoint:
+            [
+                'etcdctl',
+                '--endpoints=http://etcd:2379',
+                'put',
+                '/personhog/config/changelog',
+                '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}',
+            ]
 
     hypercache-server:
         image: ghcr.io/posthog/posthog/hypercache-server:master
@@ -663,27 +756,83 @@ services:
             CLICKHOUSE_SECURE: 'false'
             CLICKHOUSE_VERIFY: 'false'
 
-    ingestion-general:
+    # Event ingestion: one Rust consumer per topic reads Kafka and feeds the
+    # Node processor for its pipeline over gRPC, on the processor's port 6739.
+    ingestion-analytics-processor:
+        <<: *ingestion-processor
+        environment:
+            <<: *ingestion-node-env
+            PLUGIN_SERVER_MODE: 'ingestion-api'
+            INGESTION_PIPELINE: 'analytics'
+            PERSONHOG_ADDR: 'personhog-router-leader:50054'
+            PERSONHOG_IDENTITY_ADDR: 'personhog-router-leader:50054'
+
+    ingestion-heatmaps-processor:
+        <<: *ingestion-processor
+        environment:
+            <<: *ingestion-node-env
+            PLUGIN_SERVER_MODE: 'ingestion-api'
+            INGESTION_PIPELINE: 'heatmaps'
+
+    ingestion-clientwarnings-processor:
+        <<: *ingestion-processor
+        environment:
+            <<: *ingestion-node-env
+            PLUGIN_SERVER_MODE: 'ingestion-api'
+            INGESTION_PIPELINE: 'clientwarnings'
+
+    ingestion-analytics-main-consumer:
+        <<: *ingestion-consumer
+        environment:
+            <<: *ingestion-consumer-env
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion'
+            INGESTION_CONSUMER_GROUP_ID: 'clickhouse-ingestion'
+            WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
+
+    ingestion-analytics-historical-consumer:
+        <<: *ingestion-consumer
+        environment:
+            <<: *ingestion-consumer-env
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_historical'
+            INGESTION_CONSUMER_GROUP_ID: 'clickhouse-ingestion-historical'
+            WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
+
+    ingestion-analytics-overflow-consumer:
+        <<: *ingestion-consumer
+        environment:
+            <<: *ingestion-consumer-env
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_overflow'
+            INGESTION_CONSUMER_GROUP_ID: 'clickhouse-ingestion-overflow'
+            WORKER_ADDRESSES: 'http://ingestion-analytics-processor:6738'
+
+    ingestion-heatmaps-consumer:
+        <<: *ingestion-consumer
+        environment:
+            <<: *ingestion-consumer-env
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'heatmaps_ingestion'
+            INGESTION_CONSUMER_GROUP_ID: 'heatmaps_ingestion'
+            WORKER_ADDRESSES: 'http://ingestion-heatmaps-processor:6738'
+
+    ingestion-clientwarnings-consumer:
+        <<: *ingestion-consumer
+        environment:
+            <<: *ingestion-consumer-env
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'ingestion-clientwarnings-main-1'
+            INGESTION_CONSUMER_GROUP_ID: 'ingestion-clientwarnings-main'
+            WORKER_ADDRESSES: 'http://ingestion-clientwarnings-processor:6738'
+
+    ingestion-ai:
         command: node nodejs/dist/index.js
         restart: on-failure
         environment:
-            PLUGIN_SERVER_MODE: 'ingestion-v2-combined'
-            DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            PERSONS_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            BEHAVIORAL_COHORTS_DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
-            KAFKA_HOSTS: 'kafka:9092'
-            REDIS_URL: 'redis://redis7:6379/'
-            CLICKHOUSE_HOST: 'clickhouse'
-            CLICKHOUSE_DATABASE: 'posthog'
-            CLICKHOUSE_SECURE: 'false'
-            CLICKHOUSE_VERIFY: 'false'
-            COOKIELESS_REDIS_HOST: redis7
-            COOKIELESS_REDIS_PORT: 6379
-            CDP_REDIS_HOST: redis7
-            ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00'
-            # Combined mode consumes the events_plugin_ingestion_ai lane, where capture diverts
-            # $ai_* events, so it owns AI blob offload. Without a bucket, buildAiBlobStore returns
-            # null and multimodal payloads are stored inline instead of as phaiblob:// pointers.
+            <<: *ingestion-node-env
+            PLUGIN_SERVER_MODE: 'ingestion-v2'
+            INGESTION_PIPELINE: 'ai'
+            INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_ai'
+            INGESTION_CONSUMER_GROUP_ID: 'clickhouse-ingestion-ai'
+            # Capture diverts $ai_* events to this topic, so this service owns AI blob offload.
+            # Without a bucket, buildAiBlobStore returns null and multimodal payloads are stored
+            # inline instead of as phaiblob:// pointers.
             AI_BLOB_S3_BUCKET: ai-blobs
             AI_BLOB_S3_PREFIX: 'aio/'
             AI_BLOB_S3_ENDPOINT: 'http://objectstorage:19000'
@@ -764,21 +913,10 @@ services:
         command: sh -c "
             python manage.py migrate
             && python manage.py migrate_clickhouse
-            && python manage.py run_async_migrations
             "
         restart: 'no'
         deploy:
             replicas: 0
-
-    asyncmigrationscheck:
-        <<: *worker
-        command: python manage.py run_async_migrations --check
-        restart: 'no'
-        deploy:
-            replicas: 0
-        environment:
-            <<: *worker_env
-            SKIP_ASYNC_MIGRATIONS_SETUP: 0
 
     # Temporal containers
     elasticsearch:
@@ -790,6 +928,7 @@ services:
             - discovery.type=single-node
             - ES_JAVA_OPTS=-Xms256m -Xmx256m
             - xpack.security.enabled=false
+            - ingest.geoip.downloader.enabled=false
         image: elasticsearch:7.17.28
         healthcheck:
             test:
@@ -836,6 +975,7 @@ services:
             - ENABLE_ES=true
             - ES_SEEDS=elasticsearch
             - ES_VERSION=v7
+            - TEMPORAL_VERSION_CHECK_DISABLED=1
         depends_on:
             elasticsearch:
                 condition: service_healthy

@@ -79,11 +79,36 @@ ENDPOINTS: dict[str, VultrEndpointConfig] = {
             child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
     ),
+    # Same shape as instance_bandwidth, one object keyed by UTC date for a rolling window of recent days.
+    "bare_metal_bandwidth": VultrEndpointConfig(
+        name="bare_metal_bandwidth",
+        path="/v2/bare-metals/{bare_metal_id}/bandwidth",
+        data_selector="bandwidth",
+        primary_keys=["bare_metal_id", "date"],
+        paginated=False,
+        fanout=DependentEndpointConfig(
+            parent_name="bare_metals",
+            resolve_param="bare_metal_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "bare_metal_id"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    # A single object with no id. The table holds one row for the account the API key belongs to.
+    "account": VultrEndpointConfig(
+        name="account", path="/v2/account", data_selector="account", primary_keys=["email"], paginated=False
+    ),
     "regions": VultrEndpointConfig(name="regions", path="/v2/regions", data_selector="regions"),
     # `type=all` is the documented filter value that lists every non-bare-metal plan type.
     "plans": VultrEndpointConfig(name="plans", path="/v2/plans", data_selector="plans", params={"type": "all"}),
     # The OpenAPI schema names the array `plans`, but its example and the govultr client use `plans_metal`.
     "bare_metal_plans": VultrEndpointConfig(
         name="bare_metal_plans", path="/v2/plans-metal", data_selector="plans_metal"
+    ),
+    "operating_systems": VultrEndpointConfig(name="operating_systems", path="/v2/os", data_selector="os"),
+    # `type=all` lists both one-click and marketplace applications.
+    "applications": VultrEndpointConfig(
+        name="applications", path="/v2/applications", data_selector="applications", params={"type": "all"}
     ),
 }
