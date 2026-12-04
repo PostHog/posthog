@@ -18,6 +18,7 @@ import {
     TransactionalEmailRequestSchema,
 } from '~/cdp/services/hogflows/transactional-email'
 import { createEmailAttachmentsValkeyPool } from '~/cdp/services/messaging/attachment-uploads'
+import { template as emailTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { template as incomingWebhookTemplate } from '~/cdp/templates/_sources/webhook/incoming_webhook.template'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
@@ -428,6 +429,7 @@ describe('traffic', () => {
                     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: SECRET,
                 })
                 teamId = (await createTestTeamFixture(hub.postgres)).team.id
+                await insertHogFunctionTemplate(hub.postgres, emailTemplate)
                 emailIntegrationId = (
                     await insertIntegration(hub.postgres, teamId, {
                         kind: 'email',
