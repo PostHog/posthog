@@ -132,6 +132,65 @@ class TestS3Compression(SimpleTestCase):
                 print_table(context)
 
 
+class TestS3UrlValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("username", "https://reader@files.example.com/data.parquet"),
+            ("password", "https://reader:password@files.example.com/data.parquet"),
+            ("empty_userinfo", "https://@files.example.com/data.parquet"),
+            ("encoded_slash", "https://files.example.com%2F/data.parquet"),
+            ("encoded_slash_lowercase", "https://files.example.com%2f/data.parquet"),
+            ("encoded_question_mark", "https://files.example.com%3F/data.parquet"),
+            ("encoded_hash", "https://files.example.com%23/data.parquet"),
+            ("encoded_at", "https://files.example.com%40/data.parquet"),
+            ("encoded_separator", "https://files.example.com%2F@storage.googleapis.com/exports/data.parquet"),
+            ("backslash", "https://files.example.com\\@storage.googleapis.com/exports/data.parquet"),
+            ("encoded_backslash", "https://files.example.com%5C@storage.googleapis.com/exports/data.parquet"),
+            ("unclosed_bracket", "https://[::1/data.parquet"),
+            ("azure_userinfo", "https://reader@account.blob.core.windows.net/container/data.parquet"),
+        ]
+    )
+    def test_rejects_invalid_authority(self, _name: str, url: str) -> None:
+        for table_format, folder, size in (
+            ("Parquet", None, None),
+            ("Parquet", None, 2048),
+            ("Delta", None, None),
+            ("DeltaS3Wrapper", None, None),
+            ("DeltaS3Wrapper", "query", None),
+        ):
+            with (
+                self.subTest(format=table_format, folder=folder, size=size),
+                self.assertRaises(ExposedHogQLError),
+            ):
+                build_function_call(
+                    url,
+                    table_format,
+                    queryable_folder=folder,
+                    table_size_mib=size,
+                    access_key="key",
+                    access_secret="secret",
+                )
+
+    @parameterized.expand(
+        [
+            ("encoded_key", "https://files.example.com/exports/a%2Fb%3Fc%23d%40e.parquet", "s3("),
+            ("at_in_key", "https://files.example.com/exports/reader@example.com.parquet", "s3("),
+            ("local_storage", "http://localhost:19000/exports/data.parquet", "s3("),
+            (
+                "azure_encoded_key",
+                "https://account.blob.core.windows.net/container/a%2Fb%3Fc%23d%40e.parquet",
+                "azureBlobStorage(",
+            ),
+        ]
+    )
+    def test_allows_storage_paths_without_dns(self, _name: str, url: str, function: str) -> None:
+        with mock.patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")):
+            result = build_function_call(url, "Parquet", access_key="key", access_secret="secret")
+
+        assert result.startswith(function)
+        assert url.rsplit("/", 1)[-1] in result
+
+
 class TestS3Table(BaseTest):
     def _events_from_sql(self) -> str:
         if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA:
@@ -494,9 +553,7 @@ class TestS3Table(BaseTest):
     @parameterized.expand(
         [
             ("host_in_path", "https://attacker.example/x.blob.core.windows.net/c/f.csv"),
-            ("host_in_userinfo", "https://x.blob.core.windows.net@attacker.example/c/f.csv"),
             ("suffix_subdomain", "https://x.blob.core.windows.net.attacker.example/c/f.csv"),
-            ("backslash_authority", "https://attacker.example\\@x.blob.core.windows.net/c/f.csv"),
         ]
     )
     def test_s3_build_function_call_azure_requires_azure_host(self, _name: str, url: str):

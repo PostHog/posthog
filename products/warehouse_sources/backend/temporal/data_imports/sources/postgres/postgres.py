@@ -1554,6 +1554,20 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_failed_transaction_error(error: BaseException) -> bool:
+    """True when `error` says the current transaction is already aborted and needs a rollback.
+
+    Real Postgres raises `InFailedSqlTransaction` (SQLSTATE 25P02) for this. A Postgres-wire-
+    compatible engine can surface the same downstream-aborted-transaction symptom through a
+    generic error class instead — observed as `InternalError` with "TransactionContext Error:
+    Current transaction is aborted (please ROLLBACK)" — so match on message too, mirroring
+    `_is_pooler_login_cooldown_error`.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "transaction is aborted" in str(error).lower()
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1659,7 +1673,7 @@ def _rls_active_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
@@ -1725,7 +1739,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)
