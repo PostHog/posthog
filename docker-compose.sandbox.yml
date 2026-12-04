@@ -349,7 +349,20 @@ services:
         extends:
             file: docker-compose.base.yml
             service: seaweedfs
-        command: ['server', '-s3', '-s3.port=8333', '-filer', '-dir=/data']
+        command:
+            [
+                'server',
+                '-s3',
+                '-s3.port=8333',
+                '-filer',
+                '-dir=/data',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
+            ]
         volumes:
             - seaweedfs-data:/data
 
