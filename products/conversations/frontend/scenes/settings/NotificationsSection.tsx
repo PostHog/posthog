@@ -64,6 +64,7 @@ export function NotificationsSection(): JSX.Element {
                     <LemonSwitch
                         checked={soundEnabled}
                         onChange={setSoundEnabled}
+                        aria-label="Notification sound"
                         data-attr="support-settings-notification-sound"
                     />
                 </div>

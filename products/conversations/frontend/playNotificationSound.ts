@@ -27,28 +27,30 @@ function scheduleTones(context: AudioContext): void {
     }
 }
 
-export function playNotificationSound(): void {
+export async function playNotificationSound(): Promise<boolean> {
     if (typeof window === 'undefined' || !window.AudioContext) {
-        return
+        return false
     }
     try {
         audioContext = audioContext ?? new window.AudioContext()
         const context = audioContext
-        if (context.state === 'running') {
-            scheduleTones(context)
-            return
+        if (context.state !== 'running') {
+            // A browser keeps the context suspended until the person interacts with the page,
+            // so resume() can settle long after the message.
+            const resumed = await Promise.race([
+                context.resume().then(
+                    () => true,
+                    () => false
+                ),
+                new Promise<boolean>((resolve) => setTimeout(() => resolve(false), MAX_RESUME_WAIT_MS)),
+            ])
+            if (!resumed) {
+                return false
+            }
         }
-        // resume() can settle long after the message, once the person interacts with the page
-        const requestedAt = Date.now()
-        void context
-            .resume()
-            .then(() => {
-                if (Date.now() - requestedAt <= MAX_RESUME_WAIT_MS) {
-                    scheduleTones(context)
-                }
-            })
-            .catch(() => {})
+        scheduleTones(context)
+        return true
     } catch {
-        return
+        return false
     }
 }
