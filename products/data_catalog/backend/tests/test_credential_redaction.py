@@ -1,0 +1,35 @@
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from products.data_catalog.backend.logic.credential_redaction import REDACTED, redact_credentials
+
+# The values are invented. Each one is put together here, so that no secret scanner reads it as a real credential.
+_LETTERS = "FakeKeyForTests0123456789"
+
+
+class TestRedactCredentials(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("posthog_personal_key", "phx_" + _LETTERS, REDACTED),
+            ("posthog_project_secret", "phs_" + _LETTERS, REDACTED),
+            ("github_token", "ghp_" + _LETTERS, REDACTED),
+            ("github_fine_grained_token", "github_pat_" + _LETTERS, REDACTED),
+            ("aws_access_key_id", "AKIA" + "FAKE0123" * 2, REDACTED),
+            ("slack_token", "xoxb-" + _LETTERS, REDACTED),
+            ("stripe_key", "sk_" + "live_" + _LETTERS, REDACTED),
+            ("openai_key", "sk-" + "proj-" + _LETTERS, REDACTED),
+            ("jwt", "Bearer " + ".".join(("eyJ" + _LETTERS, "eyJ" + _LETTERS, _LETTERS)), f"Bearer {REDACTED}"),
+            ("url_password", "https://ann:hunter22@example.com/a", f"https://ann:{REDACTED}@example.com/a"),
+            ("url_password_without_a_user", "redis://:hunter22@example.com", f"redis://:{REDACTED}@example.com"),
+            ("project_token_is_public", "phc_" + _LETTERS, None),
+            ("email", "ann@example.com", None),
+            ("url_with_a_port_and_an_email", "https://example.com:443?to=ann@example.com", None),
+            ("surrogate_key_column", "sk_customer_account_identifier", None),
+            ("ordinary_password", "hunter22", None),
+        ]
+    )
+    def test_redacts_only_known_formats(self, _name: str, value: str, expected: str | None) -> None:
+        sql = "SELECT count() FROM events WHERE properties.value = '{}' AND timestamp > now() - INTERVAL 7 DAY"
+
+        assert redact_credentials(sql.format(value)) == sql.format(value if expected is None else expected)

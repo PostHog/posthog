@@ -33,6 +33,7 @@ from products.data_catalog.backend.logic.metric_suggestions import (
     DraftsUnavailable,
     RunHolder,
     SuggestionRun,
+    delete_expired_suggestions,
     store_suggestions,
     suggest_metrics_for_team,
     suggested_metrics,
@@ -48,6 +49,9 @@ _WEEKLY_RUN = RunHolder(step="weekly-run", attempt=1)
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase' AND properties.paid = true"
 ERRORS = "SELECT count() FROM events WHERE event = '$exception' AND properties.level = 'fatal'"
 DURATION = "SELECT avg(properties.duration) FROM events WHERE event = 'session_ended' AND properties.plan = 'pro'"
+# Not a real key. The personal API key prefix and enough letters and digits make the format.
+API_KEY = "phx_FakeKeyForTests0123456789"
+WEBHOOK = f"SELECT count() FROM events WHERE event = 'webhook_sent' AND properties.header = '{API_KEY}'"
 END = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = UsageWindow(start=END - timedelta(days=28), end=END)
 
@@ -55,6 +59,12 @@ _DRAFTS: dict[str, dict[str, Any]] = {
     "purchase": {"keep": True, "name": "paidRevenue", "definition": REVENUE, "merge_key": "paid revenue"},
     "$exception": {"keep": False},
     "session_ended": {"keep": True, "name": "proSessionLength", "definition": DURATION, "merge_key": "pro length"},
+    "webhook_sent": {
+        "keep": True,
+        "name": "webhooksSent",
+        "definition": "SELECT count() FROM events WHERE event = 'webhook_sent'",
+        "merge_key": "webhooks",
+    },
 }
 
 
@@ -325,6 +335,55 @@ class TestSuggestMetricsForTeam(BaseTest):
         manual = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="manual-run", attempt=1))
 
         assert (first.skipped, manual.skipped) == (False, True)
+
+    def test_a_known_credential_reaches_neither_the_prompt_nor_the_stored_row(self) -> None:
+        drafter = _Drafter()
+
+        self._run(drafter, [self._shape(1, WEBHOOK)])
+
+        [row] = MetricSuggestion.objects.for_team(self.team.id).values()
+        [prompt] = drafter.prompts
+        assert (API_KEY in prompt, API_KEY in json.dumps(row, default=str)) == (False, False)
+        assert "properties.header = '[redacted]'" in prompt
+        assert "'[redacted]'" in row["sample_sql"]
+
+    @parameterized.expand(
+        [
+            ("marker_in_the_definition", {"definition": WEBHOOK.replace(API_KEY, "[redacted]")}),
+            ("credential_in_the_merge_key", {"merge_key": f"webhooks sent with {API_KEY}"}),
+        ]
+    )
+    def test_a_draft_that_holds_a_credential_or_its_marker_is_stored_as_noise(
+        self, _name: str, reply: dict[str, str]
+    ) -> None:
+        with patch.dict(_DRAFTS, {"webhook_sent": {**_DRAFTS["webhook_sent"], **reply}}):
+            self._run(_Drafter(), [self._shape(1, WEBHOOK), self._shape(3, DURATION)])
+
+        assert [item.proposal.name for item in suggested_metrics(self.team.id)] == ["proSessionLength"]
+        assert sorted(MetricSuggestion.objects.for_team(self.team.id).values_list("name", "noise")) == [
+            ("", True),
+            ("proSessionLength", False),
+        ]
+
+    def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
+        self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])
+        before_the_lifetime = END - timedelta(days=40)
+        MetricSuggestion.objects.for_team(self.team.id).update(renewed_at=before_the_lifetime)
+        other_team = Team.objects.create(organization=Organization.objects.create(name="Other org"), name="Other")
+        MetricSuggestion.objects.for_team(other_team.id).create(
+            team_id=other_team.id,
+            fingerprint_digest="digest-other",
+            draft_model=DRAFT_MODEL,
+            renewed_at=before_the_lifetime,
+        )
+
+        self._run(_Drafter(), [self._shape(3, DURATION)])
+        deleted = delete_expired_suggestions(END - timedelta(days=30))
+
+        assert deleted == 3
+        assert list(MetricSuggestion.objects.unscoped().values_list("team_id", "fingerprint_digest")) == [
+            (self.team.id, extract_measures(DURATION)[0].digest)
+        ]
 
 
 _SUGGESTIONS = "products.data_catalog.backend.logic.metric_suggestions"
