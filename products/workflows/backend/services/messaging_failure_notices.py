@@ -35,7 +35,7 @@ from products.workflows.backend.models.messaging_notices import (
     MessagingNotice,
     MessagingNoticeEpisode,
 )
-from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow
+from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow, workflows_user_can_view
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
 REMINDER_INTERVAL = timedelta(days=7)
@@ -110,26 +110,22 @@ def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[s
     }
     if not live or not workflow_ids:
         return set()
-    entry_team_by_project = {team.project_id: team.id for team in live.values()}
-    # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
-    # nosemgrep: environment-model-scoped-by-project -- the workflow can run in any environment of the entry's project.
-    rows = list(
-        HogFlow.objects.filter(team__project_id__in=entry_team_by_project, id__in=workflow_ids).values_list(
-            "id", "team_id", "team__project_id", "created_by_id"
-        )
-    )
-    environments = {
-        **live,
-        **Team.objects.select_related("organization").in_bulk({row[1] for row in rows} - live.keys()),
-    }
-    wanted = set()
+    # Entries live on the team `resolve_effective_team_id` gives, but the report checked the workflow's own environment.
+    environments = [*live.values(), *Team.objects.filter(parent_team_id__in=live).select_related("organization")]
+    wanted: set[tuple[int, str]] = set()
     with authorization.authorization_session():
-        for workflow_id, environment_id, project_id, created_by_id in rows:
-            environment = environments[environment_id]
-            if notices_enabled(environment) and users_who_can_view_workflow(
-                environment, str(workflow_id), created_by_id, [user]
-            ):
-                wanted.add((entry_team_by_project[project_id], str(workflow_id)))
+        for environment in environments:
+            workflows = [
+                (str(workflow_id), created_by_id)
+                for workflow_id, created_by_id in HogFlow.objects.filter(
+                    team_id=environment.id, id__in=workflow_ids
+                ).values_list("id", "created_by_id")
+            ]
+            if not workflows or not notices_enabled(environment):
+                continue
+            readable = workflows_user_can_view(environment, user, workflows)
+            entry_team_id = environment.parent_team_id or environment.id
+            wanted.update((entry_team_id, workflow_id) for workflow_id in readable)
     return wanted
 
 

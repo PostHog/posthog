@@ -139,9 +139,40 @@ class TestMessagingFailureDigest(BaseTest):
 
         assert self.emails_to_admin() == []
 
-    def test_a_failure_in_an_environment_with_the_flag_on_is_emailed(self) -> None:
+    def test_each_failure_is_checked_against_its_own_environment(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        sibling = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self.report("Welcome", team=environment)
+        self.report("Nurture", team=sibling)
         self.flag_only_for = str(environment.uuid)
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+        assert "Nurture" not in body
+
+    def test_an_environment_without_failures_cannot_hold_up_the_email(self) -> None:
+        quiet = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self.report("Welcome")
+        evaluate = posthoganalytics.feature_enabled
+
+        def flags(key: str, *args, **kwargs) -> bool | None:
+            if args and args[0] == str(quiet.uuid):
+                raise RuntimeError("flag lookup failed")
+            return evaluate(key, *args, **kwargs)
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        with patch("posthoganalytics.feature_enabled", side_effect=flags):
+            send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+
+    def test_a_failure_in_a_child_environment_of_another_project_is_emailed(self) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        assert environment.project_id != self.team.project_id
         self.report("Welcome", team=environment)
 
         self.clock.move_to("2026-12-03T15:07:00Z")
@@ -207,10 +238,17 @@ class TestMessagingFailureDigest(BaseTest):
         assert "shop.test" not in visible
         assert "evil.\u200btest" in visible
         assert "In project shop.\u200btest" in visible
+        assert [href for href in re.findall(r'href="([^"]+)"', body) if "evil" in href or "shop" in href] == []
         [subject] = [message.subject for message in mail.outbox if "Promo" in message.subject]
         assert "evil.test" not in subject
 
     def test_sending_costs_the_same_however_many_workflows_failed(self) -> None:
+        OrganizationDomain.objects.create(
+            organization=self.organization, domain="example.com", verified_at=datetime(2026, 12, 1, tzinfo=UTC)
+        )
+        self.organization.enforce_verified_domains = True
+        self.organization.save()
+
         def send_a_day_with(failures: int, day: int) -> int:
             for number in range(failures):
                 self.report(f"Flow {number}")
