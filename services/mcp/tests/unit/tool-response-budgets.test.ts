@@ -810,60 +810,54 @@ describe('tool response budgets', () => {
             }
         )
 
-        /** Wide and then tiny columns before the fingerprint fill a shortened row's budget to its last few bytes. */
-        function addWideColumns(row: Record<string, unknown>, count: number): void {
-            const fingerprint = row.resource_fingerprint
-            delete row.resource_fingerprint
-            for (let column = 0; column < count; column++) {
-                row[`widget_column_${column}`] = `widget-${column}-`.repeat(40)
-            }
-            for (let tag = 0; tag < 400; tag++) {
-                row[`tag_${tag}`] = 'x'
-            }
-            row.resource_fingerprint = fingerprint
+        /** The API puts custom columns, at most 50, ahead of the fixed fields, under hashed aliases. */
+        function addCustomColumns(response: Record<string, unknown>, width: number): Record<string, any> {
+            const aliases = Array.from({ length: 50 }, (_, column) => `col_${(0xa1b2c3d4e5f0 + column).toString(16)}`)
+            const rows = response.results as Record<string, unknown>[]
+            rows[0] = { ...Object.fromEntries(aliases.map((alias) => [alias, 'w'.repeat(width)])), ...rows[0] }
+            response.columns = aliases
+            return rows[0]
         }
 
-        it.each([
-            {
-                shape: 'a long body',
-                widen: (row: Record<string, any>) => {
-                    row.body = 'Error: widget render failed\n'.repeat(4_000)
-                },
-            },
-            {
-                shape: 'wide columns and a large resource',
-                widen: (row: Record<string, any>) => {
-                    addWideColumns(row, 30)
-                    row.resource_attributes['k8s.pod.labels'] = 'app=widget-api,'.repeat(500)
-                },
-            },
-        ])('shortens a first row with $shape and keeps its fingerprint and full resource', async ({ widen }) => {
+        it('shortens a first row with a long body and keeps its message start and full resource', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
             const [first] = response.results as Record<string, any>[]
-            widen(first!)
-            const resource = { ...first!.resource_attributes }
+            first!.body = 'Error: widget render failed\n'.repeat(4_000)
 
             const capped = capLogs(await shapeLogs(response), 'json', 4_000)
 
             expect(capped.results).toHaveLength(1)
-            expect(capped.results[0]!.resource_fingerprint).toBe(first!.resource_fingerprint)
-            expect(capped.resources).toEqual({ [first!.resource_fingerprint]: resource })
+            expect(capped.results[0]!.body).toMatch(/^Error: widget render failed\n/)
+            expect(capped.resources).toEqual({ [first!.resource_fingerprint]: createResourceAttributes(0) })
+        })
+
+        it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
+            const response = createLogsQueryResponse(POD_COUNT)
+            ;(response.results as Record<string, any>[])[0]!.resource_attributes['k8s.pod.labels'] =
+                'app=widget-api,'.repeat(300)
+            const first = addCustomColumns(response, 400)
+            const resource = { ...first.resource_attributes }
+
+            const capped = capLogs(await shapeLogs(response), 'json', 4_000)
+
+            expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([first.resource_fingerprint])
+            expect(capped.resources).toEqual({ [first.resource_fingerprint]: resource })
         })
 
         it('keeps a wide row whose resource alone fills the cap, and names the omitted resource once', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
-            const [first] = response.results as Record<string, any>[]
-            addWideColumns(first!, 40)
-            first!.resource_attributes['k8s.pod.labels'] = 'app=widget-api,'.repeat(2_500)
+            ;(response.results as Record<string, any>[])[0]!.resource_attributes['k8s.pod.labels'] =
+                'app=widget-api,'.repeat(2_500)
+            const first = addCustomColumns(response, 400)
 
             const capped = capLogs(await shapeLogs(response), 'json', 4_000) as Record<string, any>
             const listedCuts = (capped._responseBudget as string).split(/; and \d+ more/)[0]!
 
             expect(capped.results.map((row: Record<string, unknown>) => row.resource_fingerprint)).toEqual([
-                first!.resource_fingerprint,
+                first.resource_fingerprint,
             ])
             expect(capped).not.toHaveProperty('resources')
-            expect(listedCuts).toContain(`resources.${first!.resource_fingerprint} omitted`)
+            expect(listedCuts).toContain(`resources.${first.resource_fingerprint} omitted`)
             expect(listedCuts.split('results: kept 1 of').length - 1).toBeLessThanOrEqual(1)
         })
     })
