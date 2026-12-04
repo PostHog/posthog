@@ -541,6 +541,255 @@
             "required": ["id", "operations"],
             "additionalProperties": false
         },
+        "ErrorTrackingPlatformAlertCreateInputSchema": {
+            "type": "object",
+            "properties": {
+                "source_kind": {
+                    "default": "error_tracking",
+                    "type": "string",
+                    "const": "error_tracking"
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "description": "A descriptive name for this Error tracking alert."
+                },
+                "enabled": {
+                    "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+                    "type": "boolean"
+                },
+                "source_config": {
+                    "type": "object",
+                    "properties": {
+                        "condition": {
+                            "type": "object",
+                            "properties": {
+                                "triggers": {
+                                    "minItems": 1,
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string",
+                                        "enum": ["issue_created", "issue_reopened", "issue_assigned"]
+                                    },
+                                    "description": "Issue changes to notify about. Spiking and resolution notifications are not supported."
+                                }
+                            },
+                            "required": ["triggers"],
+                            "additionalProperties": false
+                        },
+                        "filters": {
+                            "type": "object",
+                            "properties": {
+                                "properties": {
+                                    "default": [],
+                                    "description": "Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.",
+                                    "maxItems": 20,
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["condition"],
+                    "additionalProperties": false,
+                    "description": "Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need."
+                },
+                "cooldown_minutes": {
+                    "description": "Minimum minutes between notifications for the same issue. 0 means no cooldown.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "grouping": {
+                    "default": {
+                        "mode": "by_result_labels",
+                        "keys": ["issue_id"]
+                    },
+                    "description": "Always group by issue_id so each issue has its own notification state.",
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "const": "by_result_labels"
+                        },
+                        "keys": {
+                            "minItems": 1,
+                            "maxItems": 1,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "const": "issue_id"
+                            }
+                        }
+                    },
+                    "required": ["mode", "keys"]
+                }
+            },
+            "required": ["name", "source_config"]
+        },
+        "ErrorTrackingPlatformAlertDestinationCreateSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID."
+                },
+                "type": {
+                    "type": "string",
+                    "enum": ["slack", "teams", "discord", "webhook"],
+                    "description": "Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool."
+                },
+                "slack_workspace_id": {
+                    "description": "For Slack: the integration ID from integrations-list.",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "slack_channel_id": {
+                    "description": "For Slack: the channel ID from integrations-channels-retrieve.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "slack_channel_name": {
+                    "description": "Optional Slack channel name, without the # prefix.",
+                    "type": "string"
+                },
+                "webhook_url": {
+                    "description": "For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.",
+                    "type": "string",
+                    "format": "uri"
+                }
+            },
+            "required": ["id", "type"]
+        },
+        "ErrorTrackingPlatformAlertDestinationDeleteSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID."
+                },
+                "destination_ids": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs."
+                }
+            },
+            "required": ["id", "destination_ids"]
+        },
+        "ErrorTrackingPlatformAlertIdInputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID."
+                }
+            },
+            "required": ["id"]
+        },
+        "ErrorTrackingPlatformAlertSourceKindSchema": {
+            "default": "error_tracking",
+            "type": "string",
+            "const": "error_tracking"
+        },
+        "ErrorTrackingPlatformAlertUpdateInputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID."
+                },
+                "source_kind": {
+                    "default": "error_tracking",
+                    "type": "string",
+                    "const": "error_tracking"
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "description": "A descriptive name for this Error tracking alert."
+                },
+                "enabled": {
+                    "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+                    "type": "boolean"
+                },
+                "source_config": {
+                    "type": "object",
+                    "properties": {
+                        "condition": {
+                            "type": "object",
+                            "properties": {
+                                "triggers": {
+                                    "minItems": 1,
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string",
+                                        "enum": ["issue_created", "issue_reopened", "issue_assigned"]
+                                    },
+                                    "description": "Issue changes to notify about. Spiking and resolution notifications are not supported."
+                                }
+                            },
+                            "required": ["triggers"],
+                            "additionalProperties": false
+                        },
+                        "filters": {
+                            "type": "object",
+                            "properties": {
+                                "properties": {
+                                    "default": [],
+                                    "description": "Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.",
+                                    "maxItems": 20,
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["condition"],
+                    "additionalProperties": false,
+                    "description": "Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need."
+                },
+                "cooldown_minutes": {
+                    "description": "Minimum minutes between notifications for the same issue. 0 means no cooldown.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                }
+            },
+            "required": ["id"]
+        },
         "EventDefinitionCreateSchema": {
             "type": "object",
             "properties": {

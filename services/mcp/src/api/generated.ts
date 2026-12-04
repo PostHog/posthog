@@ -32845,6 +32845,11 @@ export namespace Schemas {
       url: string;
       /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
       can_unlink: boolean;
+      /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         * @nullable
+         */
+      linked_at: string | null;
     }
 
     export interface Comment {
@@ -38720,7 +38725,7 @@ export namespace Schemas {
      * Optional run-time overrides. The whole body may be omitted; a metric runs by its URL name.
      */
     export interface DataCatalogMetricRunRequest {
-      /** Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL. */
+      /** Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start. */
       date_from?: string;
       /** Override the end of the query window. */
       date_to?: string;
@@ -45725,7 +45730,7 @@ export namespace Schemas {
       /** When the email reached its current status. */
       status_at: string;
       /**
-         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have `transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
          * @nullable
          */
       reason: string | null;
@@ -49097,7 +49102,10 @@ export namespace Schemas {
      * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
      */
     export interface ErrorTrackingPlatformAlertFilters {
-      /** Property filters on the exception event. Every filter must match. */
+      /**
+         * Property filters on the exception event. Every filter must match. At most 20 filters.
+         * @maxItems 20
+         */
       properties?: ErrorTrackingPlatformAlertFiltersPropertiesItem[];
     }
 
@@ -53147,9 +53155,11 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum = typeof ExperimentHealthFindingCodeEnum[keyof typeof ExperimentHealthFindingCodeEnum];
 
@@ -53184,9 +53194,11 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53256,6 +53268,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53266,6 +53279,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum = typeof ExperimentHealthCheckKeyEnum[keyof typeof ExperimentHealthCheckKeyEnum];
 
@@ -53291,6 +53305,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       StaleExperiment: 'stale_experiment',
       ZeroExposures: 'zero_exposures',
       TestAccountFilterRemovesExposures: 'test_account_filter_removes_exposures',
@@ -53301,6 +53316,7 @@ export namespace Schemas {
       EventsBillingLimit: 'events_billing_limit',
       FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53340,9 +53356,11 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       code: ExperimentHealthFindingCodeEnum;
       /**
          * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -53395,6 +53413,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53404,7 +53423,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       check: ExperimentHealthCheckKeyEnum;
     }
 
@@ -53439,6 +53459,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53498,6 +53521,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum = typeof ExperimentHealthValueKeyEnum[keyof typeof ExperimentHealthValueKeyEnum];
 
@@ -53517,6 +53544,9 @@ export namespace Schemas {
       OnlyCountMaturedUsers: 'only_count_matured_users',
       PrimaryMetricCount: 'primary_metric_count',
       SecondaryMetricCount: 'secondary_metric_count',
+      SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+      StatsMethod: 'stats_method',
+      ConfidenceLevelPercentage: 'confidence_level_percentage',
       WaitingMetricCount: 'waiting_metric_count',
       MetricCount: 'metric_count',
       CompletedMetricCount: 'completed_metric_count',
@@ -53576,6 +53606,10 @@ export namespace Schemas {
       LeftOutRowCount: 'left_out_row_count',
       UnknownVariantRowCount: 'unknown_variant_row_count',
       EmptyIdRowCount: 'empty_id_row_count',
+      PreExposureDays: 'pre_exposure_days',
+      PreExposureDifferencePercentage: 'pre_exposure_difference_percentage',
+      PreExposurePValue: 'pre_exposure_p_value',
+      CupedShiftPercentage: 'cuped_shift_percentage',
     } as const;
 
     /**
@@ -53592,12 +53626,14 @@ export namespace Schemas {
 
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
     export type ExperimentHealthRuleTestEnum = typeof ExperimentHealthRuleTestEnum[keyof typeof ExperimentHealthRuleTestEnum];
 
 
     export const ExperimentHealthRuleTestEnum = {
       ChiSquared: 'chi_squared',
+      Welch: 'welch',
     } as const;
 
     export interface ExperimentHealthRuleMinimum {
@@ -53617,6 +53653,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53675,7 +53714,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The value that the key must reach. Below it, the check reports no finding. */
       threshold: number;
@@ -53698,6 +53741,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53756,7 +53802,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The threshold, in the unit that the suffix of the key gives. */
       threshold: number;
@@ -53767,7 +53817,8 @@ export namespace Schemas {
       warns: ExperimentHealthRuleSideEnum;
       /** The statistical test that computes the value, for example chi_squared. Null for a count or a share.
        *
-       * * `chi_squared` - Chi-squared goodness-of-fit test */
+       * * `chi_squared` - Chi-squared goodness-of-fit test
+       * * `welch` - Welch's test of two means */
       test: ExperimentHealthRuleTestEnum | null;
       /** What the check needs before it judges. Null when the check judges from the first value. */
       minimum: ExperimentHealthRuleMinimum | null;
@@ -53807,6 +53858,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53816,7 +53868,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       key: ExperimentHealthCheckKeyEnum;
       /** The problem the check looks for, for example 'Metrics not set up'. */
       name: string;
@@ -58427,6 +58480,83 @@ export namespace Schemas {
     export interface ExternalDataSourceSyncState {
       /** Opaque digest of the sync state the sources list shows: each source's status and last completed run, and each table's status, sync toggle, error, last sync and row count. It changes when that state changes. Compare it with an earlier value; do not parse it. */
       fingerprint: string;
+    }
+
+    export interface ExternalIssueCreateConfig {
+      /**
+         * Title (Jira: summary) of the new issue.
+         * @maxLength 500
+         */
+      title: string;
+      /**
+         * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+         * @maxLength 20000
+         */
+      body?: string;
+      /**
+         * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+         * @maxLength 20000
+         */
+      description?: string;
+      /**
+         * GitHub only: the repository name to create the issue in, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * Linear only: the ID of the Linear team.
+         * @maxLength 100
+         */
+      team_id?: string;
+      /**
+         * Jira only: the key of the Jira project.
+         * @maxLength 100
+         */
+      project_key?: string;
+    }
+
+    export interface ExternalIssueIdentifiers {
+      /**
+         * GitHub only: the repository name, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * GitHub only: the issue number.
+         * @minimum 1
+         */
+      number?: number;
+      /**
+         * GitLab only: the issue's number in the project (iid).
+         * @minimum 1
+         */
+      issue_id?: number;
+      /**
+         * Linear only: the issue identifier, such as 'ENG-42'.
+         * @maxLength 100
+         */
+      id?: string;
+      /**
+         * Jira only: the issue key, such as 'PROJ-7'.
+         * @maxLength 100
+         */
+      key?: string;
+    }
+
+    export interface ExternalIssueSearchResult {
+      /** The issue's identifier in the tracker. */
+      id: string;
+      /** The issue title. */
+      title: string;
+      /** Link to the issue in the tracker. */
+      url: string;
+      /** Pass this as existing_issue to link the issue. */
+      external_context: ExternalIssueIdentifiers;
+    }
+
+    export interface ExternalIssueSearchResponse {
+      /** Matching issues, best match first. */
+      results: ExternalIssueSearchResult[];
     }
 
     export type ExternalQueryErrorCode = typeof ExternalQueryErrorCode[keyof typeof ExternalQueryErrorCode];
@@ -65849,6 +65979,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -80497,7 +80628,7 @@ export namespace Schemas {
     }
 
     export interface ModelCatalogueResponse {
-      /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+      /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
       models: ModelChoice[];
     }
 
@@ -88152,6 +88283,7 @@ export namespace Schemas {
      * * `bot_admission` - Bot author
      * * `manual` - Manual
      * * `reviewhog_clean` - Clean PostHog Review
+     * * `follow_up` - Follow-up
      * * `label` - Label
      * * `all` - All
      */
@@ -88163,6 +88295,7 @@ export namespace Schemas {
       BotAdmission: 'bot_admission',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
+      FollowUp: 'follow_up',
       Label: 'label',
       All: 'all',
     } as const;
@@ -88285,12 +88418,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly delivery_id: string | null;
-      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo reviewing every PR event.
+      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event.
        *
        * * `self_driving` - Self-driving
        * * `bot_admission` - Bot author
        * * `manual` - Manual
        * * `reviewhog_clean` - Clean PostHog Review
+       * * `follow_up` - Follow-up
        * * `label` - Label
        * * `all` - All */
       readonly trigger: ReviewTriggerEnum;
@@ -108195,6 +108329,26 @@ export namespace Schemas {
       condition: PlatformAlertEventCondition;
     }
 
+    export interface PlatformAlertSourceKindFacetValue {
+      /** The source kind, as `source_kind` takes it.
+       *
+       * * `logs` - Logs
+       * * `insight` - Insight
+       * * `warehouse_source` - Warehouse source
+       * * `warehouse_destination` - Warehouse destination
+       * * `metrics` - Metrics
+       * * `traces` - Traces
+       * * `error_tracking` - Error tracking */
+      value: PlatformAlertConfigurationSourceKindEnum;
+      /** How many alerts are of this source kind. */
+      count: number;
+    }
+
+    export interface PlatformAlertFacets {
+      /** Each source kind with at least one alert. */
+      source_kinds: PlatformAlertSourceKindFacetValue[];
+    }
+
     export interface PlatformAlertGroupSnooze {
       /**
          * Key of the group to snooze, as the grouping_key of one of the alert's instances.
@@ -116507,6 +116661,7 @@ export namespace Schemas {
      * * `spend_without_conversions` - Spend Without Conversions
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
+     * * `conversion_mismatch` - Conversion Mismatch
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116523,6 +116678,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     /**
@@ -116548,7 +116704,8 @@ export namespace Schemas {
        * * `keyword_gap` - Keyword Gap
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
-       * * `keyword_tracking` - Keyword Tracking */
+       * * `keyword_tracking` - Keyword Tracking
+       * * `conversion_mismatch` - Conversion Mismatch */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -135175,6 +135332,61 @@ export namespace Schemas {
       error_type?: string;
     }
 
+    /**
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira
+     */
+    export type TicketExternalReferenceProviderEnum = typeof TicketExternalReferenceProviderEnum[keyof typeof TicketExternalReferenceProviderEnum];
+
+
+    export const TicketExternalReferenceProviderEnum = {
+      Github: 'github',
+      Gitlab: 'gitlab',
+      Linear: 'linear',
+      Jira: 'jira',
+    } as const;
+
+    export interface TicketExternalReference {
+      /** UUID of the link between the ticket and the issue. */
+      readonly id: string;
+      /** The tracker the issue is in.
+       *
+       * * `github` - GitHub
+       * * `gitlab` - GitLab
+       * * `linear` - Linear
+       * * `jira` - Jira */
+      readonly provider: TicketExternalReferenceProviderEnum;
+      /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+      readonly external_id: string;
+      /** Link to the issue in the tracker. */
+      readonly url: string;
+      /** The issue title when it was linked. Can be empty. */
+      readonly title: string;
+      /** When the issue was linked to the ticket. */
+      readonly created_at: string;
+    }
+
+    export interface TicketExternalReferenceCreateRequest {
+      /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+      integration_id: number;
+      /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+      new_issue?: ExternalIssueCreateConfig;
+      /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+      existing_issue?: ExternalIssueIdentifiers;
+      /**
+         * With existing_issue: the issue title to show on the ticket.
+         * @maxLength 500
+         */
+      title?: string;
+    }
+
+    export interface TicketExternalReferenceError {
+      /** Why the request failed. */
+      detail: string;
+    }
+
     export interface TicketFullEmail {
       /** Full inbound email body in Markdown. */
       readonly content: string;
@@ -149195,7 +149407,7 @@ export namespace Schemas {
      */
     status?: string;
     /**
-     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
+     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'follow_up' (a push to a PR whose earlier review someone asked for, silent after a refusal), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
      */
     trigger?: CodeReviewApprovalsRunsListTrigger;
     };
@@ -149206,6 +149418,7 @@ export namespace Schemas {
     export const CodeReviewApprovalsRunsListTrigger = {
       All: 'all',
       BotAdmission: 'bot_admission',
+      FollowUp: 'follow_up',
       Label: 'label',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
@@ -149866,6 +150079,24 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number;
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string;
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string;
     };
 
     export type ConversationsTicketsTagsListParams = {

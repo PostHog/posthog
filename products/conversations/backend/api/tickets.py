@@ -104,6 +104,7 @@ from products.conversations.backend.ai.handoff import (
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
 from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
 from products.conversations.backend.api.serializers import TicketAssignmentSerializer
+from products.conversations.backend.api.ticket_external_references import TicketExternalReferenceActionsMixin
 from products.conversations.backend.api.ticket_filters import (
     AI_TRIAGE_FILTER_VALUES,
     apply_ticket_filters,
@@ -1004,7 +1005,14 @@ class _TicketUpdateDiff:
         responses={200: BulkUpdateTagsUUIDResponseSerializer},
     ),
 )
-class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
+class TicketViewSet(
+    TaggedItemViewSetMixin,
+    TeamAndOrgViewSetMixin,
+    # Before AccessControlViewSetMixin, whose required-scopes hook it extends.
+    TicketExternalReferenceActionsMixin,
+    AccessControlViewSetMixin,
+    viewsets.ModelViewSet,
+):
     scope_object = "ticket"
     scope_object_read_actions = [
         "list",
@@ -1014,6 +1022,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "tags",
         "messages",
         "full_email",
+        "external_references",
+        "external_issue_search",
     ]
     # "create" stays listed so a ticket:write token reaches the create() override below and
     # gets a clear 405 (pointing to the SDK), rather than a misleading "not supported" 403.
@@ -1033,6 +1043,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "delete_note",
         "create_note",
         "destroy",
+        "create_external_reference",
+        "delete_external_reference",
     ]
     queryset = Ticket.objects.all()
     serializer_class = TicketSerializer
@@ -1056,6 +1068,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 raise PermissionDenied("Scouts cannot start Support AI runs.")
             if self.action == "send_test":
                 raise PermissionDenied("Scouts cannot create test tickets.")
+            if self.action in {"create_external_reference", "delete_external_reference"}:
+                raise PermissionDenied("Scouts cannot create, link or unlink tracker issues.")
             if self.action in {"update", "partial_update"} and "anonymous_traits" in request.data:
                 raise PermissionDenied("Scouts cannot change customer identity fields.")
 
@@ -1830,7 +1844,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             Ticket.objects.filter(team_id=self.team_id),
             resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
         )
-        counts = filter_ai_handoffs(visible).aggregate(
+        counts = filter_ai_handoffs(visible, team=self.team).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
         )
