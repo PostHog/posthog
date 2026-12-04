@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 
 import { legacyEntriesFor } from '@/auth/accountKey'
 import { addAccountRemovedTask, launchAccount } from '@/auth/authStore'
-import { waitForPersist } from '@/lib/persistHydration'
+import { persistGate } from '@/lib/persistHydration'
 import type { PinDisplay } from '@/model/views'
 
 // How this phone arranges and shows its pins. Membership syncs with the web's starred rows; order and display mode
@@ -83,6 +83,11 @@ function withProject(
     return next === prefs ? state : { accounts: { ...state.accounts, [account]: { ...projects, [projectKey]: next } } }
 }
 
+const hydration = persistGate<PinPrefsState>()
+
+/** Resolves once the saved pin preferences are read, or failed to read. */
+export const waitForPinPrefs = hydration.wait
+
 export const usePinPrefs = create<PinPrefsState>()(
     persist<PinPrefsState, [], [], Pick<PinPrefsState, 'accounts' | 'legacy'>>(
         (set, get) => ({
@@ -127,6 +132,7 @@ export const usePinPrefs = create<PinPrefsState>()(
                 const projects = (persisted as { projects?: ProjectPinPrefs } | null)?.projects
                 return { accounts: {}, legacy: version === 0 && projects ? projects : null }
             },
+            onRehydrateStorage: hydration.onRehydrateStorage,
         }
     )
 )
@@ -144,7 +150,7 @@ export function accountPinPrefs(account: string | null, projectKey: string): Pin
 
 addAccountRemovedTask((account) => usePinPrefs.getState().removeAccount(account.key))
 
-void Promise.all([launchAccount(), waitForPersist(usePinPrefs)]).then(([account]) => {
+void Promise.all([launchAccount(), waitForPinPrefs()]).then(([account]) => {
     const { legacy } = usePinPrefs.getState()
     if (!legacy) {
         return

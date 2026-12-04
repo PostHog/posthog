@@ -379,6 +379,14 @@ export async function apiJson<T>(path: string, init: ApiInit = {}): Promise<T> {
     })
 }
 
+const streamReleases = new WeakMap<Response, () => void>()
+
+/** Detaches a stream from its session and caller signals once its reader stops, so finished streams do not pile up. */
+export function releaseStream(response: Response): void {
+    streamReleases.get(response)?.()
+    streamReleases.delete(response)
+}
+
 /**
  * Uses expo's fetch, which exposes `response.body` as a readable stream on native. The stream ends when its session
  * ends, because the session's signal aborts the fetch.
@@ -386,7 +394,9 @@ export async function apiJson<T>(path: string, init: ApiInit = {}): Promise<T> {
 export async function apiStream(path: string, init: ApiInit = {}): Promise<Response> {
     const auth = requireAuth()
     return sessionRequest(auth, async (sessionSignal) => {
-        const { signal } = linkSignals(init.signal, sessionSignal)
+        const { signal, release } = linkSignals(init.signal, sessionSignal)
+        // An abort ends the stream, and with it the links that let the session or the caller abort it.
+        signal.addEventListener('abort', release, { once: true })
         const ended = new Promise<never>((_resolve, reject) => {
             const fail = (): void => reject(abortError())
             if (signal.aborted) {
@@ -395,21 +405,27 @@ export async function apiStream(path: string, init: ApiInit = {}): Promise<Respo
             signal.addEventListener('abort', fail, { once: true })
         })
         ended.catch(() => undefined)
-        const { response } = await Promise.race([
-            send(
-                (url, options) =>
-                    streamingFetch(url, options as Parameters<typeof streamingFetch>[1]) as Promise<Response>,
-                auth,
-                path,
-                { ...init, signal },
-                // JSON too, so content negotiation never answers 406 when the server replies in JSON, such as with an error.
-                'text/event-stream, application/json'
-            ),
-            ended,
-        ])
-        if (!response.ok) {
-            throw new ApiError(response.status, await parseBody(response), response.headers)
+        try {
+            const { response } = await Promise.race([
+                send(
+                    (url, options) =>
+                        streamingFetch(url, options as Parameters<typeof streamingFetch>[1]) as Promise<Response>,
+                    auth,
+                    path,
+                    { ...init, signal },
+                    // JSON too, so content negotiation never answers 406 when the server replies in JSON, such as with an error.
+                    'text/event-stream, application/json'
+                ),
+                ended,
+            ])
+            if (!response.ok) {
+                throw new ApiError(response.status, await parseBody(response), response.headers)
+            }
+            streamReleases.set(response, release)
+            return response
+        } catch (error) {
+            release()
+            throw error
         }
-        return response
     })
 }

@@ -359,10 +359,14 @@ async function migrateLegacySession(
         // goes first, then the index that points to it, then the legacy item. A crash between the steps leaves the
         // legacy item for the next launch to move again, or a slot and index that already agree.
         const key = await accountKey(envelope.identity.host, envelope.identity.userUuid)
-        await writeItem(slotKey(key), storedSession(envelope.tokens, envelope.identity))
-        const keys = [...(index?.keys ?? []).filter((existing) => existing !== key), key]
-        await writeIndex(key, keys)
-        index = { version: 1, active: key, keys }
+        // An index that lists the slot means an earlier launch moved this item and only its deletion failed. The slot
+        // can hold a rotated pair since, so the item's refresh token, already used, must not replace it.
+        if (!index?.keys.includes(key)) {
+            await writeItem(slotKey(key), storedSession(envelope.tokens, envelope.identity))
+            const keys = [...(index?.keys ?? []), key]
+            await writeIndex(key, keys)
+            index = { version: 1, active: key, keys }
+        }
     }
     try {
         await deleteItem(LEGACY_SESSION_KEY)
@@ -590,21 +594,35 @@ export async function saveRefreshedTokens({
  * Deletes an account's slot, then its index entry, so a failure between the two leaves an entry that the next launch
  * drops instead of a slot that no index lists. Memory stays as it is. Resolves false when storage failed.
  */
-export async function forgetAccountSlot(key: string): Promise<boolean> {
+/**
+ * `removed`: the slot and its index entry are gone. `unlisted`: the index no longer names the slot, so no launch reads
+ * it, but deleting the slot failed. `failed`: the index still names it, and a launch would restore the account.
+ */
+export type ForgetResult = 'removed' | 'unlisted' | 'failed'
+
+/**
+ * Deletes an account's slot. The index entry goes first: the iOS keychain outlives a reinstall while AsyncStorage
+ * does not, so a slot the index still names would bring the account back after one.
+ */
+export async function forgetAccountSlot(key: string): Promise<ForgetResult> {
     return serializeStorage(async () => {
         heldPairs.delete(key)
         try {
-            await deleteItem(slotKey(key))
             const index = await readIndex()
-            if (index) {
+            if (index?.keys.includes(key)) {
                 await writeIndex(
                     index.active === key ? null : index.active,
                     index.keys.filter((existing) => existing !== key)
                 )
             }
-            return true
         } catch {
-            return false
+            return 'failed'
+        }
+        try {
+            await deleteItem(slotKey(key))
+            return 'removed'
+        } catch {
+            return 'unlisted'
         }
     })
 }
