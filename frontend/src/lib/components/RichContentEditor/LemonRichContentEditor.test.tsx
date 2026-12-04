@@ -4,8 +4,10 @@ import '@testing-library/jest-dom'
 
 import { render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
+import { expectLogic } from 'kea-test-utils'
 
 import { useMocks } from '~/mocks/jest'
+import { membersLogic } from '~/models/membersLogic'
 import { initKeaTests } from '~/test/init'
 
 import { RichContentPreview } from './LemonRichContentEditor'
@@ -13,10 +15,16 @@ import { RichContentMention } from './RichContentMention'
 import { RichContentNodeType } from './types'
 
 describe('rich content mentions', () => {
+    let memberRequests = 0
+
     beforeEach(() => {
+        memberRequests = 0
         useMocks({
             get: {
-                '/api/organizations/:organization_id/members/': { results: [MOCK_SECOND_ORGANIZATION_MEMBER] },
+                '/api/organizations/:organization_id/members/': () => {
+                    memberRequests += 1
+                    return [200, { results: [MOCK_SECOND_ORGANIZATION_MEMBER] }]
+                },
             },
         })
         initKeaTests()
@@ -58,5 +66,22 @@ describe('rich content mentions', () => {
         )
 
         expect(await screen.findByText(`@${MOCK_SECOND_BASIC_USER.first_name}`)).toBeInTheDocument()
+    })
+
+    it('asks for the members once when a mention cannot be resolved', async () => {
+        const formerMemberId = MOCK_SECOND_BASIC_USER.id + 1
+        const chip = (
+            <Provider>
+                <RichContentMention id={formerMemberId} />
+            </Provider>
+        )
+
+        render(chip)
+        await expectLogic(membersLogic).toDispatchActions(['loadAllMembersSuccess'])
+
+        render(chip)
+        await expectLogic(membersLogic).toFinishAllListeners()
+
+        expect(memberRequests).toBe(1)
     })
 })

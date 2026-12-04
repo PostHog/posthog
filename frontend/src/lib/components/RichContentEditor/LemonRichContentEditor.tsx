@@ -225,7 +225,7 @@ const RichContent = ({ editor, className }: { editor: TTEditor; className?: stri
 
     return (
         <div className={cn('w-full p-2 rounded-t', className)}>
-            <LemonMarkdown className="overflow-auto">
+            <LemonMarkdown className="overflow-auto" disableImages>
                 {text && text.length != 0 ? text : '_Nothing to preview_'}
             </LemonMarkdown>
         </div>

@@ -9,17 +9,17 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { membersLogic } from '~/models/membersLogic'
 
 export const RichContentMention = ({ id }: { id?: number }): JSX.Element => {
-    const { meFirstMembers } = useValues(membersLogic)
+    const { meFirstMembers, members } = useValues(membersLogic)
     const { ensureAllMembersLoaded } = useActions(membersLogic)
 
     const member = meFirstMembers.find((member) => member.user.id === id)
 
-    // A mention can render on a page that never loaded the organization's members.
+    // A mention can render on a page that never loaded the members. Ask once: someone who left never resolves.
     useEffect(() => {
-        if (!member) {
+        if (!members) {
             ensureAllMembersLoaded()
         }
-    }, [member, ensureAllMembersLoaded])
+    }, [members, ensureAllMembersLoaded])
 
     const isQuill = useFeatureFlag('TODAY_RAIL_NAV')
     const pill = (
