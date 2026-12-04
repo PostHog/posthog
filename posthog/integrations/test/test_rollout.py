@@ -33,6 +33,7 @@ from posthog.integrations.rollout import (
     shadow_read_enabled,
     shadow_read_off_everywhere,
     shadow_read_settings,
+    shadow_read_settings_for_teams,
 )
 from posthog.models import Team
 
@@ -570,6 +571,23 @@ class TestShadowReadRollout(BaseTest):
         with self.assertNoLogs(level="WARNING"):
             assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
         assert cached_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+
+    def test_bulk_settings_issue_one_team_query_for_the_teams_not_cached(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self._flags(shadow_read=_flag_result({"kinds": ["slack"], "sample_percent": 10}))
+        slack = ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=10)
+        expected = {self.team.id: slack, other_team.id: slack, MISSING_TEAM_ID: SHADOW_READ_OFF}
+
+        with self.assertNumQueries(1):
+            assert (
+                shadow_read_settings_for_teams([self.team.id, other_team.id, MISSING_TEAM_ID, self.team.id]) == expected
+            )
+        with self.assertNumQueries(0):
+            assert shadow_read_settings_for_teams([self.team.id, other_team.id]) == {
+                self.team.id: slack,
+                other_team.id: slack,
+            }
+        assert cached_shadow_read_settings(MISSING_TEAM_ID) is None
 
     def test_missing_team_reads_off(self) -> None:
         sdk = self._flags(shadow_read=_flag_result({"kinds": ["*"]}), dual_write=_flag_result({"kinds": ["*"]}))

@@ -58,11 +58,13 @@ class RowLimiter:
         self._next_admission_at: OrderedDict[Hashable, float] = OrderedDict()
         self._lock = ForkSafeLock()
 
-    def admit(self, key: Hashable) -> bool:
-        now = self._clock()
+    def admit(self, key: Hashable, *, gate: Callable[[], bool] | None = None) -> bool:
         with self._lock:
+            now = self._clock()
             next_admission_at = self._next_admission_at.get(key)
             if next_admission_at is not None and now < next_admission_at:
+                return False
+            if gate is not None and not gate():
                 return False
             jitter = self._jitter_fraction * (2 * self._rand() - 1)
             self._next_admission_at[key] = now + self._interval_seconds * (1 + jitter)

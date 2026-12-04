@@ -76,6 +76,25 @@ class TestRowLimiter(SimpleTestCase):
         self.assertFalse(limiter.admit("a"))
         self.assertTrue(limiter.admit("b"))
 
+    def test_a_rejected_gate_neither_admits_nor_evicts_active_entries(self) -> None:
+        clock = _Clock()
+        limiter = RowLimiter(interval_seconds=600, max_entries=2, clock=clock)
+        gate_calls = 0
+
+        def gate(allowed: bool) -> bool:
+            nonlocal gate_calls
+            gate_calls += 1
+            return allowed
+
+        self.assertTrue(limiter.admit("a", gate=lambda: gate(True)))
+        self.assertTrue(limiter.admit("b", gate=lambda: gate(True)))
+        self.assertFalse(limiter.admit("a", gate=lambda: gate(True)))
+        self.assertEqual(gate_calls, 2)
+
+        self.assertFalse(limiter.admit("c", gate=lambda: gate(False)))
+        self.assertFalse(limiter.admit("a"))
+        self.assertTrue(limiter.admit("c", gate=lambda: gate(True)))
+
     @parameterized.expand(
         [
             ("zero_interval", {"interval_seconds": 0}),
