@@ -8,11 +8,12 @@ the page marks it historical and its description section says the description is
 
 import re
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 import structlog
 
-from posthog.slack.context_channels import SlackContextChannel, SlackContextChannelState, sync_slack_context_channels
+from posthog.slack.context_channels import SlackContextChannel, SlackContextChannelState
 
 from products.context_layer.backend import store
 from products.context_layer.backend.enablement import _encode_wikilink_brackets, _split_frontmatter
@@ -24,9 +25,8 @@ DESCRIPTION_HEADING = "## Slack description"
 _NEXT_SECTION_RE = re.compile(r"^## ", re.MULTILINE)
 
 
-def import_slack_channels(organization_id: uuid.UUID | str) -> list[str]:
-    """Write the page of every Slack channel the organization keeps notes about. Returns the paths it changed."""
-    channels = sync_slack_context_channels(organization_id)
+def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[SlackContextChannel]) -> list[str]:
+    """Write the page of each channel, as the slack_app activity read it. Returns the paths it changed."""
     if not channels:
         return []
     written: list[str] = []
