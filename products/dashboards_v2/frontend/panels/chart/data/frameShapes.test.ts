@@ -1,10 +1,12 @@
 import type { DataFrame } from '../../../query/queryTypes'
 import {
     MAX_CATEGORIES,
+    averageValue,
     boxPlotFromFrames,
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    latestValue,
     scatterFromFrames,
     slopeFromFrames,
     splitPrevious,
@@ -122,6 +124,17 @@ describe('frameShapes', () => {
         expect(kept).not.toContain('c1')
     })
 
+    it.each([
+        { reduce: 'latest', read: latestValue, values: [4, 6, null], expected: 6 },
+        { reduce: 'average', read: averageValue, values: [4, 6, null], expected: 10 / 3 },
+        { reduce: 'average', read: averageValue, values: [], expected: null },
+    ])(
+        'reads the $reduce value of the first frame, counting a missing point as 0 in an average',
+        ({ read, values, expected }) => {
+            expect(read([series('a', values), series('b', [100])])).toBe(expected)
+        }
+    )
+
     it('bounds the tree a single long stack builds', () => {
         const root = flameFromFrames([rows(['a;'.repeat(100_000)], [1])])
 
@@ -137,13 +150,17 @@ describe('frameShapes', () => {
         { case: 'growth', previous: [2, 2], change: 50 },
         { case: 'a drop', previous: [4, 4], change: -25 },
         { case: 'a previous total of 0', previous: [0, 0], change: null },
-    ])('measures the first series against its previous period: $case', ({ previous, change }) => {
-        const result = splitPrevious([
-            series('a', [3, 3]),
-            series('b', [100, 100]),
-            { ...series('b (previous)', [1, 1]), meta: { previous: true } },
-            { ...series('a (previous)', previous), meta: { previous: true } },
-        ])
+        { case: 'averages over a longer previous period', previous: [3, 3, 3], summary: 'average' as const, change: 0 },
+    ])('measures the first series against its previous period: $case', ({ previous, summary, change }) => {
+        const result = splitPrevious(
+            [
+                series('a', [3, 3]),
+                series('b', [100, 100]),
+                { ...series('b (previous)', [1, 1]), meta: { previous: true } },
+                { ...series('a (previous)', previous), meta: { previous: true } },
+            ],
+            summary
+        )
 
         expect(result.current.map((frame) => frame.name)).toEqual(['a', 'b'])
         expect(result.change).toBe(change)

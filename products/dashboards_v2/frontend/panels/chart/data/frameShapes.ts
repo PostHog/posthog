@@ -79,19 +79,32 @@ export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
 }
 
+/** The mean of the first frame's points, where a point with no value counts as 0, like a day with no activity. */
+export function averageValue(frames: DataFrame[]): number | null {
+    const values = frames[0] ? fieldValues(frames[0], 'number') : []
+    return values.length > 0 ? sum(values) / values.length : null
+}
+
 /**
  * The frames of the current period, and the percent change of the first one's total over the range from its previous
  * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than
- * latest points, so an unfinished last bucket doesn't read as a drop. `change` is null when it can't be computed, such
- * as from a previous total of 0.
+ * latest points, so an unfinished last bucket doesn't read as a drop. With `average`, the two periods' averages, so
+ * periods with different bucket counts compare fairly. `change` is null when it can't be computed, such as from a
+ * previous total of 0.
  */
-export function splitPrevious(frames: DataFrame[]): { current: DataFrame[]; compared: boolean; change: number | null } {
+export function splitPrevious(
+    frames: DataFrame[],
+    summary: 'total' | 'average' = 'total'
+): { current: DataFrame[]; compared: boolean; change: number | null } {
     const current = frames.filter((frame) => !frame.meta?.previous)
     const previous = frames.filter((frame) => frame.meta?.previous)
     if (previous.length === 0) {
         return { current, compared: false, change: null }
     }
-    const total = (frame: DataFrame | undefined): number => (frame ? sum(fieldValues(frame, 'number')) : 0)
+    const total = (frame: DataFrame | undefined): number => {
+        const values = frame ? fieldValues(frame, 'number') : []
+        return summary === 'average' && values.length > 0 ? sum(values) / values.length : sum(values)
+    }
     const first = current[0]
     const repeat =
         previous.find((frame) => frame.refId === first?.refId && frame.name === `${first?.name} (previous)`) ??
