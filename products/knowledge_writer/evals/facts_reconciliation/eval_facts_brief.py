@@ -1,0 +1,74 @@
+"""Knowledge Writer facts brief A/B eval.
+
+Runs the recorded pure_addition facts brief twice on the same page: once as a plain
+repo merge with no facts, once through the facts brief adapter with a read-only
+register. Saves each arm's docs.diff and writer-change.json for comparison against
+the recorded Settled diffs.
+
+Run with:
+
+    hogli evals knowledge_writer/eval_facts_brief
+"""
+
+from __future__ import annotations
+
+import time
+import logging
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from products.posthog_ai.eval_harness.base import SandboxedEval
+from products.posthog_ai.eval_harness.config import SandboxedEvalCase
+from products.posthog_ai.eval_harness.harness.context import EvalContext
+from products.posthog_ai.eval_harness.runner import EvalCaseResult
+from products.tasks.backend.facade.agents import CustomPromptSandboxContext
+
+from .facts_brief_case import (
+    FACTS_BRIEF_CASES_DIR,
+    FactsBriefCase,
+    build_brief_launch,
+    build_no_facts_launch,
+    load_facts_brief_case,
+)
+from .runner import CaseLaunchBuilder, run_facts_reconciliation
+
+logger = logging.getLogger(__name__)
+
+EXPERIMENT_NAME = "knowledge-writer-facts-brief"
+
+
+def _arm_builders(case: FactsBriefCase) -> dict[str, CaseLaunchBuilder]:
+    return {
+        "no_facts": lambda ws: build_no_facts_launch(case, ws),
+        "facts_brief": lambda ws: build_brief_launch(case, ws),
+    }
+
+
+async def eval_facts_brief(ctx: EvalContext) -> None:
+    case = load_facts_brief_case(FACTS_BRIEF_CASES_DIR / "pure_addition.json")
+    builders = _arm_builders(case)
+    outputs_root = Path(tempfile.gettempdir()) / "kw-facts-brief" / time.strftime("%Y%m%dT%H%M%S")
+    logger.warning("Knowledge Writer facts brief outputs: %s", outputs_root)
+
+    async def run_arm(
+        eval_case: SandboxedEvalCase, context: CustomPromptSandboxContext, **kwargs: Any
+    ) -> EvalCaseResult:
+        return await run_facts_reconciliation(
+            case.scenario,
+            context,
+            build_launch=builders[eval_case.name],
+            outputs_dir=outputs_root / eval_case.name,
+            **kwargs,
+        )
+
+    await SandboxedEval(
+        send_to_posthog=False,
+        experiment_name=EXPERIMENT_NAME,
+        cases=[
+            SandboxedEvalCase(name=arm, prompt=case.summary, expected={}, inherit_demo_data=False) for arm in builders
+        ],
+        scorers=[],
+        case_runner=run_arm,
+        ctx=ctx,
+    )

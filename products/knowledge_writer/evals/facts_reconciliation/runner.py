@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import time
 import asyncio
+import difflib
 import logging
 import threading
+import subprocess
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -137,8 +139,13 @@ def _store_launch_inputs(
     return stored
 
 
-def _create_writer_run(ws: MaterializedCaseWorkspace, context: CustomPromptSandboxContext) -> TaskRunDTO:
-    launch_data = build_case_launch(ws)
+CaseLaunchBuilder = Callable[[MaterializedCaseWorkspace], PreparedCaseLaunch]
+
+
+def _create_writer_run(
+    ws: MaterializedCaseWorkspace, context: CustomPromptSandboxContext, build_launch: CaseLaunchBuilder
+) -> TaskRunDTO:
+    launch_data = build_launch(ws)
     team = Team.objects.get(id=context.team_id)
     install_eval_github_integration(context.team_id, context.user_id, ws.docs_repo_slug.split("/", 1)[0])
     stored_inputs = _store_launch_inputs(ws, launch_data, context.team_id)
@@ -292,6 +299,8 @@ async def run_facts_reconciliation(
     on_cleanup: Callable[[], Awaitable[None]] | None = None,
     timeout_seconds: float | None = None,
     on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
+    build_launch: CaseLaunchBuilder = build_case_launch,
+    outputs_dir: Path | None = None,
 ) -> EvalCaseResult:
     ws = await asyncio.to_thread(materialize_case_workspace, scenario)
     artifacts, task_run, raw_log, raw_facts, raw_writer = _initial_artifacts(ws, context), None, "", None, None
@@ -302,7 +311,7 @@ async def run_facts_reconciliation(
     try:
         with mounted_case_repos(ws):
             try:
-                task_run = await asyncio.to_thread(_create_writer_run, ws, context)
+                task_run = await asyncio.to_thread(_create_writer_run, ws, context, build_launch)
                 provider.register_task(str(task_run.task_id))
                 artifacts.task_id, artifacts.task_run_id = str(task_run.task_id), str(task_run.id)
                 dto = AgentTaskRunDTO(
@@ -332,6 +341,8 @@ async def run_facts_reconciliation(
             outcome = await asyncio.to_thread(
                 evaluate_exported_artifacts, ws, raw_facts=raw_facts, raw_writer=raw_writer
             )
+            if outputs_dir is not None:
+                await asyncio.to_thread(save_run_outputs, ws, outputs_dir, raw_facts=raw_facts, raw_writer=raw_writer)
     finally:
         await asyncio.to_thread(ws.cleanup)
 
@@ -347,6 +358,43 @@ async def run_facts_reconciliation(
         }
     )
     return EvalCaseResult(artifacts=merged, raw_log=raw_log, trace_id=artifacts.task_run_id or "")
+
+
+def save_run_outputs(
+    ws: MaterializedCaseWorkspace, outputs_dir: Path, *, raw_facts: bytes | None, raw_writer: bytes | None
+) -> None:
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    if raw_facts is not None:
+        (outputs_dir / facts_guard.FACTS_CHANGE_ARTIFACT_NAME).write_bytes(raw_facts)
+    if raw_writer is None:
+        return
+    (outputs_dir / writer_change.WRITER_CHANGE_ARTIFACT_NAME).write_bytes(raw_writer)
+    try:
+        change = writer_change.parse_writer_change(raw_writer)
+    except writer_change.WriterChangeRefused as refused:
+        (outputs_dir / "docs.diff").write_text(f"writer-change.json refused: {refused.reason}\n")
+        return
+    (outputs_dir / "docs.diff").write_text(_docs_diff(ws.docs_dir, ws.docs_base_sha, change))
+
+
+def _base_text(docs_dir: Path, docs_base_sha: str, rel: str) -> str:
+    shown = subprocess.run(
+        ["git", "-C", str(docs_dir), "show", f"{docs_base_sha}:{rel}"], capture_output=True, check=False
+    )
+    return shown.stdout.decode("utf-8", errors="replace") if shown.returncode == 0 else ""
+
+
+def _docs_diff(docs_dir: Path, docs_base_sha: str, change: writer_change.WriterChange) -> str:
+    hunks: list[str] = []
+    for rel in sorted(change.paths):
+        before = _base_text(docs_dir, docs_base_sha, rel)
+        after = change.written[rel].decode("utf-8", errors="replace") if rel in change.written else ""
+        hunks.extend(
+            difflib.unified_diff(
+                before.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{rel}", f"b/{rel}"
+            )
+        )
+    return "".join(hunks)
 
 
 def facts_case_runner(scenarios: Mapping[str, FactsReconciliationScenario]) -> SandboxedCaseRunner:
