@@ -164,6 +164,8 @@ MAX_FINGERPRINTS = 100
 # pipe buffer (64 KiB on Linux and macOS) never makes the hook wait, so a larger one is dropped.
 MAX_PAYLOAD_BYTES = 32 * 1024
 TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
+# The hex text of 32 random bytes.
+TELEMETRY_KEY_LENGTH = 64
 
 # The rule that reports a coupling across products and does not block (`report = "advisory"` in
 # tools/hoglint/presets/posthog.toml). Its rows name the target after a verb: `<source> names
@@ -927,19 +929,38 @@ def git_text(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
+def write_key_file(path: Path, replace: bool) -> None:
+    """Writes the key to a temporary file first and then links or moves it into place, so the key
+    file never exists without its full content, even when the sender is killed half way or another
+    worktree's sender writes at the same time."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(secrets.token_hex(32).encode())
+    try:
+        if replace:
+            os.replace(temporary, path)
+        else:
+            os.link(temporary, path)
+    except FileExistsError:
+        pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def telemetry_key() -> bytes:
     """A random secret in the clone's common git directory, shared by its worktrees and never
     sent. Without it, a reader of the telemetry could hash a guessed path or branch name and
-    match the result against the event."""
+    match the result against the event. A damaged key file is replaced, because a short key makes
+    the hashes guessable again."""
     path = Path(git_text("rev-parse", "--path-format=absolute", "--git-common-dir")) / TELEMETRY_KEY_FILE
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return path.read_bytes()
-    key = secrets.token_hex(32).encode()
-    with os.fdopen(descriptor, "wb") as file:
-        file.write(key)
-    return key
+    if not path.exists():
+        write_key_file(path, replace=False)
+    key = path.read_bytes()
+    if len(key) == TELEMETRY_KEY_LENGTH:
+        return key
+    write_key_file(path, replace=True)
+    return path.read_bytes()
 
 
 def keyed(key: bytes, text: str, length: int) -> str:

@@ -453,9 +453,15 @@ class TestTelemetrySender:
         assert properties["agent"] == "codex"
         assert len(str(properties["session_key"])) == 16
 
+    # pytest's parametrize, because parameterized does not pass pytest fixtures.
+    @pytest.mark.parametrize("left_behind", [None, b"", b"0123"], ids=["no_key_yet", "empty_key", "short_key"])
     def test_hashes_are_keyed_with_the_clones_secret_and_stay_stable_across_runs(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, left_behind: bytes | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        git_in(tmp_path, "init", "-q")
+        key_file = tmp_path / ".git" / hoglint_shadow.TELEMETRY_KEY_FILE
+        if left_behind is not None:
+            key_file.write_bytes(left_behind)
         [(_, first)] = self.sent_events(monkeypatch, tmp_path, active=True)
         [(_, second)] = self.sent_events(monkeypatch, tmp_path, active=True)
         [fingerprint] = first["fingerprints"]
@@ -463,6 +469,7 @@ class TestTelemetrySender:
         assert not self.RAW_FINGERPRINT.startswith(fingerprint)
         assert second["fingerprints"] == first["fingerprints"]
         assert second["session_key"] == first["session_key"]
+        assert len(key_file.read_bytes()) == hoglint_shadow.TELEMETRY_KEY_LENGTH
 
 
 class TestShadowReport:
