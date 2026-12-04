@@ -192,16 +192,15 @@ export const supportTicketCounterLogic = kea<supportTicketCounterLogicType>([
         // a single success listener covers both the happy path and the swallowed
         // error path. See schedulePoll for when the timer pauses on a hidden tab.
         loadUnreadCountSuccess: ({ unreadCount }) => {
-            // The first count after a mount or a project change is a baseline, not a new message
-            const previousCount: number | undefined = cache.lastLoadedCount
-            cache.lastLoadedCount = unreadCount
-            if (previousCount !== undefined && unreadCount > previousCount) {
+            const baselineCount: number | undefined = cache.baselineCount
+            cache.baselineCount = unreadCount
+            if (baselineCount !== undefined && unreadCount > baselineCount) {
                 actions.playNewMessageSound()
             }
             actions.schedulePoll()
         },
         resetCount: () => {
-            cache.lastLoadedCount = undefined
+            cache.baselineCount = undefined
         },
         schedulePoll: () => {
             if (!values.isSupportEnabled) {

@@ -11,13 +11,11 @@ import type { TeamPublicType, TeamType } from '../../../frontend/src/types'
 import { playNotificationSound } from './playNotificationSound'
 import type { NotificationPermission } from './types'
 
-// pinned: localStorage keys. A rename resets each person's saved preference.
+// pinned: localStorage keys and analytics event names. A rename resets saved preferences and breaks dashboards.
 const STORAGE_KEY_PREFIX = 'posthog-support-notifications'
 const SOUND_STORAGE_KEY_PREFIX = 'posthog-support-notification-sound'
 const SOUND_LAST_PLAYED_STORAGE_KEY = 'posthog-support-notification-sound-last-played'
-// Every open PostHog tab polls on its own, so each one sees the same new message a few seconds apart
 const SOUND_DEDUPE_WINDOW_MS = 10 * 1000
-// pinned: analytics event names. Dashboards break when they are renamed.
 const BROWSER_NOTIFICATIONS_TOGGLED_EVENT = 'support browser notifications toggled'
 const NOTIFICATION_SOUND_TOGGLED_EVENT = 'support notification sound toggled'
 const NOTIFICATION_TAG = 'posthog-support-ticket'
@@ -185,7 +183,6 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             setStoredPreference(SOUND_STORAGE_KEY_PREFIX, soundEnabled)
             posthog.capture(NOTIFICATION_SOUND_TOGGLED_EVENT, { enabled: soundEnabled })
             if (soundEnabled) {
-                // The person hears what they turned on. The click also lets the browser play later sounds.
                 playNotificationSound()
             }
         },

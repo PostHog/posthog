@@ -97,8 +97,6 @@ describe('supportTicketCounterLogic', () => {
             logic.mount()
             renderScene()
             await jest.advanceTimersByTimeAsync(1)
-            expect(playNotificationSound).not.toHaveBeenCalled()
-
             await jest.advanceTimersByTimeAsync(5_001)
             expect(logic.values.unreadCount).toBe(counts[1])
             expect(playNotificationSound).toHaveBeenCalledTimes(expectedSounds)

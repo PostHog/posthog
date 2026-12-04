@@ -38,8 +38,7 @@ export function playNotificationSound(): void {
             scheduleTones(context)
             return
         }
-        // A browser keeps the context suspended until the person interacts with the page,
-        // and resume() can then settle much later. A sound that plays long after its message is misleading.
+        // resume() can settle long after the message, once the person interacts with the page
         const requestedAt = Date.now()
         void context
             .resume()
@@ -50,6 +49,6 @@ export function playNotificationSound(): void {
             })
             .catch(() => {})
     } catch {
-        // Audio is an optional extra on top of the unread badge, so a failure stays silent
+        return
     }
 }
