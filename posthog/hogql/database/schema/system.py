@@ -2017,6 +2017,7 @@ flag_observation_windows: PostgresTable = PostgresTable(
     name="flag_observation_windows",
     postgres_table_name="feature_flags_flagobservationwindow",
     access_scope="feature_flag",
+    access_control_id_field="feature_flag_id",
     description=(
         "Flag observation windows; one row per flag edit that raised a flag's exposure, while the flags product "
         "watches the errors after it."
