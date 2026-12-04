@@ -7,6 +7,7 @@ from uuid import UUID
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.signing import BadSignature, TimestampSigner
+from django.db import router
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from rest_framework import exceptions
@@ -22,7 +23,7 @@ from posthog.models.utils import hash_key_value
 
 
 def _proof_matches(signer: TimestampSigner, proof: str | None, fingerprints: list[str]) -> bool:
-    if proof is None:
+    if proof is None or not proof.isascii():
         return False
     try:
         fingerprint = signer.unsign(proof, max_age=SCIM_TOKEN_VERIFICATION_TTL_SECONDS)
@@ -136,7 +137,10 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         Find the tenant's config from the slug in the URL, or, on the slug-free `/scim/v2/*` routes,
         from the bearer token alone.
         """
-        configs = IdentityProviderConfig.objects.select_related("organization")
+        # Revocation must take effect as soon as the credential change commits on the writer.
+        configs = IdentityProviderConfig.objects.using(router.db_for_write(IdentityProviderConfig)).select_related(
+            "organization"
+        )
 
         if scim_slug:
             try:

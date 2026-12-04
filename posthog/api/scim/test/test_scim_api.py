@@ -261,6 +261,7 @@ class TestSCIMAPI(APILicensedTest):
         with patch.object(token_cache, "set", wraps=token_cache.set) as write:
             assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
         cache_key = write.call_args.args[0]
+        proof = write.call_args.args[1]
         assert token_cache.get(cache_key) is not None
         with patch("posthog.api.scim.auth.check_password", side_effect=AssertionError("Unexpected re-verification")):
             assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_200_OK
@@ -269,6 +270,8 @@ class TestSCIMAPI(APILicensedTest):
             replacement = regenerate_scim_token_for_config(self.config)
             assert token_cache.get(cache_key) is not None
         assert token_cache.get(cache_key) is None
+        # An already-running verification can write the retired proof after eviction.
+        token_cache.set(cache_key, proof)
         assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
         assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
 
@@ -302,6 +305,19 @@ class TestSCIMAPI(APILicensedTest):
         assert (token_cache.get(cache_key) is None) == redis_available
         assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
         assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
+
+    @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
+    def test_malformed_cached_proof_falls_back_to_password_check(self) -> None:
+        self._set_scim_token_digest(self.plain_token)
+        self.client.credentials(**self.scim_headers)
+        url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        token_cache = caches["scim_token_verification"]
+        with (
+            patch.object(token_cache, "get", return_value="proof:timestamp:\ud800"),
+            patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
+        ):
+            assert self.client.get(url).status_code == status.HTTP_200_OK
+        verify.assert_called_once_with(self.plain_token, self.config.scim_bearer_token)
 
     @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
     def test_cached_proof_cannot_verify_a_different_token(self) -> None:

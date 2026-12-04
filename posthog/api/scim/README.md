@@ -179,7 +179,9 @@ config's salted hash.
 Set `SCIM_TOKEN_CACHE_SIGNING_KEYS` to enable shared verification caching.
 Generate a separate random secret for each environment and list the newest key first during rotation.
 Workers reuse a successful verification for up to five minutes while the stored credential matches.
-Token rotation and config deletion evict the previous proof after the database transaction commits.
+Token rotation and config deletion schedule eviction of the previous proof after the database transaction commits.
+Every authentication reads the current credential from the database writer, so a retired proof is unusable even if a
+request already in progress writes it after eviction or Redis is unavailable during eviction.
 An empty key list or an unavailable cache leaves requests on the salted-hash verification path.
 
 ## PATCH Operations Support
