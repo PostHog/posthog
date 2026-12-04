@@ -206,8 +206,9 @@ def run(
         )
         raise SystemExit(1)
 
-    lookup = PullRequestLookup(number=pr) if pr is not None else _open_pull_request()
-    number = lookup.number
+    # The lookup runs even with --pr, because it is also what tells whether GraphQL is refused.
+    lookup = _open_pull_request()
+    number = pr if pr is not None else lookup.number
     if print_markdown:
         route = "pr_assets_requested"
     elif lookup.graphql_refused:

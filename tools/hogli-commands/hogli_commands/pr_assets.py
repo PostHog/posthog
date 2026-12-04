@@ -264,21 +264,25 @@ def _commit_over_rest(session: requests.Session, token: str, additions: list[dic
         }
         for addition in additions
     ]
-    ref_path = f"/git/refs/heads/{branch}"
     for _ in range(_MAX_ATTEMPTS):
-        head = _rest(session, token, "GET", f"/git/ref/heads/{branch}")["object"]["sha"]
+        head = _rest_head(session, token, branch)
         base_tree = _rest(session, token, "GET", f"/git/commits/{head}")["tree"]["sha"]
         tree = _rest(session, token, "POST", "/git/trees", {"base_tree": base_tree, "tree": tree_entries})["sha"]
         commit = _rest(session, token, "POST", "/git/commits", {"message": message, "tree": tree, "parents": [head]})
         try:
-            _rest(session, token, "PATCH", ref_path, {"sha": commit["sha"], "force": False})
+            _rest(session, token, "PATCH", f"/git/refs/heads/{branch}", {"sha": commit["sha"], "force": False})
         except _RestFailed as exc:
-            if exc.status == 422 and _rest(session, token, "GET", f"/git/ref/heads/{branch}")["object"]["sha"] != head:
+            if exc.status == 422 and _rest_head(session, token, branch) != head:
                 continue
-            raise click.ClickException(f"upload failed: {exc.message}{_unsigned_hint(commit)}")
+            hint = _unsigned_hint(commit)
+            raise click.ClickException(f"upload failed: {exc.message}" + (f". {hint}" if hint else ""))
         return commit["sha"]
 
     raise _moved_every_attempt()
+
+
+def _rest_head(session: requests.Session, token: str, branch: str) -> str:
+    return _rest(session, token, "GET", f"/git/ref/heads/{branch}")["object"]["sha"]
 
 
 def _unsigned_hint(commit: dict[str, Any]) -> str:
@@ -286,7 +290,7 @@ def _unsigned_hint(commit: dict[str, Any]) -> str:
     if verification.get("verified", True):
         return ""
     return (
-        f". The commit is unsigned ({verification.get('reason', 'unknown reason')}), and {REPO} accepts only "
+        f"The commit is unsigned ({verification.get('reason', 'unknown reason')}), and {REPO} accepts only "
         "signed commits. GitHub signs a REST commit only when a GitHub App token makes it, so run this "
         "where GraphQL is allowed, or with an App token."
     )

@@ -90,6 +90,7 @@ def test_open_pr_and_attach_capable_gh_edit_the_pr_description(
     path = tmp_path / filename
     path.write_bytes(b"fake bytes")
     with (
+        patch.object(pr_upload, "_open_pull_request", return_value=pr_upload.PullRequestLookup(number=None)),
         patch.object(pr_upload, "_gh_with_attach", return_value=_GH),
         patch.object(pr_upload, "github_token", return_value="personal-token"),
         patch.object(pr_upload.subprocess, "run", return_value=_gh_returns("")) as run,
@@ -116,6 +117,7 @@ def test_sibling_file_gh_would_read_instead_is_refused(tmp_path: Path) -> None:
     secret.write_bytes(b"SECRET=1")
     (tmp_path / "after.png#state.png").symlink_to(secret)
     with (
+        patch.object(pr_upload, "_open_pull_request", return_value=pr_upload.PullRequestLookup(number=None)),
         patch.object(pr_upload, "_gh_with_attach", return_value=_GH),
         patch.object(pr_upload.subprocess, "run") as run,
     ):
@@ -131,6 +133,7 @@ def test_failed_gh_attach_exits_nonzero(tmp_path: Path) -> None:
     path = tmp_path / "after.png"
     path.write_bytes(b"fake bytes")
     with (
+        patch.object(pr_upload, "_open_pull_request", return_value=pr_upload.PullRequestLookup(number=None)),
         patch.object(pr_upload, "_gh_with_attach", return_value=_GH),
         patch.object(pr_upload, "github_token", return_value=None),
         patch.object(pr_upload.subprocess, "run", return_value=_gh_returns("", returncode=1)),
@@ -150,8 +153,14 @@ def test_failed_gh_attach_exits_nonzero(tmp_path: Path) -> None:
         ([], pr_upload.PullRequestLookup(number=1234), None, "pr_assets_gh_without_attach"),
         # gh pr edit needs GraphQL too, so an attach-capable gh would only fail
         ([], pr_upload.PullRequestLookup(number=1234, graphql_refused=True), _GH, "pr_assets_graphql_refused"),
+        (
+            ["--pr", "99"],
+            pr_upload.PullRequestLookup(number=None, graphql_refused=True),
+            _GH,
+            "pr_assets_graphql_refused",
+        ),
     ],
-    ids=["print_markdown", "no_pr", "gh_without_attach", "graphql_refused"],
+    ids=["print_markdown", "no_pr", "gh_without_attach", "graphql_refused", "graphql_refused_with_explicit_pr"],
 )
 def test_pr_assets_route_records_why_gh_was_skipped(
     tmp_path: Path, extra_args: list[str], detected_pr: pr_upload.PullRequestLookup, gh: str | None, route: str
