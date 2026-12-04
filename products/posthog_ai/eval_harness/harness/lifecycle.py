@@ -122,6 +122,13 @@ def _shutdown_trace_client(client: Posthog) -> None:
         logger.warning("Trace shutdown timed out; continuing cleanup. Pending traces may be lost.")
 
 
+def _stop_generation_capture(capture: GenerationCapture, reporter: ProgressReporter) -> None:
+    # Registered before the gateway's stop, so the ExitStack stops the gateway first and the
+    # counts include every request it sent.
+    capture.stop()
+    reporter.record_ai_gateway_generations(recorded=capture.recorded, rejected=capture.rejected)
+
+
 def _worktree_dirty() -> bool | None:
     """Whether tracked files differ from ``HEAD``; ``None`` when git can't tell."""
     status = _git("status", "--porcelain", "--untracked-files=no")
@@ -382,7 +389,7 @@ class SandboxedEvalHarness:
             capture = GenerationCapture(
                 LOGS_ROOT / "ai_gateway" / f"{datetime.now(UTC):%Y%m%d-%H%M%S}_{uuid4().hex[:8]}.generations.jsonl"
             ).start()
-            self._stack.callback(capture.stop)
+            self._stack.callback(_stop_generation_capture, capture, reporter)
             reporter.set_ai_gateway_generations(capture.path)
             self._stack.callback(start_ai_gateway(capture_url=capture.url))
             self._stack.enter_context(override_settings(AI_GATEWAY_REDIS_URL=AI_GATEWAY_REDIS_URL))
