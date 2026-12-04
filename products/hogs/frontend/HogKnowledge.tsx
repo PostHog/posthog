@@ -14,6 +14,11 @@ import { Goal, HogContext, HogSectionProps, hogUrl } from './hogSections'
 import { useHogCommand } from './useHogCommand'
 import { useHogHeaderActions } from './useHogHeaderActions'
 
+function bare(value: number, unit: string): string {
+    const n = value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+    return unit === '%' ? `${n}%` : n
+}
+
 function amount(value: number, unit: string): string {
     const n = value.toLocaleString(undefined, { maximumFractionDigits: 2 })
     return unit === '%' ? `${n}%` : unit ? `${n} ${unit}` : n
@@ -24,6 +29,7 @@ interface GoalReading {
     reference: string
     fill: number
     marks: number[]
+    band?: [number, number]
     over: boolean
 }
 
@@ -44,7 +50,7 @@ function goalReading({ progress }: Goal): GoalReading | null {
         const { target, unit } = progress.Target
         return {
             value: amount(current, unit),
-            reference: `target ${amount(target, unit)}`,
+            reference: `target ${bare(target, unit)}`,
             fill: position(current),
             marks: marks.map(position),
             over: false,
@@ -56,9 +62,10 @@ function goalReading({ progress }: Goal): GoalReading | null {
         value: amount(current, unit),
         reference:
             (over ? (current > high ? 'over ' : 'under ') : '') +
-            (low > 0 ? `range ${amount(low, unit)}–${amount(high, unit)}` : `limit ${amount(high, unit)}`),
+            (low > 0 ? `range ${bare(low, unit)}–${bare(high, unit)}` : `limit ${bare(high, unit)}`),
         fill: position(current),
-        marks: marks.map(position),
+        marks: [],
+        band: [low > 0 ? position(low) : 0, position(high)],
         over,
     }
 }
@@ -83,6 +90,8 @@ export function HogKnowledge({
     const header = useHogHeaderActions()
     const { topic } = context
     const goals = topic.goals ?? []
+    const outside = goals.filter((g) => goalReading(g)?.over).length
+    const unmeasured = goals.filter((g) => !g.progress).length
     const askGoal = hogUrl(hog) + '?draft=' + encodeURIComponent('Add a goal for this Hog: ')
 
     useEffect(() => {
@@ -169,7 +178,18 @@ export function HogKnowledge({
                 )}
             </section>
             <section>
-                <h3 className="HogsKnowledgeLabel">Goals{goals.length > 0 && ` · ${goals.length}`}</h3>
+                <h3 className="HogsKnowledgeLabel">
+                    <span>
+                        Goals{goals.length > 0 && ` · ${goals.length}`}
+                        {outside > 0 && (
+                            <span className="HogsGoals__alert">
+                                {' '}
+                                · {outside} outside {outside === 1 ? 'its limit' : 'their limits'}
+                            </span>
+                        )}
+                        {unmeasured > 0 && ` · ${unmeasured} not measured`}
+                    </span>
+                </h3>
                 {goals.length ? (
                     <div className="HogsGoals">
                         {goals.map((g) => {
@@ -189,57 +209,88 @@ export function HogKnowledge({
                                             data-attr="hogs-goal-select"
                                             onClick={() => onItem(g.id === item ? null : g.id)}
                                         >
-                                            {g.text}
+                                            <span>{g.text}</span>
                                         </button>
-                                        {reading && (
+                                        {reading ? (
                                             <span className="HogsGoal__readout">
                                                 <strong>{reading.value}</strong> {reading.reference}
+                                            </span>
+                                        ) : (
+                                            <span className="HogsGoal__readout">
+                                                Not measured ·{' '}
+                                                <LinkPrimitive
+                                                    className="HogsGoal__suggest"
+                                                    data-attr="hogs-goal-suggest-measure"
+                                                    to={
+                                                        hogUrl(hog) +
+                                                        '?draft=' +
+                                                        encodeURIComponent(
+                                                            `Suggest how to measure the goal "${g.text}"`
+                                                        )
+                                                    }
+                                                >
+                                                    Suggest one
+                                                </LinkPrimitive>
                                             </span>
                                         )}
                                     </div>
                                     {reading ? (
                                         <svg className="HogsGoal__track" aria-hidden>
                                             <rect className="HogsGoal__rail" y="5" width="100%" height="4" rx="2" />
-                                            <rect
-                                                className="HogsGoal__fill"
-                                                y="5"
-                                                width={`${reading.fill}%`}
-                                                height="4"
-                                                rx="2"
-                                            />
+                                            {reading.band && (
+                                                <rect
+                                                    className="HogsGoal__band"
+                                                    x={`${reading.band[0]}%`}
+                                                    y="5"
+                                                    width={`${reading.band[1] - reading.band[0]}%`}
+                                                    height="4"
+                                                    rx="2"
+                                                />
+                                            )}
+                                            {reading.band ? (
+                                                <circle
+                                                    className="HogsGoal__dot"
+                                                    cx={`${reading.fill}%`}
+                                                    cy="7"
+                                                    r="5"
+                                                />
+                                            ) : (
+                                                <rect
+                                                    className="HogsGoal__fill"
+                                                    y="5"
+                                                    width={`${reading.fill}%`}
+                                                    height="4"
+                                                    rx="2"
+                                                />
+                                            )}
                                             {reading.marks.map((mark, index) => (
                                                 <rect
                                                     key={index}
                                                     className="HogsGoal__mark"
                                                     x={`${mark}%`}
-                                                    transform="translate(-1 0)"
-                                                    width="2"
+                                                    transform="translate(-0.75 0)"
+                                                    width="1.5"
                                                     height="14"
                                                     rx="1"
                                                 />
                                             ))}
                                         </svg>
                                     ) : (
-                                        <p className="HogsGoal__empty">
-                                            Not measured yet.{' '}
-                                            <LinkPrimitive
-                                                data-attr="hogs-goal-suggest-measure"
-                                                to={
-                                                    hogUrl(hog) +
-                                                    '?draft=' +
-                                                    encodeURIComponent(`Suggest how to measure the goal "${g.text}"`)
-                                                }
-                                            >
-                                                Suggest a measure
-                                            </LinkPrimitive>
-                                        </p>
+                                        <svg className="HogsGoal__track" aria-hidden>
+                                            <rect className="HogsGoal__rail" y="5" width="100%" height="4" rx="2" />
+                                        </svg>
                                     )}
                                 </div>
                             )
                         })}
                     </div>
                 ) : (
-                    <p className="HogsSectionIntro">No goals yet. Tell the agent in chat what success looks like.</p>
+                    <p className="HogsSectionIntro">
+                        No goals yet.{' '}
+                        <LinkPrimitive className="HogsGoal__suggest" data-attr="hogs-goal-empty-add" to={askGoal}>
+                            Add a goal
+                        </LinkPrimitive>
+                    </p>
                 )}
             </section>
         </div>

@@ -478,9 +478,11 @@ a.HogsListRow__main {
 
 .HogsMissionBlock .HogsMission {
     margin: 0;
-    font-size: 15px;
-    line-height: 1.55;
+    font-size: 17px;
+    font-weight: 500;
+    line-height: 1.4;
     color: var(--foreground);
+    letter-spacing: -0.005em;
 }
 
 .HogsListRow__main > .HogsGoalStatus {
@@ -496,7 +498,7 @@ a.HogsListRow__main {
 }
 
 .HogsKnowledge[data-section='mission'] {
-    gap: 28px;
+    gap: 44px;
 
     > section {
         display: flex;
@@ -517,6 +519,10 @@ a.HogsListRow__main {
         margin: 0;
         font-size: 12px;
     }
+
+    .HogsMissionBlock .HogsKnowledgeLabel {
+        justify-content: space-between;
+    }
 }
 
 .HogsGoals {
@@ -534,12 +540,14 @@ a.HogsListRow__main {
 
 .HogsGoal__line {
     display: flex;
-    gap: 24px;
+    flex-wrap: wrap;
+    gap: 2px 24px;
     align-items: baseline;
     justify-content: space-between;
 }
 
 .HogsGoal__main {
+    flex: 1 1 280px;
     min-width: 0;
     padding: 0;
     font-size: 14px;
@@ -557,15 +565,24 @@ a.HogsListRow__main {
         text-underline-offset: 3px;
     }
 
+    &[aria-pressed='true'] {
+        font-weight: 500;
+    }
+
     &:focus-visible {
-        border-radius: 4px;
+        outline: none;
+    }
+
+    &:focus-visible > span {
+        border-radius: 3px;
         outline: 2px solid var(--ring);
-        outline-offset: 3px;
+        outline-offset: 2px;
     }
 }
 
 .HogsGoal__readout {
     flex-shrink: 0;
+    margin-left: auto;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--muted-foreground);
@@ -596,8 +613,22 @@ a.HogsListRow__main {
     fill: var(--border);
 }
 
+.HogsGoal__band {
+    fill: color-mix(in oklab, var(--foreground) 30%, var(--border));
+}
+
 .HogsGoal__fill {
+    fill: color-mix(in oklab, var(--foreground) 80%, transparent);
+
+    [data-over] & {
+        fill: var(--color-text-warning);
+    }
+}
+
+.HogsGoal__dot {
     fill: var(--foreground);
+    stroke: var(--scene-layout-background, var(--background));
+    stroke-width: 2px;
 
     [data-over] & {
         fill: var(--color-text-warning);
@@ -605,21 +636,152 @@ a.HogsListRow__main {
 }
 
 .HogsGoal__mark {
-    fill: var(--foreground);
+    fill: color-mix(in oklab, var(--foreground) 80%, transparent);
 }
 
-.HogsGoal__empty {
-    margin: 0;
-    font-size: 12px;
-    color: var(--muted-foreground);
+.HogsGoal__suggest {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
 
-    a {
-        color: inherit;
-        text-decoration: underline;
-        text-underline-offset: 3px;
-    }
-
-    a:hover {
+    &:hover {
         color: var(--foreground);
     }
+}
+
+.HogsGoals__alert {
+    color: var(--color-text-warning);
+}
+
+.HogsMissionBlock textarea {
+    font-size: 17px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+.HogsKnowledge[data-section='routine'] {
+    gap: 36px;
+
+    > section {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .HogsKnowledgeLabel {
+        margin: 0 0 10px;
+    }
+}
+
+.HogsRoutine__status {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    font-size: 13px;
+}
+
+.HogsRoutine__open {
+    margin-left: auto;
+    font-size: 12px;
+}
+
+.HogsRoutine__steps {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+    counter-reset: step;
+
+    > li {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        align-items: flex-start;
+        padding-left: 28px;
+        counter-increment: step;
+
+        &::before {
+            position: absolute;
+            top: 1px;
+            left: 0;
+            display: grid;
+            place-items: center;
+            width: 18px;
+            height: 18px;
+            font-size: 11px;
+            font-variant-numeric: tabular-nums;
+            color: var(--muted-foreground);
+            content: counter(step);
+            border: 1px solid var(--border);
+            border-radius: 50%;
+        }
+    }
+}
+
+.HogsRoutine__title {
+    font-size: 14px;
+    color: var(--foreground);
+}
+
+.HogsRoutine__prompt {
+    display: -webkit-box;
+    max-width: 100%;
+    padding: 2px 0 2px 12px;
+    margin: 0;
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--foreground);
+    white-space: pre-wrap;
+    border-inline-start: 2px solid var(--border);
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+
+    &[data-full] {
+        display: block;
+    }
+}
+
+.HogsRoutine__run {
+    align-items: center;
+
+    > .HogsGoalStatus {
+        min-width: 96px;
+    }
+
+    > .HogsKnowledgeRow__meta {
+        flex: 1;
+    }
+}
+
+.HogsRoutine__output {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 0 16px;
+    font-size: 13px;
+}
+
+.HogsRoutine__json {
+    max-height: 320px;
+    padding: 10px 12px;
+    margin: 0;
+    overflow: auto;
+    font-size: 12px;
+    background: var(--fill-hover);
+    border-radius: 6px;
+}
+
+.HogsRoutine__error {
+    margin: 0;
+    color: var(--color-text-error);
+}
+
+.HogsRoutine__links {
+    display: flex;
+    gap: 16px;
+    margin: 0;
+    font-size: 12px;
 }
