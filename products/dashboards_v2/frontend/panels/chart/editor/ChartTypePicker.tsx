@@ -25,6 +25,7 @@ export function ChartTypePicker({
 }: {
     vizTypes: VizDefinition[]
     current: string
+    /** Left out, the previews draw sample data and a note says so. */
     frames: DataFrame[] | undefined
     options: unknown
     onPick: (viz: VizDefinition) => void
@@ -50,6 +51,9 @@ export function ChartTypePicker({
                     ))}
                 </TabsList>
             </div>
+            {!frames && (
+                <p className="ChartTypePicker__note">There is no data to show, so these previews use sample data.</p>
+            )}
             {sections.map((section) => (
                 <TabsContent key={section.label} value={section.label}>
                     <ChartTypeChoices

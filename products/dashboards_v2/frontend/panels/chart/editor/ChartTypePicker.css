@@ -6,3 +6,10 @@
 .ChartTypePicker__sections {
     padding-inline: 0.25rem;
 }
+
+.ChartTypePicker__note {
+    padding-inline: 0.25rem;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
