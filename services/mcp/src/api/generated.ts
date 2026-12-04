@@ -88256,6 +88256,7 @@ export namespace Schemas {
      * * `bot_admission` - Bot author
      * * `manual` - Manual
      * * `reviewhog_clean` - Clean PostHog Review
+     * * `follow_up` - Follow-up
      * * `label` - Label
      * * `all` - All
      */
@@ -88267,6 +88268,7 @@ export namespace Schemas {
       BotAdmission: 'bot_admission',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
+      FollowUp: 'follow_up',
       Label: 'label',
       All: 'all',
     } as const;
@@ -88389,12 +88391,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly delivery_id: string | null;
-      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo reviewing every PR event.
+      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event.
        *
        * * `self_driving` - Self-driving
        * * `bot_admission` - Bot author
        * * `manual` - Manual
        * * `reviewhog_clean` - Clean PostHog Review
+       * * `follow_up` - Follow-up
        * * `label` - Label
        * * `all` - All */
       readonly trigger: ReviewTriggerEnum;
@@ -149350,7 +149353,7 @@ export namespace Schemas {
      */
     status?: string;
     /**
-     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
+     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'follow_up' (a push to a PR whose earlier review someone asked for, silent after a refusal), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
      */
     trigger?: CodeReviewApprovalsRunsListTrigger;
     };
@@ -149361,6 +149364,7 @@ export namespace Schemas {
     export const CodeReviewApprovalsRunsListTrigger = {
       All: 'all',
       BotAdmission: 'bot_admission',
+      FollowUp: 'follow_up',
       Label: 'label',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
