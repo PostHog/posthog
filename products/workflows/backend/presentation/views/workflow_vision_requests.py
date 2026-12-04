@@ -12,12 +12,11 @@ from rest_framework.response import Response
 
 from posthog.auth import InternalAPIUser
 
-from products.replay_vision.backend.facade.api import (
+from products.replay_vision.backend.facade.api import parse_workflow_scan_setup, start_workflow_observation_request
+from products.replay_vision.backend.facade.contracts import (
     MAX_SESSION_ID_LENGTH,
     ObservationRequestRejected,
     RejectionKind,
-    parse_workflow_scan_setup,
-    start_workflow_observation_request,
 )
 from products.replay_vision.backend.facade.workflow_scan_limits import (
     WORKFLOW_SCAN_RATE_CAP_PER_DAY,

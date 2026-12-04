@@ -50,6 +50,7 @@ from posthog.api.utils import ServerTimingsGathered
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.event_usage import groups
+from posthog.exceptions import InsufficientScope
 from posthog.middleware import is_read_only_impersonation
 from posthog.models import Team, User
 from posthog.models.integration.codex import CodexAuthError, CodexReauthRequired
@@ -58,6 +59,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_mcp_built_in_agent_oauth_request,
+    scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import TaskRunChartRenderThrottle
 from posthog.renderers import ServerSentEventRenderer
@@ -216,6 +218,7 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunLivingArtifactResponseSerializer,
     TaskRunLivingArtifactsResponseSerializer,
     TaskRunLogsQuerySerializer,
+    TaskRunLogsScope,
     TaskRunLogsView,
     TaskRunPostHogReferencesRequestSerializer,
     TaskRunPostHogReferencesResponseSerializer,
@@ -1340,7 +1343,9 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="List available models",
         description=(
             "Return the models a task run may use, with the reasoning efforts each one supports. "
-            "Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. "
+            "Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. "
+            "An empty list means the gateway is unreachable — clients should fall back to their own default rather "
+            "than treating it as 'no models exist'. "
             "Each model is marked with whether the project's plan allows it."
         ),
     )
@@ -1588,7 +1593,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="Resolve a Slack thread to its task, runs, and Temporal workflows",
         description=(
             "PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, "
-            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and presigned log URLs."
+            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and run log API URLs."
         ),
     )
     @action(
@@ -3844,7 +3849,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "the latest turns first, add before to page back through older turns, or add start to read every "
             "entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses "
             "with different origins do not match. A Pi run returns its full log without the X-Log headers. Pass "
-            "view=thread to drop the duplicate tool response copy that a rendered conversation does not use."
+            "view=thread to drop the duplicate tool response copy that a rendered conversation does not use. Pass "
+            "scope=run to read only this run's own log."
         ),
     )
     @action(detail=True, methods=["get"], url_path="logs", required_scopes=["task:read"])
@@ -3863,9 +3869,12 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         with timer("mark_watched"):
             tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
         log_slice = None
+        include_history = query["scope"] == TaskRunLogsScope.CHAIN
         with timer("s3_read"):
             if "tail_bytes" not in query:
-                log_content = tasks_facade.read_task_run_conversation_logs(pk, task_id, self.team_id)
+                log_content = tasks_facade.read_task_run_conversation_logs(
+                    pk, task_id, self.team_id, include_history=include_history
+                )
             else:
                 log_slice = tasks_facade.read_task_run_conversation_log_slice(
                     pk,
@@ -3874,6 +3883,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     tail_bytes=query["tail_bytes"],
                     before=query.get("before"),
                     start=query.get("start"),
+                    include_history=include_history,
                 )
                 log_content = log_slice.content if log_slice else None
         if log_content is None:
@@ -3996,7 +4006,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required to message this run's agent",
+                description="PostHog Desktop access is required to message this run's agent, or a "
+                "`permission_response` with `confirmPersistentApproval` came from a token without `project:write`",
             ),
             404: OpenApiResponse(description="Task run not found"),
             409: OpenApiResponse(
@@ -4082,6 +4093,17 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         request_id = request.validated_data.get("id")
         params = request.validated_data.get("params")
+
+        if method == "permission_response" and params.get("confirmPersistentApproval") is True:
+            # The sandbox saves this MCP tool approval with the run's own token, so the caller's
+            # token must be able to change tool approvals itself.
+            held_scopes = get_authenticator_scopes(request.successful_authenticator)
+            if (
+                held_scopes is not None
+                and "*" not in held_scopes
+                and scopes_missing_after_legacy_fallback(request, self, held_scopes, ["project:write"])
+            ):
+                raise InsufficientScope(["project:write"])
 
         if method in _HUMAN_STEERING_COMMAND_METHODS and tasks_facade.task_run_awaits_report_activation(
             pk, task_id, self.team_id

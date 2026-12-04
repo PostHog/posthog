@@ -9,6 +9,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.models.integer_field_bounds import BIG_INTEGER_FIELD_MAX
 
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.impact import DEFAULT_IMPACT_WINDOW_DAYS
 from products.replay_vision.backend.models.replay_observation import ObservationVerdict
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerType
@@ -16,7 +17,6 @@ from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH, MAX_TAG_LENGTH, scanner_config_error
 from products.replay_vision.backend.scanner_query import ScannerQueryError, chosen_scope
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 
 from . import scanner_fields
 

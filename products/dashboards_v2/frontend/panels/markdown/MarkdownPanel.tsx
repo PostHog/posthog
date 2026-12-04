@@ -32,7 +32,7 @@ import {
 } from 'lib/components/MarkdownEditor/inline/inlineMarkdownSlashCommands'
 
 import type { PanelComponentProps } from '../core/panelDefinition'
-import { MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
+import { isOpenableHref, MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
 import type { MarkdownConfig } from './markdownSpec'
 
 // Images only show as links (see markdownContent), and Markdown has no underline.
@@ -76,7 +76,7 @@ export function MarkdownPanel({ panel, setConfig }: PanelComponentProps<Markdown
                 const href =
                     event.target instanceof Element ? event.target.closest('a[href]')?.getAttribute('href') : null
                 // The link extension already drops other schemes. This keeps a gap there from opening a script URL.
-                const opens = !!href && /^(https?:|mailto:|\/|#)/i.test(href)
+                const opens = !!href && isOpenableHref(href)
                 if (!opens || (focusedOnPress.current && !event.metaKey && !event.ctrlKey)) {
                     return false
                 }

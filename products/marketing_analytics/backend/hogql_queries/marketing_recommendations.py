@@ -649,6 +649,11 @@ class _Recommender:
         ]
         self.best_campaign_cpa = min(search_cpas, default=None)
         self.worst_campaign_cpa = max(search_cpas, default=None)
+        self.nonbrand_bar_setter_ids = {
+            campaign.id
+            for campaign in self.campaigns.values()
+            if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
+        }
         self.account_cpa = self._account_nonbrand_cpa()
         self.search_keywords = {
             keyword.text for keyword in inputs.keywords if _serves_search(keyword.channel_type, keyword.campaign_status)
@@ -2141,11 +2146,7 @@ class _Recommender:
         campaigns = (
             self.benchmark_campaigns
             if self.search_campaigns
-            else [
-                campaign
-                for campaign in self.campaigns.values()
-                if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
-            ]
+            else [campaign for campaign in self.campaigns.values() if campaign.id in self.nonbrand_bar_setter_ids]
         )
         cost = sum(self.nonbrand[campaign.id].cost for campaign in campaigns)
         conversions = sum(self.nonbrand[campaign.id].conversions for campaign in campaigns)
@@ -2163,11 +2164,8 @@ class _Recommender:
             return benchmark
         # Without Search campaigns the account CPA comes from every non-brand campaign, so a campaign alone in it
         # would be compared with itself.
-        has_peers = any(
-            other is not campaign and not self._is_brand_campaign(other, self.brand_spend) and self._sets_the_bar(other)
-            for other in self.campaigns.values()
-        )
-        return benchmark if has_peers else None
+        peers = len(self.nonbrand_bar_setter_ids) - (campaign.id in self.nonbrand_bar_setter_ids)
+        return benchmark if peers else None
 
     def _campaign_benchmark(self, campaign: CampaignStats | None) -> _Benchmark | None:
         if campaign is not None and not campaign.conversions_measured:

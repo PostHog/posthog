@@ -1,7 +1,7 @@
 import re
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import time_machine
@@ -621,7 +621,7 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         with patch("products.replay_vision.backend.max_tools.record_scanner_limit_reached") as record:
             content, artifact = await self._tool()._arun_impl(session_ids=["s1", "s2"], scanner_id=str(scanner.id))
 
-        assert {r["scan_outcome"] for r in artifact["results"]} == {"skipped_scanner_limit"}
+        assert {r["scan_outcome"] for r in cast(Any, artifact["results"])} == {"skipped_scanner_limit"}
         assert "2 were skipped: this scanner reached its own credit limit." in content
         assert "billing period resets" in content
         record.assert_called_once_with("max_tool")
@@ -644,7 +644,7 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["s1"], scanner_id=str(scanner.id))
 
-        assert [r["scan_outcome"] for r in artifact["results"]] == ["started"]
+        assert [r["scan_outcome"] for r in cast(Any, artifact["results"])] == ["started"]
         assert "credit limit" not in content
         record.assert_not_called()
 
@@ -1034,7 +1034,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=child, origin="inline")
         await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
         content, _ = await GetReplayVisionScanResultsTool(team=child, user=self.user, config=config)._arun_impl(
-            scan_id=artifact["scan_id"]
+            scan_id=cast(str, artifact["scan_id"])
         )
 
         assert artifact["scan_id"] == str(scanner.id)

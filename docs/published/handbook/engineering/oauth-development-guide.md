@@ -282,6 +282,10 @@ When authorizing an application, users can scope access to:
 
 This is configured during the authorization step, not in the application settings.
 
+For step-up authorization, the consent page labels the request as additional permissions and keeps previously granted access.
+The **Show previously granted scopes** button opens a read-only list of the scopes already granted for the selected projects or organizations.
+This list is collapsed by default.
+
 OAuth bearer requests, including provisioning requests, must satisfy the IP policy of the organization targeted by the request. Credential scopes still limit which organizations and projects a token can reach. OAuth consent, automatic approval, and first-party approval check every organization reachable by the grant before issuing an authorization code. Declining consent remains available. Device and CLI approvals check the selected project before issuing scoped credentials. Setup runs and account-linking actions check the resolved project or organization before starting work. Staff impersonation retains its existing exemption.
 
 Personal API key creation, scope changes, expiry changes, and rotation check the organizations named by both organization and project scopes. Unscoped keys check all of the owner's current organizations. A denied request leaves the credential unchanged. New GitHub team integrations require project membership; updating an existing integration requires management access. Both paths check the target organization's IP policy before consuming authorization state.
@@ -388,6 +392,18 @@ While the cookie is present, the auth page pins the data region to the region th
 To try these screens locally, run `generate_demo_data`. It registers the Claude and ChatGPT connectors from their public client ID metadata documents, the same way production registers them. Then open **Login tools** on `/login` and pick a connector under **Start an OAuth connection**. That sets the cookie and a `next` link to the consent screen, as the redirect above does. **Clear** deletes the cookie again.
 
 Analytics: `/login` and `/signup` render the same page, which asks for the email first and then opens the login or the signup password under it. The frontend captures `auth step viewed` for every step, with `step` (`email`, `login`, `login_code`, `signup_credentials`, `signup_profile`, `signup_pending_invite`, or `verify_email`), `entry` (`login` or `signup`), and `oauth_client_name` and `oauth_client_id` while the cookie is present. `auth email submitted` records the routing decision with `routed_to` and `account_exists`. `user signed up` carries `signup_oauth_client_name` and `signup_oauth_client_id`, which are also set as person properties, so a signup can be traced back to the application that started it. When the signup creates a new organization, the project group also gets `created_via_oauth_client` and `created_via_oauth_client_id`.
+
+### Setup step after consent
+
+A person who signed up inside a connection to the PostHog MCP server can see one setup step after they select Authorize, before the redirect to the application.
+The step offers a prompt that points a coding agent at `https://posthog.com/install.sh`, a pull request from the setup agent through GitHub, and the website builder guides.
+On EU Cloud the prompt also says the account is on the EU cloud, because `hog setup` logs in to US Cloud unless the person asks for the EU.
+
+- Who sees it: the `oauth-connect-setup-step` flag, evaluated for the organization, returns `test`. The authorize view evaluates the flag only for a person who signed up through a connector in the last 24 hours, into the current organization, when no project in that organization has ingested an event and no member of it has connected a third-party application before. The pending connection cookie must name the application being authorized, so the step appears only for the connection the person signed up through. The request must connect the PostHog MCP server and redirect to an `https` web address, and the session must not be an impersonation. A command line client waits on a loopback redirect for a few minutes from the start of the login, so the step could make it time out. `posthog/api/oauth/connect_setup_step.py` holds the rule, and an error in it shows the consent screen without the step.
+- Flag targeting: the server evaluates the flag locally, with the person and group properties that `flag_identity` sends. Local evaluation cannot resolve a cohort, so a release condition on a cohort or on another property shows no step, with no warning.
+- When access is granted: the consent `POST` runs when the person leaves the step, not when they select Authorize. An authorization code expires a few minutes after it is issued, and connecting GitHub during the step can take longer. After five minutes on the step, the page continues to the application on its own, because the application's own authorization request can expire. If the step's code fails to load, the page continues at once.
+- GitHub: the step opens the GitHub connection in a new tab, which lands on the account-connected page with `connect_from=oauth_setup_step`. The step refetches the connection when the person comes back to its tab. GitHub and the setup agent use the one project the grant names: the single granted project, or the current project when the grant covers it. Without one, the step hides the GitHub option.
+- Analytics: the frontend captures `oauth_setup_step_*` events, and `oauth_setup_step_redirected` carries the option the person left from as `exit`, or `timeout`. The server-side `oauth_authorization_granted` event carries the organization group, so a guardrail can compare the arms.
 
 ### Signed-out device logins
 
