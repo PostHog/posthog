@@ -297,27 +297,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         ),
     )
 
-    # A copy of the scanner's ReplayVisionAdmissionBudget row, kept for pods on the previous release that still admit against it.
-    admission_budget_used = models.IntegerField(
-        null=True,
-        blank=True,
-        help_text="Credits counted against credit_limit at the last admission-budget refresh: settled receipts and in-flight reservations.",
-    )
-    admission_budget_refreshed_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the admission budget was last recomputed from the spend aggregates. Null until the first capped admission.",
-    )
-    admission_budget_period_start = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="Billing period the cached admission budget belongs to. A period mismatch forces a refresh.",
-    )
-    admission_credits_since_refresh = models.PositiveIntegerField(
-        default=0,
-        help_text="Credits admitted since the last admission-budget refresh. Every refresh resets this to the admitting cost, or to zero on a refusal.",
-    )
-
     # A plain id rather than a foreign key, so that this product holds no constraint on the dashboards table.
     dashboard_id = models.BigIntegerField(
         null=True,
@@ -400,14 +379,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     # Fields the persisted volume estimate is computed from; changing them marks the estimate stale.
     _ESTIMATE_FIELDS = frozenset({"query", "experiment_targeting", "scope", "sampling_rate"})
 
-    # Written outside this save by the observation admission path; a stale full save must not clobber them.
-    _MACHINE_OWNED_FIELDS = (
-        "admission_budget_used",
-        "admission_budget_refreshed_at",
-        "admission_budget_period_start",
-        "admission_credits_since_refresh",
-    )
-
     def save(self, *args, **kwargs) -> None:
         # Any save can be the edit that unblocks a paused sweep, such as a raised credit limit or a fixed
         # filter, so it resumes the sweep. The reconciler then recreates the schedule and it fires at once.
@@ -434,13 +405,10 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     type(self)
                     .all_origins.select_for_update()
                     .filter(pk=self.pk)
-                    .only("scanner_version", "enabled", *self._MACHINE_OWNED_FIELDS, *relevant)
+                    .only("scanner_version", "enabled", *relevant)
                     .first()
                 )
                 if old is not None:
-                    if update_fields is None:
-                        for field in self._MACHINE_OWNED_FIELDS:
-                            setattr(self, field, getattr(old, field))
                     changed = {f for f in relevant if getattr(old, f) != getattr(self, f)}
                     extra_fields = []
                     if changed:

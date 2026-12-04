@@ -98,3 +98,11 @@ def organization_wallet(org_id: str, start: date, end: date) -> contracts.Organi
 def organization_ledger(org_id: str, limit: int, cursor: str | None) -> contracts.OrganizationLedgerPage:
     """One page of the organization's ledger entries, newest first. Raises `contracts.OrganizationWalletUnavailable`."""
     return logic.organization_ledger(org_id, limit, cursor)
+
+
+def product_usage(start: date, end: date) -> list[contracts.ProductUsage]:
+    """Each product's pricing rule, and its price and cost on the UTC days [start, end), highest price first.
+
+    Raises `contracts.ProductUsageUnavailable`.
+    """
+    return logic.product_usage(start, end)

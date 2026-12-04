@@ -156,26 +156,43 @@ class TestValidateCredentials:
 
 
 class TestNonPaginatedEndpoint:
-    def test_models_yields_full_list_in_one_batch(self) -> None:
-        # /models returns the whole list in a single response; it must not be paged with after/limit.
-        result = _driver().run(
-            "models",
-            [
-                ScriptedResponse(
-                    json={
-                        "object": "list",
-                        "data": [
-                            {"id": "meta-llama/Llama-3.3-70B", "created": 1700000000, "owned_by": "nebius"},
-                            {"id": "deepseek-ai/DeepSeek-V3", "created": 1710000000, "owned_by": "nebius"},
-                        ],
-                    }
-                )
-            ],
-        )
+    @parameterized.expand(
+        [
+            (
+                "models",
+                "/v1/models",
+                [
+                    {"id": "meta-llama/Llama-3.3-70B", "created": 1700000000, "owned_by": "nebius"},
+                    {"id": "deepseek-ai/DeepSeek-V3", "created": 1710000000, "owned_by": "nebius"},
+                ],
+            ),
+            # Dedicated endpoints are only served under /v0, not the OpenAI-compatible /v1 prefix.
+            (
+                "dedicated_endpoints",
+                "/v0/dedicated_endpoints",
+                [
+                    {
+                        "id": "dep-1",
+                        "model_name": "example-org/example-model",
+                        "gpu_type": "gpu-h100-sxm",
+                        "scaling": {"min_replicas": 1, "max_replicas": 2},
+                        "deployment": {"ready_replicas": 1, "status": "running", "readiness": "ready"},
+                        "created_at": "2026-01-02T03:04:05Z",
+                    },
+                    {"id": "dep-2", "created_at": "2026-02-03T04:05:06Z"},
+                ],
+            ),
+        ]
+    )
+    def test_yields_full_list_in_one_batch_from_one_unpaged_request(
+        self, endpoint: str, path: str, data: list[dict[str, Any]]
+    ) -> None:
+        # These endpoints return the whole list in a single response; they must not be paged with after/limit.
+        result = _driver().run(endpoint, [ScriptedResponse(json={"object": "list", "data": data})])
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["meta-llama/Llama-3.3-70B", "deepseek-ai/DeepSeek-V3"]
+        assert result.rows == data
         assert len(result.items) == 1
-        assert result.paths == ["/v1/models"]
+        assert result.paths == [path]
         assert result.queries == [{}]
         # A single-shot endpoint has nothing to resume from, so it must never persist a cursor.
         assert result.saved_states == []
@@ -248,6 +265,7 @@ class TestSourceResponse:
             ("fine_tuning_job_checkpoints", "created_at", ["fine_tuning_job_id", "id"]),
             ("datasets", "created_at", ["id"]),
             ("operations", "created_at", ["id"]),
+            ("dedicated_endpoints", "created_at", ["id"]),
         ]
     )
     def test_partition_and_pk_per_endpoint(self, endpoint: str, partition_key: str, primary_keys: list[str]) -> None:

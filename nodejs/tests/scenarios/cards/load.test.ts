@@ -124,6 +124,12 @@ describe('load', () => {
         ],
         ['a blank reason the card runs unpaired', { ...card, unpaired: ' ' }, undefined, 'unpaired: '],
         [
+            'a liveness probe with no timeout',
+            { ...card, liveness: { period: '10s', timeout: '0s', failures: 3 } },
+            undefined,
+            'liveness.timeout: at least 1s, as the kubelet requires',
+        ],
+        [
             'an unknown traffic kind',
             { ...card, drive: { ...card.drive, traffic: [{ name: 'event_sms' }] } },
             undefined,
@@ -339,6 +345,57 @@ describe('load', () => {
             'valves.0.dose.share: ',
         ],
         [
+            'a read bar on a card that stops on break',
+            {
+                ...card,
+                drive: {
+                    ...card.drive,
+                    ramp: [
+                        { scale: 1, for: '15s' },
+                        { scale: 2, for: '15s' },
+                    ],
+                    stopOnBreak: true,
+                },
+                bars: [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1000 } }],
+            },
+            undefined,
+            'bars: pg_read_bytes_per_minute_under is judged after the run, so a stopOnBreak card cannot stop on it',
+        ],
+        [
+            'seeded workflows smaller than a bare workflow',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 999 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too small: expected number to be >=1000',
+        ],
+        [
+            'seeded workflows larger than a string can build',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 1_000_000_001 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too big: expected number to be <=1000000',
+        ],
+        [
+            'more seeded workflows than a team loads',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1001, actionsBytes: 1000 } } },
+            undefined,
+            'setup.hogflows.count: Too big: expected number to be <=1000',
+        ],
+        [
+            'a pool exhaustion that waits longer than a timer can',
+            {
+                ...card,
+                valves: [
+                    {
+                        ...emailWorkerKill,
+                        valve: 'pg.read_pool_exhausted',
+                        target: 'reader',
+                        dose: { wait: '2147483648ms' },
+                    },
+                ],
+            },
+            undefined,
+            'valves.0.dose.wait: at most 2147483647ms, the longest a timer waits',
+        ],
+        [
             'a terminate armed on running_on_queue',
             { ...card, valves: [{ ...emailWorkerKill, valve: 'role.terminate', dose: { grace: '20s' } }] },
             undefined,
@@ -499,6 +556,16 @@ describe('load', () => {
             { ...card, drive: { ...card.drive, traffic: [{ name: 'transactional_email' }] } },
             { ...profile, traffic: { transactional_email: { ratePerSecond: 2 } } },
             'invariants: transactional_email counts a unit its intake refused as offered, so the card needs refused_at_intake',
+        ],
+        [
+            'attachment traffic with parked delays, which filesWorkflowShape refuses',
+            {
+                ...card,
+                drive: { ...card.drive, traffic: [{ name: 'transactional_email_attachment' }] },
+                invariants: [{ name: 'at_least_once' }, { name: 'refused_at_intake' }],
+            },
+            { ...profile, traffic: { transactional_email_attachment: { ratePerSecond: 1, parks: 1 } } },
+            'profile.traffic.transactional_email_attachment.parks: ',
         ],
         [
             'a profile without the traffic a card drives',
@@ -775,6 +842,12 @@ describe('load', () => {
             'profile: dev does not run parks',
         ],
         ['a second project', { ...devCard, setup: { teams: 2 } }, devProfile, 'setup.teams: '],
+        [
+            'a liveness probe, which only the local edge runs',
+            { ...devCard, liveness: { period: '10s', timeout: '5s', failures: 3 } },
+            devProfile,
+            'liveness: dev does not run the roles it would probe',
+        ],
         [
             'the same traffic twice, whose first offers would start together',
             {
@@ -1161,23 +1234,30 @@ describe('load', () => {
         })
     })
 
-    it.each(['ses-ambiguous-send', 'email-worker-killed-after-accept', 'cyclotron-enqueue-replay', 'chaos-under-load'])(
-        'loads the chaos card %s on a profile with load and host admission',
-        (id) => {
-            const admitted = {
-                ...profile,
-                traffic: Object.fromEntries(
-                    ['event_email', 'event_webhook', 'transactional_email'].map((name) => [name, { ratePerSecond: 2 }])
-                ),
-                settings: sesSettings,
-                load: emailLoad,
-                host: { cpuCeiling: 0.5 },
-            }
-            const profilePath = write('profile.yaml', admitted)
-
-            expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    it.each([
+        'ses-ambiguous-send',
+        'email-worker-killed-after-accept',
+        'cyclotron-enqueue-replay',
+        'chaos-under-load',
+        'transactional-burst-contention',
+        'transactional-cyclotron-failover',
+        'transactional-worker-sigkill',
+    ])('loads the chaos card %s on a profile with load and host admission', (id) => {
+        const admitted = {
+            ...profile,
+            traffic: Object.fromEntries(
+                ['event_email', 'event_webhook', 'transactional_email', 'transactional_email_attachment'].map(
+                    (name) => [name, { ratePerSecond: 2 }]
+                )
+            ),
+            settings: sesSettings,
+            load: emailLoad,
+            host: { cpuCeiling: 0.5 },
         }
-    )
+        const profilePath = write('profile.yaml', admitted)
+
+        expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    })
 
     it('admits cyclotron-failover-at-scale on a profile shaped like the US scale profile', () => {
         const scaleShaped = {

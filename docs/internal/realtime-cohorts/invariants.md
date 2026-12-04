@@ -49,8 +49,7 @@ Most of these are not enforced by a single test, and a violation usually shows u
 **6. Every message that can change a person's state reaches the worker that owns that person.**
 
 - Why: workers keep state without locks, and a merge computes where the survivor lives.
-- Kept by: the key `"{team_id}:{person_id}"`, Kafka's `murmur2` partitioner set explicitly on every Rust producer and computed by hand in Node, the partition count shared by configuration, and startup checks on the processor and the seeder.
-  Node's merge producer computes its partition from its own setting, which nothing checks.
+- Kept by: the key `"{team_id}:{person_id}"`, Kafka's `murmur2` partitioner set explicitly on every producer, the partition count shared by configuration, and startup checks on the processor and the seeder.
 - If broken: state for one person splits across workers with no error.
 - See [event routing](event-routing.md#partition-affinity).
 
@@ -268,7 +267,7 @@ Most of these are not enforced by a single test, and a violation usually shows u
 | Path                                                                                                    | Guarantee                                                                                                                          | What repairs a loss                                             |
 | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Firehose to stream topic                                                                                | At least once, with counted abandons                                                                                               | Backfill                                                        |
-| Node to person merge events                                                                             | At most once, uncounted                                                                                                            | Backfill, for the survivor's counts                             |
+| personhog-publisher to person merge events                                                              | At least once                                                                                                                      | Retries within the path, from the outbox                        |
 | Live event to membership change                                                                         | At most once                                                                                                                       | Reconcile                                                       |
 | Merge membership output, composed sweep output, first-hop cascades from the live, merge and sweep paths | At most once                                                                                                                       | Reconcile                                                       |
 | Single-leaf sweep output                                                                                | At least once while the worker runs, and across a restart only with durable restore on                                             | Retries within the path                                         |

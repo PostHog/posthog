@@ -96,6 +96,31 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://api-reference.shutterstock.com/#audio-list-audio-licenses",
         "columns": {**_LICENSE_COLUMNS, "audio": "Details of the licensed audio track."},
     },
+    "sfx_licenses": {
+        "description": "The account's sound effects license history, with one row per download event.",
+        "docs_url": "https://api-reference.shutterstock.com/#sound_effects-list-sound-effects-licenses",
+        "columns": _LICENSE_COLUMNS,
+    },
+    "editorial_image_licenses": {
+        "description": "The account's editorial image license history, with one row per download event.",
+        "docs_url": "https://api-reference.shutterstock.com/#editorial_images-list-editorial-image-licenses",
+        "columns": {**_LICENSE_COLUMNS, "image": "Details of the licensed editorial image."},
+    },
+    "editorial_video_licenses": {
+        "description": "The account's editorial video license history, with one row per download event.",
+        "docs_url": "https://api-reference.shutterstock.com/#editorial_video-list-editorial-video-licenses",
+        "columns": {**_LICENSE_COLUMNS, "video": "Details of the licensed editorial video."},
+    },
+    "audio_collections": {
+        "description": "The account's audio track collections.",
+        "docs_url": "https://api-reference.shutterstock.com/#audio-list-audio-collections",
+        "columns": _COLLECTION_COLUMNS,
+    },
+    "audio_collection_items": {
+        "description": "Audio track membership in the account's collections, with one row per collection and track.",
+        "docs_url": "https://api-reference.shutterstock.com/#audio-get-the-contents-of-audio-collections",
+        "columns": _COLLECTION_ITEM_COLUMNS,
+    },
     "audio_genres": {
         "description": "Genres for Shutterstock audio tracks.",
         "docs_url": "https://api-reference.shutterstock.com/#audio-list-audio-genres",
