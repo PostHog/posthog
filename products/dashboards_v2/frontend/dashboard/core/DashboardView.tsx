@@ -542,7 +542,6 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 </ErrorBoundary>
                                             </div>
                                         </div>
-                                        </div>
                                         <TileSlideshow />
                                         <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
                                         <LockFiltersDialog />
