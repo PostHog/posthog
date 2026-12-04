@@ -23,9 +23,8 @@ const AVERAGE_DAU_SQL =
     'from (select toStartOfDay(timestamp) as day, count(distinct person_id) as users from events ' +
     "where event in ('$pageview', '$screen') and {filters} group by day)"
 
-// The v2 number has no duration format, so the unit goes in the description.
-const STAT_DESCRIPTIONS: Partial<Record<HomeTabMetricKey, string>> = {
-    session_duration: 'Average session length in seconds.',
+const STAT_FORMATS: Partial<Record<HomeTabMetricKey, 'duration'>> = {
+    session_duration: 'duration',
 }
 
 function chartTile(option: HomeTabChartOption, place: TilePlace, vizType: string): Tile {
@@ -49,7 +48,6 @@ function byKey(options: HomeTabChartOption[], key: string): HomeTabChartOption {
     return option
 }
 
-// Retention is left out until a v2 chart can draw a cohort grid.
 export function getHomeTabDashboardV2(): DashboardDocument {
     const dateRange = HOME_TAB_DEFAULT_DATE_RANGE
     const charts = getHomeTabChartOptions(dateRange, false)
@@ -61,15 +59,17 @@ export function getHomeTabDashboardV2(): DashboardDocument {
     const stats = allStats.filter(({ key }) => key !== 'daily_active_users')
     const averageDau = allStats.find(({ key }) => key === 'daily_active_users')
     const statTile = (stat: (typeof allStats)[number], place: TilePlace): Tile => {
-        const description = STAT_DESCRIPTIONS[stat.key]
+        const format = STAT_FORMATS[stat.key]
         return {
             id: `stat-${stat.key}`,
             place,
             panel: {
                 type: 'chart',
                 title: stat.title,
-                ...(description ? { description } : {}),
-                config: { query: { language: 'query', query: stat.query }, viz: { type: 'big-number' } },
+                config: {
+                    query: { language: 'query', query: stat.query },
+                    viz: { type: 'big-number', ...(format ? { options: { format } } : {}) },
+                },
             },
         }
     }
@@ -79,8 +79,9 @@ export function getHomeTabDashboardV2(): DashboardDocument {
     )
 
     const dauRow = STAT_ROWS
-    const rankingRow = dauRow + CHART_ROWS
-    const audienceRow = rankingRow + CHART_ROWS
+    const pagesRow = dauRow + CHART_ROWS
+    const eventsRow = pagesRow + CHART_ROWS
+    const audienceRow = eventsRow + CHART_ROWS
     const h = CHART_ROWS
     const dauWidth = averageDau ? 18 : 24
 
@@ -115,9 +116,10 @@ export function getHomeTabDashboardV2(): DashboardDocument {
                               } satisfies Tile,
                           ]
                         : []),
-                    chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: rankingRow, w: 8, h }, 'bar-list'),
-                    chartTile(byKey(breakdowns, 'top_screens'), { x: 8, y: rankingRow, w: 8, h }, 'bar-list'),
-                    chartTile(byKey(breakdowns, 'top_events'), { x: 16, y: rankingRow, w: 8, h }, 'bar-list'),
+                    chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: pagesRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(breakdowns, 'top_screens'), { x: 12, y: pagesRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(breakdowns, 'top_events'), { x: 0, y: eventsRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(charts, 'retention'), { x: 12, y: eventsRow, w: 12, h }, 'retention-grid'),
                     // Dashboards v2 has no world map, so countries show as a ranked list.
                     chartTile(byKey(audience, 'users_by_country'), { x: 0, y: audienceRow, w: 16, h }, 'bar-list'),
                     chartTile(byKey(audience, 'sessions_by_device'), { x: 16, y: audienceRow, w: 8, h }, 'pie'),
