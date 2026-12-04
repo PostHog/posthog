@@ -40,7 +40,7 @@ from products.experiments.backend.temporal.recalculation.dispatch import (
 from products.experiments.backend.temporal.timeseries.models import ExperimentTimeseriesRecalculationWorkflowInputs
 
 from . import payloads, runs
-from .kill_switch import recalculation_enabled
+from .kill_switch import recalculation_enabled_for_team
 
 # rate limiting manual reloads (including agents).
 MIN_USER_RECALCULATION_INTERVAL = timedelta(minutes=5)
@@ -81,7 +81,8 @@ class RecalculationRateLimited(Throttled):
 
 
 class RecalculationPaused(APIException):
-    """Staff turned off EXPERIMENTS_RECALCULATION_ENABLED, so no run row is created."""
+    """Staff turned off EXPERIMENTS_RECALCULATION_ENABLED, or turned on the experiment-recalculation-paused flag for
+    the team, so no run row is created."""
 
     status_code = 503
     default_code = "recalculation_paused"
@@ -268,9 +269,10 @@ def request_recalculation(experiment: Experiment, user: User | None, trigger: st
     caller must not start a workflow for it either. A user-driven trigger inside
     ``MIN_USER_RECALCULATION_INTERVAL`` after the latest completed run finished raises
     ``RecalculationRateLimited`` when the organization has the rate-limit flag on. With no active run to reuse,
-    ``EXPERIMENTS_RECALCULATION_ENABLED`` set to False raises ``RecalculationPaused``. A ``stale_refresh`` whose
-    latest terminal run is not stale (``_results_are_stale``) returns that run with ``is_existing=True``, and the
-    caller must not start a workflow. Otherwise creates a fresh pending row.
+    ``EXPERIMENTS_RECALCULATION_ENABLED`` set to False, or the ``experiment-recalculation-paused`` flag on for the
+    team, raises ``RecalculationPaused``. A ``stale_refresh`` whose latest terminal run is not stale
+    (``_results_are_stale``) returns that run with ``is_existing=True``, and the caller must not start a workflow.
+    Otherwise creates a fresh pending row.
     """
     return _request_recalculation(experiment, user, trigger, max_age=_recalculation_max_age(experiment))
 
@@ -321,7 +323,7 @@ def _request_recalculation(
         raise ValidationError("Cannot recalculate metrics for experiment that hasn't started")
 
     # Read before the transaction: a failed read inside it would abort the transaction instead of failing open.
-    enabled = recalculation_enabled()
+    enabled = recalculation_enabled_for_team(experiment.team_id)
 
     with team_scope(experiment.team_id, canonical=True), transaction.atomic():
         # Serialize concurrent POSTs for this experiment by locking the Experiment row up front. Without this,

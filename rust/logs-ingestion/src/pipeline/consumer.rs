@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
-use ingestion_framework::KafkaMessage;
+use ingestion_framework_node_port::KafkaMessage;
 
 use crate::internal_logs::{default_internal_source_policies, InternalLogsVerifier};
 use crate::metric_rules::{

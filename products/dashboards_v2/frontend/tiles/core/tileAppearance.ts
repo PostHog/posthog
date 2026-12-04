@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 
 import type { SectionPanel } from '../../dashboard/document/dashboardTypes'
+import { colorCss } from '../../panels/core/accentColors'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import type { TileCustomization } from '../../panels/core/panelSpec'
 
@@ -24,7 +25,7 @@ export function tileBackgroundStyle(color: string | null | undefined): CSSProper
         return { backgroundColor: NO_BACKGROUND }
     }
     // Mixed into the card's own background, so a theme color reads in light and dark mode.
-    const backgroundColor = `color-mix(in oklab, ${color} 8%, var(--card))`
+    const backgroundColor = `color-mix(in oklab, ${colorCss(color)} 8%, var(--card))`
     // Sticky parts, such as a table header, must be opaque, so they take the tile's color too.
     return { backgroundColor, ['--tile-bg' as string]: backgroundColor }
 }

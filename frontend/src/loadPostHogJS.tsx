@@ -24,8 +24,6 @@ import { dropWebMCPToolErrors } from 'products/webmcp/frontend/webmcpToolError'
 
 import { startDetachedElementTracking } from './detachedElementTracker'
 
-export const SDK_DEFAULTS_DATE = '2026-05-30'
-
 const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
     if (
         event &&

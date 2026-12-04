@@ -28,12 +28,17 @@ function sum(values: unknown[]): number {
 // Past this, a chart lays out and draws more slices, rows or steps than any tile can show.
 export const MAX_CATEGORIES = 50
 
+/** The series from the largest first value to the smallest, in a new array. */
+export function largestFirst(series: Series[]): Series[] {
+    return [...series].sort((a, b) => b.data[0] - a.data[0])
+}
+
 /** The largest `max` of `series`, kept in their order, since a funnel's order is its steps. */
 function largest(series: Series[], max: number): Series[] {
     if (series.length <= max) {
         return series
     }
-    const kept = new Set([...series].sort((a, b) => b.data[0] - a.data[0]).slice(0, max))
+    const kept = new Set(largestFirst(series).slice(0, max))
     return series.filter((one) => kept.has(one))
 }
 
@@ -72,6 +77,31 @@ export function categoriesFromFrames(frames: DataFrame[], max = MAX_CATEGORIES):
 
 export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
+}
+
+/**
+ * The frames of the current period, and the percent change of the first one's total over the range from its previous
+ * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than
+ * latest points, so an unfinished last bucket doesn't read as a drop. `change` is null when it can't be computed, such
+ * as from a previous total of 0.
+ */
+export function splitPrevious(frames: DataFrame[]): { current: DataFrame[]; compared: boolean; change: number | null } {
+    const current = frames.filter((frame) => !frame.meta?.previous)
+    const previous = frames.filter((frame) => frame.meta?.previous)
+    if (previous.length === 0) {
+        return { current, compared: false, change: null }
+    }
+    const total = (frame: DataFrame | undefined): number => (frame ? sum(fieldValues(frame, 'number')) : 0)
+    const first = current[0]
+    const repeat =
+        previous.find((frame) => frame.refId === first?.refId && frame.name === `${first?.name} (previous)`) ??
+        previous.find((frame) => frame.refId === first?.refId)
+    const before = total(repeat)
+    return {
+        current,
+        compared: true,
+        change: repeat && before ? ((total(first) - before) / Math.abs(before)) * 100 : null,
+    }
 }
 
 export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLabels: string[]; cells: number[][] } {

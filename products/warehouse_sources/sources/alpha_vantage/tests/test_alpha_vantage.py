@@ -10,6 +10,7 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.alpha_vantage._config import AlphaVantageSourceConfig
 from products.warehouse_sources.sources.alpha_vantage.alpha_vantage import (
     CSV_CHUNK_SIZE,
+    INDEX_SYMBOLS_ERROR,
     LISTING_STATES,
     OPTIONS_CHUNK_SIZE,
     AlphaVantageAPIError,
@@ -20,6 +21,7 @@ from products.warehouse_sources.sources.alpha_vantage.alpha_vantage import (
     _news_rows,
     _news_time_from,
     _normalize_key,
+    _parse_congress,
     _parse_corporate_action,
     _parse_earnings,
     _parse_economic,
@@ -45,8 +47,11 @@ from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, Sou
 MODULE = "products.warehouse_sources.sources.alpha_vantage.alpha_vantage"
 
 
-def _driver(symbols: str = "IBM", api_key: str = "KEY") -> SourceDriver:
-    return SourceDriver(AlphaVantageSource(), AlphaVantageSourceConfig(api_key=api_key, symbols=symbols))
+def _driver(symbols: str = "IBM", api_key: str = "KEY", index_symbols: str | None = None) -> SourceDriver:
+    return SourceDriver(
+        AlphaVantageSource(),
+        AlphaVantageSourceConfig(api_key=api_key, symbols=symbols, index_symbols=index_symbols),
+    )
 
 
 def _response(*, body: Any = None, status: int = 200, ok: bool = True) -> MagicMock:
@@ -331,10 +336,69 @@ class TestAlphaVantage:
         assert [row.get("maturity") for row in result.rows] == maturities
         assert [row["value"] for row in result.rows] == ["1"] * len(maturities)
 
-    def test_get_rows_fails_an_economic_series_on_error_message(self) -> None:
-        result = _driver().run("cpi", [ScriptedResponse(json={"Error Message": "Invalid API call"})])
+    @parameterized.expand([("economic_series", "cpi"), ("index_catalog", "index_catalog")])
+    def test_get_rows_fails_a_market_wide_table_on_error_message(self, _name: str, endpoint: str) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json={"Error Message": "Invalid API call"})])
         assert isinstance(result.raised, AlphaVantageAPIError)
         assert result.rows == []
+
+    def test_get_rows_requests_the_index_catalog_once_without_symbols(self) -> None:
+        body = {"EXIDX": "Example Composite Index", "EXVOL": "Example Volatility Index"}
+        result = _driver("IBM, AAPL").run("index_catalog", [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.params("function") == ["INDEX_CATALOG"]
+        assert result.params("symbol") == [None]
+        assert result.rows == [
+            {"symbol": "EXIDX", "name": "Example Composite Index"},
+            {"symbol": "EXVOL", "name": "Example Volatility Index"},
+        ]
+
+    def test_get_rows_fans_index_data_out_over_the_index_symbols(self) -> None:
+        body = {
+            "symbol": "EXIDX",
+            "name": "Example Composite Index",
+            "interval": "daily",
+            "data": [
+                {"date": "2026-11-02", "open": "101.5", "high": "103.0", "low": "100.25", "close": "102.75"},
+                {"date": "2026-10-30", "open": "100.0", "high": "None", "low": "99.5", "close": "101.5"},
+            ],
+        }
+        result = _driver("IBM, AAPL", index_symbols="exidx, BADIDX").run(
+            "index_data",
+            [ScriptedResponse(json=body), ScriptedResponse(json={"Error Message": "Invalid API call"})],
+        )
+        assert result.raised is None
+        # The stock symbols never reach INDEX_DATA, and an unknown index is skipped like an unknown ticker.
+        assert result.params("symbol") == ["EXIDX", "BADIDX"]
+        assert result.params("function") == ["INDEX_DATA", "INDEX_DATA"]
+        assert result.params("interval") == ["daily", "daily"]
+        assert result.rows == [
+            {
+                "symbol": "EXIDX",
+                "name": "Example Composite Index",
+                "date": "2026-11-02",
+                "open": "101.5",
+                "high": "103.0",
+                "low": "100.25",
+                "close": "102.75",
+            },
+            {
+                "symbol": "EXIDX",
+                "name": "Example Composite Index",
+                "date": "2026-10-30",
+                "open": "100.0",
+                "high": None,
+                "low": "99.5",
+                "close": "101.5",
+            },
+        ]
+
+    @parameterized.expand([("unset", None), ("blank", " , ")])
+    def test_get_rows_refuses_index_data_without_index_symbols(self, _name: str, index_symbols: str | None) -> None:
+        result = _driver("IBM", index_symbols=index_symbols).run("index_data", [])
+        assert isinstance(result.raised, ValueError)
+        assert str(result.raised) == INDEX_SYMBOLS_ERROR
+        assert result.params("function") == []
 
     @parameterized.expand(
         [
@@ -345,6 +409,11 @@ class TestAlphaVantage:
                 {"estimates": [{"date": "2026-12-31", "horizon": "fiscal year"}]},
             ),
             ("etf_profile", "ETF_PROFILE", {"net_assets": "1"}),
+            (
+                "congress_trades",
+                "CONGRESS_TRADES",
+                {"symbol": "EXMP", "trades": [{"politician": "Example Member", "transaction_date": "2026-10-01"}]},
+            ),
         ]
     )
     def test_get_rows_fans_new_symbol_tables_out_over_symbols(self, endpoint: str, function: str, body: dict) -> None:
@@ -516,6 +585,33 @@ class TestAlphaVantage:
         assert result.params("state") == list(LISTING_STATES)
         assert result.params("symbol") == [None] * len(LISTING_STATES)
         assert result.rows == [{"symbol": "IBM", "status": "Active"}]
+
+    def test_parse_congress_keeps_identical_trades_apart(self) -> None:
+        trade = {
+            "chamber": "HOUSE",
+            "politician": "Example Member",
+            "bioguide_id": "X000001",
+            "symbol": "EXMP",
+            "transaction_type": "BUY",
+            "transaction_date": "2026-10-01",
+            "amount_min": "1001.00",
+            "amount_max": "15000.00",
+            "notification_date": None,
+            "state_district": "",
+        }
+        body = {"symbol": "EXMP", "trades": [trade, dict(trade), {**trade, "transaction_type": "SELL"}]}
+
+        rows = list(_parse_congress(body, "EXMP"))
+
+        # A disclosure can list the same trade twice, and the writer drops rows that share a key.
+        assert len({row["trade_key"] for row in rows}) == 3
+        assert [row["trade_key"] for row in _parse_congress(body, "EXMP")] == [row["trade_key"] for row in rows]
+        assert [row["transaction_type"] for row in rows] == ["BUY", "BUY", "SELL"]
+        assert all(row["symbol"] == "EXMP" and row["state_district"] is None for row in rows)
+
+    @parameterized.expand([("missing_trades", {"symbol": "EXMP"}), ("not_a_list", {"trades": {}})])
+    def test_parse_congress_empty(self, _name: str, body: dict) -> None:
+        assert list(_parse_congress(body, "EXMP")) == []
 
     def test_parse_news_injects_symbol_and_keeps_the_nested_blocks(self) -> None:
         article = _article("https://news.example.com/a", "20260911T025650")
