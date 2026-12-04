@@ -1152,7 +1152,6 @@ describe('Tool Filtering - Feature Flags', () => {
         const allFlags = getRequiredFeatureFlags()
         const branchFlags = [
             'notebook-app-builder',
-            'flag-rollback-windows',
             'workflows-email-activity',
             'scout-trials',
             'scout-scratchpad-discard-mcp',
