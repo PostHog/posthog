@@ -64,6 +64,8 @@ SAMPLED_KEYS = 1_000
 # The lookup query carries the sampled keys as an IN list, and ClickHouse refuses a query text
 # longer than its max_query_size setting (256 KiB by default).
 SAMPLED_KEY_BYTES = 64_000
+# A longer value is text, not a key. Without this limit, a text column fills the memory of the query and of the worker.
+MAX_KEY_BYTES = 255
 MIN_SAMPLED_KEYS = 20
 MIN_MATCH_RATE = 0.8
 # Identified people can come from another environment, or from after the last sync of the user table.
@@ -71,7 +73,9 @@ MIN_IDENTIFY_MATCH_RATE = 0.5
 IDENTIFY_DAYS = 30
 
 # One lookup can read the key column of a whole table. The limits keep a batch from holding a worker for long.
-QUERY_SETTINGS = HogQLGlobalSettings(max_execution_time=30, max_bytes_to_read=10 * 1024**3)
+QUERY_SETTINGS = HogQLGlobalSettings(
+    max_execution_time=30, max_bytes_to_read=10 * 1024**3, max_memory_usage=2 * 1024**3
+)
 MAX_SECONDS_PER_RUN = 600
 
 PERSONS_TABLE = "persons"
@@ -88,7 +92,8 @@ _TABLE_SAMPLE_QUERY = """
 SELECT
     count() AS scanned_rows,
     countIf(isNull(probe_key) OR probe_key = '') AS empty_rows,
-    arraySlice(groupUniqArrayIf(probe_key, probe_key != ''), 1, {sampled_keys}) AS sampled
+    arraySlice(groupUniqArrayIf(probe_key, probe_key != '' AND length(probe_key) <= {max_key_bytes}), 1, {sampled_keys})
+        AS sampled
 FROM (SELECT toString({key}) AS probe_key FROM {table} LIMIT {scanned_rows})
 """
 
@@ -96,7 +101,8 @@ _IDENTIFY_SAMPLE_QUERY = """
 SELECT
     count() AS scanned_rows,
     countIf(probe_key = '') AS empty_rows,
-    arraySlice(groupUniqArrayIf(probe_key, probe_key != ''), 1, {sampled_keys}) AS sampled
+    arraySlice(groupUniqArrayIf(probe_key, probe_key != '' AND length(probe_key) <= {max_key_bytes}), 1, {sampled_keys})
+        AS sampled
 FROM (
     SELECT distinct_id AS probe_key
     FROM events
@@ -513,7 +519,11 @@ def _same_table(join_table: Table | str, target: Table) -> bool:
 
 
 def _sample_limits() -> dict[str, ast.Expr]:
-    return {"sampled_keys": ast.Constant(value=SAMPLED_KEYS), "scanned_rows": ast.Constant(value=SCANNED_ROWS)}
+    return {
+        "sampled_keys": ast.Constant(value=SAMPLED_KEYS),
+        "scanned_rows": ast.Constant(value=SCANNED_ROWS),
+        "max_key_bytes": ast.Constant(value=MAX_KEY_BYTES),
+    }
 
 
 def _within_byte_budget(keys: Iterable[str]) -> list[str]:

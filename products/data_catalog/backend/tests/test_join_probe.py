@@ -538,6 +538,38 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         assert candidate.proposal.source_table_key == "stripe_customer_id"
         assert f"{candidate.proposal.joining_table_name}.{candidate.proposal.joining_table_key}" == expected
 
+    @parameterized.expand([("longest key", 255, "proposed", ""), ("text", 256, "dropped", "too_few_keys")])
+    def test_long_text_is_not_a_key(self, _name: str, length: int, status: str, drop_reason: str) -> None:
+        values = [f"{n:03d}".ljust(length, "x") for n in range(1, 31)]
+        notes = self._synced(
+            ExternalDataSourceType.POSTGRES,
+            "public.notes",
+            "postgres_notes",
+            {"body": TEXT},
+            [(value,) for value in values],
+            source=self.users.source,
+        )
+        copies = self._synced(
+            ExternalDataSourceType.POSTGRES,
+            "public.copies",
+            "postgres_copies",
+            {"body": TEXT},
+            [(value,) for value in values],
+            source=self.users.source,
+        )
+        candidate = self._send(
+            table_name=notes.name,
+            column_name="body",
+            target_source_id=self.users.source_id,
+            target_table_name=copies.name,
+            target_column_name="body",
+        )
+
+        self._probe()
+
+        candidate.refresh_from_db()
+        assert (candidate.status, candidate.drop_reason) == (status, drop_reason)
+
     def test_a_source_of_a_child_environment_is_checked_in_that_environment(self) -> None:
         project_team = self.team
         self.team = Team.objects.create(
