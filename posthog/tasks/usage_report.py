@@ -2203,16 +2203,10 @@ def _get_teams_with_ai_credits_for_products(
     trace_id_expr, _ = get_property_string_expr(
         "events", "$ai_trace_id", "'$ai_trace_id'", "properties", use_new_events_schema=use_new
     )
-    output_state_expr, _ = get_property_string_expr("events", "$ai_output_state", "'$ai_output_state'", "properties")
-    trace_events_table = events_table
-    trace_analysis_id_expr = trace_id_expr
-    trace_region_expr = region_expr
-    if use_new:
-        # Native shared events omit the output state needed to identify free tool calls.
-        trace_events_table = AI_EVENTS_TABLE
-        trace_analysis_id_expr = "trace_id"
-        trace_region_expr = "JSONExtractString(properties, %(region_group_property)s)"
-        output_state_expr = "ifNull(output_state, '')"
+    # Ingestion strips $ai_output_state from every events table and keeps it only on ai_events,
+    # so the tool calls that make a trace free can only be read from there.
+    trace_region_expr = "JSONExtractString(properties, %(region_group_property)s)"
+    output_state_expr = "ifNull(output_state, '')"
     customer_team_id_expr, _ = get_property_string_expr(
         "events", "team_id", "'team_id'", "properties", use_new_events_schema=use_new
     )
@@ -2259,7 +2253,7 @@ def _get_teams_with_ai_credits_for_products(
                     ) AS is_billable
                 FROM (
                     SELECT
-                        {trace_analysis_id_expr} AS trace_id,
+                        trace_id,
                         arrayFlatten(
                             arrayMap(
                                 msg -> JSONExtractArrayRaw(msg, 'tool_calls'),
@@ -2275,7 +2269,7 @@ def _get_teams_with_ai_credits_for_products(
                             )
                         ) AS tool_calls,
                         arrayMap(tc -> JSONExtractString(tc, 'name'), tool_calls) AS tool_names
-                    FROM {trace_events_table}
+                    FROM {AI_EVENTS_TABLE}
                     PREWHERE
                         -- data inside PostHog project used as ground truth for billing (depends on region)
                         team_id = %(team_to_query)s
