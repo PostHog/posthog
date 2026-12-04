@@ -548,3 +548,15 @@ def test_metrics_workload_connects_to_the_metrics_cluster(
     kwargs = get_http_kwargs(Workload.METRICS, ch_user=ch_user)
 
     assert (kwargs["host"], kwargs["user"], kwargs["password"]) == ("metrics-host", expected_user, expected_password)
+
+
+@pytest.mark.parametrize("workload", [Workload.LOGS, Workload.METRICS])
+@pytest.mark.parametrize("secure,expected_http_port", [(True, 8443), (False, 8123)])
+def test_pinned_clusters_use_the_http_port_over_http(settings, workload, secure, expected_http_port):
+    settings.CLICKHOUSE_LOGS_CLUSTER_PORT = "9440"
+    settings.CLICKHOUSE_METRICS_CLUSTER_PORT = "9440"
+    settings.CLICKHOUSE_LOGS_CLUSTER_SECURE = secure
+    settings.CLICKHOUSE_METRICS_CLUSTER_SECURE = secure
+
+    assert get_http_kwargs(workload)["port"] == expected_http_port
+    assert get_kwargs_for_client(workload)["port"] == "9440"

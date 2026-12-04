@@ -681,6 +681,9 @@ def get_http_kwargs(
     on every checkout, which means a read here would only duplicate it on the hot query path.
     """
     kwargs = get_kwargs_for_client(workload=workload, team_id=team_id, readonly=readonly, ch_user=ch_user)
+    if workload in _PINNED_CLUSTER_USERS:
+        # The logs and metrics port settings are the native-protocol port, which rejects HTTP with a 400.
+        kwargs["port"] = 8443 if kwargs["secure"] else 8123
     creds = connection_creds(workload, ch_user)
     if creds is not None and is_file_backed_user(creds, kwargs.get("user")):
         kwargs["password"] = creds.read_password()
