@@ -1,3 +1,4 @@
+import typing
 import asyncio
 import datetime as dt
 import contextlib
@@ -15,6 +16,7 @@ from temporalio.testing import ActivityEnvironment
 from posthog.models import Organization, Team
 from posthog.temporal.utils import ExternalDataWorkflowInputs
 
+from products.data_warehouse.backend.facade.api import update_external_job_status as real_update_external_job_status
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -487,6 +489,75 @@ def test_failed_finalization_with_no_job_resets_stale_running_schema(
     schema.refresh_from_db()
     assert schema.status == ExternalDataSchema.Status.FAILED
     assert schema.latest_error == expected_latest_error
+
+
+@parameterized.expand(
+    [
+        ("job_id_passed", True, ExternalDataJob.Status.COMPLETED),
+        ("job_resolved_by_run_id", False, ExternalDataJob.Status.COMPLETED),
+        ("failed_run", True, ExternalDataJob.Status.FAILED),
+    ]
+)
+@pytest.mark.django_db(transaction=True)
+def test_finalization_ignores_a_job_deleted_before_the_status_write(
+    _name: str, pass_job_id: bool, status: ExternalDataJobStatus
+) -> None:
+    # Jobs cascade-delete with their source and schema, so a delete during the sync removes the row
+    # after finalization resolved it and before the status write locks it.
+    org = Organization.objects.create(name="org")
+    team = Team.objects.create(organization=org, name="team")
+    source = ExternalDataSource.objects.create(team=team)
+    schema = ExternalDataSchema.objects.create(team=team, source=source, name="table")
+    job = ExternalDataJob.objects.create(
+        team=team,
+        pipeline=source,
+        schema=schema,
+        status=ExternalDataJob.Status.RUNNING,
+        rows_synced=0,
+        workflow_run_id="run-whose-job-is-deleted",
+    )
+
+    def delete_job_then_update(**kwargs: typing.Any) -> ExternalDataJob:
+        ExternalDataJob.objects.filter(id=job.id).delete()
+        return real_update_external_job_status(**kwargs)
+
+    env = ActivityEnvironment()
+    inputs = UpdateExternalDataJobStatusInputs(
+        team_id=team.id,
+        job_id=str(job.id) if pass_job_id else None,
+        schema_id=str(schema.id),
+        source_id=str(source.id),
+        status=status,
+        internal_error=None,
+        latest_error=None,
+        workflow_run_id="run-whose-job-is-deleted",
+        release_lock_token="run-token",
+    )
+
+    with (
+        mock.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.external_data_job.get_rows",
+            return_value=0,
+        ),
+        mock.patch("products.warehouse_sources.backend.temporal.data_imports.external_data_job.finish_row_tracking"),
+        mock.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.external_data_job.update_external_job_status",
+            delete_job_then_update,
+        ),
+        mock.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.external_data_job.release_v3_pipeline_lock",
+            return_value=True,
+        ) as mock_release,
+        mock.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.external_data_job.capture_exception"
+        ) as mock_capture_exception,
+    ):
+        asyncio.run(env.run(update_external_data_job_model, inputs))
+
+    mock_capture_exception.assert_not_called()
+    assert not ExternalDataJob.objects.filter(id=job.id).exists()
+    # The run still holds the schema's V3 lock, so finalization must release it even with no job.
+    mock_release.assert_called_once_with(team.id, str(schema.id), "run-token")
 
 
 # transaction=True for the same reason as the test above: the activity resolves the source through

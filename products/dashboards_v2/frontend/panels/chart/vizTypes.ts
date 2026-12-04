@@ -28,6 +28,8 @@ export type VizSpec<Options = unknown> = {
     optionsSchema: z.ZodType<Options>
     /** Filter types this kind of chart never takes, such as a breakdown on a chart of one number. */
     ignoredFilterTypes?: string[]
+    /** Whether it draws a compared query's previous period. Other kinds of chart run their query without a compare. */
+    drawsPrevious?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
 }
@@ -58,6 +60,8 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
     ChartStates<Options> & {
         /** Draws a query result that has rows. Loading, errors and empty results come from `ChartStates`. */
         Component: ComponentType<VizProps<Options>>
+        /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
+        sampleFrames?: DataFrame[]
     }
 
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */

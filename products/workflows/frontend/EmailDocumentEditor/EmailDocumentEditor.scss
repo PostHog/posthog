@@ -230,6 +230,27 @@
         );
     }
 
+    .email-canvas-social-icons {
+        font-size: 0;
+        line-height: 0;
+
+        img {
+            display: inline-block;
+            vertical-align: top;
+        }
+    }
+
+    // Still shown, like the email shows it, but faded until it has somewhere to go.
+    .email-canvas-social-unlinked {
+        opacity: 0.45;
+    }
+
+    .email-canvas-social-empty {
+        font-size: 13px;
+        line-height: 1.4;
+        color: var(--color-text-secondary);
+    }
+
     .email-canvas-image img {
         display: inline-block;
         max-width: 100%;
