@@ -565,7 +565,10 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
 
                 at(152)
-                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
+                let servedStale: string | null | undefined
+                void lazyLoader.get('key1').then((value) => (servedStale = value))
+                await jest.advanceTimersByTimeAsync(5)
+                expect(servedStale).toBe('value1')
 
                 at(241)
                 let served: string | null | undefined
