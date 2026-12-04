@@ -79,6 +79,12 @@ export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
 }
 
+/** The mean of the first frame's points, where a point with no value counts as 0, like a day with no activity. */
+export function averageValue(frames: DataFrame[]): number | null {
+    const values = frames[0] ? fieldValues(frames[0], 'number') : []
+    return values.length > 0 ? sum(values) / values.length : null
+}
+
 /**
  * The frames of the current period, and the percent change of the first one's total over the range from its previous
  * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than

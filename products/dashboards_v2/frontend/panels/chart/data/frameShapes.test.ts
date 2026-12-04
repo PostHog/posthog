@@ -1,10 +1,12 @@
 import type { DataFrame } from '../../../query/queryTypes'
 import {
     MAX_CATEGORIES,
+    averageValue,
     boxPlotFromFrames,
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    latestValue,
     scatterFromFrames,
     slopeFromFrames,
     splitPrevious,
@@ -121,6 +123,17 @@ describe('frameShapes', () => {
         expect(kept[0]).toBe('c0')
         expect(kept).not.toContain('c1')
     })
+
+    it.each([
+        { reduce: 'latest', read: latestValue, values: [4, 6, null], expected: 6 },
+        { reduce: 'average', read: averageValue, values: [4, 6, null], expected: 10 / 3 },
+        { reduce: 'average', read: averageValue, values: [], expected: null },
+    ])(
+        'reads the $reduce value of the first frame, counting a missing point as 0 in an average',
+        ({ read, values, expected }) => {
+            expect(read([series('a', values), series('b', [100])])).toBe(expected)
+        }
+    )
 
     it('bounds the tree a single long stack builds', () => {
         const root = flameFromFrames([rows(['a;'.repeat(100_000)], [1])])
