@@ -1,5 +1,6 @@
 import gzip
 import json
+import traceback
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, cast, get_args
@@ -24,6 +25,7 @@ from parameterized import parameterized
 from requests import Response, get
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from structlog.testing import capture_logs
 
 from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.cloud_utils import TEST_clear_instance_license_cache, get_cached_instance_license
@@ -2107,25 +2109,40 @@ class TestAICreditsBillingAPI(APILicensedTest):
         [("total_changed", "ai_credits_total_changed"), ("checkout_closed", "ai_credits_checkout_closed")]
     )
     @patch("ee.billing.billing_manager.http_session.request")
-    def test_a_refused_checkout_change_passes_back_the_checkout(
+    def test_a_refused_checkout_change_passes_back_the_checkout_and_logs_no_client_secret(
         self, billing_code: str, expected_code: str, mock_request: MagicMock
     ) -> None:
         checkout = {**AI_CREDIT_CHECKOUT, "tax_usd": "4.50", "total_usd": "54.50"}
         mock_request.return_value = _billing_answer(409, {"code": billing_code, "checkout": checkout})
 
-        response = self.client.patch(
-            "/api/billing/ai_credits/checkout/pi_1",
-            {
-                "organization_id": str(self.organization.id),
-                "amount_usd": "50.00",
-                "total_usd": "54.13",
-                "automatic_reload": None,
-            },
-            content_type="application/json",
-        )
+        with capture_logs() as logs:
+            response = self.client.patch(
+                "/api/billing/ai_credits/checkout/pi_1",
+                {
+                    "organization_id": str(self.organization.id),
+                    "amount_usd": "50.00",
+                    "total_usd": "54.13",
+                    "automatic_reload": None,
+                },
+                content_type="application/json",
+            )
 
         assert response.status_code == status.HTTP_409_CONFLICT
         assert (response.json()["code"], response.json()["checkout"]) == (expected_code, checkout)
+        assert checkout["client_secret"] not in str(logs)
+
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_the_error_for_a_refused_checkout_change_prints_no_client_secret(self, mock_request: MagicMock) -> None:
+        mock_request.return_value = _billing_answer(409, {"code": "total_changed", "checkout": AI_CREDIT_CHECKOUT})
+
+        with self.assertRaises(BillingServiceResponseError) as raised:
+            BillingManager(self.license, self.user).update_ai_credit_checkout(
+                self.organization, "pi_1", {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": None}
+            )
+
+        assert raised.exception.body["checkout"] == AI_CREDIT_CHECKOUT
+        printed = "".join(traceback.format_exception(raised.exception))
+        assert AI_CREDIT_CHECKOUT["client_secret"] not in printed
 
     @patch("ee.billing.billing_manager.http_session.request")
     def test_history_passes_back_the_payment_of_each_entry(self, mock_request: MagicMock) -> None:

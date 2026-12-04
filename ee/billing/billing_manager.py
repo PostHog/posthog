@@ -413,10 +413,15 @@ class BillingServiceResponseError(Exception):
     """Billing answered with a status code the caller does not accept, other than 429,
     which raises BillingServiceRateLimited."""
 
-    def __init__(self, status_code: int, body: Any) -> None:
-        # The message and the body keep the positions callers already read: see
-        # `_raise_billing_error` in ee/api/billing.py, which parses the status out of the message.
-        super().__init__(f"Billing service returned bad status code: {status_code}", "body:", body)
+    def __init__(self, status_code: int, body: Any, *, body_in_message: bool = True) -> None:
+        message = f"Billing service returned bad status code: {status_code}"
+        if body_in_message:
+            # The message and the body keep the positions callers already read: see
+            # `_raise_billing_error` in ee/api/billing.py, which parses the status out of the message.
+            super().__init__(message, "body:", body)
+        else:
+            # Logs and error tracking print the message of an error, so a body that holds a secret stays out of it.
+            super().__init__(message)
         self.status_code = status_code
         self.body = body
 
@@ -1310,6 +1315,10 @@ class BillingManager:
             json=body,
             timeout=timeout,
         )
+        if res.status_code == status.HTTP_409_CONFLICT:
+            # Billing refuses a checkout change with the checkout, which holds a live `client_secret`. The shared
+            # handler logs the body of a refusal, so the caller gets this answer before that handler reads it.
+            raise BillingServiceResponseError(res.status_code, res.json(), body_in_message=False)
         handle_billing_service_error(res, valid_codes=valid_codes)
         return res.json()
 
