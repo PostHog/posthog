@@ -122,7 +122,10 @@ def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutco
     calculated_at = last_refresh_from_cached_result(result)
     if not result.cache_key or calculated_at is None:
         return
-    remembered = "served" if outcome.mode == "served" else (outcome.reason.value if outcome.reason else "")
+    reason = outcome.reason.value if outcome.reason else ""
+    remembered = reason
+    if outcome.mode == "served":
+        remembered = f"served:{reason}" if reason else "served"
     try:
         cache.set(
             _outcome_key(result.cache_key),
@@ -141,9 +144,11 @@ def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMo
         calculated_at = last_refresh_from_cached_result(result)
         if isinstance(remembered, dict) and isoparse(remembered["calculated_at"]) == calculated_at:
             outcome = remembered["outcome"]
-            if outcome == "served":
-                return SeriesValuesOutcome(mode="served")
-            return SeriesValuesOutcome(mode=unserved, reason=Blocker(outcome) if outcome else None)
+            served = outcome == "served" or outcome.startswith("served:")
+            reason = outcome.removeprefix("served").removeprefix(":")
+            return SeriesValuesOutcome(
+                mode="served" if served else unserved, reason=Blocker(reason) if reason else None
+            )
     except Exception as err:
         if _stops_the_caller(err):
             raise
@@ -172,7 +177,7 @@ def _serve[R: _Cacheable](
             if result.is_cached:
                 return result, _remembered_outcome(team, result, unserved)
             outcome = (
-                SeriesValuesOutcome(mode="served")
+                SeriesValuesOutcome(mode="served", reason=request.unstored[0] if request.unstored else None)
                 if request.reads_stored_values
                 else SeriesValuesOutcome(mode=unserved, reason=request.declined[0] if request.declined else None)
             )

@@ -156,7 +156,9 @@ class ShadowComparisonRequest:
         """
         live = self.calculation_result.result
         try:
-            if self.outcome.mode == "served":
+            if self.outcome.mode == "served" and (
+                self.outcome.reason is None or not series_values_shadow_enabled(self.alert.team)
+            ):
                 self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
                 return None
             if self.outcome.mode == "live":
@@ -192,12 +194,17 @@ class ShadowComparisonRequest:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
+            partly_served=self._partly_served,
         )
 
     @property
     def _not_served_reason(self) -> str | None:
         reason = self.outcome.reason
-        return reason.value if self.outcome.mode == "shadow" and reason is not None else None
+        return reason.value if self.outcome.mode != "live" and reason is not None else None
+
+    @property
+    def _partly_served(self) -> bool:
+        return self.outcome.mode == "served" and self.outcome.reason is not None
 
     def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> SeriesValuesShadowRequest:
         return SeriesValuesShadowRequest(
@@ -212,6 +219,7 @@ class ShadowComparisonRequest:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
+            partly_served=self._partly_served,
         )
 
 
@@ -252,6 +260,7 @@ def compare_after_check(
         live_cached=request.live_cached,
         live_duration_ms=request.live_duration_ms,
         not_served_reason=request.not_served_reason,
+        partly_served=request.partly_served,
     )
 
 
@@ -266,7 +275,10 @@ def _compare_in(
             precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
-    return compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
+        return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
+    return comparison
 
 
 def _timed_out(err: Exception) -> bool:
@@ -362,6 +374,7 @@ def _record(
     live_cached: bool | None = None,
     live_duration_ms: int | None = None,
     not_served_reason: str | None = None,
+    partly_served: bool = False,
 ) -> None:
     try:
         posthoganalytics.capture(
@@ -387,6 +400,7 @@ def _record(
                 "live_cached": live_cached,
                 "live_duration_ms": live_duration_ms,
                 "not_served_reason": not_served_reason,
+                "partly_served": partly_served,
             },
             groups=groups(team.organization, team),
         )
