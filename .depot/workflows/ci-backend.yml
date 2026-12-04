@@ -1186,7 +1186,8 @@ jobs:
             # fallback while it is on: the incident lever for a bug in the plan itself.
             # `--only-group postmono` installs the planner alone, at the commit pyproject.toml pins.
             # --locked refuses a uv.lock that does not match that pin, and any uv failure leaves
-            # planned unset, so the full fallback runs.
+            # planned unset, so the full fallback runs. The planner gets its own environment under
+            # RUNNER_TEMP, because bin/hogli adopts a .venv in the checkout for every later step.
             - name: Pick the backend tests
               id: pick
               if: steps.model.outcome == 'success' && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
@@ -1194,7 +1195,8 @@ jobs:
               timeout-minutes: 3
               run: |
                   set -euo pipefail
-                  uv run --locked --only-group postmono postmono pick --model "$PM/model.json" \
+                  UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/postmono-venv" \
+                      uv run --locked --only-group postmono postmono pick --model "$PM/model.json" \
                       --base "${DIFF_BASE:-HEAD}" --head HEAD --facts "$PM/facts.json" \
                       --evidence-dir "$PM/evidence" --require-stamps --out "$PM/plan.json" --explain
                   jq -e '.format == 1' "$PM/plan.json" > /dev/null
@@ -2321,7 +2323,9 @@ jobs:
                     run: |
                         model="$RUNNER_TEMP/postmono-model.json"
                         uv run --no-project tools/postmono-posthog/run.py model --root . --out "$model"
-                        uv run --locked --only-group postmono postmono check --root . --model "$model"
+                        # Its own environment, because bin/hogli adopts a .venv in the checkout in later steps.
+                        UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/postmono-venv" \
+                            uv run --locked --only-group postmono postmono check --root . --model "$model"
                   - name: Check version specifiers
                     run: python .github/scripts/check-version-specifiers.py
                   - name: Check IDOR model coverage
