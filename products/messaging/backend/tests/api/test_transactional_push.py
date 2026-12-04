@@ -919,6 +919,15 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         mock_post.assert_not_called()
 
+    def test_refuses_an_oversized_batch_before_reading_who_sent_it(self, mock_post, _flag, _capture):
+        body = {"template_id": str(self.template.id), "recipients": self._recipients(5)}
+
+        with patch.object(message_templates, "PUSH_BATCH_BODY_MAX_BYTES", 100):
+            response = APIClient().post(self.url, body, format="json")
+
+        assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, response.json()
+        mock_post.assert_not_called()
+
     def test_a_batch_spends_one_send_per_recipient(self, mock_post, _flag, _capture):
         mock_post.side_effect = self._answer_by_key({})
         rate_limit.is_rate_limit_enabled.cache_clear()

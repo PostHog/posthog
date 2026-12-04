@@ -456,6 +456,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             )
             const invocation = createSerializedHogFlowInvocation(transactional, {
                 event: { event, distinct_id: distinctId, properties: {} } as any,
+                ...(event === '$transactional_push' ? { transactionalPush: true } : {}),
             })
 
             const results = (await processor.processInvocations([
@@ -486,43 +487,82 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
                 'exit',
             ],
-        ])('cancels a queued transactional push when %s', async (_name, inputs, afterTrigger, addsEmail = false) => {
-            const edited = await insertHogFlow(
+            [
+                'its push now leads back to itself',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'push',
+                false,
+                'push',
+            ],
+        ])(
+            'cancels a queued transactional push when %s',
+            async (_name, inputs, afterTrigger, addsEmail = false, afterPush = 'exit') => {
+                const edited = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withStatus('active')
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'api' } },
+                                push: {
+                                    type: 'function_push',
+                                    config: { template_id: 'template-native-push', inputs },
+                                },
+                                ...(addsEmail
+                                    ? {
+                                          email: {
+                                              type: 'function_email',
+                                              config: { template_id: 'template-email', inputs: {} },
+                                          },
+                                      }
+                                    : {}),
+                                exit: { type: 'exit', config: {} },
+                            },
+                            edges: [
+                                { from: 'trigger', to: afterTrigger, type: 'continue' },
+                                { from: 'push', to: afterPush, type: 'continue' },
+                            ],
+                        } as any)
+                        .build()
+                )
+                const invocation = createSerializedHogFlowInvocation(edited, {
+                    event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
+                    transactionalPush: true,
+                })
+
+                const [result] = await processor.processInvocations([invocation])
+
+                expect(result).toMatchObject({ finished: true, canceled: true })
+                expect(result.logs.map((l) => l.message)).toContain(
+                    'Run canceled: the workflow no longer only sends a push to the person in the request'
+                )
+            }
+        )
+
+        it('runs a captured event that carries the transactional push name', async () => {
+            const flow = await insertHogFlow(
                 hub.postgres,
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withStatus('active')
                     .withWorkflow({
                         actions: {
-                            trigger: { type: 'trigger', config: { type: 'api' } },
-                            push: { type: 'function_push', config: { template_id: 'template-native-push', inputs } },
-                            ...(addsEmail
-                                ? {
-                                      email: {
-                                          type: 'function_email',
-                                          config: { template_id: 'template-email', inputs: {} },
-                                      },
-                                  }
-                                : {}),
+                            trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
                             exit: { type: 'exit', config: {} },
                         },
-                        edges: [
-                            { from: 'trigger', to: afterTrigger, type: 'continue' },
-                            { from: 'push', to: 'exit', type: 'continue' },
-                        ],
+                        edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],
                     } as any)
                     .build()
             )
-            const invocation = createSerializedHogFlowInvocation(edited, {
+            const invocation = createSerializedHogFlowInvocation(flow, {
                 event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
             })
 
             const [result] = await processor.processInvocations([invocation])
 
-            expect(result).toMatchObject({ finished: true, canceled: true })
-            expect(result.logs.map((l) => l.message)).toContain(
-                'Run canceled: the workflow no longer only sends a push to the person in the request'
-            )
+            expect(result).toMatchObject({ finished: true })
+            expect(result.canceled).toBeFalsy()
         })
 
         it('should make minimal calls to the person manager', async () => {

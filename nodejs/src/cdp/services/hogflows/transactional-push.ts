@@ -119,7 +119,8 @@ const REQUEST_PERSON: Record<string, string[]> = {
 }
 
 // The token is for one person, so a transactional push runs only a workflow whose one push step sends to the person
-// the request names. The step must come right after the trigger, or the run would end without sending.
+// the request names. The step must come right after the trigger, or the run would end without sending, and lead only
+// to an exit, or the run could send it again.
 export const sendsOnePushToRequestPerson = (hogFlow: HogFlow): boolean => {
     const steps = hogFlow.actions.filter((action) => action.type !== 'trigger' && action.type !== 'exit')
     if (steps.length !== 1 || steps[0].type !== 'function_push') {
@@ -128,6 +129,11 @@ export const sendsOnePushToRequestPerson = (hogFlow: HogFlow): boolean => {
     const trigger = hogFlow.actions.find((action) => action.type === 'trigger')
     const next = hogFlow.edges.find((edge) => edge.from === trigger?.id && edge.type === 'continue')
     if (next?.to !== steps[0].id) {
+        return false
+    }
+    const exits = new Set(hogFlow.actions.filter((action) => action.type === 'exit').map((action) => action.id))
+    const afterPush = hogFlow.edges.filter((edge) => edge.from === steps[0].id)
+    if (afterPush.length === 0 || !afterPush.every((edge) => exits.has(edge.to))) {
         return false
     }
     const recipient = steps[0].config.inputs?.distinctId
