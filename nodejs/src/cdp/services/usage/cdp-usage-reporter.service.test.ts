@@ -85,7 +85,6 @@ describe('CdpUsageReporterService', () => {
 
             jest.advanceTimersByTime(1000)
             await firstFlushStarted.promise
-            jest.useRealTimers()
 
             const shutdownPromise = reporter.shutdown().then(() => {
                 events.push('shutdown_resolved')

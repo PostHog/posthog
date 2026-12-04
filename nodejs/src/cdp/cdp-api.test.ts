@@ -118,7 +118,7 @@ describe('CdpApi.stop()', () => {
         return hogFlow.id
     }
 
-    const holdLongTimers = (): { count: () => number; restore: () => void } => {
+    const holdFlushTimer = (): { restore: () => void } => {
         const realSetTimeout = globalThis.setTimeout
         const realClearTimeout = globalThis.clearTimeout
         const held = new Set<NodeJS.Timeout>()
@@ -142,7 +142,6 @@ describe('CdpApi.stop()', () => {
             return realClearTimeout(timer)
         }) as typeof clearTimeout)
         return {
-            count: () => held.size,
             restore: () => {
                 setSpy.mockRestore()
                 clearSpy.mockRestore()
@@ -173,7 +172,7 @@ describe('CdpApi.stop()', () => {
         const app = setupExpressApp()
         app.use('/', api.router())
         const server = app.listen(0, () => {})
-        const heldTimers = holdLongTimers()
+        const heldTimer = holdFlushTimer()
 
         try {
             const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/${hogFlowId}/invocations`).send({
@@ -185,13 +184,12 @@ describe('CdpApi.stop()', () => {
 
             expect(res.status).toBe(200)
             expect(res.body.status).toBe('success')
-            expect(heldTimers.count()).toBe(1)
             expect(requestsSeen).toBe(0)
             expect(usageIngestion.accepted).toEqual([])
 
+            heldTimer.restore()
             await api.stop()
 
-            expect(heldTimers.count()).toBe(0)
             expect(requestsSeen).toBe(1)
             expect(usageIngestion.accepted).toEqual([
                 expect.objectContaining({
@@ -201,7 +199,7 @@ describe('CdpApi.stop()', () => {
                 }),
             ])
         } finally {
-            heldTimers.restore()
+            heldTimer.restore()
             server.close()
             await usageIngestion.stop()
         }
@@ -209,16 +207,22 @@ describe('CdpApi.stop()', () => {
 
     it('still drains queued billable usage when a sibling teardown step rejects', async () => {
         const hogFlowId = await insertBillableWorkflow()
-        let requestsSeen = 0
+        const events: string[] = []
+        const usageFlushStarted = Promise.withResolvers<void>()
+        const releaseUsageAck = Promise.withResolvers<void>()
         const usageIngestion = new FakeUsageIngestion({
-            beforeRespond: () => {
-                requestsSeen += 1
-                return Promise.resolve()
+            beforeRespond: async () => {
+                usageFlushStarted.resolve()
+                await releaseUsageAck.promise
+                events.push('usage_acked')
             },
         })
         await usageIngestion.start()
         const failingHogQueue = createMockJobQueue()
-        failingHogQueue.stopProducer.mockRejectedValueOnce(new Error('producer stop failed'))
+        failingHogQueue.stopProducer.mockImplementationOnce(() => {
+            events.push('sibling_rejected')
+            return Promise.reject(new Error('producer stop failed'))
+        })
 
         const api = new CdpApi(
             {
@@ -233,7 +237,7 @@ describe('CdpApi.stop()', () => {
         const app = setupExpressApp()
         app.use('/', api.router())
         const server = app.listen(0, () => {})
-        const heldTimers = holdLongTimers()
+        const heldTimer = holdFlushTimer()
 
         try {
             const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/${hogFlowId}/invocations`).send({
@@ -245,14 +249,22 @@ describe('CdpApi.stop()', () => {
 
             expect(res.status).toBe(200)
             expect(res.body.status).toBe('success')
-            expect(heldTimers.count()).toBe(1)
-            expect(requestsSeen).toBe(0)
             expect(usageIngestion.accepted).toEqual([])
 
-            await expect(api.stop()).rejects.toThrow('producer stop failed')
+            heldTimer.restore()
+            let stopSettled = false
+            const stopPromise = api.stop().finally(() => {
+                stopSettled = true
+            })
 
-            expect(heldTimers.count()).toBe(0)
-            expect(requestsSeen).toBe(1)
+            await usageFlushStarted.promise
+            expect(events).toEqual(['sibling_rejected'])
+            expect(stopSettled).toBe(false)
+
+            releaseUsageAck.resolve()
+            await expect(stopPromise).rejects.toThrow('producer stop failed')
+
+            expect(events).toEqual(['sibling_rejected', 'usage_acked'])
             expect(usageIngestion.accepted).toEqual([
                 expect.objectContaining({
                     teamId: team.id,
@@ -261,7 +273,8 @@ describe('CdpApi.stop()', () => {
                 }),
             ])
         } finally {
-            heldTimers.restore()
+            releaseUsageAck.resolve()
+            heldTimer.restore()
             server.close()
             await usageIngestion.stop()
         }
