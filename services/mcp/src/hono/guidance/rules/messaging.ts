@@ -14,6 +14,7 @@ const rules: GuidanceRule[] = [
         trigger: { tool: 'cohorts-create', outcome: 'success', presets: ['user'] },
         threshold: 1,
         maxPerSession: 1,
+        oncePerUserDays: 30,
         suppressIfCalled: ['broadcasts-create', 'workflows-create'],
         requiresTool: ['broadcasts-create'],
         condition: ({ call }) => createsStaticCohort(call),
