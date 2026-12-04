@@ -518,7 +518,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             for step in run.steps:
                 if step == "push_devices":
                     # Ingestion creates the new people before the run's workflow starts the next step.
-                    for distinct_id in ("new@example.com", "noid@example.com"):
+                    for distinct_id in ("new@example.com", "noid@example.com", "blank@example.com"):
                         _create_person(team=self.team, distinct_ids=[distinct_id])
                     flush_persons_and_events()
                 runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -556,6 +556,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             person(5, "nodevice@example.com"),
             person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")]),
             person(7, "quiet@example.com", devices=[device(FCM_TOKEN + "-7", push_enabled="false")]),
+            person(8, "blank@example.com", cio_subscription_preferences=" ", devices=[device(FCM_TOKEN + "-8")]),
         ]
         self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
 
@@ -567,10 +568,11 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             "app-id": {(device_subscription_key("com.example.app", APNS_TOKEN), APNS_TOKEN)},
             "new@example.com": {(device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN)},
             "noid@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-2"), FCM_TOKEN + "-2")},
+            "blank@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-8"), FCM_TOKEN + "-8")},
         }
         assert progress["counts"] == {
-            "imported": 3,
-            "people_checked": 7,
+            "imported": 4,
+            "people_checked": 8,
             "fid": 1,
             "other_app": 1,
             "no_person": 1,

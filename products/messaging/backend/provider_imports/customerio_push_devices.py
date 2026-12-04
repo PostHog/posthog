@@ -69,7 +69,7 @@ def _opted_out_of_push(customer: dict[str, Any]) -> bool:
         return True
     attributes = customer.get("attributes")
     preferences: Any = attributes.get("cio_subscription_preferences") if isinstance(attributes, dict) else None
-    if isinstance(preferences, str):
+    if isinstance(preferences, str) and preferences.strip():
         try:
             preferences = json.loads(preferences)
         except ValueError:

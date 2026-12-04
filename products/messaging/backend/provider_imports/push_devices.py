@@ -45,7 +45,7 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("imported", "Devices added to people"),
     ("people_checked", "People checked for devices"),
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
-    ("unsubscribed", "Skipped because the person unsubscribed from push"),
+    ("unsubscribed", "Skipped because the person unsubscribed from all messages or from push"),
     ("disabled", "Skipped because push is turned off on the device"),
     ("no_channel", "Skipped because PostHog has no push channel for this kind of device"),
     ("other_app", "Skipped because they belong to an app no push channel is for"),
@@ -71,9 +71,7 @@ class ImportedPushDevice:
     kind: PushTokenKind = PushTokenKind.TOKEN
     # The app's bundle ID, which an Apple device must match on an Apple channel. An app name doesn't match.
     app_identifier: str = ""
-    # False when notifications are off for the app on this device.
     enabled: bool = True
-    # True when the person unsubscribed from push in the provider.
     opted_out: bool = False
 
 

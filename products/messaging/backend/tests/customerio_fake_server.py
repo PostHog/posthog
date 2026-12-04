@@ -299,7 +299,6 @@ def main() -> None:
     options = parser.parse_args()
     fake = FakeCustomerIO()
     fake.workspace.people = [
-        # People with devices unsubscribe too, so their devices are skipped.
         person(
             number, plan="pro", unsubscribed=number % 10 == int(options.devices), **_devices(number, options.devices)
         )
