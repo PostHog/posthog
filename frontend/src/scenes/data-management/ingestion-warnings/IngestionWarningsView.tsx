@@ -47,6 +47,7 @@ export const WARNING_TYPE_TO_DESCRIPTION: Record<string, string> = {
     event_dropped_person_processing_disabled:
         'Discarded an event that requires person processing, which is turned off for this project',
     cookieless_team_disabled: 'Discarded cookieless event because cookieless tracking is disabled',
+    ai_content_removed: 'Kept an AI event but removed its input, output and tools because it was over the size limit',
     // Emitted by the capture service when it drops events at validation time
     missing_event_name: 'Discarded event with no event name',
     event_name_too_long: 'Discarded event whose name exceeds the length limit',
