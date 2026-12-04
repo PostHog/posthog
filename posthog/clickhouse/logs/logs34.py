@@ -12,7 +12,7 @@ KAFKA_TOPIC = "clickhouse_logs"
 KAFKA_GROUP = "clickhouse-logs-avro-new"
 
 
-def LOGS34_TABLE_SQL():
+def LOGS34_TABLE_SQL() -> str:
     return f"""
 CREATE TABLE IF NOT EXISTS {settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE}.{TABLE_NAME}
 (
@@ -108,7 +108,7 @@ CREATE OR REPLACE TABLE {database}.logs_distributed AS {database}.{table_name} E
     )
 
 
-def WRITABLE_LOGS34_TABLE_SQL():
+def WRITABLE_LOGS34_TABLE_SQL() -> str:
     # The write path for the Kafka MV, hosted on the ingestion nodes: a Distributed table over
     # the logs cluster's `logs34`. The columns are spelled out (rather than `AS logs34`) because
     # `logs34` is not local on the ingestion nodes — only this Distributed front is. Keep the column list
@@ -311,7 +311,9 @@ _AUTH_TYPE_TYPE = "    `auth_type` LowCardinality(String)"
 _SOURCE_PARTITION_TYPES = "    `_source_topic` String,\n    `_source_partition` UInt32"
 
 
-def KAFKA_LOGS34_AVRO_MV_SELECT(*, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True):
+def KAFKA_LOGS34_AVRO_MV_SELECT(
+    *, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True
+) -> str:
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     # The logs consumer removes any incoming `internal-source` or `auth-type` header, so each column holds only a value the consumer set.
     internal_source_column = (
@@ -354,7 +356,7 @@ FROM {db}.{KAFKA_TABLE_NAME}"""
 
 def KAFKA_LOGS34_AVRO_MV(
     to_table: str = TABLE_NAME, *, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True
-):
+) -> str:
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     # `to_table` defaults to `logs34` so the historical migration 0280 (which creates this MV on the
     # logs nodes, where `logs34` is local) keeps working when replayed. Migrations 0305, 0359 and 0361 pass
@@ -522,7 +524,7 @@ AS {LOGS34_TO_PATTERN_BUCKETS_MV_SELECT(internal_source=internal_source)}
 """
 
 
-def KAFKA_LOGS_AVRO_KAFKA_METRICS_MV_SELECT():
+def KAFKA_LOGS_AVRO_KAFKA_METRICS_MV_SELECT() -> str:
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     # Each row counts toward the clickhouse_logs partition and the logs_ingestion partition it came
     # from, because both topics use random partitioning and the lag checkpoint needs both. A row
@@ -551,7 +553,7 @@ FROM
 GROUP BY kafka_partition, kafka_topic"""
 
 
-def KAFKA_LOGS_AVRO_KAFKA_METRICS_MV():
+def KAFKA_LOGS_AVRO_KAFKA_METRICS_MV() -> str:
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     return f"""
 CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.kafka_logs_avro_kafka_metrics_mv TO {db}.logs_kafka_metrics
