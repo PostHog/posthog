@@ -2203,8 +2203,7 @@ def _get_teams_with_ai_credits_for_products(
     trace_id_expr, _ = get_property_string_expr(
         "events", "$ai_trace_id", "'$ai_trace_id'", "properties", use_new_events_schema=use_new
     )
-    # Ingestion strips $ai_output_state from every events table and keeps it only on ai_events,
-    # so the tool calls that make a trace free can only be read from there.
+    # $ai_output_state is stored on ai_events only, so a trace's tool calls can only be read there.
     trace_region_expr = "JSONExtractString(properties, %(region_group_property)s)"
     output_state_expr = "ifNull(output_state, '')"
     customer_team_id_expr, _ = get_property_string_expr(

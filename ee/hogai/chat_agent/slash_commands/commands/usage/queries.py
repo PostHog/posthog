@@ -258,7 +258,7 @@ def get_ai_credits(
                         )
                     ) AS tool_calls,
                     arrayMap(tc -> JSONExtractString(tc, 'name'), tool_calls) AS tool_names
-                -- Ingestion strips $ai_output_state from the events table and keeps it only on ai_events.
+                -- $ai_output_state is stored on ai_events only.
                 FROM {AI_EVENTS_TABLE}
                 PREWHERE
                     team_id = %(team_to_query)s
