@@ -11,7 +11,20 @@ from functools import reduce
 from typing import Any, cast
 from uuid import UUID
 
-from django.db.models import Case, Exists, FloatField, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    FloatField,
+    Max,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTransform, KeyTransformIn
 from django.db.models.functions import Coalesce
 
@@ -30,6 +43,8 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
+    PlatformAlertFacetValue,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertReader,
@@ -167,6 +182,22 @@ def _viewable_objects(
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
     return viewable
+
+
+def configuration_facets(
+    *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
+) -> PlatformAlertFacets:
+    """The count of readable configurations for each value the list filters on."""
+    kinds = dict(
+        _readable(team_id, source_kinds, Q(), reader)
+        .prefetch_related(None)
+        .order_by()
+        .values_list("source_kind")
+        .annotate(count=Count("pk"))
+    )
+    return PlatformAlertFacets(
+        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds))
+    )
 
 
 def list_configurations(
