@@ -11,11 +11,14 @@ import {
     IntegrationsDomainConnectApplyUrlCreateBody,
     IntegrationsEmailPartialUpdateBody,
 } from '../generated/integrations/api'
+import { platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
 import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
 import { HogQLFilters } from './query'
+
+const MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES = 32 * 1024
 
 export const ErrorTrackingPlatformAlertSourceKindSchema = z.literal('error_tracking').default('error_tracking')
 const ErrorTrackingPlatformAlertSourceConfigSchema = z
@@ -31,6 +34,7 @@ const ErrorTrackingPlatformAlertSourceConfigSchema = z
             .strictObject({
                 properties: z
                     .array(z.record(z.string(), z.unknown()))
+                    .max(MAX_ERROR_TRACKING_ALERT_FILTERS)
                     .default([])
                     .describe(
                         'Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.'
@@ -38,8 +42,13 @@ const ErrorTrackingPlatformAlertSourceConfigSchema = z
             })
             .optional(),
     })
+    .refine(
+        (config) =>
+            new TextEncoder().encode(JSON.stringify(config)).byteLength <= MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES,
+        'Alert configuration must be at most 32768 bytes. Use fewer filters or shorter values.'
+    )
     .describe(
-        'Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need.'
+        'Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need.'
     )
 const ErrorTrackingPlatformAlertSettings = {
     source_kind: ErrorTrackingPlatformAlertSourceKindSchema,

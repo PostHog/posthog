@@ -35,11 +35,26 @@ async function invoke(name: string, context: Context, input: unknown): Promise<u
 }
 
 describe('Error tracking platform alert tools', () => {
-    it('creates an issue-grouped native configuration in the active project', async () => {
+    it.each([undefined, 20])('creates an issue-grouped native configuration (filter count: %s)', async (count) => {
+        const sourceConfig = {
+            condition: { triggers: ['issue_created', 'issue_assigned'] },
+            ...(count === undefined
+                ? {}
+                : {
+                      filters: {
+                          properties: Array.from({ length: count }, () => ({
+                              key: 'service',
+                              type: 'event',
+                              operator: 'exact',
+                              value: 'checkout',
+                          })),
+                      },
+                  }),
+        }
         const { context, requests } = contextWith()
         await invoke('error-tracking-platform-alerts-create', context, {
             name: 'Production issue changes',
-            source_config: { condition: { triggers: ['issue_created', 'issue_assigned'] } },
+            source_config: sourceConfig,
             project_id: 'other-project',
         })
         expect(requests).toEqual([
@@ -49,7 +64,7 @@ describe('Error tracking platform alert tools', () => {
                 body: {
                     source_kind: 'error_tracking',
                     name: 'Production issue changes',
-                    source_config: { condition: { triggers: ['issue_created', 'issue_assigned'] } },
+                    source_config: sourceConfig,
                     grouping: { mode: 'by_result_labels', keys: ['issue_id'] },
                 },
             },
@@ -69,14 +84,52 @@ describe('Error tracking platform alert tools', () => {
     })
 
     it.each([
-        { condition: { triggers: ['issue_created'], events: [] } },
-        { condition: { triggers: ['issue_created'] }, filters: { events: [{ id: 'legacy-event' }] } },
-        {
-            condition: { triggers: ['issue_created'] },
-            filters: { properites: [{ key: 'service', value: 'checkout' }] },
-        },
-        { condition: { triggers: ['issue_created'] }, properties: [] },
-    ])('refuses malformed configuration keys instead of stripping constraints: %j', async (sourceConfig) => {
+        ['condition key', { condition: { triggers: ['issue_created'], events: [] } }],
+        [
+            'legacy filters',
+            { condition: { triggers: ['issue_created'] }, filters: { events: [{ id: 'legacy-event' }] } },
+        ],
+        [
+            'misspelled filters',
+            {
+                condition: { triggers: ['issue_created'] },
+                filters: { properites: [{ key: 'service', value: 'checkout' }] },
+            },
+        ],
+        ['misplaced filters', { condition: { triggers: ['issue_created'] }, properties: [] }],
+        [
+            'too many filters',
+            {
+                condition: { triggers: ['issue_created'] },
+                filters: {
+                    properties: Array.from({ length: 21 }, () => ({
+                        key: 'service',
+                        type: 'event',
+                        operator: 'exact',
+                        value: 'checkout',
+                    })),
+                },
+            },
+        ],
+        [
+            'large config',
+            {
+                condition: { triggers: ['issue_created'] },
+                filters: {
+                    properties: [{ key: 'service', type: 'event', operator: 'exact', value: 'a'.repeat(32768) }],
+                },
+            },
+        ],
+        [
+            'large UTF-8 config',
+            {
+                condition: { triggers: ['issue_created'] },
+                filters: {
+                    properties: [{ key: 'service', type: 'event', operator: 'exact', value: '😀'.repeat(8192) }],
+                },
+            },
+        ],
+    ])('refuses invalid configuration before making requests: %s', async (_label, sourceConfig) => {
         for (const name of ['error-tracking-platform-alerts-create', 'error-tracking-platform-alerts-partial-update']) {
             const { context, requests } = contextWith()
             await expect(

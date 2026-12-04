@@ -58,6 +58,9 @@ Target the alert flag by project group ID so local flag evaluation can enable re
 Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
 The `error-tracking-platform-alerts-*` MCP tools manage platform-backed alert configurations and their direct destinations.
+These tools retain call metrics but omit argument, result, and span payload capture, including calls routed through exec.
+Native Error tracking source configurations allow at most 20 property filters and 32 KiB of compact UTF-8 JSON.
+The platform validates these limits on create and source-config updates, and the evaluator validates stored configurations before compiling their filters. Legacy HogFunction filters are unchanged.
 They use the same `platform-alerts-source-error-tracking` flag and require both alert and Error tracking API scopes.
 The Error tracking flag alone opens this source's configuration and destination APIs; the global platform or warehouse flag is not required.
 Create the configuration first, then attach Slack, Microsoft Teams, Discord, or an HTTPS webhook. Creating a configuration alone sends no notification.

@@ -585,6 +585,7 @@
                                 "properties": {
                                     "default": [],
                                     "description": "Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.",
+                                    "maxItems": 20,
                                     "type": "array",
                                     "items": {
                                         "type": "object",
@@ -600,7 +601,7 @@
                     },
                     "required": ["condition"],
                     "additionalProperties": false,
-                    "description": "Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need."
+                    "description": "Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need."
                 },
                 "cooldown_minutes": {
                     "description": "Minimum minutes between notifications for the same issue. 0 means no cooldown.",
@@ -762,6 +763,7 @@
                                 "properties": {
                                     "default": [],
                                     "description": "Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.",
+                                    "maxItems": 20,
                                     "type": "array",
                                     "items": {
                                         "type": "object",
@@ -777,7 +779,7 @@
                     },
                     "required": ["condition"],
                     "additionalProperties": false,
-                    "description": "Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need."
+                    "description": "Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need."
                 },
                 "cooldown_minutes": {
                     "description": "Minimum minutes between notifications for the same issue. 0 means no cooldown.",

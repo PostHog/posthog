@@ -43,7 +43,7 @@
         },
         "source_config": {
             "additionalProperties": false,
-            "description": "Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need.",
+            "description": "Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need.",
             "properties": {
                 "condition": {
                     "additionalProperties": false,
@@ -75,6 +75,7 @@
                                 },
                                 "type": "object"
                             },
+                            "maxItems": 20,
                             "type": "array"
                         }
                     },

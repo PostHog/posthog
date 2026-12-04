@@ -380,6 +380,15 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     PRESIGNED_UPLOAD_TOOL_NAME,
     FIVETRAN_UPLOAD_TOOL_NAME,
     ...CREDENTIAL_ISSUING_TOOL_NAMES,
+    // Alert filters and destination URLs can hold credentials outside secret-named fields.
+    'error-tracking-platform-alerts-create',
+    'error-tracking-platform-alerts-list',
+    'error-tracking-platform-alerts-retrieve',
+    'error-tracking-platform-alerts-partial-update',
+    'error-tracking-platform-alerts-delete',
+    'error-tracking-platform-alerts-destinations-create',
+    'error-tracking-platform-alerts-destinations-list',
+    'error-tracking-platform-alerts-destinations-delete',
 ])
 
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
