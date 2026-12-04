@@ -1,4 +1,5 @@
 import { objectsEqual } from 'lib/utils/objects'
+import { sanitizeInputs } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
 
 import { CyclotronJobInputSchemaType, CyclotronJobInputType } from '~/types'
 
@@ -53,13 +54,17 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
 
 const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(value) && value.length === 0)
 
-export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
-    const inputs = step.config.inputs ?? {}
+export function droppedSlackSettings(
+    step: SlackStep,
+    mode: SlackRecipientMode,
+    inputsSchema: CyclotronJobInputSchemaType[]
+): string[] {
+    const inputs = sanitizeInputs({ inputs_schema: inputsSchema, inputs: step.config.inputs })
+    const kept = switchSlackStep(step, mode).config.inputs ?? {}
     return inputsSchema
-        .filter(({ key }) => !SHARED_INPUT_KEYS.includes(key))
         .filter(({ key, default: defaultValue }) => {
             const value = inputs[key]?.value
-            return isSet(value) && !objectsEqual(value, defaultValue)
+            return !(key in kept) && isSet(value) && !objectsEqual(value, defaultValue)
         })
         .map(({ key, label }) => label || key)
 }

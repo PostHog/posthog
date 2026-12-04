@@ -445,13 +445,23 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
     }
 
-    it('switches a Slack step without an output to a team member on one click and saves it with its message', async () => {
+    async function confirmSwitch(dropped: string): Promise<void> {
+        expect(
+            await screen.findByText(`Switching removes ${dropped} from this step. The workspace and message stay.`)
+        ).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+    }
+
+    it('asks before a switch drops the channel, saves nothing until confirmed, then switches and saves the message', async () => {
         useMocks(slackStepMocks())
         await renderChannelStep()
         await waitForSwitchEnabled()
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+        await confirmSwitch('Channel to post to')
 
         expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
         expect(screen.queryByText(/Template not found/)).not.toBeInTheDocument()
@@ -468,6 +478,87 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         ])
     }, 20000)
 
+    it('keeps the channel and saves nothing when the switch is cancelled', async () => {
+        useMocks(slackStepMocks())
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
+    }, 20000)
+
+    it('asks again when the step changes while the switch waits for an answer, and keeps the change', async () => {
+        useMocks(slackStepMocks())
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        act(() =>
+            logic.actions.setWorkflowAction(
+                SLACK_NODE_ID,
+                channelStep(undefined, 'C123', 'Edited while asking') as Parameters<
+                    typeof logic.actions.setWorkflowAction
+                >[1]
+            )
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        await confirmSwitch('Channel to post to')
+        await jest.advanceTimersByTimeAsync(3500)
+
+        await waitFor(() =>
+            expect(savedSlackSteps().at(-1)).toMatchObject({
+                config: {
+                    template_id: 'template-posthog-slack-dm-team-member',
+                    inputs: { text: { value: 'Edited while asking' } },
+                },
+            })
+        )
+    }, 20000)
+
+    it('switches a Slack step with an empty channel to a team member on one click', async () => {
+        useMocks(slackStepMocks({ slackSteps: [channelStep(undefined, '')] }))
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+
+        expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
+        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
+        await jest.advanceTimersByTimeAsync(3500)
+        await waitFor(() => expect(savedWorkflows).toHaveLength(1))
+        expect(savedSlackSteps()).toMatchObject([{ config: { template_id: 'template-posthog-slack-dm-team-member' } }])
+    }, 20000)
+
+    it('keeps the Send to switch disabled while a team member step loads its own template', async () => {
+        const teamMemberTemplate = gate()
+        useMocks(
+            slackStepMocks({
+                slackSteps: [savedTeamMemberStep(SLACK_NODE_ID)],
+                teamMemberTemplateStatus: teamMemberTemplate.answered,
+            })
+        )
+        renderSlackStep()
+        await waitFor(() => expect(sendToOption('Channel')).toHaveAttribute('aria-disabled', 'true'), {
+            timeout: 5000,
+        })
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Channel'))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(savedWorkflows).toEqual([])
+        expect(screen.queryByText(/Channel to post to/)).not.toBeInTheDocument()
+    }, 20000)
+
     it('switches a team member step to a channel and saves its workspace and message without the default blocks', async () => {
         useMocks(slackStepMocks({ slackSteps: [savedTeamMemberStep(SLACK_NODE_ID)] }))
         renderSlackStep()
@@ -476,6 +567,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Channel'))
+        await confirmSwitch('Team member')
 
         expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
         await jest.advanceTimersByTimeAsync(3500)
@@ -502,6 +594,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Channel'))
+        await confirmSwitch('Team member')
 
         expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
         expect(screen.queryByText('Send to')).not.toBeInTheDocument()
@@ -520,6 +613,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Channel'))
+        await confirmSwitch('Team member')
 
         expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
         await jest.advanceTimersByTimeAsync(3500)
@@ -551,6 +645,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         await waitForSwitchEnabled()
         jest.useFakeTimers()
         fireEvent.click(sendToOption('Team member'))
+        await confirmSwitch('Channel to post to')
 
         expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
         await jest.advanceTimersByTimeAsync(3500)
@@ -598,6 +693,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         await waitForSwitchEnabled()
         jest.useFakeTimers()
         fireEvent.click(sendToOption('Team member'))
+        await confirmSwitch('Channel to post to')
 
         expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
         await jest.advanceTimersByTimeAsync(3500)

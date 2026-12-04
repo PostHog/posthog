@@ -5812,22 +5812,29 @@ export const workflowLogic = kea<workflowLogicType>([
                 )
                 return
             }
-            if (!values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
+            const sourceTemplate = values.hogFunctionTemplatesById[step.config.template_id]
+            if (!sourceTemplate || !values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
                 return
             }
-            const switchStep = (): void => actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
-            const dropped = droppedSlackSettings(
-                step,
-                values.hogFunctionTemplatesById[step.config.template_id]?.inputs_schema ?? []
-            )
+            const dropped = droppedSlackSettings(step, mode, sourceTemplate.inputs_schema ?? [])
             if (dropped.length === 0) {
-                switchStep()
+                actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
                 return
             }
             LemonDialog.open({
                 title: mode === 'team_member' ? 'Switch to a team member?' : 'Switch to a channel?',
                 description: `Switching removes ${dropped.join(', ')} from this step. The workspace and message stay.`,
-                primaryButton: { children: 'Switch', onClick: switchStep },
+                primaryButton: {
+                    children: 'Switch',
+                    onClick: () => {
+                        const current = values.workflow.actions.find((action) => action.id === actionId)
+                        if (objectsEqual(current, step)) {
+                            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+                        } else {
+                            actions.switchSlackRecipientMode(actionId, mode)
+                        }
+                    },
+                },
                 secondaryButton: { children: 'Cancel' },
             })
         },

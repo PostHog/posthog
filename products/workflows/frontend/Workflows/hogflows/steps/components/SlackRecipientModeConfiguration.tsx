@@ -8,7 +8,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { workflowLogic } from '../../../workflowLogic'
-import { SlackRecipientMode, TEMPLATE_ID_BY_MODE, savesOutput } from '../slackRecipientMode'
+import { SlackRecipientMode, TEMPLATE_ID_BY_MODE, savesOutput, slackRecipientMode } from '../slackRecipientMode'
 
 export function SlackRecipientModeConfiguration({
     actionId,
@@ -25,22 +25,25 @@ export function SlackRecipientModeConfiguration({
     const visible = !!featureFlags[FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION] || mode === 'team_member'
     const otherMode: SlackRecipientMode = mode === 'channel' ? 'team_member' : 'channel'
     const otherTemplateId = TEMPLATE_ID_BY_MODE[otherMode]
+    const currentTemplateId = TEMPLATE_ID_BY_MODE[mode]
 
     useEffect(() => {
         if (visible && !hogFunctionTemplateListLoading) {
             loadHogFunctionTemplateOnce(otherTemplateId)
+            loadHogFunctionTemplateOnce(currentTemplateId)
         }
-    }, [visible, otherTemplateId, hogFunctionTemplateListLoading, loadHogFunctionTemplateOnce])
+    }, [visible, otherTemplateId, currentTemplateId, hogFunctionTemplateListLoading, loadHogFunctionTemplateOnce])
 
     if (!visible) {
         return null
     }
 
-    const disabledReason = hogFunctionTemplatesById[otherTemplateId]
+    const missingTemplateId = [otherTemplateId, currentTemplateId].find((id) => !hogFunctionTemplatesById[id])
+    const disabledReason = !missingTemplateId
         ? undefined
-        : hogFunctionTemplateLoading(otherTemplateId)
+        : hogFunctionTemplateLoading(missingTemplateId)
           ? 'Loading…'
-          : `${otherMode === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
+          : `${slackRecipientMode(missingTemplateId) === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
 
     const switchable =
         !disabledReason && !savesOutput(workflow.actions.find((action) => action.id === actionId)?.output_variable)

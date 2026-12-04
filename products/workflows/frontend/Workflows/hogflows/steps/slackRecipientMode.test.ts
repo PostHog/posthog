@@ -117,7 +117,7 @@ describe('droppedSlackSettings', () => {
             text: 'Ticket needs you',
         })
 
-        expect(droppedSlackSettings(step, [...CHANNEL_SCHEMA])).toEqual(['Channel to post to'])
+        expect(droppedSlackSettings(step, 'team_member', [...CHANNEL_SCHEMA])).toEqual(['Channel to post to'])
     })
 
     it('names every edited channel setting, in the order the step shows them', () => {
@@ -129,7 +129,7 @@ describe('droppedSlackSettings', () => {
             thread_ts: '{variables.slack_ts}',
         })
 
-        expect(droppedSlackSettings(step, [...CHANNEL_SCHEMA])).toEqual([
+        expect(droppedSlackSettings(step, 'team_member', [...CHANNEL_SCHEMA])).toEqual([
             'Channel to post to',
             'Emoji icon',
             'Blocks',
@@ -141,8 +141,19 @@ describe('droppedSlackSettings', () => {
         ['a fresh channel step', { slack_workspace: 7, icon_emoji: ':hedgehog:', text: 'Hi' }],
         ['a blank channel and thread', { channel: '  ', thread_ts: '' }],
         ['a plain-text step with no blocks', { channel: null, blocks: [] }],
+        ['Blocks cleared in the editor and not yet saved', { blocks: '[]' }],
+        [
+            'default Blocks retyped in the editor',
+            { blocks: JSON.stringify([{ type: 'section', text: { text: 'Hi' } }]) },
+        ],
     ])('names nothing for %s', (_, inputs) => {
-        expect(droppedSlackSettings(stepWith('template-slack', inputs), [...CHANNEL_SCHEMA])).toEqual([])
+        expect(droppedSlackSettings(stepWith('template-slack', inputs), 'team_member', [...CHANNEL_SCHEMA])).toEqual([])
+    })
+
+    it('names Blocks edited in the editor and not yet saved', () => {
+        const step = stepWith('template-slack', { blocks: '[{"type": "divider"}]' })
+
+        expect(droppedSlackSettings(step, 'team_member', [...CHANNEL_SCHEMA])).toEqual(['Blocks'])
     })
 
     it('names the recipient a switch to a channel would drop, but not the message it keeps', () => {
@@ -152,13 +163,13 @@ describe('droppedSlackSettings', () => {
             text: 'Edited',
         })
 
-        expect(droppedSlackSettings(step, [...TEAM_MEMBER_SCHEMA])).toEqual(['Team member'])
+        expect(droppedSlackSettings(step, 'channel', [...TEAM_MEMBER_SCHEMA])).toEqual(['Team member'])
     })
 
     it('names nothing for a team member step without a recipient', () => {
         const step = stepWith('template-posthog-slack-dm-team-member', { slack_workspace: 7, recipient: '' })
 
-        expect(droppedSlackSettings(step, [...TEAM_MEMBER_SCHEMA])).toEqual([])
+        expect(droppedSlackSettings(step, 'channel', [...TEAM_MEMBER_SCHEMA])).toEqual([])
     })
 })
 
