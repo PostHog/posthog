@@ -515,6 +515,15 @@ class _Rewriter(CloningVisitor):
             return Blocker.DATE_RANGE_TOO_LONG
         return None
 
+    def _note_as_served(
+        self, result: LazyComputationResult, query: _CountQuery, jobs: _JobRange, stored_until: datetime
+    ) -> None:
+        settled_seconds = self.request.as_served_settled_seconds
+        if settled_seconds is None:
+            return
+        as_served, _ = _stored_without_building(result, jobs, stored_until, settled_seconds)
+        self.request.as_served_until.append(as_served.until if as_served.until > query.lower else None)
+
     def _build_deadline(self) -> float | None:
         deadlines = [self.request.deadline]
         budget = compilation_budget.get()
@@ -580,11 +589,7 @@ class _Rewriter(CloningVisitor):
             # The first call only looks for stored values, so a query that finds them all builds no
             # database, and a build makes one database for all of its windows.
             result = ensure(run_inserts=False)
-            if self.request.as_served_settled_seconds is not None:
-                as_served, _ = _stored_without_building(
-                    result, jobs, stored_until, self.request.as_served_settled_seconds
-                )
-                self.request.as_served_until.append(as_served.until if as_served.until > query.lower else None)
+            self._note_as_served(result, query, jobs, stored_until)
             if not result.ready and self.request.build_on_miss:
                 result = ensure(run_inserts=True, database=_insert_database(team))
         finally:
