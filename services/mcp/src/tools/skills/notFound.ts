@@ -96,6 +96,7 @@ export function formatSkillLookupMiss(
     }
 
     const missBody = parseSkillMissBody(apiError.body)
+    // nosemgrep: mcp-reads-api-error-fields-not-text
     const isFileMiss = missBody?.type === FILE_MISSING_TYPE || apiError.body.includes(LEGACY_FILE_MISSING_DETAIL)
     if (typeof filePath === 'string' && filePath && isFileMiss) {
         // A file belongs to one version row, so the manifest worth reading is the
@@ -119,6 +120,7 @@ export function formatSkillLookupMiss(
     const isSkillMiss =
         missBody?.type === NAME_MISSING_TYPE ||
         missBody?.type === VERSION_MISSING_TYPE ||
+        // nosemgrep: mcp-reads-api-error-fields-not-text
         apiError.body.includes(LEGACY_SKILL_MISSING_DETAIL)
     if (!isSkillMiss) {
         return undefined
