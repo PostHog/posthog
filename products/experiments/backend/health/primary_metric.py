@@ -4,6 +4,7 @@ from posthog.exceptions_capture import capture_exception
 
 from products.experiments.backend.health.context import PrimaryMetric
 from products.experiments.backend.health.metric_windows import window_seconds_of
+from products.experiments.backend.hogql_queries.utils import FrequentistSettings
 from products.experiments.backend.logic.result_stats import MetricResultStats
 from products.experiments.backend.metric_calculation.config import (
     build_primary_calculation_configs,
@@ -36,6 +37,7 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
     metric_type = calculation_config.definition.get("metric_type")
     store = MetricResultStore(experiment_id=experiment.id)
     response = store.current_response(calculation_config)
+    stats = calculation_config.settings.stats
     return PrimaryMetric(
         name=calculation_metric_name(experiment, calculation_config),
         is_funnel=metric_type == "funnel",
@@ -49,6 +51,7 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
         window_seconds=window_seconds_of(calculation_config.definition) or 0,
         exposures=_exposures(response),
         significance=store.significance_history(calculation_config) if response is not None else None,
+        sequential_testing=isinstance(stats, FrequentistSettings) and stats.sequential_testing_enabled,
     )
 
 

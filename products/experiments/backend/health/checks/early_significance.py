@@ -5,6 +5,9 @@ functions, no I/O.
 On a small sample, a difference that reaches significance by chance is larger than the real one, so such a result often
 shrinks or goes away as more users arrive. A large difference is reliable on a small sample too, so the check compares
 the observed difference with the smallest one the sample can detect, by the running-time estimate's formula.
+
+Sequential testing keeps a significant result valid at any sample, so "wait for the planned sample" doesn't apply to it,
+and the formula sizes a fixed-horizon test, not a sequential one. The check skips such an experiment.
 """
 
 from posthog.dataclasses import frozen
@@ -42,6 +45,7 @@ BELOW_DETECTABLE_EFFECT = "below_detectable_effect"
 # products/experiments/frontend/constants.ts). Keep the two in step, so that the note never names a result the page hides.
 MIN_SAMPLES_FOR_RESULTS = 50
 FUNNEL_ONLY = "Runs on funnel primary metrics only"
+NOT_WITH_SEQUENTIAL_TESTING = "Doesn't run with sequential testing, which allows a decision before the planned sample"
 
 
 @frozen
@@ -106,6 +110,8 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
         return not_checked(PRIMARY_METRIC_UNREADABLE)
     if not metric.is_funnel:
         return not_applicable(FUNNEL_ONLY)
+    if metric.sequential_testing:
+        return not_applicable(NOT_WITH_SEQUENTIAL_TESTING)
     result, samples = metric.result, metric.samples
     if result is None or samples is None:
         return not_applicable(NEEDS_PRIMARY_METRIC_RESULTS)
@@ -151,9 +157,14 @@ def early_significance(ctx: HealthContext) -> CheckOutcome:
                 f'"{metric.name}", which is significant.',
                 f"With {samples:,} users so far, the experiment can reliably detect differences of about "
                 f"{comparison.detectable:.0f}% or more, so this difference may shrink or go away as more users arrive.",
+                "Each time you check a running experiment, random noise gets another chance to look like a real "
+                "result.",
                 f"The running time estimate needs about {planned_samples:,} users to detect a "
                 f"{metric.target.minimum_detectable_effect:g}% difference.",
                 "Wait for that sample before you decide.",
+                "Next time, if you want to check results while an experiment runs, use the Frequentist method with "
+                "sequential testing. It keeps the chance of a false alarm where your confidence level sets it, "
+                "however often you look, but needs more users to show a small difference.",
             ]
         ),
         evidence={

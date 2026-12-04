@@ -328,6 +328,10 @@ class PrimaryMetric:
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
+    # Whether the analysis uses the Frequentist method with sequential testing, from the experiment or the project
+    # default. Its significance stays valid however often someone looks, so a result can be acted on before the
+    # planned sample.
+    sequential_testing: bool = False
 
     @property
     def data_until(self) -> datetime | None:

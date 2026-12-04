@@ -61,6 +61,7 @@ def _context(
     planned_samples: int | None = 3201,
     current_samples: int | None = None,
     variances: dict[str, ComparisonVariance] | None = None,
+    sequential_testing: bool = False,
     **changes: Any,
 ) -> HealthContext:
     control_samples, control_conversions = baseline
@@ -92,6 +93,7 @@ def _context(
             variances=variances or {},
         ),
         result=result,
+        sequential_testing=sequential_testing,
     )
     return replace(RUNNING_CONTEXT, primary_metric=metric, **changes)
 
@@ -183,6 +185,11 @@ class TestEarlySignificance(TestCase):
                         result=None,
                     ),
                 ),
+                Status.NOT_APPLICABLE,
+            ),
+            (
+                "sequential_testing",
+                _context([("test", 1000, 0.2, True)], sequential_testing=True),
                 Status.NOT_APPLICABLE,
             ),
             ("under_50_users", _context([("test", 20, 0.2, True)], baseline=(20, 2)), Status.NOT_APPLICABLE),
@@ -282,25 +289,8 @@ class TestEarlySignificanceFromStoredResults(BaseTest):
     ) -> None:
         if team_effect is not None:
             TeamExperimentsConfig.objects.create(team=self.team, default_minimum_detectable_effect=team_effect)
-        flag = FeatureFlag.objects.create(
-            team=self.team,
-            key="checkout-flag",
-            created_by=self.user,
-            filters={
-                "groups": [{"properties": [], "rollout_percentage": 100}],
-                "multivariate": {
-                    "variants": [
-                        {"key": "control", "rollout_percentage": 50},
-                        {"key": "test", "rollout_percentage": 50},
-                    ]
-                },
-            },
-        )
         launched_at = timezone.now() - timedelta(days=3)
-        experiment = Experiment.objects.create(
-            team=self.team,
-            name="checkout",
-            feature_flag=flag,
+        experiment = self._launched_experiment(
             start_date=launched_at,
             metrics=[] if shared else [{**FUNNEL, "uuid": "checkout-funnel"}],
             running_time_calculation=running_time_calculation,
@@ -360,3 +350,36 @@ class TestEarlySignificanceFromStoredResults(BaseTest):
             self.assertIn('"Checkout funnel"' if shared else '"purchase conversion"', finding.detail)
         primary = load_primary_metric(experiment, team_config=team_experiments_configs([self.team.id])[self.team.id])
         self.assertEqual(primary.exposures if primary else None, 2000 if under_current_key else None)
+
+    @parameterized.expand([("frequentist", True), ("bayesian", False)])
+    def test_reads_sequential_testing_from_the_project_default(self, method: str, expected: bool) -> None:
+        TeamExperimentsConfig.objects.create(team=self.team, default_sequential_testing_enabled=True)
+        experiment = self._launched_experiment(
+            metrics=[{**FUNNEL, "uuid": "checkout-funnel"}], stats_config={"method": method}
+        )
+
+        primary = load_primary_metric(experiment, team_config=team_experiments_configs([self.team.id])[self.team.id])
+
+        self.assertEqual(primary.sequential_testing if primary else None, expected)
+
+    def _launched_experiment(self, **fields: Any) -> Experiment:
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="checkout-flag",
+            created_by=self.user,
+            filters={
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "rollout_percentage": 50},
+                        {"key": "test", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        )
+        return Experiment.objects.create(
+            team=self.team,
+            name="checkout",
+            feature_flag=flag,
+            **{"start_date": timezone.now() - timedelta(days=3), **fields},
+        )
