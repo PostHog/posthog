@@ -438,6 +438,13 @@ if [[ $xdb_status -ne 0 && "$xdb_out" == *"relative path"* && "$xdb_out" != *SAN
 else
     die "a relative xcrun_db did not stop the sandbox: $xdb_out"
 fi
+xdb_out="$(xcrun_db="$xdb_dir/q\"uote.db" $SANDBOX 'echo SANDBOX_RAN' 2>&1)"
+xdb_status=$?
+if [[ $xdb_status -ne 0 && "$xdb_out" == *"cannot go in the profile"* && "$xdb_out" != *SANDBOX_RAN* ]]; then
+    pass "an unrenderable xcrun_db stops the sandbox from running"
+else
+    die "an unrenderable xcrun_db did not stop the sandbox: $xdb_out"
+fi
 
 # Included global git config files, in a throwaway HOME: each file, every directory
 # and symlink on the way, and missing targets stay write-blocked, whatever their

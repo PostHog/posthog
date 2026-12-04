@@ -271,6 +271,13 @@ if [[ -n "$gitcfg_unprotected" ]]; then
     printf '❌ dev sandbox: cannot protect these git config files, so it will not run:\n%sFix them, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$gitcfg_unprotected" >&2
     exit 1
 fi
+# Same for the xcrun_db file: a path the profile cannot hold must stop the run.
+for _a in ${xcrun_env_deny[@]+"${xcrun_env_deny[@]}"}; do
+    if unrenderable_path "$_a"; then
+        printf '❌ dev sandbox: xcrun_db=%s cannot go in the profile, so it will not run.\nFix it, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$xcrun_db" >&2
+        exit 1
+    fi
+done
 
 # The profile write-denies the repo's own git config by PROJECT/MAINREPO literal,
 # which reaches neither a worktree's real gitdir (it lives under the MAIN repo, at
