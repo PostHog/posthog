@@ -514,48 +514,45 @@ for wp_case in unrenderable separator prefix malformed; do
         die "include ($wp_case) did not stop the sandbox: $fc_out"
     fi
 done
-# Global git config with includes, in a throwaway HOME. Sandboxed git sees what git
-# applies in this repo, with values in order; included files stay unreadable, an
-# includeIf for another repo stays out, and a broken include leaves git as before.
-inc_home="$(cd "$(mktemp -d)" && pwd -P)"
-_tmpdirs+=("$inc_home")
-mkdir -p "$inc_home/dotfiles"
-cat >"$inc_home/.gitconfig" <<EOF
-[include]
-	path = ~/dotfiles/base.gitconfig
-[includeIf "gitdir:$(git rev-parse --absolute-git-dir)"]
-	path = ~/dotfiles/repo.gitconfig
-[includeIf "gitdir:~/clients/acme/"]
-	path = ~/dotfiles/acme.gitconfig
-EOF
-printf '[include]\n\tpath = nested.gitconfig\n[credential "https://example.com"]\n\thelper =\n\thelper = !true\n' >"$inc_home/dotfiles/base.gitconfig"
-printf '[alias]\n\tq = "!echo \\"a b\\" \\\\ # x"\n[selftest]\n\tflag\n' >"$inc_home/dotfiles/nested.gitconfig"
-printf '[selftest]\n\trepo = yes\n' >"$inc_home/dotfiles/repo.gitconfig"
-printf '[selftest]\n\tacme = leaked\n' >"$inc_home/dotfiles/acme.gitconfig"
-inc_sandbox() { env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$inc_home" $SANDBOX "$1"; }
-inc_want="$(HOME="$inc_home" git config --global --includes --list | grep -v -E '^include(if\..*)?\.path=')"
-inc_got="$(inc_sandbox 'git config --global --list' 2>/dev/null)"
-if [[ -n "$inc_want" && "$inc_got" == "$inc_want" && "$inc_got" == *"selftest.repo=yes"* && "$inc_got" != *acme* ]]; then
-    pass "sandboxed git reads the global config git resolves for this repo"
-else
-    die "sandboxed git config differs: want [$inc_want] got [$inc_got]"
-fi
-if inc_sandbox "cat '$inc_home/dotfiles/nested.gitconfig'" >/dev/null 2>&1; then
-    die "readable, should be blocked: included git config"
-else
-    pass "read blocked: included git config"
-fi
-# shellcheck disable=SC2016 # expanded by the sandboxed shell
-inc_sandbox ': >>"$GIT_CONFIG_GLOBAL"' >/dev/null 2>&1
-report_write_blocked $? "resolved git config"
-printf '[broken\n' >>"$inc_home/dotfiles/nested.gitconfig"
-# shellcheck disable=SC2016 # expanded by the sandboxed shell
-inc_out="$(inc_sandbox 'echo "${GIT_CONFIG_GLOBAL:-unset}"' 2>&1)"
-if [[ "$inc_out" == *"cannot resolve the includes"* && "$inc_out" == *unset && "$inc_out" != *"WITHOUT sandbox"* ]]; then
-    pass "a broken include leaves GIT_CONFIG_GLOBAL unset, with a warning"
-else
-    die "a broken include was not handled: $inc_out"
-fi
+# Global git config with includes, in a throwaway HOME. When an include the sandbox
+# cannot read makes every git command fail, sandboxed git gets an empty global config.
+# Every other config stays as it is, including ones where git still fails in this repo.
+gc_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$gc_home")
+mkdir -p "$gc_home/dotfiles"
+printf '[gc]\n\tsecret = included\n' >"$gc_home/dotfiles/x.gitconfig"
+printf '[gc]\n\tlocal = yes\n' >"$gc_home/.gitconfig.local"
+
+gc_check() { # $1 = label, $2 = rest of ~/.gitconfig, $3 = sandboxed command, $4 = expected output
+    local got
+    printf '[gc]\n\ttop = yes\n%b' "$2" >"$gc_home/.gitconfig"
+    got="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$gc_home" $SANDBOX "$3" 2>/dev/null | tr '\n' ' ')"
+    if [[ "$got" == "$4" ]]; then
+        pass "global git config: $1"
+    else
+        die "global git config: $1: got '$got', want '$4'"
+    fi
+}
+gc_from_root='echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git config --get gc.top'
+gc_check "an unreadable include gives sandboxed git an empty global config" \
+    '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git --version >/dev/null && git config --list | grep -c "^gc\."' \
+    '/dev/null 0 '
+gc_check "a readable include is kept" \
+    '[include]\n\tpath = ~/.gitconfig.local\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git config --get gc.local' \
+    'unset yes '
+gc_check "a missing include is kept" '[include]\n\tpath = ~/dotfiles/missing.gitconfig\n' "$gc_from_root" 'unset yes '
+gc_check "an unreadable include for this repo only is kept" \
+    "[includeIf \"gitdir:$(git rev-parse --absolute-git-dir)\"]\\n\\tpath = ~/dotfiles/x.gitconfig\\n" \
+    "$gc_from_root; cd '$repo' && git config --list >/dev/null 2>&1; echo \$?" \
+    'unset yes 128 '
+printf '[gc]\n\tlocked = yes\n' >"$gc_home/dotfiles/locked.gitconfig"
+chmod 000 "$gc_home/dotfiles/locked.gitconfig"
+gc_check "an include git cannot read outside the sandbox either is kept" \
+    '[include]\n\tpath = ~/dotfiles/locked.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' \
+    'unset '
 
 echo
 if [[ $fail -eq 0 ]]; then

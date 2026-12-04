@@ -85,8 +85,7 @@ unrenderable_path() { # $1 = path
 # Global git config files: the three the base profile names, the ones GIT_CONFIG_GLOBAL
 # and XDG_CONFIG_HOME select, and every file they include. Git outside the sandbox runs
 # what they set (core.fsmonitor, core.hooksPath), so sandboxed code must not change them. Seatbelt matches physical paths, so every
-# entry on the way to each file is write-denied, a missing one too. Sandboxed git
-# reads none of the included files (see flatten_gitcfg).
+# entry on the way to each file is write-denied, a missing one too.
 gitcfg_targets=()     # read-allowed: the top-level config files and the symlinks to them
 gitcfg_chain=()       # write-denied: every entry on the way to each config file
 gitcfg_unprotected="" # config files that cannot be protected, one per line
@@ -265,82 +264,7 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
 done
 
-# Sandboxed git cannot read included global config files. Git outside the sandbox
-# resolves the includes for this repo into one file, which sandboxed git reads through
-# GIT_CONFIG_GLOBAL, so no included file is readable. On failure it stays unset and
-# git fails as before. libgit2 (cargo) ignores GIT_CONFIG_GLOBAL.
-gitcfg_flat=""
-flatten_gitcfg() {
-    local -a sources
-    local repo_gitdir raw kept flat check entry key value rest section sub name hash
-    if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
-        sources=("$GIT_CONFIG_GLOBAL")
-    else
-        sources=("$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config")
-    fi
-    # Skip git when no config mentions an include.
-    /usr/bin/grep -qis 'include' "${sources[@]}" || return 0
-
-    repo_gitdir="${gitdir:-$project/.git}"
-    raw="$(mktemp "$tmpdir/posthog-dev-sandbox-gitcfg.XXXXXX")" || return 1
-    kept="$raw.kept" check="$raw.check" flat="$raw.flat"
-    # GIT_DIR pins the repo. Its config, .git and commondir are write-denied, so
-    # sandboxed code cannot change which includeIf conditions match.
-    if ! (cd / && exec env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_WORK_TREE -u GIT_COMMON_DIR \
-        GIT_DIR="$repo_gitdir" GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=/ \
-        /usr/bin/git config --global --includes --null --list) >"$raw" 2>/dev/null; then
-        rm -f "$raw"
-        echo "⚠️  dev sandbox: git cannot resolve the includes in your global git config, so git inside the sandbox cannot read them" >&2
-        return 1
-    fi
-
-    # One header per entry keeps git's value order (an empty credential.helper resets the list).
-    : >"$kept"
-    : >"$flat"
-    while IFS= read -r -d '' entry; do
-        key="${entry%%$'\n'*}"
-        case "$key" in
-            include.path | includeif.*.path) continue ;; # git has already applied them
-        esac
-        printf '%s\0' "$entry" >>"$kept"
-        section="${key%%.*}" rest="${key#*.}"
-        name="${rest##*.}"
-        sub=""
-        [[ "$rest" == *.* ]] && sub="${rest%.*}"
-        if [[ -n "$sub" ]]; then
-            sub="${sub//\\/\\\\}"
-            printf '[%s "%s"]\n' "$section" "${sub//\"/\\\"}" >>"$flat"
-        else
-            printf '[%s]\n' "$section" >>"$flat"
-        fi
-        if [[ "$entry" != *$'\n'* ]]; then
-            printf '\t%s\n' "$name" >>"$flat" # no value: git reads it as true
-            continue
-        fi
-        value="${entry#*$'\n'}"
-        value="${value//\\/\\\\}"
-        value="${value//\"/\\\"}"
-        value="${value//$'\n'/\\n}"
-        value="${value//$'\t'/\\t}"
-        printf '\t%s = "%s"\n' "$name" "$value" >>"$flat"
-    done <"$raw"
-
-    # Git must read back exactly the entries it resolved.
-    if ! /usr/bin/git config --file "$flat" --null --list >"$check" 2>/dev/null || ! /usr/bin/cmp -s "$check" "$kept"; then
-        rm -f "$raw" "$kept" "$check" "$flat"
-        echo "⚠️  dev sandbox: cannot copy your global git config for the sandbox, so git inside it cannot read its includes" >&2
-        return 1
-    fi
-    # Named by content so concurrent launches share it; mv replaces a planted symlink, never follows it.
-    hash="$(/usr/bin/shasum -a256 <"$flat" | cut -c1-16)"
-    gitcfg_flat="$tmpdir/posthog-dev-sandbox-gitconfig-$hash"
-    mv -f "$flat" "$gitcfg_flat" || gitcfg_flat=""
-    rm -f "$raw" "$kept" "$check" "$flat"
-    [[ -n "$gitcfg_flat" ]]
-}
-flatten_gitcfg || true
-
-cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} "--" "$gitcfg_flat" | /usr/bin/shasum -a256 | cut -c1-16)"
+cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
 rendered="$tmpdir/posthog-dev-sandbox-$cache_key.sb"
 stamp="$rendered.ok" # touched once the rendered profile passes the init preflight
 
@@ -376,7 +300,7 @@ render_profile() {
     # sandbox, loudly, rather than emit a profile missing part of what it grants.
     # The git config paths are not checked here: protect_gitcfg already dropped the
     # unrenderable ones.
-    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${gitcfg_flat:+"$gitcfg_flat"}; do
+    for _a in "${ancestors[@]}" "$rendered" "$stamp"; do
         if unrenderable_path "$_a"; then
             echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
             return 1
@@ -410,8 +334,6 @@ render_profile() {
         # render nor preflight. The legit render here runs outside the sandbox, so
         # it is unaffected. Literals are canonical (TMPDIR resolved above).
         emit_rule 'deny file-write*' "$rendered" "$stamp"
-        # The resolved git config (flatten_gitcfg) stays read-only inside.
-        emit_rule 'deny file-write*' ${gitcfg_flat:+"$gitcfg_flat"}
     } >"$tmp" 2>/dev/null && mv -f "$tmp" "$rendered"; then
         rm -f "$stamp" # new contents: force a fresh init preflight
         return 0
@@ -468,6 +390,28 @@ done
 IFS="$_oldifs"
 set +f
 
+# One include the sandbox cannot read makes every sandboxed git command fail, because
+# git reads all config first. Only then does sandboxed git get an empty global config.
+# The probes run from / outside any repo, where git reads only what it reads in every
+# directory, so git commands that work in the sandbox today are unchanged. The host
+# probe uses the pinned git.
+sandbox_gitcfg=""
+if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
+    _gitcfg_files=("$GIT_CONFIG_GLOBAL")
+else
+    _gitcfg_files=("$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git/config")
+fi
+if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}"; then
+    _gitcfg_probe='cd / && exec git config --list'
+    if ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" \
+        "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" GIT_CONFIG_GLOBAL=/dev/null \
+            "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
+        (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR /usr/bin/git config --list) >/dev/null 2>&1; then
+        sandbox_gitcfg=/dev/null
+    fi
+fi
+
 # Strip ambient personal tokens the dev stack doesn't need from the child env.
 # The application's own config env (DB URLs, OBJECT_STORAGE_* keys, 1Password-
 # injected API keys) is left intact — only credentials that happen to live in the
@@ -490,6 +434,6 @@ exec env \
     -u CARGO_REGISTRY_TOKEN \
     -u HUGGING_FACE_HUB_TOKEN \
     -u HF_TOKEN \
-    ${gitcfg_flat:+"GIT_CONFIG_GLOBAL=$gitcfg_flat"} \
     PATH="$sandboxed_path" \
+    ${sandbox_gitcfg:+"GIT_CONFIG_GLOBAL=$sandbox_gitcfg"} \
     "${sandbox[@]}" /bin/bash -c "$cmd"
