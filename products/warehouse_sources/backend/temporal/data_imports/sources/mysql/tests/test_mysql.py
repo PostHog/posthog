@@ -2172,15 +2172,20 @@ class TestIsTransientNoAvailableTidbInstances:
 
 
 class TestIsTransientMetadataQueryReset:
-    def test_matches_connection_reset_mid_query(self):
-        # A peer reset landing on an already-open connection while a metadata query (e.g.
-        # `get_table_metadata`'s information_schema lookup) was in flight — an overloaded
-        # server or a proxy/load-balancer cycling its backend, not a bad query plan.
-        assert _is_transient_metadata_query_reset(
-            pymysql.err.OperationalError(
-                2013, "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)"
-            )
-        )
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # A peer reset landing on an already-open connection while a metadata query (e.g.
+            # `get_table_metadata`'s information_schema lookup) was in flight — an overloaded
+            # server or a proxy/load-balancer cycling its backend, not a bad query plan.
+            "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
+            # A proxy whose backend refused its connection relays that handshake failure.
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 111",
+        ],
+        ids=["connection_reset", "proxy_backend_handshake_refused"],
+    )
+    def test_matches_transient_mid_query_drop(self, message):
+        assert _is_transient_metadata_query_reset(pymysql.err.OperationalError(2013, message))
 
     @pytest.mark.parametrize(
         "code,message",
@@ -2239,12 +2244,17 @@ class TestRetryOnTransientTabletUnavailable:
 
         assert operation.call_count == 2
 
-    def test_retries_metadata_query_connection_reset_then_succeeds(self, mocker):
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 111",
+        ],
+        ids=["connection_reset", "proxy_backend_handshake_refused"],
+    )
+    def test_retries_metadata_query_connection_drop_then_succeeds(self, mocker, message):
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql.time.sleep")
-        reset = pymysql.err.OperationalError(
-            2013, "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)"
-        )
-        operation = MagicMock(side_effect=[reset, "ok"])
+        operation = MagicMock(side_effect=[pymysql.err.OperationalError(2013, message), "ok"])
 
         assert _retry_on_transient_tablet_unavailable(operation, MagicMock()) == "ok"
 
@@ -2934,6 +2944,9 @@ class TestMySQLSourceNonRetryableErrors:
             # A genuine transient connection drop (no SSL signature) must stay retryable.
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
+            # A proxy relays its own failed backend handshake (ECONNREFUSED) as a 2013.
+            "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
+            "communication packet', system error: 111\")",
         ],
     )
     def test_transient_lost_connection_stays_retryable(self, source, error_msg):
@@ -2946,6 +2959,9 @@ class TestMySQLSourceNonRetryableErrors:
         [
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
+            # A proxy relays its own failed backend handshake (ECONNREFUSED) as a 2013.
+            "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
+            "communication packet', system error: 111\")",
         ],
     )
     def test_transient_lost_connection_is_classified_retryable(self, source, error_msg):
