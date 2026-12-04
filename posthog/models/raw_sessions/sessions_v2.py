@@ -199,6 +199,19 @@ def source_nullable_float_column(column_name: str, use_new: bool = False) -> str
     return f"""accurateCastOrNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(properties, '{column_name}'), ''), 'null'), '^"|"$', ''), 'Float64')"""
 
 
+# SDKs can send a minimal $feature_flag_called event that drops device, URL and attribution properties.
+# That event often arrives before the first $pageview.
+# v2 stores a missing property as '', and argMin does not skip ''.
+# These keys sort flag calls after every other event for initial values, and before every other event for end_url.
+# A session that has only flag calls still takes its values from them.
+# Sorting on (is_flag_call, timestamp) would change the type of every stored argMin state.
+# A 366-day shift gives the same order in the existing type, as long as no session spans 366 days.
+# A calendar-year shift would reverse the order of two flag calls on either side of February 29.
+SESSION_VALUE_TIMESTAMPS_SQL = """WITH
+    if(event = '$feature_flag_called', timestamp + toIntervalDay(366), timestamp) AS initial_value_timestamp,
+    if(event = '$feature_flag_called', timestamp - toIntervalDay(366), timestamp) AS end_value_timestamp"""
+
+
 def RAW_SESSION_TABLE_BACKFILL_SELECT_SQL(
     team_id: int | None = None,
     *,
@@ -211,6 +224,7 @@ def RAW_SESSION_TABLE_BACKFILL_SELECT_SQL(
     events_table = events_table or events_read_table(use_new)
 
     return """
+{session_value_timestamps}
 SELECT
     team_id,
     toUInt128(toUUID({session_id})) as session_id_v7,
@@ -223,51 +237,51 @@ SELECT
 
     -- urls
     if({current_url} IS NOT NULL, [{current_url}], []) AS urls,
-    initializeAggregation('argMinState', {current_url_string}, timestamp) as entry_url,
-    initializeAggregation('argMaxState', {current_url_string}, timestamp) as end_url,
+    initializeAggregation('argMinState', {current_url_string}, initial_value_timestamp) as entry_url,
+    initializeAggregation('argMaxState', {current_url_string}, end_value_timestamp) as end_url,
     initializeAggregation('argMaxState', {external_click_url}, timestamp) as last_external_click_url,
 
     -- device
-    initializeAggregation('argMinState', {browser}, timestamp) as browser,
-    initializeAggregation('argMinState', {browser_version}, timestamp) as browser_version,
-    initializeAggregation('argMinState', {os}, timestamp) as os,
-    initializeAggregation('argMinState', {os_version}, timestamp) as os_version,
-    initializeAggregation('argMinState', {device_type}, timestamp) as device_type,
-    initializeAggregation('argMinState', {viewport_width}, timestamp) as viewport_width,
-    initializeAggregation('argMinState', {viewport_height}, timestamp) as viewport_height,
+    initializeAggregation('argMinState', {browser}, initial_value_timestamp) as browser,
+    initializeAggregation('argMinState', {browser_version}, initial_value_timestamp) as browser_version,
+    initializeAggregation('argMinState', {os}, initial_value_timestamp) as os,
+    initializeAggregation('argMinState', {os_version}, initial_value_timestamp) as os_version,
+    initializeAggregation('argMinState', {device_type}, initial_value_timestamp) as device_type,
+    initializeAggregation('argMinState', {viewport_width}, initial_value_timestamp) as viewport_width,
+    initializeAggregation('argMinState', {viewport_height}, initial_value_timestamp) as viewport_height,
 
     -- geo ip
-    initializeAggregation('argMinState', {geoip_country_code}, timestamp) as initial_geoip_country_code,
-    initializeAggregation('argMinState', {geoip_subdivision_1_code}, timestamp) as initial_geoip_subdivision_1_code,
-    initializeAggregation('argMinState', {geoip_subdivision_1_name}, timestamp) as initial_geoip_subdivision_1_name,
-    initializeAggregation('argMinState', {geoip_subdivision_city_name}, timestamp) as initial_geoip_subdivision_city_name,
-    initializeAggregation('argMinState', {geoip_time_zone}, timestamp) as initial_geoip_time_zone,
+    initializeAggregation('argMinState', {geoip_country_code}, initial_value_timestamp) as initial_geoip_country_code,
+    initializeAggregation('argMinState', {geoip_subdivision_1_code}, initial_value_timestamp) as initial_geoip_subdivision_1_code,
+    initializeAggregation('argMinState', {geoip_subdivision_1_name}, initial_value_timestamp) as initial_geoip_subdivision_1_name,
+    initializeAggregation('argMinState', {geoip_subdivision_city_name}, initial_value_timestamp) as initial_geoip_subdivision_city_name,
+    initializeAggregation('argMinState', {geoip_time_zone}, initial_value_timestamp) as initial_geoip_time_zone,
 
     -- attribution
-    initializeAggregation('argMinState', {referring_domain}, timestamp) as initial_referring_domain,
-    initializeAggregation('argMinState', {utm_source}, timestamp) as initial_utm_source,
-    initializeAggregation('argMinState', {utm_campaign}, timestamp) as initial_utm_campaign,
-    initializeAggregation('argMinState', {utm_medium}, timestamp) as initial_utm_medium,
-    initializeAggregation('argMinState', {utm_term}, timestamp) as initial_utm_term,
-    initializeAggregation('argMinState', {utm_content}, timestamp) as initial_utm_content,
-    initializeAggregation('argMinState', {gclid}, timestamp) as initial_gclid,
-    initializeAggregation('argMinState', {gad_source}, timestamp) as initial_gad_source,
-    initializeAggregation('argMinState', {gclsrc}, timestamp) as initial_gclsrc,
-    initializeAggregation('argMinState', {dclid}, timestamp) as initial_dclid,
-    initializeAggregation('argMinState', {gbraid}, timestamp) as initial_gbraid,
-    initializeAggregation('argMinState', {wbraid}, timestamp) as initial_wbraid,
-    initializeAggregation('argMinState', {fbclid}, timestamp) as initial_fbclid,
-    initializeAggregation('argMinState', {msclkid}, timestamp) as initial_msclkid,
-    initializeAggregation('argMinState', {twclid}, timestamp) as initial_twclid,
-    initializeAggregation('argMinState', {li_fat_id}, timestamp) as initial_li_fat_id,
-    initializeAggregation('argMinState', {mc_cid}, timestamp) as initial_mc_cid,
-    initializeAggregation('argMinState', {igshid}, timestamp) as initial_igshid,
-    initializeAggregation('argMinState', {ttclid}, timestamp) as initial_ttclid,
-    initializeAggregation('argMinState', {epik}, timestamp) as initial_epik,
-    initializeAggregation('argMinState', {qclid}, timestamp) as initial_qclid,
-    initializeAggregation('argMinState', {sccid}, timestamp) as initial_sccid,
-    initializeAggregation('argMinState', {kx}, timestamp) as initial__kx,
-    initializeAggregation('argMinState', {irclid}, timestamp) as initial_irclid,
+    initializeAggregation('argMinState', {referring_domain}, initial_value_timestamp) as initial_referring_domain,
+    initializeAggregation('argMinState', {utm_source}, initial_value_timestamp) as initial_utm_source,
+    initializeAggregation('argMinState', {utm_campaign}, initial_value_timestamp) as initial_utm_campaign,
+    initializeAggregation('argMinState', {utm_medium}, initial_value_timestamp) as initial_utm_medium,
+    initializeAggregation('argMinState', {utm_term}, initial_value_timestamp) as initial_utm_term,
+    initializeAggregation('argMinState', {utm_content}, initial_value_timestamp) as initial_utm_content,
+    initializeAggregation('argMinState', {gclid}, initial_value_timestamp) as initial_gclid,
+    initializeAggregation('argMinState', {gad_source}, initial_value_timestamp) as initial_gad_source,
+    initializeAggregation('argMinState', {gclsrc}, initial_value_timestamp) as initial_gclsrc,
+    initializeAggregation('argMinState', {dclid}, initial_value_timestamp) as initial_dclid,
+    initializeAggregation('argMinState', {gbraid}, initial_value_timestamp) as initial_gbraid,
+    initializeAggregation('argMinState', {wbraid}, initial_value_timestamp) as initial_wbraid,
+    initializeAggregation('argMinState', {fbclid}, initial_value_timestamp) as initial_fbclid,
+    initializeAggregation('argMinState', {msclkid}, initial_value_timestamp) as initial_msclkid,
+    initializeAggregation('argMinState', {twclid}, initial_value_timestamp) as initial_twclid,
+    initializeAggregation('argMinState', {li_fat_id}, initial_value_timestamp) as initial_li_fat_id,
+    initializeAggregation('argMinState', {mc_cid}, initial_value_timestamp) as initial_mc_cid,
+    initializeAggregation('argMinState', {igshid}, initial_value_timestamp) as initial_igshid,
+    initializeAggregation('argMinState', {ttclid}, initial_value_timestamp) as initial_ttclid,
+    initializeAggregation('argMinState', {epik}, initial_value_timestamp) as initial_epik,
+    initializeAggregation('argMinState', {qclid}, initial_value_timestamp) as initial_qclid,
+    initializeAggregation('argMinState', {sccid}, initial_value_timestamp) as initial_sccid,
+    initializeAggregation('argMinState', {kx}, initial_value_timestamp) as initial__kx,
+    initializeAggregation('argMinState', {irclid}, initial_value_timestamp) as initial_irclid,
 
     -- counts
     if(event='$pageview', 1, 0) as pageview_count,
@@ -290,6 +304,7 @@ WHERE bitAnd(bitShiftRight(toUInt128(accurateCastOrNull({session_id}, 'UUID')), 
 """.format(
         database=settings.CLICKHOUSE_DATABASE,
         events_table=events_table,
+        session_value_timestamps=SESSION_VALUE_TIMESTAMPS_SQL,
         session_id=session_id_expr,
         current_url=source_url_column("$current_url", use_new),
         current_url_string=source_string_column("$current_url", use_new),
@@ -335,6 +350,7 @@ WHERE bitAnd(bitShiftRight(toUInt128(accurateCastOrNull({session_id}, 'UUID')), 
 
 
 RAW_SESSION_TABLE_MV_SELECT_SQL = lambda: """
+{session_value_timestamps}
 SELECT
     team_id,
     toUInt128(toUUID(`$session_id`)) as session_id_v7,
@@ -347,51 +363,51 @@ SELECT
 
     -- urls
     groupUniqArray({current_url}) AS urls,
-    argMinState({current_url_string}, timestamp) as entry_url,
-    argMaxState({current_url_string}, timestamp) as end_url,
+    argMinState({current_url_string}, initial_value_timestamp) as entry_url,
+    argMaxState({current_url_string}, end_value_timestamp) as end_url,
     argMaxState({external_click_url}, timestamp) as last_external_click_url,
 
     -- device
-    argMinState({browser}, timestamp) as initial_browser,
-    argMinState({browser_version}, timestamp) as initial_browser_version,
-    argMinState({os}, timestamp) as initial_os,
-    argMinState({os_version}, timestamp) as initial_os_version,
-    argMinState({device_type}, timestamp) as initial_device_type,
-    argMinState({viewport_width}, timestamp) as initial_viewport_width,
-    argMinState({viewport_height}, timestamp) as initial_viewport_height,
+    argMinState({browser}, initial_value_timestamp) as initial_browser,
+    argMinState({browser_version}, initial_value_timestamp) as initial_browser_version,
+    argMinState({os}, initial_value_timestamp) as initial_os,
+    argMinState({os_version}, initial_value_timestamp) as initial_os_version,
+    argMinState({device_type}, initial_value_timestamp) as initial_device_type,
+    argMinState({viewport_width}, initial_value_timestamp) as initial_viewport_width,
+    argMinState({viewport_height}, initial_value_timestamp) as initial_viewport_height,
 
     -- geoip
-    argMinState({geoip_country_code}, timestamp) as initial_geoip_country_code,
-    argMinState({geoip_subdivision_1_code}, timestamp) as initial_geoip_subdivision_1_code,
-    argMinState({geoip_subdivision_1_name}, timestamp) as initial_geoip_subdivision_1_name,
-    argMinState({geoip_subdivision_city_name}, timestamp) as initial_geoip_subdivision_city_name,
-    argMinState({geoip_time_zone}, timestamp) as initial_geoip_time_zone,
+    argMinState({geoip_country_code}, initial_value_timestamp) as initial_geoip_country_code,
+    argMinState({geoip_subdivision_1_code}, initial_value_timestamp) as initial_geoip_subdivision_1_code,
+    argMinState({geoip_subdivision_1_name}, initial_value_timestamp) as initial_geoip_subdivision_1_name,
+    argMinState({geoip_subdivision_city_name}, initial_value_timestamp) as initial_geoip_subdivision_city_name,
+    argMinState({geoip_time_zone}, initial_value_timestamp) as initial_geoip_time_zone,
 
     -- attribution
-    argMinState({referring_domain}, timestamp) as initial_referring_domain,
-    argMinState({utm_source}, timestamp) as initial_utm_source,
-    argMinState({utm_campaign}, timestamp) as initial_utm_campaign,
-    argMinState({utm_medium}, timestamp) as initial_utm_medium,
-    argMinState({utm_term}, timestamp) as initial_utm_term,
-    argMinState({utm_content}, timestamp) as initial_utm_content,
-    argMinState({gclid}, timestamp) as initial_gclid,
-    argMinState({gad_source}, timestamp) as initial_gad_source,
-    argMinState({gclsrc}, timestamp) as initial_gclsrc,
-    argMinState({dclid}, timestamp) as initial_dclid,
-    argMinState({gbraid}, timestamp) as initial_gbraid,
-    argMinState({wbraid}, timestamp) as initial_wbraid,
-    argMinState({fbclid}, timestamp) as initial_fbclid,
-    argMinState({msclkid}, timestamp) as initial_msclkid,
-    argMinState({twclid}, timestamp) as initial_twclid,
-    argMinState({li_fat_id}, timestamp) as initial_li_fat_id,
-    argMinState({mc_cid}, timestamp) as initial_mc_cid,
-    argMinState({igshid}, timestamp) as initial_igshid,
-    argMinState({ttclid}, timestamp) as initial_ttclid,
-    argMinState({epik}, timestamp) as initial_epik,
-    argMinState({qclid}, timestamp) as initial_qclid,
-    argMinState({sccid}, timestamp) as initial_sccid,
-    argMinState({kx}, timestamp) as initial__kx,
-    argMinState({irclid}, timestamp) as initial_irclid,
+    argMinState({referring_domain}, initial_value_timestamp) as initial_referring_domain,
+    argMinState({utm_source}, initial_value_timestamp) as initial_utm_source,
+    argMinState({utm_campaign}, initial_value_timestamp) as initial_utm_campaign,
+    argMinState({utm_medium}, initial_value_timestamp) as initial_utm_medium,
+    argMinState({utm_term}, initial_value_timestamp) as initial_utm_term,
+    argMinState({utm_content}, initial_value_timestamp) as initial_utm_content,
+    argMinState({gclid}, initial_value_timestamp) as initial_gclid,
+    argMinState({gad_source}, initial_value_timestamp) as initial_gad_source,
+    argMinState({gclsrc}, initial_value_timestamp) as initial_gclsrc,
+    argMinState({dclid}, initial_value_timestamp) as initial_dclid,
+    argMinState({gbraid}, initial_value_timestamp) as initial_gbraid,
+    argMinState({wbraid}, initial_value_timestamp) as initial_wbraid,
+    argMinState({fbclid}, initial_value_timestamp) as initial_fbclid,
+    argMinState({msclkid}, initial_value_timestamp) as initial_msclkid,
+    argMinState({twclid}, initial_value_timestamp) as initial_twclid,
+    argMinState({li_fat_id}, initial_value_timestamp) as initial_li_fat_id,
+    argMinState({mc_cid}, initial_value_timestamp) as initial_mc_cid,
+    argMinState({igshid}, initial_value_timestamp) as initial_igshid,
+    argMinState({ttclid}, initial_value_timestamp) as initial_ttclid,
+    argMinState({epik}, initial_value_timestamp) as initial_epik,
+    argMinState({qclid}, initial_value_timestamp) as initial_qclid,
+    argMinState({sccid}, initial_value_timestamp) as initial_sccid,
+    argMinState({kx}, initial_value_timestamp) as initial__kx,
+    argMinState({irclid}, initial_value_timestamp) as initial_irclid,
 
     -- count
     sumIf(1, event='$pageview') as pageview_count,
@@ -418,6 +434,7 @@ GROUP BY
     session_id_v7
 """.format(
     database=settings.CLICKHOUSE_DATABASE,
+    session_value_timestamps=SESSION_VALUE_TIMESTAMPS_SQL,
     current_url=source_url_column("$current_url"),
     current_url_string=source_string_column("$current_url"),
     external_click_url=source_string_column("$external_click_url"),
