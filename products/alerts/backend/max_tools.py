@@ -36,7 +36,7 @@ from products.alerts.backend.evaluation.validation import (
 from products.alerts.backend.facade.api import LLMAlertWrite, admit_llm_alert_write
 from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.insight_alert_state_machine import apply_disable, apply_enable, apply_threshold_change
-from products.alerts.backend.models.alert import AlertConfiguration, AlertSubscription, Threshold
+from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts_platform.backend.facade.contracts import InvalidPlatformAlertEdit, PlatformAlertCreateRefused
 from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
@@ -261,7 +261,7 @@ def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
 def _persist_native_alert(
     *, team_id: int, insight: Insight, creator: User, fields: dict[str, Any]
 ) -> AlertConfiguration:
-    """Creates an alert with no insight row, its creator subscribed, as the row path subscribes them."""
+    """Creates an alert with no insight row, with its creator subscribed."""
     from products.alerts.backend.platform_ownership import create_native_alert  # noqa: PLC0415
     from products.alerts.backend.platform_subscribers import set_native_subscribers  # noqa: PLC0415
 
@@ -404,15 +404,12 @@ class UpsertAlertTool(MaxTool):
             ):
                 return refusal.message, {"error": refusal.error_code}
 
-            from products.alerts.backend.platform_ownership import creates_native_alert  # noqa: PLC0415
-
             alert = await self._persist_alert(
-                native=await sync_to_async(creates_native_alert)(team.id),
                 team=team,
                 user=user,
                 insight=insight,
                 name=truncated_name,
-                threshold_to_persist=unsaved_threshold,
+                threshold=unsaved_threshold.configuration,
                 condition=condition,
                 config=config,
                 calculation_interval=action.calculation_interval,
@@ -891,12 +888,11 @@ class UpsertAlertTool(MaxTool):
     @transaction.atomic
     def _persist_alert(
         *,
-        native: bool,
         team: Team,
         user: User,
         insight: Insight,
         name: str,
-        threshold_to_persist: Threshold,
+        threshold: dict,
         condition: dict,
         config: dict,
         calculation_interval: AlertCalculationInterval,
@@ -908,43 +904,17 @@ class UpsertAlertTool(MaxTool):
             team_id=team.id, organization=team.organization, calculation_interval=calculation_interval, enabled=enabled
         ):
             raise AlertLimitReached(limit_error.message)
-        if native:
-            return _persist_native_alert(
-                team_id=team.id,
-                insight=insight,
-                creator=user,
-                fields={
-                    "name": name,
-                    "threshold": threshold_to_persist.configuration,
-                    "condition": condition,
-                    "config": config,
-                    "calculation_interval": calculation_interval,
-                    "enabled": enabled,
-                    "skip_weekend": skip_weekend,
-                },
-            )
-        threshold_to_persist.save()
-
-        alert = AlertConfiguration.objects.create(
-            team=team,
+        return _persist_native_alert(
+            team_id=team.id,
             insight=insight,
-            name=name,
-            threshold=threshold_to_persist,
-            condition=condition,
-            config=config,
-            calculation_interval=calculation_interval,
-            enabled=enabled,
-            skip_weekend=skip_weekend,
-            created_by=user,
+            creator=user,
+            fields={
+                "name": name,
+                "threshold": threshold,
+                "condition": condition,
+                "config": config,
+                "calculation_interval": calculation_interval,
+                "enabled": enabled,
+                "skip_weekend": skip_weekend,
+            },
         )
-
-        AlertSubscription.objects.create(
-            user=user,
-            alert_configuration=alert,
-            created_by=user,
-        )
-        from products.alerts.backend.platform_ownership import on_created  # noqa: PLC0415
-
-        on_created(alert, timezone.now())
-
-        return alert

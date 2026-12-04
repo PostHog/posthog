@@ -10,13 +10,10 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from datetime import datetime
-from typing import Any, Final
+from typing import Any
 from uuid import UUID
 
 from django.db import transaction
-
-import posthoganalytics
 
 from posthog.models.activity_logging.model_activity import get_current_user, get_was_impersonated
 from posthog.models.team.team import Team
@@ -24,17 +21,11 @@ from posthog.tasks.alerts.utils import next_check_at_after_schedule_restriction_
 
 from products.alerts.backend.activity_logging import log_platform_alert_edit
 from products.alerts.backend.evaluation.validation import validate_alert_config
-from products.alerts.backend.facade.contracts import NewAlertThreshold, PlatformCannotOwn
+from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.llm_detector_limits import is_llm_detector_config
 from products.alerts.backend.logic.destinations import retire_alert_hog_functions
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
-from products.alerts.backend.platform_cutover import (
-    can_move,
-    delivers_as_it_does_today,
-    hand_over,
-    in_an_environment,
-    takes_new_alert,
-)
+from products.alerts.backend.platform_cutover import can_move, in_an_environment, takes_new_alert
 from products.alerts.backend.platform_insight_alert import (
     alert_from_platform,
     insight_of,
@@ -67,31 +58,6 @@ from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 # What an insight edit changes through the platform's edit. The cadence is a schedule, which the
 # platform's edit leaves out, so it is written separately.
 _EDITED_FIELDS = ("name", "source_config", "schedule_restriction")
-
-
-# Turns on, per team, insight alert creates that make no insight row.
-NATIVE_CREATE_FLAG: Final = "insight-alerts-native-create"
-
-
-def creates_native_alert(team_id: int) -> bool:
-    """Whether a new insight alert of the team gets no insight row. An environment keeps the row,
-    because the platform keeps its alerts on the project's team."""
-    team = Team.objects.only("id", "uuid", "organization_id", "parent_team_id").get(id=team_id)
-    if team.parent_team_id is not None:
-        return False
-    return bool(
-        posthoganalytics.feature_enabled(
-            NATIVE_CREATE_FLAG,
-            str(team.uuid),
-            groups={"organization": str(team.organization_id), "project": str(team.id)},
-            group_properties={
-                "organization": {"id": str(team.organization_id)},
-                # Both regions read flags from one PostHog project, and project ids repeat across regions.
-                "project": {"id": str(team.id), "uuid": str(team.uuid)},
-            },
-            send_feature_flag_events=False,
-        )
-    )
 
 
 def create_native_alert(
@@ -150,26 +116,15 @@ def create_native_alert(
     return written
 
 
-def on_created(alert: AlertConfiguration, at: datetime) -> bool:
-    """Hands a new alert, locked by the caller, to the platform unless its team keeps its alerts on
-    insight. False when the alert stays with insight."""
-    if not (platform_takes_new_alert(alert) and delivers_as_it_does_today(alert)):
-        return False
-    return hand_over(alert, at)
-
-
 def platform_takes_new_alert(alert: AlertConfiguration) -> bool:
-    """Whether `on_created` hands an alert like this one to the platform. The alert may be unsaved.
-
-    A new alert has no destinations yet, so it always delivers as it does today.
-    """
+    """Whether the platform can run a new alert like this one. The alert may be unsaved."""
     return not in_an_environment(alert) and can_move(alert) and takes_new_alert(alert.team_id, new_alert_id=alert.id)
 
 
 def platform_takes_new_alert_with(
     *, team_id: int, calculation_interval: str, investigation_agent_enabled: bool
 ) -> bool:
-    """Whether `on_created` hands a new alert with these settings to the platform."""
+    """Whether the platform can run a new alert with these settings."""
     return platform_takes_new_alert(
         AlertConfiguration(
             team_id=team_id,
@@ -247,33 +202,6 @@ def _apply_changes(alert: AlertConfiguration, changes: Mapping[str, Any]) -> Non
             setattr(alert, field, value)
     if alert.threshold is not None:
         alert.threshold.name = name
-
-
-def hand_over_new_alert(
-    *, team_id: int, alert_id: UUID, at: datetime, threshold: NewAlertThreshold | None = None
-) -> bool:
-    """Hands an alert created in the caller's transaction to the platform unless its team keeps its
-    alerts on insight. False when the alert stays with insight.
-
-    The copy holds `threshold` when the platform takes the alert, so no `Threshold` row is written for
-    it; otherwise it is saved onto the row."""
-    alert = _locked(team_id, alert_id)
-    if alert is None:
-        return False
-    if threshold is not None:
-        alert.threshold = Threshold(
-            team_id=team_id,
-            insight_id=alert.insight_id,
-            created_by_id=threshold.created_by_id,
-            name=threshold.name,
-            configuration=threshold.configuration,
-        )
-    if on_created(alert, at):
-        return True
-    if alert.threshold is not None and alert.threshold._state.adding:
-        alert.threshold.save()
-        AlertConfiguration.objects.filter(team_id=team_id, id=alert_id).update(threshold=alert.threshold)
-    return False
 
 
 def close_moved_alert_firings(*, team_id: int, alert_id: UUID) -> None:
