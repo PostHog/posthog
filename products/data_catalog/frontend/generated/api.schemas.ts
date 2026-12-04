@@ -247,7 +247,7 @@ export interface MetricSuggestionApi {
 }
 
 export interface MetricSuggestionEntryApi {
-    /** Name of the proposed metric. It is the name of the first variant. The other variants have the same name, up to case and white space. */
+    /** Name of the proposed metric. It is the name of the first variant. The other variants have the same name, up to case and separators such as spaces and underscores. */
     name: string
     /** The proposals with this name, most used first. Each variant has its own definition. */
     variants: MetricSuggestionApi[]
