@@ -3,6 +3,7 @@ import { TicketSidebarConfiguration } from '~/queries/schema/schema-general'
 // pinned: widget keys are stored in each user's saved layout on their account. Renaming one resets it.
 export type TicketSidebarWidgetKey =
     | 'related_groups'
+    | 'linked_issues'
     | 'staff_actions'
     | 'ai_triage'
     | 'session_recording'
@@ -23,6 +24,11 @@ export const TICKET_SIDEBAR_WIDGETS: TicketSidebarWidgetDefinition[] = [
         key: 'related_groups',
         title: 'Related groups',
         description: 'Groups the customer belongs to, with revenue.',
+    },
+    {
+        key: 'linked_issues',
+        title: 'Linked issues',
+        description: 'Issues in GitHub, GitLab, Linear or Jira linked to the ticket.',
     },
     {
         key: 'staff_actions',

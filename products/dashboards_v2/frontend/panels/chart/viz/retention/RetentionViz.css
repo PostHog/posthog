@@ -1,0 +1,77 @@
+.RetentionViz {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: auto;
+}
+
+.RetentionViz__table {
+    width: 100%;
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--text-xs--line-height);
+    border-spacing: 2px;
+    border-collapse: separate;
+}
+
+.RetentionViz__head {
+    position: sticky;
+    top: 0;
+    padding: 0.25rem 0.5rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    text-align: center;
+    white-space: nowrap;
+    background: var(--tile-bg, var(--card));
+}
+
+.RetentionViz__head--cohort {
+    text-align: left;
+}
+
+.RetentionViz__head--size,
+.RetentionViz__size {
+    text-align: right;
+}
+
+.RetentionViz__group {
+    padding: 0.5rem 0.5rem 0.25rem;
+    font-weight: 600;
+    text-align: left;
+}
+
+.RetentionViz__cohort {
+    padding: 0.25rem 0.5rem;
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.RetentionViz__size {
+    padding: 0.25rem 0.5rem;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.RetentionViz__cell {
+    min-width: 3.5rem;
+    padding: 0.25rem 0.5rem;
+    text-align: center;
+    white-space: nowrap;
+    border-radius: var(--radius-sm);
+}
+
+.RetentionViz__cell--filled {
+    background: color-mix(in oklab, var(--data-color-1) calc(var(--share) * 100%), transparent);
+}
+
+/* Past 70% the fill is dark enough that dark text loses contrast. */
+.RetentionViz__cell--strong {
+    color: var(--color-white);
+}
+
+.RetentionViz__note {
+    padding: 0.25rem 0.5rem;
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+}

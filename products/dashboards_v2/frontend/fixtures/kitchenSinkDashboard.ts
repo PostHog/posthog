@@ -1,5 +1,5 @@
 import { NodeKind } from '~/queries/schema/schema-general'
-import { BaseMathType } from '~/types'
+import { BaseMathType, RetentionPeriod } from '~/types'
 
 import { type Dashboard, GRID, type Tile } from '../dashboard/document/dashboardTypes'
 import type { ChartConfig } from '../panels/chart/chartSpec'
@@ -176,6 +176,19 @@ const SQL = {
     metaCampaigns: dailyBy('campaign', 'properties.utm_campaign', 'count() as clicks', META_AD),
     insightsOverTime: daily('count() as insights', "event = 'insight created'"),
     createdByType: daily('event, count() as created', "event in ('insight created', 'dashboard created')", 'day, event'),
+}
+
+const RETENTION: PanelQuery = {
+    language: 'query',
+    query: {
+        kind: NodeKind.RetentionQuery,
+        retentionFilter: {
+            period: RetentionPeriod.Week,
+            totalIntervals: 8,
+            targetEntity: { id: '$pageview', type: 'events' },
+            returningEntity: { id: '$pageview', type: 'events' },
+        },
+    },
 }
 
 const SAMPLE = {
@@ -433,6 +446,16 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-big-color-green', 18, 0, 6, 10, chart('Green above 50', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 50, color: 'green' }] } })),
                     tile('ts-big-color-none', 0, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
                 ]),
+                section('ts-large-values', 0, 234, 24, 'Large and decimal values', [
+                    tile('ts-large-metric', 0, 0, 6, 10, chart('Metric, millions', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-metric-currency', 6, 0, 6, 10, chart('Metric, currency', daily('count() * 98765.43 as revenue', PAGEVIEW), { type: 'metric', options: { format: 'currency' } })),
+                    tile('ts-large-metric-decimal', 12, 0, 6, 10, chart('Metric, decimals', daily('count() / 7.3 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-metric-narrow', 18, 0, 4, 10, chart('Metric, narrow', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-big', 0, 10, 6, 10, chart('Big number, millions', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                    tile('ts-large-big-currency', 6, 10, 6, 10, chart('Big number, currency', daily('count() * 98765.43 as revenue', PAGEVIEW), { type: 'big-number', options: { format: 'currency' } })),
+                    tile('ts-large-big-decimal', 12, 10, 6, 10, chart('Big number, decimals', daily('count() / 7.3 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                    tile('ts-large-big-narrow', 18, 10, 3, 6, chart('Big number, narrow', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                ]),
                 section('ts-skeletons', 0, 138, 24, 'Loading skeletons', [
                     tile('ts-skeleton-metric', 0, 0, 6, 10, chart('Metric', SAMPLE.loading, { type: 'metric' })),
                     tile('ts-skeleton-line', 6, 0, 6, 10, chart('Line', SAMPLE.loading, { type: 'line' })),
@@ -451,6 +474,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-skeleton-sankey', 12, 30, 6, 10, chart('Sankey', SAMPLE.loading, { type: 'sankey' })),
                     tile('ts-skeleton-big-number', 18, 30, 6, 10, chart('Big number', SAMPLE.loading, { type: 'big-number' })),
                     tile('ts-skeleton-flame-graph', 0, 40, 12, 10, chart('Flame graph', SAMPLE.loading, { type: 'flame-graph' })),
+                    tile('ts-skeleton-retention', 12, 40, 12, 10, chart('Retention', SAMPLE.loading, { type: 'retention-grid' })),
                 ]),
             ],
         },
@@ -591,6 +615,9 @@ export const kitchenSinkDashboard: Dashboard = {
                 section('kind-flow', 0, 96, 24, 'Flows and trees', [
                     tile('kind-sankey', 0, 0, 12, 16, chart('Sankey', SQL.sources, { type: 'sankey' })),
                     tile('kind-flame-graph', 12, 0, 12, 16, traces('Flame graph', 'posthog-web-django', { type: 'flame-graph' })),
+                ]),
+                section('kind-cohorts', 0, 114, 24, 'Cohorts', [
+                    tile('kind-retention', 0, 0, 24, 16, chartOf('Retention', RETENTION, { type: 'retention-grid' })),
                 ]),
             ],
         },

@@ -359,8 +359,8 @@ def _refuse_oob_domain(host: str, team_id: int) -> None:
     # before any DNS lookup of the host.
     if check_oob_domain(host, team_id) is not None:
         raise HostNotAllowedError(f"{DATABASE_HOST_NOT_ALLOWED_ERROR}: {OOB_DOMAIN_REFUSAL}")
-    # The domain matcher skips a name that holds "/" or "@", and pymongo decodes those from %2F and
-    # %40 and still looks the name up, so refuse a name that is not one plain host first.
+    # The domain matcher skips a name that holds "/" or "@". A server's hello reply can list a member
+    # with such a name, which `_create_checked_connection` looks up, so refuse it first.
     if is_cloud() and (malformed_host_error := _single_host_error(host)) is not None:
         raise HostNotAllowedError(f"{DATABASE_HOST_NOT_ALLOWED_ERROR}: {malformed_host_error}")
 

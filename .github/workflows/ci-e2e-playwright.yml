@@ -1411,35 +1411,66 @@ jobs:
             # test-time baseline that selective runs are measured against. `selection_eligible`
             # is true on the ready internal-PR events where select-specs ran — the
             # fallback-rate denominator. Telemetry never reds CI (continue-on-error).
-            - name: Capture spec selection to DevEx PostHog
+            - name: Build spec selection properties
+              id: spec-selection-properties
               if: github.run_attempt == '1' && (needs.playwright.result == 'success' || needs.playwright.result == 'failure')
+              continue-on-error: true
+              env:
+                  MODE: ${{ needs.select-specs.outputs.mode || 'full' }}
+                  SELECTION_ELIGIBLE: ${{ needs.select-specs.result == 'success' }}
+                  SELECTED_COUNT: ${{ needs.select-specs.outputs.selected_count }}
+                  TOTAL_SPEC_COUNT: ${{ needs.select-specs.outputs.total_spec_count }}
+                  SKIPPED_COUNT: ${{ needs.select-specs.outputs.skipped_count }}
+                  CHANGED_FILE_COUNT: ${{ needs.select-specs.outputs.changed_file_count }}
+                  FULL_RUN_REASON_CATEGORY: ${{ needs.select-specs.outputs.full_run_reason_category }}
+                  FULL_RUN_REASON_DETAIL: ${{ needs.select-specs.outputs.full_run_reason_detail }}
+                  SELECTION_REASON_CATEGORY: ${{ needs.select-specs.outputs.selection_reason_category }}
+                  PLAYWRIGHT_TEST_SECONDS: ${{ needs.playwright.outputs.test_seconds }}
+                  PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
+                  # Depot bills an 8 vCPU runner at 4x a 2 vCPU one and a 16 vCPU runner at 8x,
+                  # and the job picks its runner size above, so the multiplier follows the run.
+                  RUNNER_BILLING_MULTIPLIER: ${{ startsWith(github.head_ref, 'trunk-merge/') && 8 || 4 }}
+                  EVENT_TYPE: ${{ github.event_name }}
+                  BRANCH: ${{ github.head_ref || github.ref_name }}
+                  SHA: ${{ github.sha }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  RUN_ID: ${{ github.run_id }}
+              # The capture action runs JSON.parse on its properties input. The selector runs from
+              # the PR head, so its counts are not trusted to be numbers: a value that does not
+              # parse becomes null, and jq escapes every string, so one bad output cannot drop the event.
+              run: |
+                  set -euo pipefail
+                  properties=$(jq -cn '
+                      def num: env[.] | tonumber? // null;
+                      {
+                          mode: env.MODE,
+                          selection_eligible: (env.SELECTION_ELIGIBLE == "true"),
+                          selected_count: ("SELECTED_COUNT" | num),
+                          total_spec_count: ("TOTAL_SPEC_COUNT" | num),
+                          skipped_count: ("SKIPPED_COUNT" | num),
+                          changed_file_count: ("CHANGED_FILE_COUNT" | num),
+                          full_run_reason_category: env.FULL_RUN_REASON_CATEGORY,
+                          full_run_reason_detail: env.FULL_RUN_REASON_DETAIL,
+                          selection_reason_category: env.SELECTION_REASON_CATEGORY,
+                          playwright_test_seconds: ("PLAYWRIGHT_TEST_SECONDS" | num),
+                          playwright_result: env.PLAYWRIGHT_RESULT,
+                          runner_billing_multiplier: ("RUNNER_BILLING_MULTIPLIER" | num),
+                          event_type: env.EVENT_TYPE,
+                          branch: env.BRANCH,
+                          sha: env.SHA,
+                          pr_number: ("PR_NUMBER" | num),
+                          run_id: env.RUN_ID
+                      }')
+                  echo "json=$properties" >> "$GITHUB_OUTPUT"
+
+            - name: Capture spec selection to DevEx PostHog
+              if: github.run_attempt == '1' && steps.spec-selection-properties.outcome == 'success'
               continue-on-error: true
               uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-e2e-spec-selection'
-                  properties: |
-                      {
-                        "mode": ${{ toJSON(needs.select-specs.outputs.mode || 'full') }},
-                        "selection_eligible": ${{ needs.select-specs.result == 'success' }},
-                        "selected_count": ${{ needs.select-specs.outputs.selected_count || 'null' }},
-                        "total_spec_count": ${{ needs.select-specs.outputs.total_spec_count || 'null' }},
-                        "skipped_count": ${{ needs.select-specs.outputs.skipped_count || 'null' }},
-                        "changed_file_count": ${{ needs.select-specs.outputs.changed_file_count || 'null' }},
-                        "full_run_reason_category": ${{ toJSON(needs.select-specs.outputs.full_run_reason_category || '') }},
-                        "full_run_reason_detail": ${{ toJSON(needs.select-specs.outputs.full_run_reason_detail || '') }},
-                        "selection_reason_category": ${{ toJSON(needs.select-specs.outputs.selection_reason_category || '') }},
-                        "playwright_test_seconds": ${{ needs.playwright.outputs.test_seconds || 'null' }},
-                        "playwright_result": ${{ toJSON(needs.playwright.result) }},
-                        # Depot bills an 8 vCPU runner at 4x a 2 vCPU one and a 16 vCPU runner at 8x,
-                        # and the job picks its runner size above, so the multiplier follows the run.
-                        "runner_billing_multiplier": ${{ startsWith(github.head_ref, 'trunk-merge/') && 8 || 4 }},
-                        "event_type": ${{ toJSON(github.event_name) }},
-                        "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
-                        "sha": ${{ toJSON(github.sha) }},
-                        "pr_number": ${{ github.event.pull_request.number || 'null' }},
-                        "run_id": ${{ toJSON(github.run_id) }}
-                      }
+                  properties: ${{ steps.spec-selection-properties.outputs.json }}
 
     # Collate test status for the required check
     playwright_tests:
