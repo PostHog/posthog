@@ -32,7 +32,8 @@ So the spec file loads its components with `React.lazy` and never imports one di
 - Define `config` as a `z.strictObject`, and take its TypeScript type from the schema with `z.infer`. `definePanel` checks every saved config against the schema before any part of the type gets it, so the parts never cast `config` and never type it as `unknown`.
 - Give the spec its config type and its literal type name: `PanelSpec<MarkdownConfig, 'markdown'>`.
 - The `type` and every config field are saved in dashboard documents. Renaming one breaks saved dashboards, so it needs a migration, not a rename.
-- A panel type fills only its slots: `Component`, `Loading`, `HeaderExtra`, `Footer` and `menuActions`. Do not draw a title or add an error boundary in a panel.
+- A panel type fills only its slots: `Component`, `Loading`, `HeaderExtra`, `Footer`, `Editor` and `menuActions`. Do not draw a title or add an error boundary in a panel.
+- `Editor` adds Edit to the tile's menu, which opens the type's controls in a panel beside the dashboard. It gets `panel` and `setConfig`, and each `setConfig` call saves one undo step. Load it with `React.lazy`, since most page loads never open it. The chart type's `panels/chart/editor/ChartEditor.tsx` is the example.
 - Give the type a `Loading` shaped like its content when it has one. Off-screen tiles and suspended tiles show it, so a tile looks like itself before it mounts.
 - A type that shows data takes a `sampleData` option in its factory, as `createChartPanel` does. The host sets it while it has no real data, and the type then draws made-up data in `Component` and runs no queries. Mark it as sample data and keep its made-up numbers out of tooltips.
 - Components read only the small contexts they need, such as `FiltersContext` and `PanelHostContext`, and never the dashboard state. A component that changes the dashboard's filters reads `FilterControlsContext`, and one that changes the time range calls `useTimeFilter()`.

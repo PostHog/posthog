@@ -1,0 +1,70 @@
+.ChartTypeChoices {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+    gap: 0.5rem 0.25rem;
+}
+
+.ChartTypeChoices__choice {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    padding: 0.25rem;
+    border-radius: var(--radius-sm);
+}
+
+.ChartTypeChoices__choice:has(.ChartTypeChoices__button:focus-visible) {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+.ChartTypeChoices__preview {
+    position: relative;
+    display: block;
+    height: 5.5rem;
+    overflow: hidden;
+    pointer-events: none;
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.ChartTypeChoices__choice:hover .ChartTypeChoices__preview {
+    border-color: var(--muted-foreground);
+}
+
+.ChartTypeChoices__choice--picked .ChartTypeChoices__preview {
+    outline: 2px solid var(--primary);
+    outline-offset: -1px;
+}
+
+.ChartTypeChoices__button {
+    padding: 0;
+    overflow: hidden;
+    font-size: var(--text-xxs, 0.625rem);
+    line-height: 1rem;
+    color: var(--muted-foreground);
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    outline: none;
+}
+
+.ChartTypeChoices__choice:hover .ChartTypeChoices__button,
+.ChartTypeChoices__choice--picked .ChartTypeChoices__button {
+    color: var(--foreground);
+}
+
+.ChartTypeChoices__choice--picked .ChartTypeChoices__button {
+    font-weight: 500;
+}
+
+/* The button covers its whole card, so a click on the preview picks that kind of chart too. */
+.ChartTypeChoices__button::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+}

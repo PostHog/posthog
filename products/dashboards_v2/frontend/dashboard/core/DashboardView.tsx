@@ -42,6 +42,7 @@ import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
+import { TileEditor } from '../../tiles/TileEditor'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
@@ -255,6 +256,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [editingTileId, showEditor] = useState<string | null>(null)
     const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
@@ -287,6 +289,8 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            editingTileId,
+            showEditor,
             lockingFilters,
             showLockFilters,
             refresh: refresh.button,
@@ -304,6 +308,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         copyImage,
         downloadingImage,
         slideshowTileId,
+        editingTileId,
         lockingFilters,
         refresh.button,
         refresh.refreshTile,
@@ -523,6 +528,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         </div>
                                     </div>
                                     <TileSlideshow />
+                                    <TileEditor dashboardRef={rootRef} />
                                     <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>

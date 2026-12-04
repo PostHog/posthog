@@ -237,7 +237,7 @@ const APM_PANELS = [
 - `Component` gets `{ frames, options }` and only runs when there are rows to draw. Loading, empty and error come from the chart states.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
-- `.describe('Label')` on an option sets its label in the chart options menu. Without it, the menu shows the capitalized key.
+- A boolean or enum option gets an entry in the chart options menu and a control in the tile's Edit panel. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
@@ -266,6 +266,8 @@ createChartPanel({
   ],
 })
 ```
+
+The `edit` entry opens the panel beside the dashboard where a person changes the kind of chart and its options. A host that removes `chart-type` or `chart-options` removes `edit` too, since the panel offers both.
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 

@@ -1,0 +1,25 @@
+/* The room beside the panel. quill's side drawer takes 75% of the window, up to `.TileEditor`'s 30rem. */
+.TileEditorPreview {
+    position: fixed;
+    inset-block: 2rem;
+    inset-inline: 2rem calc(min(75vw, 30rem) + 1.5rem);
+    z-index: var(--quill-z-modal, 50);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+
+    /* Too little room is left beside the panel to show a tile. */
+    @media (max-width: 56rem) {
+        display: none;
+    }
+}
+
+/* The size is set from the tile when it lifts. These stand in for a tile that is not in the grid. */
+.TileEditorPreview__tile {
+    flex-shrink: 0;
+    width: 32rem;
+    height: 20rem;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-elevation-3000);
+}

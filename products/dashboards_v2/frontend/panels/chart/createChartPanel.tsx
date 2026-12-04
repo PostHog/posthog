@@ -8,7 +8,7 @@ import { slugify } from 'lib/utils/strings'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { RunQuery } from '../../query/queryTypes'
-import { type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
+import { type PanelEditorProps, type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
 import { type ContentPanel } from '../core/panelSchema'
 import { PanelLoading } from '../core/PanelView'
 import { type ChartClickAction, DEFAULT_CHART_CLICK_ACTIONS } from './chartClick'
@@ -92,6 +92,9 @@ const SankeyViz = lazyWithRetry(() =>
 )
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
+)
+const ChartEditor = lazyWithRetry(() =>
+    import('./editor/ChartEditor').then((module) => ({ default: module.ChartEditor }))
 )
 
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
@@ -238,6 +241,9 @@ export function createChartPanel({
             />
         )
     }
+    function Editor({ panel, setConfig }: PanelEditorProps<ChartConfig>): JSX.Element {
+        return <ChartEditor panel={panel} setConfig={setConfig} vizTypes={vizTypes} />
+    }
     const firstType = vizTypes.find((viz) => viz.type === 'line')?.type ?? vizTypes[0]?.type ?? 'line'
     return definePanel<ChartConfig, 'chart'>({
         ...chartSpec(vizTypes),
@@ -258,6 +264,7 @@ export function createChartPanel({
         ],
         Component: Chart,
         Loading: ChartLoading,
+        Editor,
         menuActions: (actions, context) => {
             // Without a runner the chart draws no data, or made-up data, so there is nothing to export.
             const offersCsv = !!runQuery && !sampleData

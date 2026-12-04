@@ -1,0 +1,48 @@
+.EditorSection[data-open] {
+    background-color: transparent;
+}
+
+/* The app gives every heading a bottom margin, which leaves a gap under the section's header. */
+.EditorSection h3 {
+    margin: 0;
+}
+
+.EditorSection__trigger {
+    padding: 0.625rem 1rem;
+}
+
+.EditorSection__trigger > span {
+    display: flex;
+    flex: 1;
+    gap: 0.75rem;
+    align-items: baseline;
+    justify-content: space-between;
+    min-width: 0;
+}
+
+.EditorSection__trigger:hover {
+    background-color: transparent;
+}
+
+.EditorSection__trigger:hover .EditorSection__summary {
+    color: var(--foreground);
+}
+
+.EditorSection__title {
+    flex-shrink: 0;
+}
+
+.EditorSection__summary {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* quill pads the panel by 0.5rem, and this makes it up to the trigger's 1rem. */
+.EditorSection__content {
+    padding: 0.25rem 0.5rem 1rem;
+}

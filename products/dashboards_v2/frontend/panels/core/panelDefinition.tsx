@@ -23,6 +23,12 @@ export type PanelComponentProps<Config = unknown> = {
     setConfig?: (config: Config) => void
 }
 
+export type PanelEditorProps<Config = unknown> = {
+    panel: ContentPanel<Config>
+    /** Saves a new config for this panel, as one undo step. */
+    setConfig: (config: Config) => void
+}
+
 export type PanelDefinition<Config, Type extends string = string> = PanelSpec<Config, Type> & {
     addTileOptions: AddTileOption<Config>[]
     Component: ComponentType<PanelComponentProps<Config>>
@@ -31,6 +37,8 @@ export type PanelDefinition<Config, Type extends string = string> = PanelSpec<Co
     /** Controls in the tile's header, beside the title, such as an interval picker or an "Open as insight" button. */
     HeaderExtra?: ComponentType<{ panel: ContentPanel<Config> }>
     Footer?: ComponentType<{ panel: ContentPanel<Config> }>
+    /** Shown in the panel beside the dashboard that the tile's Edit entry opens. Without it, the tile has no Edit entry. */
+    Editor?: ComponentType<PanelEditorProps<Config>>
     /**
      * Receives the tile's own built-in actions and returns the list to show. Use it to add entries, such as a chart's
      * options, or to remove or disable built-in ones by `MenuAction.key`. It never sees where the tile sits, such as
@@ -52,6 +60,7 @@ export type PanelType<Type extends string = string> = PanelTypeSpec<Type> & {
     Loading?: SavedPart
     HeaderExtra?: SavedPart
     Footer?: SavedPart
+    Editor?: ComponentType<{ panel: SavedPanel; setConfig: (config: unknown) => void }>
     menuActions?: (
         actions: MenuAction[],
         context: PanelMenuContext<SavedPanel['config']> & { panel: SavedPanel }
@@ -80,7 +89,7 @@ export function definePanel<Config, const Type extends string>(
             const typed = checked(panel)
             return typed && <Part panel={typed} />
         }
-    const { menuActions, Component } = definition
+    const { menuActions, Component, Editor } = definition
     return {
         ...spec,
         addTileOptions: definition.addTileOptions,
@@ -91,6 +100,12 @@ export function definePanel<Config, const Type extends string>(
         Loading: part(definition.Loading),
         HeaderExtra: part(definition.HeaderExtra),
         Footer: part(definition.Footer),
+        Editor:
+            Editor &&
+            function CheckedEditor({ panel, setConfig }) {
+                const typed = checked(panel)
+                return typed && <Editor panel={typed} setConfig={setConfig} />
+            },
         menuActions:
             menuActions &&
             ((actions, context) => {

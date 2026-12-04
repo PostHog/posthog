@@ -41,6 +41,12 @@ describe('chartMenuActions', () => {
             expected: { type: 'bar', options: { stack: true } },
         },
         {
+            name: 'turns on an option and keeps the others',
+            viz: { type: 'bar', options: { orientation: 'horizontal' } },
+            path: ['chart-options', 'stack'],
+            expected: { type: 'bar', options: { orientation: 'horizontal', stack: true } },
+        },
+        {
             name: 'picks a value for an enum option',
             viz: { type: 'metric' },
             path: ['chart-options', 'format', 'currency'],
