@@ -50,12 +50,12 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
     parse_ttl_schedule,
 )
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesAsServed,
-    SeriesValuesBlocker as Blocker,
-    SeriesValuesBuildError,
-    SeriesValuesFeature as Feature,
-    SeriesValuesUnavailable,
+    PrecomputeAsServed,
+    PrecomputeBlocker as Blocker,
+    PrecomputeBuildError,
+    PrecomputedValues,
+    PrecomputeFeature as Feature,
+    PrecomputeUnavailable,
 )
 from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
@@ -411,7 +411,7 @@ class _CountQuery:
 
 
 @frozen(frozen=False)
-class SeriesValuesRewrite:
+class PrecomputeRewrite:
     """One caller's rewrite of the queries it runs, and what the rewrite did with them.
 
     "serve" reads finished hours from stored values and the rest from events, and leaves a query it declines
@@ -461,7 +461,7 @@ class SeriesValuesRewrite:
 
 
 class _Rewriter(CloningVisitor):
-    def __init__(self, request: SeriesValuesRewrite, context: HogQLContext) -> None:
+    def __init__(self, request: PrecomputeRewrite, context: HogQLContext) -> None:
         super().__init__()
         self.request = request
         self.context = context
@@ -593,7 +593,7 @@ class _Rewriter(CloningVisitor):
             return Blocker.CAPACITY
         ran_out_of_time = result.wait_timed_out or result.insert_timed_out
         if self.request.mode == "stored_only" and not result.ready and result.errors and not ran_out_of_time:
-            raise SeriesValuesBuildError("\n".join(result.errors))
+            raise PrecomputeBuildError("\n".join(result.errors))
         # A job can expire while the executor collects its result. A day that no returned job covers would
         # read as zero.
         if self.request.build_on_miss:
@@ -613,7 +613,7 @@ class _Rewriter(CloningVisitor):
 
 
 @contextmanager
-def rewriting_series_values(
+def rewriting_with_precompute(
     mode: RewriteMode,
     *,
     wait_timeout_seconds: float | None = None,
@@ -621,10 +621,10 @@ def rewriting_series_values(
     settled_seconds: float | None = None,
     build_on_miss: bool = True,
     as_served_settled_seconds: float | None = None,
-) -> Iterator[SeriesValuesRewrite]:
+) -> Iterator[PrecomputeRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
-    request = SeriesValuesRewrite(
+    request = PrecomputeRewrite(
         mode=mode,
         deadline=deadline,
         trusted=trusted,
@@ -639,7 +639,7 @@ def rewriting_series_values(
         hogql_select_rewrite.reset(token)
 
 
-def series_values_blocker(query: TrendsQuery) -> Blocker | None:
+def precompute_blocker(query: TrendsQuery) -> Blocker | None:
     # The values returned are those of the first series. Several series, several formulas, a comparison with
     # the previous period and a breakdown each give the result more than one, so they are declined until a
     # caller can say which one it wants.
@@ -659,16 +659,16 @@ def series_values_blocker(query: TrendsQuery) -> Blocker | None:
     return None
 
 
-def precomputed_series_values(
+def precomputed_values(
     runner: TrendsQueryRunner,
     *,
     wait_timeout_seconds: float | None = None,
     as_served_settled_hours: float | None = None,
-) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
-    blocker = series_values_blocker(runner.query)
+) -> PrecomputedValues | PrecomputeUnavailable:
+    blocker = precompute_blocker(runner.query)
     if blocker is not None:
-        return SeriesValuesUnavailable(reason=blocker)
-    with rewriting_series_values(
+        return PrecomputeUnavailable(reason=blocker)
+    with rewriting_with_precompute(
         "stored_only",
         wait_timeout_seconds=wait_timeout_seconds,
         as_served_settled_seconds=None if as_served_settled_hours is None else as_served_settled_hours * 3600,
@@ -676,14 +676,14 @@ def precomputed_series_values(
         try:
             finished = _finished_buckets(runner, request.settled_until)
             if not finished:
-                return SeriesValuesUnavailable(reason=Blocker.NO_FINISHED_BUCKET)
+                return PrecomputeUnavailable(reason=Blocker.NO_FINISHED_BUCKET)
             results = runner.calculate().results
         except _Declined as declined:
-            return SeriesValuesUnavailable(reason=declined.blocker)
+            return PrecomputeUnavailable(reason=declined.blocker)
     if not results:
-        return SeriesValuesUnavailable(reason=Blocker.NO_COUNT_QUERY)
+        return PrecomputeUnavailable(reason=Blocker.NO_COUNT_QUERY)
     series = results[0]
-    return PrecomputedSeriesValues(
+    return PrecomputedValues(
         values={
             bucket: value
             for day, value in zip(series["days"], series["data"])
@@ -710,13 +710,13 @@ def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set
 
 def _as_served(
     runner: TrendsQueryRunner, as_served_until: list[datetime | None], settled_hours: float
-) -> SeriesValuesAsServed:
+) -> PrecomputeAsServed:
     stored_until = [until for until in as_served_until if until is not None]
     if not stored_until or len(stored_until) < len(as_served_until):
-        return SeriesValuesAsServed(settled_hours=settled_hours)
+        return PrecomputeAsServed(settled_hours=settled_hours)
     until = min(stored_until)
     buckets = _buckets(runner)
-    return SeriesValuesAsServed(
+    return PrecomputeAsServed(
         settled_hours=settled_hours,
         stored_buckets=frozenset(bucket.key for bucket in buckets if bucket.end <= until),
         split_bucket=next((bucket.key for bucket in buckets if bucket.start < until < bucket.end), None),

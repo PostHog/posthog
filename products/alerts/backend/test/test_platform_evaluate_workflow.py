@@ -32,13 +32,13 @@ from products.alerts.backend.platform_investigation_detail import (
     InvestigationClaims,
     MetricsInvestigationRun,
 )
-from products.alerts.backend.platform_series_values_shadow_detail import (
-    SERIES_VALUES_SHADOW_WORKFLOW,
-    SeriesValuesShadowInputs,
-    SeriesValuesShadowRequest,
+from products.alerts.backend.platform_source_cycle import PLATFORM_LLM_CHECKS
+from products.alerts.backend.precompute_comparison_request import (
+    PRECOMPUTE_COMPARISON_WORKFLOW,
+    PrecomputeComparisonInputs,
+    PrecomputeComparisonRequest,
     with_shadow_requests,
 )
-from products.alerts.backend.platform_source_cycle import PLATFORM_LLM_CHECKS
 from products.alerts.backend.temporal.platform_evaluate import (
     CHART_RENDER_FAILED,
     CHART_RENDER_TIMED_OUT,
@@ -61,7 +61,7 @@ from products.alerts.backend.temporal.platform_evaluate import (
     StopInsightQueriesInputs,
     evaluate_platform_insight_llm_check_activity,
 )
-from products.alerts.backend.temporal.platform_series_values_shadow import InsightAlertSeriesValuesShadowWorkflow
+from products.alerts.backend.temporal.precompute_comparison import InsightAlertPrecomputeComparisonWorkflow
 from products.alerts_platform.backend.facade.contracts import (
     RECORD_OUTCOMES_ACTIVITY,
     AlertBatchKey,
@@ -830,13 +830,13 @@ async def test_a_recorded_firing_emits_its_inbox_signal_and_a_failed_send_keeps_
     )
 
 
-async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_time_without_recording_the_requests(
+async def test_recorded_checks_start_their_precompute_comparisons_one_at_a_time_without_recording_the_requests(
     environment: WorkflowEnvironment,
 ) -> None:
     scheduled: list[str] = []
     recorded: list[SourceOutcomeInputs] = []
-    compared: list[SeriesValuesShadowInputs] = []
-    requested = SeriesValuesShadowRequest(
+    compared: list[PrecomputeComparisonInputs] = []
+    requested = PrecomputeComparisonRequest(
         alert_id="legacy-alert",
         calculation_interval="daily",
         created_by_id=3,
@@ -880,14 +880,14 @@ async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_ti
         return len(inputs.outcomes)
 
     @activity.defn(name="compare_platform_insight_series_values_activity")
-    async def compare(inputs: SeriesValuesShadowInputs) -> None:
+    async def compare(inputs: PrecomputeComparisonInputs) -> None:
         scheduled.append("compare")
         compared.append(inputs)
 
     async with Worker(
         environment.client,
         task_queue=QUEUE,
-        workflows=[InsightAlertPlatformEvaluateWorkflow, InsightAlertSeriesValuesShadowWorkflow],
+        workflows=[InsightAlertPlatformEvaluateWorkflow, InsightAlertPrecomputeComparisonWorkflow],
         activities=[plan, evaluate, record, compare],
         workflow_runner=UnsandboxedWorkflowRunner(),
     ):
@@ -904,7 +904,7 @@ async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_ti
         result = await handle.result()
         for configuration_id, outcome in outcomes.items():
             shadow = environment.client.get_workflow_handle(
-                f"{SERIES_VALUES_SHADOW_WORKFLOW}-{configuration_id}-{outcome.evaluation_key}"
+                f"{PRECOMPUTE_COMPARISON_WORKFLOW}-{configuration_id}-{outcome.evaluation_key}"
             )
             await shadow.result()
         history = await handle.fetch_history()
@@ -920,7 +920,7 @@ async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_ti
         {"value": 5.0}
     ] * 2
     assert sorted(compared, key=lambda inputs: inputs.configuration_id) == [
-        SeriesValuesShadowInputs(
+        PrecomputeComparisonInputs(
             team_id=1, configuration_id=configuration_id, evaluation_key=outcome.evaluation_key, requests=(requested,)
         )
         for configuration_id, outcome in outcomes.items()

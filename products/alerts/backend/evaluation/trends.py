@@ -42,7 +42,7 @@ from products.alerts.backend.evaluation.contract import (
 )
 from products.alerts.backend.evaluation.delay import apply_evaluation_delay
 from products.alerts.backend.evaluation.formatting import make_trends_value_formatter
-from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
+from products.alerts.backend.evaluation.precompute_comparison import calculate_alert_trends
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 

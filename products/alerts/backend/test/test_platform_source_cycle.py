@@ -65,10 +65,6 @@ from products.alerts.backend.platform_firing_signal_detail import FiringSignalRe
 from products.alerts.backend.platform_insight_alert import investigated_alert
 from products.alerts.backend.platform_investigation import claim_requested_investigations
 from products.alerts.backend.platform_investigation_detail import SUPPRESSED_BY_AGENT_KEY, requested_investigation
-from products.alerts.backend.platform_series_values_shadow_detail import (
-    SeriesValuesShadowRequest,
-    without_shadow_requests,
-)
 from products.alerts.backend.platform_source_cycle import (
     CAPACITY_REJECTED,
     CHART_RENDER_INFLIGHT_KEY,
@@ -81,7 +77,7 @@ from products.alerts.backend.platform_source_cycle import (
     SHADOW_INFLIGHT_KEY,
     ChartRenderPoolFull,
     ChartRenderTimedOut,
-    compare_series_values_after_check,
+    compare_precompute_after_check,
     evaluate_insight_check,
     fail_insight_check,
     missed_ticks,
@@ -91,6 +87,7 @@ from products.alerts.backend.platform_source_cycle import (
     render_firing_chart,
     stop_insight_queries,
 )
+from products.alerts.backend.precompute_comparison_request import PrecomputeComparisonRequest, without_shadow_requests
 from products.alerts.backend.temporal.platform_evaluate import (
     AdmittedInsightCheck,
     InsightBatchPlanInputs,
@@ -130,7 +127,7 @@ _FIRING_SIGNAL_MODULE = "products.alerts.backend.platform_firing_signal"
 _EMITTER_MODULE = "posthog.temporal.alerts.alert_firing_signal"
 # A Wednesday, so no weekend rule applies.
 CUTOFF = datetime(2026, 9, 16, 10, tzinfo=UTC)
-_SHADOW_REQUEST = SeriesValuesShadowRequest(
+_SHADOW_REQUEST = PrecomputeComparisonRequest(
     alert_id="00000000-0000-0000-0000-00000000a1e7",
     calculation_interval="daily",
     created_by_id=None,
@@ -148,7 +145,7 @@ class _DeferredComparison:
     def __init__(self) -> None:
         self.skipped: list[str] = []
 
-    def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest:
+    def deferred(self, *, live_duration_ms: int | None) -> PrecomputeComparisonRequest:
         return replace(_SHADOW_REQUEST, live_duration_ms=live_duration_ms)
 
     def skip(self, reason: str, *, live_duration_ms: int | None) -> None:
@@ -678,7 +675,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         skips = 0
 
         def compare(
-            team: Any, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+            team: Any, request: PrecomputeComparisonRequest, query_slot: Callable[[], AbstractContextManager[object]]
         ) -> None:
             nonlocal skips
             users.append(get_query_tags().ch_user)
@@ -704,7 +701,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             admit_evaluation_slots(other_queries, limit=5, expires_at=others_until, key=QUERY_INFLIGHT_KEY)
             admit_evaluation_slots(other_shadows, limit=1, expires_at=others_until, key=SHADOW_INFLIGHT_KEY)
             started = time.monotonic()
-            compare_series_values_after_check(shadow, holder="test:1")
+            compare_precompute_after_check(shadow, holder="test:1")
             waited_seconds = time.monotonic() - started
         for other in other_queries:
             release_evaluation_slot(other, held_until=others_until, key=QUERY_INFLIGHT_KEY)

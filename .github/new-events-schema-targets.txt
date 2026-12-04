@@ -55,7 +55,7 @@ products/ai_observability/backend/tests/test_facade_people.py
 products/ai_observability/backend/tests/test_facade_sessions.py
 products/ai_observability/backend/tests/test_facade_trace_metrics.py
 products/ai_observability/backend/tests/presentation/views
-products/alerts/backend/evaluation/test/test_series_values.py
+products/alerts/backend/evaluation/test/test_precompute_comparison.py
 products/cohorts
 products/customer_analytics/backend/hogql_queries
 products/customer_analytics/backend/test/test_account_automations.py

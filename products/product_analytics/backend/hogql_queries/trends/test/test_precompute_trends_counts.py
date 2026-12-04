@@ -43,20 +43,20 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 )
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesBlocker as Blocker,
-    SeriesValuesFeature as Feature,
-    SeriesValuesUnavailable,
+    PrecomputeBlocker as Blocker,
+    PrecomputedValues,
+    PrecomputeFeature as Feature,
+    PrecomputeUnavailable,
 )
-from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
-    SeriesValuesRewrite,
-    precomputed_series_values,
-    rewriting_series_values,
+from products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts import (
+    PrecomputeRewrite,
+    precomputed_values,
+    rewriting_with_precompute,
 )
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 _NOW = "2024-01-15T12:00:00Z"
-_MODULE = "products.product_analytics.backend.hogql_queries.trends.series_values_rewrite"
+_MODULE = "products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts"
 
 _PRO = EventPropertyFilter(key="plan", value="pro", operator=PropertyOperator.EXACT)
 _COUNT = EventsNode(event="signed_up", math="total")
@@ -76,7 +76,7 @@ def _query(**overrides: Any) -> TrendsQuery:
 
 
 @override_settings(IN_UNIT_TESTING=True)
-class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
+class TestPrecomputeTrendsCounts(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         PreaggregationJob.objects.filter(team_id=self.team.pk).delete()
@@ -140,7 +140,7 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         printed = {"as written": self._printed(parse_select(written))}
         for mode in ("serve", "stored_only"):
             context = HogQLContext(team_id=self.team.pk, team=self.team, enable_select_queries=True)
-            rewritten = SeriesValuesRewrite(mode=mode).rewrite(parse_select(written), context)
+            rewritten = PrecomputeRewrite(mode=mode).rewrite(parse_select(written), context)
             printed[mode.replace("_", " ")] = self._printed(rewritten)
 
         assert "\n\n".join(f"-- {name}\n{query}" for name, query in printed.items()) == self.snapshot
@@ -148,8 +148,8 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
     def _live(self, query: TrendsQuery) -> list[Any]:
         return TrendsQueryRunner(team=self.team, query=query).calculate().results
 
-    def _served(self, query: TrendsQuery) -> tuple[list[Any], SeriesValuesRewrite]:
-        with rewriting_series_values("serve") as request:
+    def _served(self, query: TrendsQuery) -> tuple[list[Any], PrecomputeRewrite]:
+        with rewriting_with_precompute("serve") as request:
             return TrendsQueryRunner(team=self.team, query=query).calculate().results, request
 
     @parameterized.expand(
@@ -270,9 +270,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             query = _query(**overrides)
             live = self._live(query)[0]
             with self.capture_select_queries() as selects:
-                precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=query))
+                precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=query))
 
-        assert precomputed == PrecomputedSeriesValues(
+        assert precomputed == PrecomputedValues(
             values={
                 datetime.fromisoformat(day): value
                 for day, value in zip(live["days"], live["data"])
@@ -355,9 +355,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
 
         with self.capture_select_queries() as selects:
-            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query(**overrides)))
+            precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=_query(**overrides)))
 
-        assert precomputed == SeriesValuesUnavailable(reason=reason)
+        assert precomputed == PrecomputeUnavailable(reason=reason)
         assert selects == []
         assert not PreaggregationJob.objects.filter(team_id=self.team.pk).exists()
 
@@ -368,31 +368,29 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             team=self.team, query=_query(), modifiers=HogQLQueryModifiers(convertToProjectTimezone=False)
         )
 
-        assert precomputed_series_values(runner) == SeriesValuesUnavailable(reason=Blocker.TIMEZONE)
+        assert precomputed_values(runner) == PrecomputeUnavailable(reason=Blocker.TIMEZONE)
 
     @time_machine.travel(_NOW, tick=False)
     def test_no_build_starts_once_the_wait_is_used_up(self) -> None:
-        precomputed = precomputed_series_values(
-            TrendsQueryRunner(team=self.team, query=_query()), wait_timeout_seconds=0
-        )
+        precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=_query()), wait_timeout_seconds=0)
 
-        assert precomputed == SeriesValuesUnavailable(reason=Blocker.NOT_READY)
+        assert precomputed == PrecomputeUnavailable(reason=Blocker.NOT_READY)
         assert not PreaggregationJob.objects.filter(team_id=self.team.pk).exists()
 
     @time_machine.travel(_NOW, tick=False)
     def test_a_wait_that_expires_inside_the_executor_is_unavailable(self) -> None:
         result = LazyComputationResult(ready=False, job_ids=[], errors=["wait expired"], wait_timed_out=True)
         with patch(f"{_MODULE}.ensure_precomputed", return_value=result):
-            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query()))
+            precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=_query()))
 
-        assert precomputed == SeriesValuesUnavailable(reason=Blocker.NOT_READY)
+        assert precomputed == PrecomputeUnavailable(reason=Blocker.NOT_READY)
 
     @time_machine.travel(_NOW, tick=False)
     def test_a_team_with_property_access_rules_is_declined(self) -> None:
         with patch(f"{_MODULE}.team_has_property_access_rules", return_value=True):
-            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query()))
+            precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=_query()))
 
-        assert precomputed == SeriesValuesUnavailable(reason=Blocker.PROPERTY_ACCESS_RULES)
+        assert precomputed == PrecomputeUnavailable(reason=Blocker.PROPERTY_ACCESS_RULES)
 
     @time_machine.travel(_NOW, tick=False)
     def test_a_range_that_the_returned_jobs_leave_uncovered_is_declined(self) -> None:
@@ -406,9 +404,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             ),
         )
         with patch(f"{_MODULE}.ensure_precomputed", return_value=result):
-            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query()))
+            precomputed = precomputed_values(TrendsQueryRunner(team=self.team, query=_query()))
 
-        assert precomputed == SeriesValuesUnavailable(reason=Blocker.NOT_READY)
+        assert precomputed == PrecomputeUnavailable(reason=Blocker.NOT_READY)
 
     @time_machine.travel(_NOW, tick=False)
     def test_rows_land_in_columns_and_a_second_run_reuses_the_jobs(self) -> None:
@@ -500,7 +498,7 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         assert json.dumps(served, default=str) == json.dumps(live, default=str)
 
 
-class TestSeriesValuesRewriteRequest(SimpleTestCase):
+class TestPrecomputeRewriteRequest(SimpleTestCase):
     def test_a_building_rewrite_rejects_the_settled_guard(self) -> None:
         with pytest.raises(ValueError):
-            SeriesValuesRewrite(mode="serve", settled_seconds=3600)
+            PrecomputeRewrite(mode="serve", settled_seconds=3600)

@@ -57,10 +57,10 @@ with workflow.unsafe.imports_passed_through():
         MetricsInvestigationRun,
         requested_investigation,
     )
-    from products.alerts.backend.platform_series_values_shadow_detail import (
-        SERIES_VALUES_SHADOW_WORKFLOW,
+    from products.alerts.backend.precompute_comparison_request import (
+        PRECOMPUTE_COMPARISON_WORKFLOW,
         SHADOW_EXECUTION_TIMEOUT,
-        SeriesValuesShadowInputs,
+        PrecomputeComparisonInputs,
         without_shadow_requests,
     )
     from products.alerts_platform.backend.facade.contracts import (
@@ -943,7 +943,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         inputs: SourceEvaluationInputs,
         chunk: tuple[PlatformAlertOutcome, ...],
         deliveries: tuple[AlertDeliveryRequest, ...],
-        shadows: tuple[SeriesValuesShadowInputs, ...],
+        shadows: tuple[PrecomputeComparisonInputs, ...],
     ) -> None:
         # Each check's result fits a payload on its own, but the batch's together may not. A chunk's
         # deliveries start after its own record, so a later chunk that fails cannot strand them.
@@ -978,7 +978,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         recorded_shadows = tuple(shadow for shadow in shadows if shadow.configuration_id in recorded)
         if recorded_shadows:
             # A task, so starting them holds back neither the next record nor the next round.
-            self._after_record.append(asyncio.create_task(self._start_series_values_shadows(recorded_shadows)))
+            self._after_record.append(asyncio.create_task(self._start_precompute_comparisons(recorded_shadows)))
 
     async def _emit_firing_signals(self, requests: tuple[FiringSignalRequest, ...]) -> None:
         try:
@@ -1041,17 +1041,17 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         except WorkflowAlreadyStartedError:
             pass
 
-    async def _start_series_values_shadows(self, shadows: tuple[SeriesValuesShadowInputs, ...]) -> None:
+    async def _start_precompute_comparisons(self, shadows: tuple[PrecomputeComparisonInputs, ...]) -> None:
         for shadow in shadows:
             async with self._one_shadow_start_at_a_time:
-                await self._start_series_values_shadow(shadow)
+                await self._start_precompute_comparison(shadow)
 
-    async def _start_series_values_shadow(self, shadow: SeriesValuesShadowInputs) -> None:
+    async def _start_precompute_comparison(self, shadow: PrecomputeComparisonInputs) -> None:
         try:
             await workflow.start_child_workflow(
-                SERIES_VALUES_SHADOW_WORKFLOW,
+                PRECOMPUTE_COMPARISON_WORKFLOW,
                 shadow,
-                id=f"{SERIES_VALUES_SHADOW_WORKFLOW}-{shadow.configuration_id}-{shadow.evaluation_key}",
+                id=f"{PRECOMPUTE_COMPARISON_WORKFLOW}-{shadow.configuration_id}-{shadow.evaluation_key}",
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
                 execution_timeout=SHADOW_EXECUTION_TIMEOUT,
             )

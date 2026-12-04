@@ -50,7 +50,7 @@ from products.alerts.backend.evaluation.delay import (
     apply_evaluation_delay,
     validate_evaluation_delay,
 )
-from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
+from products.alerts.backend.evaluation.precompute_comparison import calculate_alert_trends
 from products.alerts.backend.facade.contracts import MovedAlertCheck
 from products.alerts.backend.forecast import scorer as forecast_scorer
 from products.alerts.backend.forecast.access import FORECAST_DETECTOR_NO_CREATOR_MESSAGE

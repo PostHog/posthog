@@ -38,23 +38,23 @@ from products.analytics_platform.backend.models.preaggregation_job import Preagg
 from products.event_definitions.backend.facade.enums import PropertyType
 from products.event_definitions.backend.facade.testing import create_property_definition, set_property_type
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesAsServed,
-    SeriesValuesBlocker as Blocker,
+    PrecomputeAsServed,
+    PrecomputeBlocker as Blocker,
+    PrecomputedValues,
 )
-from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import precomputed_series_values
-from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
+from products.product_analytics.backend.hogql_queries.trends.precompute.serving import (
+    PRECOMPUTE_SERVE_FLAG,
     PROPOSED_SETTLED_HOURS,
-    SERIES_VALUES_SERVE_FLAG,
     _outcome,
-    calculate_with_series_values,
-    compared_series_values,
+    calculate_with_precompute,
+    compared_precomputed_values,
 )
+from products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts import precomputed_values
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 _NOW = "2024-01-15T12:00:00Z"
-_REWRITE = "products.product_analytics.backend.hogql_queries.trends.series_values_rewrite"
-_SERVING = "products.product_analytics.backend.hogql_queries.trends.series_values_serving"
+_REWRITE = "products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts"
+_SERVING = "products.product_analytics.backend.hogql_queries.trends.precompute.serving"
 
 _PRO = EventPropertyFilter(key="plan", value="pro", operator=PropertyOperator.EXACT)
 _COUNT = EventsNode(event="signed_up", math="total")
@@ -90,7 +90,7 @@ def _failing_queries(error: Exception, reading: str) -> Iterator[list[str]]:
 
 @override_settings(IN_UNIT_TESTING=True)
 @time_machine.travel(_NOW, tick=False)
-class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
+class TestPrecomputeServing(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         PreaggregationJob.objects.filter(team_id=self.team.pk).delete()
@@ -109,7 +109,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
     @contextmanager
     def _flags(self, payload: object, *, shadow: bool = True) -> Iterator[None]:
-        serve = FeatureFlagResult.from_value_and_payload(SERIES_VALUES_SERVE_FLAG, "trusted", payload)
+        serve = FeatureFlagResult.from_value_and_payload(PRECOMPUTE_SERVE_FLAG, "trusted", payload)
         with (
             patch(f"{_SERVING}.posthoganalytics.feature_enabled", return_value=shadow),
             patch(f"{_SERVING}.posthoganalytics.get_feature_flag_result", return_value=serve),
@@ -124,7 +124,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         return response
 
     def _store(self, query: TrendsQuery) -> None:
-        precomputed_series_values(TrendsQueryRunner(team=self.team, query=query))
+        precomputed_values(TrendsQueryRunner(team=self.team, query=query))
 
     def _jobs(self) -> int:
         return PreaggregationJob.objects.filter(team_id=self.team.pk).count()
@@ -204,7 +204,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         live = self._run(query)
 
         with self._flags(payload, shadow=shadow), self.capture_select_queries() as selects:
-            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
 
         assert (outcome.mode, outcome.reason) == (mode, reason)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
@@ -251,14 +251,14 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             self._store(query)
 
         with self._flags(payload):
-            precomputed = compared_series_values(TrendsQueryRunner(team=self.team, query=query))
+            precomputed = compared_precomputed_values(TrendsQueryRunner(team=self.team, query=query))
 
-        assert isinstance(precomputed, PrecomputedSeriesValues)
+        assert isinstance(precomputed, PrecomputedValues)
         if as_served is None:
             assert precomputed.as_served is None
             return
         settled_hours, last_stored, split = as_served
-        assert precomputed.as_served == SeriesValuesAsServed(
+        assert precomputed.as_served == PrecomputeAsServed(
             settled_hours=settled_hours,
             stored_buckets=frozenset(
                 bucket for bucket in precomputed.values if last_stored and bucket <= datetime.fromisoformat(last_stored)
@@ -278,7 +278,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         live = self._run(query)
 
         with self._flags(_EVENT_NAME), self.capture_select_queries() as selects:
-            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
 
         assert (outcome.mode, outcome.reason) == ("served", Blocker.NOT_READY)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
@@ -302,7 +302,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         as_number = self._run(query)
 
         with self._flags(_BOTH_KINDS):
-            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
 
         assert json.dumps(as_number.results, default=str) != json.dumps(as_text.results, default=str)
         assert (outcome.mode, outcome.reason) == ("shadow", Blocker.NOT_READY)
@@ -323,8 +323,8 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
 
         with self._flags(payload):
-            first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
-            second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            first, first_outcome = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
+            second, second_outcome = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
         on_events = self._run(query, cached)
 
         assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
@@ -376,7 +376,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             _failing_queries(error, reading) as failed,
             nullcontext() if runs_again else self.assertRaises(type(error)),
         ):
-            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
 
         assert len(failed) == 1
         if runs_again:
@@ -391,7 +391,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             self._flags(_EVENT_NAME),
             patch(f"{_REWRITE}.team_has_property_access_rules", side_effect=OperationalError("connection lost")),
         ):
-            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            result, outcome = calculate_with_precompute(self.team, query, lambda: self._run(query))
 
         assert (outcome.mode, outcome.reason) == ("shadow", Blocker.SERVE_FAILED)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
@@ -403,8 +403,8 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         with self._flags(_EVENT_NAME):
             with patch.object(TrendsQueryRunner, "_computed_run_event_properties", return_value={}):
-                first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
-            second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+                first, first_outcome = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
+            second, second_outcome = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
 
         assert (first_outcome.mode, first.is_cached) == ("served", False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
@@ -415,10 +415,10 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
 
         with self._flags(_EVENT_NAME):
-            _, on_events = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            _, on_events = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
             self._store(query)
-            _, refreshed = calculate_with_series_values(self.team, query, lambda: self._run(query))
-            hit, hit_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            _, refreshed = calculate_with_precompute(self.team, query, lambda: self._run(query))
+            hit, hit_outcome = calculate_with_precompute(self.team, query, lambda: self._run(query, cached))
 
         assert (on_events.mode, on_events.reason) == ("shadow", Blocker.NOT_READY)
         assert refreshed.mode == "served"
@@ -432,7 +432,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             raise QueryRanConcurrently()
 
         with self._flags(_EVENT_NAME), self.assertRaises(QueryRanConcurrently):
-            calculate_with_series_values(self.team, _query(), calculate)
+            calculate_with_precompute(self.team, _query(), calculate)
 
         assert runs == [0]
 
@@ -458,12 +458,12 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             return run
 
         with self._flags(_EVENT_NAME):
-            result, outcome = calculate_with_series_values(self.team, query, calculate)
+            result, outcome = calculate_with_precompute(self.team, query, calculate)
 
         assert (outcome.mode, outcome.reason, result) == ("shadow", Blocker.SERVE_FAILED, live)
 
 
-class TestSeriesValuesStoredOutcome(SimpleTestCase):
+class TestPrecomputeStoredOutcome(SimpleTestCase):
     @parameterized.expand(
         [
             ("served", "served", "served", None),
