@@ -17,7 +17,7 @@ from posthog.models.organization_provisioning import OrganizationProvisioning, g
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDING_AUTH_CACHE_PREFIX, provisioning_cache
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_KEYS, PENDING_AUTH_CACHE_PREFIX, provisioning_cache
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
@@ -133,7 +133,7 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         assert "state=state_ok" in res["Location"]
 
         code = res["Location"].split("code=")[1].split("&")[0]
-        code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+        code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(code))
         assert code_data is not None
         assert code_data["user_id"] == self.user.id
         assert code_data["org_id"] == str(self.team.organization.id)
@@ -151,7 +151,7 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         ):
             res = self.client.get("/api/agentic/authorize?state=state_raced")
         assert res["Location"].endswith("?error=expired_or_invalid_state")
-        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+        assert all(cache.get(key) is None for key in AUTH_CODE_CACHE_KEYS.lookups("raced_code"))
 
     @parameterized.expand(
         [
@@ -185,7 +185,7 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         else:
             assert res["Location"].startswith(PARTNER_CALLBACK)
             code = res["Location"].split("code=")[1].split("&")[0]
-            code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+            code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(code))
             assert code_data["team_id"] != self.team.id
             assert Team.objects.count() == team_count + 1
 
@@ -333,7 +333,7 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         assert "state=state_confirm" in data["redirect_url"]
 
         code = data["redirect_url"].split("code=")[1].split("&")[0]
-        code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+        code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(code))
         assert code_data["team_id"] == self.team2.id
         assert code_data["org_id"] == str(self.org2.id)
         assert not OrganizationProvisioning.objects.exists()
@@ -393,7 +393,7 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
 
     def _code_data(self, res) -> dict:
         code = res.json()["redirect_url"].split("code=")[1].split("&")[0]
-        return cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+        return cache.get(AUTH_CODE_CACHE_KEYS.for_token(code))
 
     def _partner_organization(self) -> Organization:
         organization = Organization.objects.create(name="Partner-created organization")
@@ -597,7 +597,7 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
             res = self._confirm("state_raced", self.team.id)
         assert res.status_code == 400
         assert res.json()["error"] == "expired_or_invalid_state"
-        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+        assert all(cache.get(key) is None for key in AUTH_CODE_CACHE_KEYS.lookups("raced_code"))
 
     @patch("ee.api.agentic_provisioning.views.authorize.capture_provisioning_event")
     def test_confirm_success_attributes_partner(self, mock_capture_event):

@@ -29,7 +29,9 @@ class TestDeepLinks(ProvisioningTestBase):
         assert data["purpose"] == "dashboard"
         assert "url" in data
         assert "expires_at" in data
-        assert "token=" in data["url"]
+        link_token = parse_qs(urlparse(data["url"]).query)["token"][0]
+        assert provisioning_cache.get(DEEP_LINK_CACHE_KEYS.for_token(link_token)) is not None
+        assert provisioning_cache.get(DEEP_LINK_CACHE_KEYS.legacy_key(link_token)) is None
 
     def test_deep_link_refused_when_an_access_rule_blocks_the_account(self):
         token = self._get_bearer_token()

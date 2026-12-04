@@ -50,7 +50,7 @@ from posthog.tasks.email import send_provisioning_welcome
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ee.billing.billing_manager import BillingManager
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
 from ee.partners.stripe.api.provisioning.constants import (
@@ -200,7 +200,7 @@ def mint_auth_code(
     set_signed_record(
         provisioning_cache,
         ProvisioningRecordType.STRIPE_AUTH_CODE,
-        f"{AUTH_CODE_CACHE_PREFIX}{code}",
+        AUTH_CODE_CACHE_KEYS.for_token(code),
         {
             "issued_at": timezone.now().isoformat(),
             "user_id": user_id,

@@ -34,7 +34,7 @@ from products.security.backend.facade.api import REFUSAL_CODE as SECURITY_REFUSA
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
-    AUTH_CODE_CACHE_PREFIX,
+    AUTH_CODE_CACHE_KEYS,
     AUTH_CODE_TTL_SECONDS,
     PENDING_AUTH_CACHE_PREFIX,
     PENDING_AUTH_TTL_SECONDS,
@@ -96,7 +96,7 @@ def mint_auth_code(
     set_signed_record(
         provisioning_cache,
         ProvisioningRecordType.AGENTIC_AUTH_CODE,
-        f"{AUTH_CODE_CACHE_PREFIX}{code}",
+        AUTH_CODE_CACHE_KEYS.for_token(code),
         {
             "issued_at": timezone.now().isoformat(),
             "user_id": user_id,

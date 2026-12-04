@@ -167,6 +167,7 @@ class TestDeepLinks(StripeProvisioningTestBase):
         self.client.logout()
 
         deep_link_token = parse_qs(urlparse(body["url"]).query)["token"][0]
+        assert provisioning_cache.get(DEEP_LINK_CACHE_KEYS.legacy_key(deep_link_token)) is None
         login = self.client.get(f"/api/partners/stripe/login?token={deep_link_token}")
         assert login.status_code == 302
         assert login["Location"] == f"/project/{self.team.id}/insights"

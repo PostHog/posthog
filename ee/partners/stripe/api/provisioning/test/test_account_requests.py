@@ -16,7 +16,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.project_creation_limits import PLAN_PROJECT_LIMIT_MESSAGE, PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE
 
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS
 from ee.partners.stripe.api.provisioning.core import ACCOUNT_NOT_LINKABLE_MESSAGE, EMAIL_NOT_VERIFIED_MESSAGE
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
@@ -67,7 +67,8 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert body["id"] == "acctreq_test"
         assert body["type"] == "oauth"
 
-        code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{body['oauth']['code']}")
+        code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(body["oauth"]["code"]))
+        assert cache.get(AUTH_CODE_CACHE_KEYS.legacy_key(body["oauth"]["code"])) is None
         user = User.objects.get(email="brand-new@example.com")
         assert code_data["user_id"] == user.id
         assert code_data["partner_id"] == ""
@@ -127,7 +128,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert res.status_code == 200
         body = res.json()
         assert body["type"] == "oauth"
-        code_data = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{body['oauth']['code']}")
+        code_data = cache.get(AUTH_CODE_CACHE_KEYS.for_token(body["oauth"]["code"]))
         assert code_data["user_id"] == self.user.id
         assert code_data["team_id"] == self.team.id
         assert [(event["outcome"], event["kyc_email_verified"]) for event in _account_request_events(capture)] == [
