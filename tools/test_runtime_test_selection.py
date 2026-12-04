@@ -13,7 +13,7 @@ import pytest
 from _pytest.pathlib import visit
 from parameterized import parameterized
 
-from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record
+from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record, write_record
 from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
 from tools.runtime_test_selection import (
     ChangedPath,
@@ -25,6 +25,7 @@ from tools.runtime_test_selection import (
     SnobSelection,
     hybrid_tests,
     selection_output,
+    stamped_selection_output,
 )
 
 UNITS = [
@@ -175,6 +176,31 @@ def test_unread_file_output_follows_snob(
     assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
     assert output["ast"] == {"full_run_reasons": full_run_reasons}
     assert output["runtime"]["used_snob"] is used_snob
+
+
+@pytest.mark.parametrize(
+    "source_commit, recorded_at",
+    [
+        pytest.param("0123abcd", "2026-01-02T03:04:05Z", id="stamped map"),
+        pytest.param(None, None, id="map from before the stamp"),
+    ],
+)
+def test_selection_output_carries_the_map_source(
+    tmp_path: Path, source_commit: str | None, recorded_at: str | None
+) -> None:
+    map_path = tmp_path / "map.json.gz"
+    write_record(
+        map_path,
+        units=UNITS,
+        global_units={1},
+        units_by_test_file={"posthog/test/test_report.py": {0}},
+        source_commit=source_commit,
+        recorded_at=recorded_at,
+    )
+    assert ("source_commit" in read_record(map_path)) is (source_commit is not None)
+    output = stamped_selection_output(RuntimeSelection(), None, map_path, RuntimeTestMap.load(map_path))
+    assert output["runtime"]["map_source_commit"] == source_commit
+    assert output["runtime"]["map_recorded_at"] == recorded_at
 
 
 def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str]) -> Path:

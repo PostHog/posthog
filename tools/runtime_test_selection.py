@@ -461,6 +461,14 @@ def selection_output(runtime: RuntimeSelection, snob: SnobSelection | None, map_
     }
 
 
+def stamped_selection_output(
+    runtime: RuntimeSelection, snob: SnobSelection | None, map_path: Path, test_map: RuntimeTestMap
+) -> dict[str, Any]:
+    output = selection_output(runtime, snob, map_path)
+    output["runtime"] |= {"map_source_commit": test_map.source_commit, "map_recorded_at": test_map.recorded_at}
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--map", required=True, help="Merged runtime map from tools/runtime_test_map.py merge")
@@ -478,8 +486,7 @@ def main() -> None:
     snob = None
     if args.snob_selection and Path(args.snob_selection).is_file():
         snob = SnobSelection.from_output(json.loads(Path(args.snob_selection).read_text()))
-    output = selection_output(runtime, snob, map_path)
-    output["runtime"] |= {"map_source_commit": test_map.source_commit, "map_recorded_at": test_map.recorded_at}
+    output = stamped_selection_output(runtime, snob, map_path, test_map)
     sys.stdout.write(json.dumps(output, indent=2 if args.pretty else None, sort_keys=True) + "\n")
 
 
