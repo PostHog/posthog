@@ -289,10 +289,6 @@ export type IngestionConsumerConfig = {
     PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: string
     PROPERTY_DEFS_WRITE_DISABLED: boolean
 
-    // Ingestion caching
-    DISTINCT_ID_LRU_SIZE: number
-    EVENT_PROPERTY_LRU_SIZE: number
-
     // Ingestion pipeline
     INGESTION_PIPELINE: string | null
     PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: string | null
@@ -446,10 +442,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PROPERTY_DEFS_CONSUMER_CONSUME_TOPIC: KAFKA_EVENTS_JSON,
         PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: isDevEnv() ? '*' : '',
         PROPERTY_DEFS_WRITE_DISABLED: isProdEnv() ? true : false,
-
-        // Ingestion caching
-        DISTINCT_ID_LRU_SIZE: 10000,
-        EVENT_PROPERTY_LRU_SIZE: 10000,
 
         // Ingestion pipeline
         INGESTION_PIPELINE: null,
