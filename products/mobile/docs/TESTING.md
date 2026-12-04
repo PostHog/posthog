@@ -347,7 +347,7 @@ The flow:
 2. opens "Report load time", opens and closes the hand-off sheet,
 3. resolves the report as fixed outside PostHog and checks that its inbox row is gone,
 4. opens "3,721 errors", taps **Needs your answer**, picks an answer in the decision sheet, then taps Undo, reopens the question and closes its sheet,
-5. opens Chat from the action pill, sends a question and waits for the demo reply,
+5. opens Chat from the report footer, sends a question and waits for the demo reply,
 6. goes back, opens Chats, opens the session "Fix the flaky checkout test", and checks its title and reply,
 7. opens "Add dark mode to settings" and waits for its decision card,
 8. goes Home and taps **Exit demo** in Settings.
@@ -389,6 +389,9 @@ A pass prints one line per step and exits with code 0. Locally, `demo-smoke` too
 `views-smoke` about 80 seconds on Xcode 27.1 / iOS 27.0. A fresh native compile took about 8 minutes,
 with simulator setup adding more time.
 If more than one simulator is booted, add `--device <udid>` (see `xcrun simctl list devices booted`).
+`experiments-smoke` needs the `mobile-experiments` flag.
+Start the development bundle with `EXPO_PUBLIC_FEATURE_FLAGS=mobile-experiments`, or turn on the flag for the device.
+Without the flag, the flow fails at the Browse row.
 
 Two `idle` steps can warn that a small part of the screen was still changing, such as the text caret.
 The step after each one waits for a stable element, so these warnings are expected.

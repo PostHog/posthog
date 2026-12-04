@@ -414,7 +414,7 @@ Disabled with a reason: `<SelectTrigger disabledReason="Only admins can change t
 
 A disabled option with a reason: `<SelectItem value="daily" disabledReason="Upgrade to sync daily">`
 
-Attached panel outside the popup: pass `popupSibling` on `SelectContent` — rendered in the positioner beside the popup, outside its overflow and scroll mask; position it absolute so it never resizes the option list.
+Attached panel outside the popup: pass `popupSibling` on `SelectContent` — rendered in a wrapper that covers the popup's box, outside its overflow and scroll mask; position it absolute against that box.
 
 ### Combobox (searchable select)
 
@@ -456,7 +456,9 @@ A button that opens the popup, with `ComboboxInput` inside `ComboboxContent`: re
 </Combobox>
 ```
 
-Something attached to the popup's edge, such as a resize handle: pass `popupSibling` on `ComboboxContent`, as on `SelectContent`. It renders in the positioner beside the popup, outside the popup's overflow, so it can sit across the edge. Position it absolute so it never resizes the popup.
+Something attached to the popup's edge, such as a resize handle: pass `popupSibling` on `ComboboxContent`, as on `SelectContent`. It renders in a wrapper that covers the popup's box, outside the popup's overflow, so it can sit across the edge. Position it absolute against that box.
+
+The sibling's wrapper fades it in after the popup opens and hides it on the first frame of the close. Never add open or close timing classes to a sibling.
 
 A `ComboboxItem` takes `description` for a muted second line, laid out like a described `DropdownMenuItem`. A highlighted Combobox or Autocomplete item paints its content in the foreground color. Put `data-keep-color` on a child that must keep its own color, such as a colored product icon.
 
@@ -1218,6 +1220,10 @@ Reduced motion shows the finished highlight at once.
 ```
 
 For an edge that resizes something outside a panel group, such as a popup, use `ResizeGrip`. `size="sm"` is a shorter, thinner handle for a tight edge. It has the handle's look and no behavior: the caller runs the drag. It forwards its ref, so it can be a `TooltipTrigger` render target. Set `--quill-resizable-hit-size` to widen the hit area, and pass `className="bg-transparent"` when a border already draws the line.
+
+A grip that sits on a 1px border is as wide as the border, so align its edge with the border's edge (`end-0`) and do not translate it by half its width. That shift puts the pill half a pixel off the line.
+Keep the grip above the border's layer, or the line draws across the pill.
+Keep its hit area clear of a neighboring scrollbar: in a gap narrower than the hit area, set `--quill-resizable-hit-size` to the gap's width.
 
 ### Scroll Area
 

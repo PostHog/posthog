@@ -15,11 +15,20 @@ import {
 } from '../cdp-services'
 import type { CdpConfig } from '../config'
 import { HogFlow } from '../schema/hogflow'
+import { InvocationFailureSink } from '../services/dead-letter/cdp-dead-letter.service'
 import { HogExecutorAsyncService } from '../services/hog-executor-async.service'
+import {
+    HogFlowInvocationPipeline,
+    HogFlowInvocationPipelineConfig,
+} from '../services/hog-flow-invocation-pipeline.service'
+import {
+    HogFunctionInvocationPipeline,
+    HogFunctionInvocationPipelineConfig,
+} from '../services/hog-function-invocation-pipeline.service'
 import { HogInputsService } from '../services/hog-inputs.service'
 import { HogFlowExecutorService } from '../services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from '../services/hogflows/hogflow-functions.service'
-import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
+import { HogFlowManagerService, HogFlowTriggerType } from '../services/hogflows/hogflow-manager.service'
 import { shouldBlockHogFlowDueToQuota } from '../services/hogflows/hogflow-quota-limiting'
 import { InvocationResultsService } from '../services/invocation-results.service'
 import { LegacyPluginExecutorService } from '../services/legacy-plugin-executor.service'
@@ -38,9 +47,10 @@ import { WorkflowsActivationReporter } from '../services/monitoring/workflows-ac
 import { NativeDestinationExecutorService } from '../services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from '../services/segment-destination-executor.service'
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
-import { HogFunctionType, HogFunctionTypeType } from '../types'
+import { CyclotronJobInvocation, HogFunctionType, HogFunctionTypeType } from '../types'
 
-export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[] }
+/** `hogFlows` holds only the trigger types asked for, if any; `hasHogFlows` counts a flow of any trigger type. */
+export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[]; hasHogFlows: boolean }
 
 export type CdpConsumerBaseConfig = CdpCoreServicesConfig &
     Pick<CommonConfig, 'KAFKA_CLIENT_RACK'> &
@@ -135,21 +145,97 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         }
     }
 
+    protected createHogFunctionInvocationPipeline(
+        config: HogFunctionInvocationPipelineConfig,
+        deadLetterService?: InvocationFailureSink
+    ): HogFunctionInvocationPipeline {
+        return new HogFunctionInvocationPipeline(config, {
+            hogFunctionManager: this.hogFunctionManager,
+            hogInputsService: this.hogInputsService,
+            hogWatcher: this.hogWatcher,
+            hogWatcherMirror: this.hogWatcherMirror,
+            hogMasker: this.hogMasker,
+            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
+            cdpUsageReporter: this.cdpUsageReporter,
+            quotaLimiting: this.deps.quotaLimiting,
+            redis: this.redis,
+            valkeyShadow: this.valkeyShadow,
+            deadLetterService,
+        })
+    }
+
+    protected createHogFlowInvocationPipeline(
+        config: HogFlowInvocationPipelineConfig,
+        deadLetterService?: InvocationFailureSink
+    ): HogFlowInvocationPipeline {
+        return new HogFlowInvocationPipeline(config, {
+            consumerName: this.name,
+            hogFlowManager: this.hogFlowManager,
+            hogFlowExecutor: this.hogFlowExecutor,
+            hogWatcher: this.hogWatcher,
+            hogWatcherMirror: this.hogWatcherMirror,
+            hogMasker: this.hogMasker,
+            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
+            workflowsActivationReporter: this.workflowsActivationReporter,
+            quotaLimiting: this.deps.quotaLimiting,
+            redis: this.redis,
+            valkeyShadow: this.valkeyShadow,
+            deadLetterService,
+        })
+    }
+
+    /**
+     * Builds run in parallel and each writes masking claims as it goes. When one fails the batch is retried,
+     * so the builds that succeeded release their claims, or the retry masks their invocations as duplicates.
+     */
+    protected async buildAllOrRelease(
+        builds: Promise<{
+            invocations: CyclotronJobInvocation[]
+            release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
+        }>[]
+    ): Promise<CyclotronJobInvocation[][]> {
+        const settled = await Promise.allSettled(builds)
+        const failure = settled.find((result) => result.status === 'rejected')
+        if (failure) {
+            await Promise.allSettled(
+                settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value.release()] : []))
+            )
+            throw failure.reason
+        }
+        return settled.map((result) => (result.status === 'fulfilled' ? result.value.invocations : []))
+    }
+
     /** The team, or null when it has no hog function of these types and no hog flow. */
     protected async loadTeamWithHogFunctionsOrFlows(
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[]
     ): Promise<Team | null> {
-        return (await this.loadTeamWork(teamId, hogTypes))?.team ?? null
+        return (await this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes))?.team ?? null
     }
 
-    protected async loadTeamWork(teamId: TeamId, hogTypes: HogFunctionTypeType[]): Promise<TeamWork | null> {
-        const [hogFunctions, hogFlows, team] = await Promise.all([
+    protected async loadTeamWork(
+        teamId: TeamId,
+        hogTypes: HogFunctionTypeType[],
+        hogFlowTriggerTypes: readonly HogFlowTriggerType[] | undefined
+    ): Promise<TeamWork | null> {
+        const [loaded, hogFlows] = await Promise.all([
+            this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes),
+            this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes),
+        ])
+        return loaded ? { ...loaded, hogFlows } : null
+    }
+
+    private async loadTeamWithHogFunctionsAndFlowIds(
+        teamId: TeamId,
+        hogTypes: HogFunctionTypeType[]
+    ): Promise<Omit<TeamWork, 'hogFlows'> | null> {
+        const [hogFunctions, hogFlowIds, team] = await Promise.all([
             this.hogFunctionManager.getHogFunctionsForTeam(teamId, hogTypes),
-            this.hogFlowManager.getHogFlowsForTeam(teamId),
+            this.hogFlowManager.getHogFlowIdsForTeams([teamId]),
             this.deps.teamManager.getTeam(teamId),
         ])
-        return team && (hogFunctions.length || hogFlows.length) ? { team, hogFunctions, hogFlows } : null
+        const hasHogFlows = (hogFlowIds[teamId]?.length ?? 0) > 0
+        return team && (hogFunctions.length || hasHogFlows) ? { team, hogFunctions, hasHogFlows } : null
     }
 
     protected isHogFlowQuotaLimited(hogFlow: HogFlow): Promise<boolean> {

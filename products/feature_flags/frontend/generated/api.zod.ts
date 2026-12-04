@@ -249,6 +249,18 @@ export const OrganizationsProjectsEvaluationContextSuggestionsCreateBody = /* @_
 })
 
 /**
+ * Let this project send feature flags to another project of the organization. Flags replicate only after each flag opts in. Requires admin access to both projects.
+ * @summary Link a project to receive flags
+ */
+export const FeatureFlagReplicationLinksCreateBody = /* @__PURE__ */ zod.object({
+    target_project_id: zod
+        .number()
+        .describe(
+            'ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project.'
+        ),
+})
+
+/**
  * Create, read, update and delete feature flags. [See docs](https://posthog.com/docs/feature-flags) for more information on feature flags.
  *
  * If you're looking to use feature flags on your application, you can either use our JavaScript Library or our dedicated endpoint to check if feature flags are enabled for a given user.

@@ -3057,7 +3057,7 @@
             "label": "fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },
@@ -3663,7 +3663,7 @@
             "label": "Application backgrounded"
         },
         "Application became active": {
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
             "label": "Application became active"
         },
         "Application installed": {
@@ -3671,7 +3671,7 @@
             "label": "Application installed"
         },
         "Application opened": {
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
             "label": "Application opened"
         },
         "Application updated": {
@@ -7480,7 +7480,7 @@
             "label": "Latest fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },

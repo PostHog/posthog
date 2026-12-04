@@ -7526,6 +7526,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupTable: str | None = Field(
+        default=None,
+        description=("Google Ads ad group table, used to tell which ad groups are paused or removed."),
+    )
     adTable: str | None = Field(
         default=None,
         description=("Google Ads ad table, used to read the ad copy and landing pages of each ad group."),

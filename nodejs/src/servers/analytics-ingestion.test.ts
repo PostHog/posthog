@@ -1,7 +1,7 @@
 import { GROUPS_OUTPUT, PERSONS_OUTPUT } from '~/common/outputs'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 
-import { AnalyticsStores, drainStores } from './analytics-ingestion'
+import { AnalyticsStores, createPersonhogPersonsStore, drainStores } from './analytics-ingestion'
 
 describe('drainStores', () => {
     let stores: AnalyticsStores
@@ -46,7 +46,7 @@ describe('drainStores', () => {
             flush: jest.fn().mockResolvedValue([]),
             shutdown: jest.fn().mockResolvedValue(undefined),
         }
-        stores.pipelinePersonsStore = personsStore as any
+        stores.personsStore = personsStore as any
         stores.groupStore = groupStore as any
 
         await expect(drainStores(stores)).rejects.toThrow('persons flush failed')
@@ -55,31 +55,36 @@ describe('drainStores', () => {
         expect(groupStore.shutdown).toHaveBeenCalledTimes(1)
     })
 
-    // In shadow mode only the pipeline's store writes both backends; the raw store writes Postgres only.
-    it('drains the pipeline persons store at shutdown and produces its messages, not the raw Postgres store', async () => {
+    it('drains the persons store at shutdown and produces its messages', async () => {
         const message = { output: PERSONS_OUTPUT, value: Buffer.from('person-payload') }
         const personsStore = {
-            flush: jest.fn().mockResolvedValue([]),
-            shutdown: jest.fn().mockResolvedValue(undefined),
-        }
-        const pipelinePersonsStore = {
             flush: jest.fn().mockResolvedValue([{ messages: [message], teamId: 1, distinctId: 'd1', uuid: 'u1' }]),
             shutdown: jest.fn().mockResolvedValue(undefined),
         }
         const ingestionOutputs = { produce: jest.fn().mockResolvedValue(undefined) }
         stores.personsStore = personsStore as any
-        stores.pipelinePersonsStore = pipelinePersonsStore as any
         stores.ingestionOutputs = ingestionOutputs as any
 
         await drainStores(stores)
 
-        expect(pipelinePersonsStore.flush).toHaveBeenCalledTimes(1)
-        expect(personsStore.flush).not.toHaveBeenCalled()
+        expect(personsStore.flush).toHaveBeenCalledTimes(1)
         expect(ingestionOutputs.produce).toHaveBeenCalledWith(PERSONS_OUTPUT, {
             key: null,
             value: message.value,
             teamId: 1,
         })
-        expect(pipelinePersonsStore.shutdown).toHaveBeenCalledTimes(1)
+        expect(personsStore.shutdown).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('createPersonhogPersonsStore', () => {
+    it.each([
+        ['', 'identity:50054', 'The persons store requires PERSONHOG_ADDR to be set'],
+        ['router:50054', '', 'The persons store requires PERSONHOG_IDENTITY_ADDR to be set'],
+        ['', '', 'The persons store requires PERSONHOG_ADDR and PERSONHOG_IDENTITY_ADDR to be set'],
+    ])('fails when the router address is %p and the identity address is %p', (routerAddr, identityAddr, message) => {
+        const config = { PERSONHOG_ADDR: routerAddr, PERSONHOG_IDENTITY_ADDR: identityAddr }
+
+        expect(() => createPersonhogPersonsStore(config as any)).toThrow(message)
     })
 })

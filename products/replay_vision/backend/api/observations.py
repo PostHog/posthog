@@ -40,8 +40,8 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.api.access import require_recording_access
@@ -112,6 +112,7 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -1405,12 +1406,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.

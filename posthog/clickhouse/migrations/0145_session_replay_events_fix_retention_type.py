@@ -1,6 +1,7 @@
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.client.migration_tools import run_sql_with_exceptions
-from posthog.session_recordings.sql.session_replay_event_migrations_sql import (
+
+from products.session_replay.backend.sql.session_replay_event_migrations_sql import (
     ADD_RETENTION_PERIOD_DAYS_AGGREGATE_TYPE_DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
     ADD_RETENTION_PERIOD_DAYS_AGGREGATE_TYPE_SESSION_REPLAY_EVENTS_TABLE_SQL,
     ADD_RETENTION_PERIOD_DAYS_AGGREGATE_TYPE_WRITABLE_SESSION_REPLAY_EVENTS_TABLE_SQL,
@@ -11,7 +12,7 @@ from posthog.session_recordings.sql.session_replay_event_migrations_sql import (
     DROP_SESSION_REPLAY_EVENTS_TABLE_MV_SQL,
     REMOVE_TTL_SESSION_REPLAY_EVENTS_TABLE_SQL,
 )
-from posthog.session_recordings.sql.session_replay_event_sql import (
+from products.session_replay.backend.sql.session_replay_event_sql import (
     KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
     SESSION_REPLAY_EVENTS_TABLE_MV_SQL,
 )
