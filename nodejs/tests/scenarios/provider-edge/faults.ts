@@ -417,7 +417,7 @@ export class FaultList {
                 this.firstApplied.set(fault.id, Date.now())
             }
         }
-        return { answer: fault.rule.answer, applied }
+        return { faultId: fault.id, answer: fault.rule.answer, applied }
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {
