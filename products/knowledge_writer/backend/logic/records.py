@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from uuid import UUID
@@ -14,6 +15,7 @@ HEAD_BRANCH_STATE_KEY = "knowledge_writer_head_branch"
 BASE_SHA_STATE_KEY = "knowledge_writer_base_sha"
 PULL_REQUEST_STATE_KEY = "knowledge_writer_pull_request"
 EXTRA_REQUESTS_STATE_KEY = "knowledge_writer_extra_requests"
+EXTRA_SOURCE_TITLES_STATE_KEY = "knowledge_writer_extra_source_titles"
 BATCHED_REQUEST_STATE_KEY_PREFIX = "knowledge_writer_batched_request:"
 STACKED_PULL_REQUEST_STATE_KEY = "knowledge_writer_stacked_pull_request"
 STACKED_ON_STATE_KEY_PREFIX = "knowledge_writer_stacked_on:"
@@ -26,7 +28,11 @@ ROUTED_PAGE_KEYS_STATE_KEY = "knowledge_writer_routed_page_keys"
 DRAFT_CONTENT_STATE_KEY = "knowledge_writer_draft_content"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
-SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login"})
+REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset({"source_title"})
+SOURCE_CHANGE_FIELDS = frozenset(
+    {"source_repository", "source_commit_sha", "source_author_login", *REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+)
+CONVENTIONAL_COMMIT_PREFIX = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,7 @@ class SourceChange:
     repository: str | None = None
     commit_sha: str | None = None
     author_login: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -84,6 +91,7 @@ def source_change_of(request: DocsRequest) -> SourceChange:
         repository=request.source_repository,
         commit_sha=request.source_commit_sha,
         author_login=request.source_author_login,
+        title=request.source_title,
     )
 
 
@@ -96,10 +104,20 @@ def source_authors_of(requests: Sequence[DocsRequest]) -> list[str | None]:
 
 
 def change_title(requests: Sequence[DocsRequest]) -> str:
-    lead_url, *extra_urls = source_urls_of(requests)
-    if not extra_urls:
-        return f"docs: update for {lead_url}"[:255]
-    return f"docs: update for {lead_url} and {len(extra_urls)} more"[:255]
+    extra_source_count = len(source_urls_of(requests)) - 1
+    subject = change_subject(requests[0])
+    if extra_source_count == 0:
+        return f"docs: {subject}"[:255]
+    return f"docs: {subject} and {extra_source_count} more"[:255]
+
+
+def change_subject(request: DocsRequest) -> str:
+    subject = CONVENTIONAL_COMMIT_PREFIX.sub("", request.source_title or "").strip()
+    if not subject:
+        return f"update for {request.source_url}"
+    if request.source_repository is None:
+        return subject
+    return f"{subject} ({request.source_repository.split('/')[-1]})"
 
 
 def stored_source_change(entry: object) -> SourceChange:
@@ -121,12 +139,22 @@ def task_request(task_id: UUID, team_id: int) -> DocsRequest:
         source_repository=source_change.repository,
         source_commit_sha=source_change.commit_sha,
         source_author_login=source_change.author_login,
+        source_title=source_change.title,
     )
 
 
 def extra_requests(task_id: UUID, team_id: int) -> tuple[DocsRequest, ...]:
     stored = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_REQUESTS_STATE_KEY)
-    return tuple(stored_request(entry) for entry in stored) if isinstance(stored, list) else ()
+    if not isinstance(stored, list):
+        return ()
+    requests = tuple(stored_request(entry) for entry in stored)
+    stored_titles = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_SOURCE_TITLES_STATE_KEY)
+    if not isinstance(stored_titles, list) or len(stored_titles) != len(requests):
+        return requests
+    return tuple(
+        replace(request, source_title=title if isinstance(title, str) else None)
+        for request, title in zip(requests, stored_titles)
+    )
 
 
 def batched_request_state_key(dedupe_id: str) -> str:

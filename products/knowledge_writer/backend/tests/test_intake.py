@@ -83,6 +83,7 @@ from products.knowledge_writer.backend.logic.records import (
     REQUEST_STATE_KEY,
     STACKED_PULL_REQUEST_STATE_KEY,
     SourceChange,
+    task_requests,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
@@ -730,7 +731,7 @@ def _needs_docs_report(
     return MergeCheckReport(
         commit_sha=commit_sha,
         commit_url=f"https://github.com/PostHog/posthog/commit/{commit_sha}",
-        title="Add a retention option to session replay",
+        title="feat(replay): add a retention option to session replay",
         needs_docs=True,
         reason="judge",
         repository="PostHog/posthog",
@@ -1246,6 +1247,7 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     create_pull_request.assert_called_once()
     assert create_pull_request.call_args.args == ("posthog.com",)
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
+    assert create_pull_request.call_args.kwargs["title"] == "docs: add a retention option to session replay (posthog)"
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
     assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
@@ -2437,6 +2439,12 @@ def test_waiting_requests_become_one_writer_run_whose_pull_request_links_every_s
     assert (resubmitted, relaunched.outcome.status) == (["duplicate", "duplicate"], "duplicate")
     prompt = Task.objects.get(id=task_id).description
     assert [prompt.count(text) for text in (*source_urls, "Note 123.", "Note 124.")] == [1, 1, 1, 1]
+    assert create_pull_request.call_args.kwargs["title"] == (
+        "docs: add a retention option to session replay (posthog) and 1 more"
+    )
+    assert [request.source_title for request in task_requests(task_id, team.id)] == [
+        "feat(replay): add a retention option to session replay"
+    ] * 2
     body = create_pull_request.call_args.kwargs["body"]
     assert link_back_block(source_urls) in body
     assert docs_github.requested_reviewers == ["octo-123", "octo-124"]

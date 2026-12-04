@@ -25,8 +25,10 @@ from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
     EXTRA_REQUESTS_STATE_KEY,
+    EXTRA_SOURCE_TITLES_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
     JOINED_PULL_REQUEST_STATE_KEY,
+    REQUEST_FIELDS_OLDER_RELEASES_REJECT,
     REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
     SOURCE_CHANGE_FIELDS,
@@ -260,7 +262,10 @@ def start_writer(
         REQUEST_STATE_KEY: request_json.dump_python(
             request, mode="json", exclude={"docs_content_root", *SOURCE_CHANGE_FIELDS}
         ),
-        EXTRA_REQUESTS_STATE_KEY: extra_requests_json.dump_python(requests[1:], mode="json"),
+        EXTRA_REQUESTS_STATE_KEY: extra_requests_json.dump_python(
+            requests[1:], mode="json", exclude={"__all__": REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+        ),
+        EXTRA_SOURCE_TITLES_STATE_KEY: [extra.source_title for extra in requests[1:]],
         **{batched_request_state_key(extra.dedupe_id): True for extra in extra_requests},
         DOCS_CONTENT_ROOT_STATE_KEY: request.docs_content_root,
         SOURCE_CHANGE_STATE_KEY: source_change_json.dump_python(source_change_of(request), mode="json"),
