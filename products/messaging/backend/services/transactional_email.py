@@ -7,6 +7,7 @@ import time
 import dataclasses
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parseaddr
 from functools import cache
@@ -52,7 +53,6 @@ from products.messaging.backend.facade.contracts import (
     InvalidIdempotencyKey,
     InvalidRecipient,
     InvalidRequest,
-    MarketingTemplate,
     MessageTooLarge,
     NamedSenderNotVerified,
     PresentAttachment,
@@ -82,8 +82,8 @@ from products.messaging.backend.facade.contracts import (
     UploadQuotaExceeded,
 )
 from products.messaging.backend.models import FirstCodeSend, MessageCategory, MessageTemplate, TransactionalEmailKey
-from products.messaging.backend.models.message_category import MessageCategoryType
 from products.messaging.backend.models.transactional_email_key import lock_team_keys as _lock_team_keys
+from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.code_email_source import source_detection_enabled
 from products.messaging.backend.services.html_text import text_from_html
 from products.messaging.backend.services.push_digest import push_digest
@@ -181,6 +181,41 @@ STAGE_DURATION = Histogram(
 )
 
 
+TransactionalEmailRoute = Literal["single", "batch"]
+DJANGO_OVERHEAD_DURATION = Histogram(
+    "messaging_transactional_email_django_overhead_seconds",
+    "Time one transactional email send request spends inside the DRF view dispatch excluding the CDP send client call "
+    "(which includes request JSON encoding and internal JWT minting, matching the cdp_call stage), "
+    "recorded only for requests that call CDP, split by route (single or batch).",
+    labelnames=["route"],
+    buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ActiveCdpTiming:
+    route: TransactionalEmailRoute | None = None
+    cdp_seconds: float = 0.0
+
+
+_active_cdp_timing: ContextVar[_ActiveCdpTiming | None] = ContextVar("transactional_email_cdp_timing", default=None)
+
+
+@contextmanager
+def transactional_email_django_overhead() -> Iterator[None]:
+    started_at = time.monotonic()
+    token = _active_cdp_timing.set(_ActiveCdpTiming())
+    try:
+        yield
+    finally:
+        timing = _active_cdp_timing.get()
+        _active_cdp_timing.reset(token)
+        if timing is not None and timing.route is not None:
+            DJANGO_OVERHEAD_DURATION.labels(route=timing.route).observe(
+                max(0.0, (time.monotonic() - started_at) - timing.cdp_seconds)
+            )
+
+
 def observe_transactional_email_stage(stage: TransactionalEmailStage, seconds: float) -> None:
     STAGE_DURATION.labels(stage=stage).observe(seconds)
 
@@ -207,10 +242,21 @@ def _cdp_response_result(status_code: int) -> str:
     return "success" if status_code == 202 else f"{status_code // 100}xx"
 
 
+def _record_cdp_call_timing(route: TransactionalEmailRoute, seconds: float) -> None:
+    if _active_cdp_timing.get() is not None:
+        _active_cdp_timing.set(_ActiveCdpTiming(route=route, cdp_seconds=seconds))
+
+
 def _observe_cdp_call(seconds: float) -> None:
     # Both histograms get the same value, so the stage breakdown and the CDP request metric can't disagree.
     CDP_SEND_DURATION.observe(seconds)
     observe_transactional_email_stage("cdp_call", seconds)
+    _record_cdp_call_timing("single", seconds)
+
+
+def _observe_cdp_batch_call(seconds: float) -> None:
+    CDP_BATCH_DURATION.observe(seconds)
+    _record_cdp_call_timing("batch", seconds)
 
 
 SANDBOX_FIELDS_UNSUPPORTED = (
@@ -362,11 +408,8 @@ def check_sendable(team_id: int, *, template_type: str, content: dict, message_c
     if message_category_id:
         # A deleted category still classifies the template, and the category field accepts one.
         category = MessageCategory.objects.filter(team_id=team_id, id=message_category_id).first()
-        # Transactional sends skip opt-outs, so a marketing template must never go out this way.
-        if category and category.category_type == MessageCategoryType.MARKETING:
-            raise MarketingTemplate(
-                "The template is in a marketing category. Only transactional templates can be sent."
-            )
+        if category:
+            check_category_sendable(category.category_type)
 
 
 def _check_email_sendable(template_type: str, content: dict) -> None:
@@ -1206,11 +1249,11 @@ def _batch_answers(
     try:
         response = post(team_id, str(hog_flow_id), payload, timeout=BATCH_TIMEOUT_SECONDS)
     except Exception as e:
-        CDP_BATCH_DURATION.observe(time.monotonic() - started_at)
+        _observe_cdp_batch_call(time.monotonic() - started_at)
         CDP_BATCH_RESULTS.labels(result=_cdp_error_result(e)).inc()
         logger.exception("transactional_email_batch_queue_failed", team_id=team_id, hog_flow_id=str(hog_flow_id))
         raise DeliveryUnavailable() from e
-    CDP_BATCH_DURATION.observe(time.monotonic() - started_at)
+    _observe_cdp_batch_call(time.monotonic() - started_at)
     answer = _answer(response)
     answered = answer.get("results")
     pages = _refusal_pages(team_id, hog_flow_id)

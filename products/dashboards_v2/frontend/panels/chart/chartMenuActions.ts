@@ -1,19 +1,14 @@
 import { createElement } from 'react'
-import { z } from 'zod'
 
 import { ChartDisplayIcon } from 'lib/components/ChartFilter/ChartDisplayIcon'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
+import { changeVizOption, changeVizType, vizOptionsOf } from './chartConfigEdits'
+import { chartOptionFields, choiceLabel } from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
 import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
-
-type Options = Record<string, unknown>
-
-function optionLabel(key: string, field: z.ZodType): string {
-    return field.description ?? key.charAt(0).toUpperCase() + key.slice(1)
-}
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
@@ -23,53 +18,35 @@ function optionActions(
     viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
-    if (!(viz.optionsSchema instanceof z.ZodObject)) {
-        return []
-    }
-    const options = (panel.config.viz.options ?? {}) as Options
-    const setOption = (key: string, value: unknown): void =>
-        setConfig({ ...panel.config, viz: { ...panel.config.viz, options: { ...options, [key]: value } } })
-
-    return Object.entries(viz.optionsSchema.shape as Record<string, z.ZodType>).flatMap(
-        ([key, field]): MenuAction[] => {
-            const inner = field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
-            const label = optionLabel(key, field)
-            const dataAttr = `dashboard-v2-chart-option-${key}`
-            const Editor = viz.optionEditors?.[key]
-            if (Editor) {
-                const inlineForm = createElement(Editor, {
-                    value: options[key],
-                    onChange: (value) => setOption(key, value),
-                    disabledReason,
-                })
-                return [{ key, label, dataAttr, disabledReason, inlineForm }]
-            }
-            if (inner instanceof z.ZodBoolean) {
-                const checked = options[key] === true
-                return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(key, !checked) }]
-            }
-            if (inner instanceof z.ZodEnum) {
-                return [
-                    {
-                        key,
-                        label,
-                        dataAttr,
-                        disabledReason,
-                        choice: true,
-                        submenu: (inner.options as string[]).map((value) => ({
-                            key: value,
-                            label: value.charAt(0).toUpperCase() + value.slice(1),
-                            dataAttr: `${dataAttr}-${value}`,
-                            disabledReason,
-                            checked: options[key] === value,
-                            onSelect: () => setOption(key, value),
-                        })),
-                    },
-                ]
-            }
-            return []
+    const options = vizOptionsOf(panel.config)
+    return chartOptionFields(viz).map(({ key, label, ...field }): MenuAction => {
+        const dataAttr = `dashboard-v2-chart-option-${key}`
+        const setOption = (value: unknown): void => changeVizOption(panel.config, key, value, 'menu', setConfig)
+        if (field.control === 'switch') {
+            const checked = options[key] === true
+            return { key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }
         }
-    )
+        if (field.control === 'choice') {
+            return {
+                key,
+                label,
+                dataAttr,
+                disabledReason,
+                choice: true,
+                submenu: field.choices.map((value) => ({
+                    key: value,
+                    label: choiceLabel(value),
+                    dataAttr: `${dataAttr}-${value}`,
+                    disabledReason,
+                    checked: options[key] === value,
+                    onSelect: () => setOption(value),
+                })),
+            }
+        }
+        const Editor = viz.optionEditors?.[key]
+        const inlineForm = Editor && createElement(Editor, { value: options[key], onChange: setOption, disabledReason })
+        return { key, label, dataAttr, disabledReason, inlineForm }
+    })
 }
 
 /**
@@ -135,7 +112,7 @@ export function chartMenuActions(
                     dataAttr: `dashboard-v2-chart-type-${viz.type}`,
                     disabledReason,
                     checked: viz.type === panel.config.viz.type,
-                    onSelect: () => setConfig({ ...panel.config, viz: { type: viz.type } }),
+                    onSelect: () => changeVizType(panel.config, viz.type, 'menu', setConfig),
                 })),
         },
     ]
