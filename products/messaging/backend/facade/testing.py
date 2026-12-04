@@ -31,10 +31,12 @@ def create_message_template_for_test(
     sensitive: bool = False,
     message_category_id: UUID | None = None,
     transactional_hog_flow_id: UUID | None = None,
+    type: str = "email",
 ) -> UUID:
     return MessageTemplate.objects.create(
         team_id=team_id,
         name=name,
+        type=type,
         content=content,
         deleted=deleted,
         draft_content=draft_content,

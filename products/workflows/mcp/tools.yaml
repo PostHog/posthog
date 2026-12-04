@@ -800,6 +800,7 @@ tools:
             workflow with nothing staged, omit it.
         exclude_params:
             - configuration
+            - message_template_id
     workflows-update:
         operation: hog_flows_partial_update
         enabled: true

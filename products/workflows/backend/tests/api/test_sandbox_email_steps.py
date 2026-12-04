@@ -1429,10 +1429,20 @@ class TestSandboxSenderSetupAfterCommit(NonAtomicAPIBaseTest):
         ).exists()
 
 
+def _sandbox_step_to_ada() -> dict[str, Any]:
+    step = _sandbox_step()
+    step["config"]["inputs"]["email"]["value"]["to"] = {"email": "ada@example.com", "name": ""}
+    return step
+
+
 class TestSandboxTestOfASavedTemplate(APIBaseTest):
-    def _category(self, category_type: str, deleted: bool = False) -> UUID:
+    def _category(self, category_type: str, deleted: bool = False, key: str | None = None) -> UUID:
         return create_message_category_for_test(
-            team_id=self.team.id, key=category_type, name=category_type, category_type=category_type, deleted=deleted
+            team_id=self.team.id,
+            key=key or category_type,
+            name=category_type,
+            category_type=category_type,
+            deleted=deleted,
         )
 
     def _template(self, team_id: int | None = None, **fields: Any) -> str:
@@ -1440,9 +1450,10 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             create_message_template_for_test(team_id=team_id or self.team.id, name="Welcome", content={}, **fields)
         )
 
-    def _test(self, template_id: str | None, step: dict[str, Any] | None = None) -> tuple[Any, list[dict]]:
-        step = step or _sandbox_step()
-        step["config"]["inputs"]["email"]["value"]["to"] = {"email": "ada@example.com", "name": ""}
+    def _test(
+        self, template_id: str | None, step: dict[str, Any] | None = None, **request: Any
+    ) -> tuple[Any, list[dict]]:
+        step = step or _sandbox_step_to_ada()
         cdp_url = f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/new/invocations"
         with _flag(True), _runtime(True), responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
             executor.post(cdp_url, json={"status": "success"})
@@ -1454,6 +1465,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
                     "current_action_id": step["id"],
                     "mock_async_functions": False,
                     **({"message_template_id": template_id} if template_id else {}),
+                    **request,
                 },
                 format="json",
             )
@@ -1484,8 +1496,10 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         expected_type: str | None,
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
-        step = _sandbox_step()
-        step["config"].update(message_category_id=str(self._category("claimed")), message_category_type="marketing")
+        step = _sandbox_step_to_ada()
+        step["config"].update(
+            message_category_id=str(self._category("marketing", key="claimed")), message_category_type="marketing"
+        )
         template_id = self._template(
             message_category_id=category_id, transactional_hog_flow_id=uuid4() if transactional else None
         )
@@ -1496,8 +1510,8 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         assert self._sent_category(forwarded) == (str(category_id) if category_id else None, expected_type)
 
     def test_a_test_without_a_saved_template_keeps_its_own_category(self) -> None:
-        claimed_category = str(self._category("claimed"))
-        step = _sandbox_step()
+        claimed_category = str(self._category("marketing", key="claimed"))
+        step = _sandbox_step_to_ada()
         step["config"].update(message_category_id=claimed_category, message_category_type="marketing")
 
         response, forwarded = self._test(None, step)
@@ -1514,22 +1528,35 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             ("protected", 400, "can't send sensitive emails"),
             ("other_team", 404, "This template doesn't exist"),
             ("deleted", 404, "This template doesn't exist"),
+            ("push_template", 400, "isn't an email template"),
+            ("transactional_in_marketing_category", 400, "in a marketing category"),
             ("not_a_test_sender_step", 400, "PostHog test sender step"),
+            ("staged_draft", 400, "configuration of the request"),
         ]
     )
     def test_a_saved_template_test_is_refused_before_it_sends(self, case: str, status: int, message: str) -> None:
         step = None
+        request: dict[str, Any] = {}
         if case == "protected":
             template_id = self._template(sensitive=True)
         elif case == "other_team":
             template_id = self._other_team_template()
         elif case == "deleted":
             template_id = self._template(deleted=True)
+        elif case == "push_template":
+            template_id = self._template(type="push")
+        elif case == "transactional_in_marketing_category":
+            template_id = self._template(
+                message_category_id=self._category("marketing"), transactional_hog_flow_id=uuid4()
+            )
+        elif case == "not_a_test_sender_step":
+            template_id = self._template()
+            step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
         else:
             template_id = self._template()
-            step = _own_email_step(None)
+            request = {"use_draft": True}
 
-        response, forwarded = self._test(template_id, step)
+        response, forwarded = self._test(template_id, step, **request)
 
         assert response.status_code == status, response.json()
         assert message in response.json()["detail"]

@@ -142,6 +142,13 @@ def team_template(team_id: int, template_id: UUID | str) -> MessageTemplate:
     return MessageTemplate.objects.get(team_id=team_id, deleted=False, pk=template_id)
 
 
+def team_template_with_category(team_id: int, template_id: UUID | str) -> MessageTemplate:
+    # A deleted category still classifies the template, so the join keeps it.
+    return MessageTemplate.objects.select_related("message_category").get(
+        team_id=team_id, deleted=False, pk=template_id
+    )
+
+
 def category_id_for_team(team_id: int, category_id: Any) -> UUID:
     # Not filtered on deleted, as the related field this serves never was.
     return MessageCategory.objects.get(team_id=team_id, pk=category_id).pk

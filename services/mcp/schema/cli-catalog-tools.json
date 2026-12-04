@@ -61145,10 +61145,6 @@
                     "key": "current_action_id"
                 },
                 {
-                    "param": "message_template_id",
-                    "key": "message_template_id"
-                },
-                {
                     "param": "use_draft",
                     "key": "use_draft"
                 }

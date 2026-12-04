@@ -2626,10 +2626,10 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
             'Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id.'
         ),
     message_template_id: zod
-        .uuid()
+        .string()
         .optional()
         .describe(
-            "The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in configuration. The test is refused when the template is protected (sensitive). The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names."
+            "The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names."
         ),
     use_draft: zod
         .boolean()

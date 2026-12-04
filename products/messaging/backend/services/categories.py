@@ -14,10 +14,6 @@ def team_category(team_id: int, category_id: UUID | str) -> MessageCategory:
     return team_categories(team_id).get(pk=category_id)
 
 
-def team_category_including_deleted(team_id: int, category_id: UUID | str) -> MessageCategory:
-    return MessageCategory.objects.get(team_id=team_id, pk=category_id)
-
-
 def key_in_use(team_id: int, key: str) -> bool:
     return MessageCategory.objects.filter(team_id=team_id, key=key, deleted=False).exists()
 
