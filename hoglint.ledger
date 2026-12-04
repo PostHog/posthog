@@ -2750,7 +2750,6 @@ facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTempl
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	posthog.management.commands.test.test_sync_hog_function_templates	import	1
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	posthog.models.test.test_hog_function_template	import	1
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	posthog.test.playwright_setup_functions	import	1
-facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	products.billing_alerts.backend.test.test_alert_destinations	import	1
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	products.data_warehouse.backend.logic.external_data_source.test.test_webhooks	import	1
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	products.data_warehouse.backend.logic.external_data_source.webhooks	import	1
 facade-bypass	products.cdp.backend.models.hog_function_template.HogFunctionTemplate	products.logs.backend.test.test_alerts_api	import	1
@@ -2801,8 +2800,6 @@ facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.alerts.backend.logic.destination_eligibility	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.alerts.backend.test.test_destination_eligibility	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.alerts.backend.test.test_platform_source_cycle	import	1
-facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.billing_alerts.backend.test.test_alert_destinations	import	1
-facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.billing_alerts.backend.test.test_api	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.billing_alerts.backend.test.test_notifications	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.billing_alerts.backend.test.test_team_lifecycle	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	products.customer_analytics.backend.test.test_event_stream	import	1
