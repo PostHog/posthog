@@ -4,6 +4,7 @@ from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest import TestCase
+from unittest.mock import patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -26,6 +27,7 @@ from products.experiments.backend.health.checks.secondary_significance import (
     NEEDS_SECONDARY_METRIC_ANALYSIS,
     NEEDS_SECONDARY_METRIC_RESULTS,
     SECONDARY_METRICS_UNREADABLE,
+    TURNED_OFF,
     WITHIN_CHANCE,
     secondary_significance,
     secondary_significance_values,
@@ -38,7 +40,10 @@ from products.experiments.backend.health.context import (
     SecondaryMetric,
     SecondaryMetrics,
 )
-from products.experiments.backend.health.secondary_metrics import load_secondary_metrics
+from products.experiments.backend.health.secondary_metrics import (
+    SECONDARY_SIGNIFICANCE_DISABLED_FLAG,
+    load_secondary_metrics,
+)
 from products.experiments.backend.health.skips import CheckOutcome, not_applicable, not_checked
 from products.experiments.backend.health.test.factories import RUNNING_CONTEXT
 from products.experiments.backend.logic.result_stats import BaselineStats, MetricResultStats, StatsMethod, VariantStats
@@ -293,12 +298,17 @@ MEAN = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "E
 class TestSecondarySignificanceFromStoredResults(BaseTest):
     @parameterized.expand(
         [
-            ("current_settings", False, (ExperimentHealthCheckStatus.FINDING, None)),
-            ("earlier_settings", True, (ExperimentHealthCheckStatus.NOT_CHECKED, NEEDS_CURRENT_SETTINGS)),
+            ("current_settings", False, False, (ExperimentHealthCheckStatus.FINDING, None)),
+            ("earlier_settings", True, False, (ExperimentHealthCheckStatus.NOT_CHECKED, NEEDS_CURRENT_SETTINGS)),
+            ("kill_switch_on", False, True, (ExperimentHealthCheckStatus.NOT_APPLICABLE, TURNED_OFF)),
         ]
     )
     def test_reads_the_stored_results_of_the_secondary_metrics(
-        self, _name: str, clicks_under_earlier_settings: bool, expected: tuple[str, str | None]
+        self,
+        _name: str,
+        clicks_under_earlier_settings: bool,
+        kill_switch_on: bool,
+        expected: tuple[str, str | None],
     ) -> None:
         flag = FeatureFlag.objects.create(
             team=self.team,
@@ -354,9 +364,13 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
                 },
             )
 
-        health = get_experiment_health(
-            team_id=self.team.id, experiment_id=experiment.id, reader_access=NO_QUERIES, user=self.user
-        )
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: kill_switch_on and key == SECONDARY_SIGNIFICANCE_DISABLED_FLAG,
+        ):
+            health = get_experiment_health(
+                team_id=self.team.id, experiment_id=experiment.id, reader_access=NO_QUERIES, user=self.user
+            )
 
         check = next(c for c in health.checks if c.key == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
         self.assertEqual((check.status, check.reason), expected)

@@ -44,6 +44,7 @@ from products.experiments.backend.logic.result_stats import MetricResultStats, V
 WITHIN_CHANCE = "within_chance"
 
 NEEDS_SECONDARY_METRIC = "Runs once the experiment has a secondary metric"
+TURNED_OFF = "PostHog turned this check off for now"
 SECONDARY_METRICS_UNREADABLE = "Couldn't read the results of the secondary metrics"
 # A missing result is a metric that the check hasn't read, not a metric without a significant result.
 NEEDS_SECONDARY_METRIC_RESULTS = "Runs once every secondary metric has results"
@@ -92,6 +93,8 @@ def secondary_significance_values(ctx: HealthContext) -> CheckValues:
 
 
 def _not_applicable(ctx: HealthContext) -> CheckSkip | None:
+    if ctx.secondary_significance_disabled:
+        return not_applicable(TURNED_OFF)
     if ctx.archived:
         return not_applicable(NOT_ON_ARCHIVED)
     if not ctx.is_launched:

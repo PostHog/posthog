@@ -4,6 +4,7 @@ from posthog.exceptions_capture import capture_exception
 
 from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
 from products.experiments.backend.health.context import SecondaryMetric, SecondaryMetrics
+from products.experiments.backend.hogql_queries.precompute_policy import project_flag_enabled
 from products.experiments.backend.hogql_queries.utils import BayesianSettings
 from products.experiments.backend.logic.result_stats import MetricResultStats
 from products.experiments.backend.metric_calculation.config import (
@@ -15,6 +16,18 @@ from products.experiments.backend.metric_calculation.results import MetricResult
 from products.experiments.backend.metric_resolution import get_metrics_for_calculation
 from products.experiments.backend.models.experiment import Experiment, metric_display_rank
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
+
+# A kill switch, off by default: turning it on for a project stops the reads of the secondary metric results that the
+# secondary significance check needs. A missing flag or a failed evaluation leaves the check on.
+SECONDARY_SIGNIFICANCE_DISABLED_FLAG = "experiment-health-secondary-significance-disabled"
+
+
+def secondary_significance_disabled(experiment: Experiment) -> bool:
+    try:
+        return project_flag_enabled(experiment.team, SECONDARY_SIGNIFICANCE_DISABLED_FLAG)
+    except Exception as error:
+        capture_exception(error)
+        return False
 
 
 def load_secondary_metrics(experiment: Experiment, *, team_config: TeamExperimentsConfig) -> SecondaryMetrics | None:

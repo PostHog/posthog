@@ -793,6 +793,8 @@ class HealthContext:
     # None when not loaded or unknown. Only the health endpoints load it, and only when no metric of the latest
     # calculation completed and a failed query read the events.
     exposure_filters_without_column: tuple[ExposureFilterWithoutColumn, ...] | None
+    # The kill switch `SECONDARY_SIGNIFICANCE_DISABLED_FLAG` is on, so the secondary metrics aren't loaded.
+    secondary_significance_disabled: bool = False
 
 
 def parse_flag_state(
