@@ -14,6 +14,7 @@ from posthog.caching.signed_provisioning_records import (
     ProvisioningRecordSigner,
     ProvisioningRecordType,
     RecordCheck,
+    TokenCacheKeys,
     get_signed_record,
     set_signed_record,
 )
@@ -191,3 +192,17 @@ class TestSignedProvisioningRecordCache(SimpleTestCase):
 
         assert self.cache.values[CACHE_KEY] == RECORD
         assert get_signed_record(self.cache, AUTH_CODE, keyed_process_cache_key) == RECORD
+
+
+class TestTokenCacheKeys(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("hashed_prefix_extends_legacy", "provisioning_auth_code:sha256_", "provisioning_auth_code:"),
+            ("legacy_prefix_extends_hashed", "provisioning_auth_code:", "provisioning_auth_code:legacy_"),
+        ]
+    )
+    def test_refuses_prefixes_that_let_a_legacy_lookup_reach_a_hashed_key(
+        self, _name: str, prefix: str, legacy_prefix: str
+    ) -> None:
+        with self.assertRaises(ValueError):
+            TokenCacheKeys(prefix=prefix, legacy_prefix=legacy_prefix)

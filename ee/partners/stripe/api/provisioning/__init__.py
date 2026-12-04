@@ -12,6 +12,14 @@ namespace, and deep links are minted by ``DeepLinksView`` and consumed by this
 namespace's own login route (``login.py``), not the legacy ``/agentic/login``.
 """
 
+from posthog.caching.signed_provisioning_records import TokenCacheKeys
+
 AUTH_CODE_CACHE_PREFIX = "stripe_provisioning_auth_code:"
+AUTH_CODE_CACHE_KEYS = TokenCacheKeys(
+    prefix="stripe_provisioning_auth_code_sha256:", legacy_prefix=AUTH_CODE_CACHE_PREFIX
+)
 
 DEEP_LINK_CACHE_PREFIX = "stripe_provisioning_deep_link:"
+DEEP_LINK_CACHE_KEYS = TokenCacheKeys(
+    prefix="stripe_provisioning_deep_link_sha256:", legacy_prefix=DEEP_LINK_CACHE_PREFIX
+)

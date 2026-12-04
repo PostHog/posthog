@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.models.oauth import OAuthApplication
 
-from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_KEYS, AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 
 HMAC_SECRET = "test_hmac_secret"
@@ -126,7 +126,7 @@ class StripeProvisioningTestBase(APIBaseTest):
             **kwargs,
         )
 
-    def _seed_auth_code(self, code: str, **overrides):
+    def _seed_auth_code(self, code: str, *, hashed_key: bool = False, **overrides):
         value = {
             "user_id": self.user.id,
             "org_id": str(self.organization.id),
@@ -139,7 +139,7 @@ class StripeProvisioningTestBase(APIBaseTest):
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.STRIPE_AUTH_CODE,
-            f"{AUTH_CODE_CACHE_PREFIX}{code}",
+            AUTH_CODE_CACHE_KEYS.for_token(code) if hashed_key else f"{AUTH_CODE_CACHE_PREFIX}{code}",
             value,
             timeout=300,
         )

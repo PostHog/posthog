@@ -1,6 +1,7 @@
 import json
 import math
 import time
+import hashlib
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -46,6 +47,11 @@ READS_COUNTER = Counter(
     "check means the record was refused.",
     labelnames=["record_type", "check"],
 )
+LEGACY_KEY_READS_COUNTER = Counter(
+    "posthog_provisioning_cache_legacy_key_reads_total",
+    "Provisioning cache records found under a key that holds the raw token rather than its hash.",
+    labelnames=["record_type"],
+)
 UNSIGNED_WRITES_COUNTER = Counter(
     "posthog_provisioning_cache_unsigned_record_writes_total",
     "Provisioning cache records written without a signature because PROVISIONING_CACHE_SIGNING_KEYS is empty.",
@@ -61,6 +67,28 @@ class ProvisioningCache(Protocol):
     def get(self, key: str) -> object: ...
 
     def set(self, key: str, value: object, timeout: int) -> object: ...
+
+
+# Anything that can scan the cache can read key names, so a record is stored under a hash of the token that redeems it.
+@frozen
+class TokenCacheKeys:
+    prefix: str
+    legacy_prefix: str
+
+    def __post_init__(self) -> None:
+        # A legacy lookup appends a caller-supplied token to legacy_prefix. If one prefix starts with the other, a
+        # caller who reads a hashed key name can spell that key as a legacy lookup and redeem the record.
+        if self.prefix.startswith(self.legacy_prefix) or self.legacy_prefix.startswith(self.prefix):
+            raise ValueError("The hashed and legacy key prefixes must not start with each other")
+
+    def for_token(self, token: str) -> str:
+        return f"{self.prefix}{hashlib.sha256(token.encode()).hexdigest()}"
+
+    def legacy_key(self, token: str) -> str:
+        return f"{self.legacy_prefix}{token}"
+
+    def lookups(self, token: str) -> tuple[str, ...]:
+        return (self.for_token(token), self.legacy_key(token))
 
 
 def _mac(key: str, record_type: ProvisioningRecordType, cache_key: str, expires_at: int, record: dict[str, Any]) -> str:
@@ -162,3 +190,24 @@ def get_signed_record(
         {"record_type": record_type.value, "check": checked.check.value},
     )
     return None
+
+
+@frozen
+class StoredRecord:
+    cache_key: str
+    record: dict[str, Any]
+
+
+def get_token_record(
+    cache: ProvisioningCache, record_type: ProvisioningRecordType, keys: TokenCacheKeys, token: str
+) -> StoredRecord | None:
+    hashed_key = keys.for_token(token)
+    record = get_signed_record(cache, record_type, hashed_key)
+    if record is not None:
+        return StoredRecord(cache_key=hashed_key, record=record)
+    legacy_key = keys.legacy_key(token)
+    record = get_signed_record(cache, record_type, legacy_key)
+    if record is None:
+        return None
+    LEGACY_KEY_READS_COUNTER.labels(record_type=record_type.value).inc()
+    return StoredRecord(cache_key=legacy_key, record=record)

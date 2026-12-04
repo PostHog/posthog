@@ -13,7 +13,7 @@ from posthog.models.oauth import OAuthRefreshToken, live_oauth_access_tokens, re
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
-from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_KEYS, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
@@ -22,13 +22,13 @@ LOGIN_URL = f"{BASE_PATH}/login"
 
 
 class TestDeepLinks(StripeProvisioningTestBase):
-    def _cache_deep_link_token(self, token: str) -> None:
+    def _cache_deep_link_token(self, token: str, *, hashed_key: bool = False) -> None:
         self._get_bearer_token()
         connection = OAuthRefreshToken.objects.get(user=self.user, application=self.stripe_app, revoked__isnull=True)
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.STRIPE_DEEP_LINK,
-            f"{DEEP_LINK_CACHE_PREFIX}{token}",
+            DEEP_LINK_CACHE_KEYS.for_token(token) if hashed_key else f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "application_id": str(self.stripe_app.id),
                 "token_family": str(connection.token_family),
@@ -77,16 +77,21 @@ class TestDeepLinks(StripeProvisioningTestBase):
         assert res["Location"] == "/?error=expired_or_invalid_token"
 
     @parameterized.expand(
-        [("without_slash", LOGIN_URL), ("with_slash", f"{LOGIN_URL}/"), ("extra_slashes", f"{BASE_PATH}//login//")]
+        [
+            ("without_slash", LOGIN_URL, False),
+            ("with_slash", f"{LOGIN_URL}/", False),
+            ("extra_slashes", f"{BASE_PATH}//login//", False),
+            ("hashed_key", LOGIN_URL, True),
+        ]
     )
-    def test_login_link_spends_the_token(self, _name: str, login_url: str) -> None:
+    def test_login_link_spends_the_token(self, _name: str, login_url: str, hashed_key: bool) -> None:
         self.user.is_email_verified = True
         self.user.save(update_fields=["is_email_verified"])
-        self._cache_deep_link_token("stripe_login_token")
+        self._cache_deep_link_token("stripe_login_token", hashed_key=hashed_key)
         res = self.client.get(f"{login_url}?token=stripe_login_token")
         assert res.status_code == 302
         assert res["Location"].startswith(f"/project/{self.team.id}")
-        assert cache.get(f"{DEEP_LINK_CACHE_PREFIX}stripe_login_token") is None
+        assert all(cache.get(key) is None for key in DEEP_LINK_CACHE_KEYS.lookups("stripe_login_token"))
 
     @parameterized.expand([("HEAD",), ("OPTIONS",)])
     def test_request_that_is_not_a_get_leaves_the_link_unspent(self, method: str) -> None:

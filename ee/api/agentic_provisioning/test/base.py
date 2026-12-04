@@ -40,7 +40,7 @@ from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, provisioning_cache
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_KEYS, AUTH_CODE_CACHE_PREFIX, provisioning_cache
 
 if TYPE_CHECKING:
     from unittest import TestCase
@@ -307,7 +307,11 @@ class ProvisioningTestBase(APIBaseTest):
         return verifier, challenge
 
     def _mint_auth_code(
-        self, scopes: list[str] | None = None, partner: "OAuthApplication | None" = None, team_id: int | None = None
+        self,
+        scopes: list[str] | None = None,
+        partner: "OAuthApplication | None" = None,
+        team_id: int | None = None,
+        hashed_key: bool = False,
     ) -> tuple[str, str]:
         """Seed an auth code in the cache for the test partner. Returns (code, code_verifier)."""
         partner = partner or self.partner
@@ -316,7 +320,7 @@ class ProvisioningTestBase(APIBaseTest):
         set_signed_record(
             provisioning_cache,
             ProvisioningRecordType.AGENTIC_AUTH_CODE,
-            f"{AUTH_CODE_CACHE_PREFIX}{code}",
+            AUTH_CODE_CACHE_KEYS.for_token(code) if hashed_key else f"{AUTH_CODE_CACHE_PREFIX}{code}",
             {
                 "issued_at": timezone.now().isoformat(),
                 "user_id": self.user.id,

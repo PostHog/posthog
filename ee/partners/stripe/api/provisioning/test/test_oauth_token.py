@@ -54,8 +54,9 @@ class TestOAuthToken(StripeProvisioningTestBase):
         assert data["account"]["payment_credentials"] == "orchestrator"
         assert any(team["id"] == self.team.id for team in data["account"]["available_teams"])
 
-    def test_auth_code_is_single_use(self):
-        self._seed_auth_code("code_once")
+    @parameterized.expand([("hashed_key", True), ("legacy_key", False)])
+    def test_auth_code_is_single_use(self, _name: str, hashed_key: bool) -> None:
+        self._seed_auth_code("code_once", hashed_key=hashed_key)
         assert self._post_token({"grant_type": "authorization_code", "code": "code_once"}).status_code == 200
         res = self._post_token({"grant_type": "authorization_code", "code": "code_once"})
         assert res.status_code == 400

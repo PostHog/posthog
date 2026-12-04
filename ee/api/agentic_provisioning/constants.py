@@ -8,6 +8,8 @@ from typing import TypeGuard
 from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
 
+from posthog.caching.signed_provisioning_records import TokenCacheKeys
+
 PROVISIONING_CACHE_ALIAS = "provisioning"
 provisioning_cache = ConnectionProxy(caches, PROVISIONING_CACHE_ALIAS)
 PROVISIONING_MEMO_CACHE_ALIAS = "provisioning_memo"
@@ -16,6 +18,8 @@ provisioning_memo_cache = ConnectionProxy(caches, PROVISIONING_MEMO_CACHE_ALIAS)
 AUTH_CODE_CACHE_PREFIX = "provisioning_auth_code:"
 PENDING_AUTH_CACHE_PREFIX = "provisioning_pending_auth:"
 DEEP_LINK_CACHE_PREFIX = "provisioning_deep_link:"
+AUTH_CODE_CACHE_KEYS = TokenCacheKeys(prefix="provisioning_auth_code_sha256:", legacy_prefix=AUTH_CODE_CACHE_PREFIX)
+DEEP_LINK_CACHE_KEYS = TokenCacheKeys(prefix="provisioning_deep_link_sha256:", legacy_prefix=DEEP_LINK_CACHE_PREFIX)
 
 AUTH_CODE_TTL_SECONDS = 300
 PENDING_AUTH_TTL_SECONDS = 600

@@ -30,7 +30,7 @@ from posthog.api.oauth.client_assertion import (
     verify_client_assertion,
 )
 from posthog.api.oauth.client_auth import extract_client_credentials, verify_client_secret
-from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_token_record
 from posthog.models.oauth import (
     OAuthAccessToken,
     OAuthApplication,
@@ -44,7 +44,7 @@ from posthog.scopes.ceilings import narrow_scopes_to_ceiling, scopes_within_ceil
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
-    AUTH_CODE_CACHE_PREFIX,
+    AUTH_CODE_CACHE_KEYS,
     PARTNER_TOKEN_EXPIRY_SECONDS,
     is_well_formed_token,
     provisioning_cache,
@@ -173,11 +173,13 @@ class OAuthTokenView(ProvisioningAPIView):
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "Invalid or expired authorization code")
 
-        cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_AUTH_CODE, cache_key)
-        if code_data is None:
+        stored_code = get_token_record(
+            provisioning_cache, ProvisioningRecordType.AGENTIC_AUTH_CODE, AUTH_CODE_CACHE_KEYS, code
+        )
+        if stored_code is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "Invalid or expired authorization code")
+        code_data = stored_code.record
 
         # Auth check: every code requires PKCE verification. All verification happens
         # BEFORE cache.delete so a failed attempt doesn't consume the code.
@@ -221,7 +223,7 @@ class OAuthTokenView(ProvisioningAPIView):
         # tradeoff (rate-limited client loses the code) is acceptable — clients can
         # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
         # the code, so only the one whose delete removes the key may mint tokens.
-        if not provisioning_cache.delete(cache_key):
+        if not provisioning_cache.delete(stored_code.cache_key):
             capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "Invalid or expired authorization code")
 
