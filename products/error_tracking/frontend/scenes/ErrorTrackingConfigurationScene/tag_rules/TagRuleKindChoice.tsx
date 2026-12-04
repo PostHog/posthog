@@ -35,7 +35,7 @@ export function TagRuleKindChoice(): JSX.Element | null {
     const blockedReason = canUseDecisionModel ? undefined : aiNotApproved ? AI_NOT_APPROVED : DECISION_MODEL_UNAVAILABLE
     // A property rule runs without the decision model, so an edit of one does not show the reason.
     const showsBlockedReason = !!blockedReason && (isNew || isDecisionModelRule)
-    const ruleIsOff = !isNew && isDecisionModelRule
+    const ruleIsOff = !!blockedReason && !isNew && isDecisionModelRule
     const aiSettingsUrl = urls.settings('organization-details', 'organization-ai-consent')
 
     if (todayRailNav) {

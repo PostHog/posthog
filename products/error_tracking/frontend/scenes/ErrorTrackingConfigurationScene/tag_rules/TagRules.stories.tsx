@@ -1,9 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
 import { useActions } from 'kea'
 import { useEffect } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { mswDecorator } from '~/mocks/browser'
 import { FilterLogicalOperator, PropertyFilterType, PropertyOperator } from '~/types'
+
+import { expect } from 'storybook/test'
 
 import { DecisionModelRuleAvailabilityEnumApi, IssueTagRuleKindEnumApi } from '../../../generated/api.schemas'
 import type { ErrorTrackingTagRule } from '../rules/types'
@@ -132,7 +137,17 @@ export default meta
 
 type Story = StoryObj<typeof TagRules>
 
-export const List: Story = {}
+// The meta takes no snapshot, so a play function is the only check a story here makes.
+export const List: Story = {
+    play: async ({ canvasElement }) => {
+        await expect(await within(canvasElement).findByText(RULES[3].question)).toBeVisible()
+    },
+}
+
+export const ListQuill: Story = {
+    ...List,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+}
 
 function TagRulesWithModalOpen({
     rule,
@@ -196,4 +211,27 @@ export const NewRuleWithDecisionModelUnavailable: Story = {
             <TagRulesWithModalOpen />
         </div>
     ),
+    play: async ({ canvasElement }) => {
+        const body = within(canvasElement.ownerDocument.body)
+        // The rule kind is also hidden until the list loads, so the check waits for a rule from the list.
+        await body.findByText('Large orders')
+        const dialog = await body.findByRole('dialog')
+        await expect(dialog.querySelector('[data-attr^="error-tracking-tag-rule-kind-"]')).toBeNull()
+    },
+}
+
+// A project that lost the decision model can still change the tag of a decision model rule it holds.
+export const EditDecisionModelRuleUnavailable: Story = {
+    decorators: [tagRulesList(DecisionModelRuleAvailabilityEnumApi.Unavailable)],
+    render: () => (
+        <div className="w-[520px]">
+            <TagRulesWithModalOpen rule={RULES[3]} />
+        </div>
+    ),
+    play: async ({ canvasElement }) => {
+        const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'))
+        await dialog.findByText(/This rule tags no new issues/)
+        await expect(dialog.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false')
+        await expect(dialog.queryByText('Test rule')).toBeNull()
+    },
 }

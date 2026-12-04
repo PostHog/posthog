@@ -385,7 +385,7 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
         openModal: ({ rule }) => {
             posthog.capture('error_tracking_tag_rule_modal_opened', {
                 mode: rule ? 'edit' : 'create',
-                // A new rule has no kind until the person saves it, so only an edit reports one.
+                // The person picks a new rule's kind after the modal opens, so only an edit reports one.
                 kind: rule?.kind,
                 decision_model_rules: values.decisionModelRuleAvailability,
             })
@@ -408,8 +408,8 @@ export const tagRuleModalLogic = kea<tagRuleModalLogicType>([
             (availability: DecisionModelRuleAvailabilityEnumApi | null): boolean =>
                 availability === DecisionModelRuleAvailabilityEnumApi.Available,
         ],
-        // The modal names the rule kind only where a project can meet a decision model rule: when the API says it
-        // can create one, or can after AI approval, and on a rule it created before it lost access.
+        // The modal shows the rule kind when the API says the project can create a decision model rule, now or after
+        // AI approval, and on a decision model rule the project created before it lost access.
         showsRuleKind: [
             (s) => [s.decisionModelRuleAvailability, s.isDecisionModelRule],
             (availability: DecisionModelRuleAvailabilityEnumApi | null, isDecisionModelRule: boolean): boolean =>
