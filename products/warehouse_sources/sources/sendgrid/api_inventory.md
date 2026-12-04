@@ -45,6 +45,7 @@ on the primary key — wasted API calls, not corrupted data.
 | `subusers`                       | `/subusers`                                                            | limit/offset  | bare array            | `id`                                                               | full refresh                         |
 | `subuser_stats`                  | `/subusers/stats` (fan-out over `subusers`)                            | limit/offset  | nested daily stats    | `username`, `date`                                                 | `date` via `start_date` (YYYY-MM-DD) |
 | `subuser_reputations`            | `/subusers/reputations` (fan-out over `subusers`)                      | none (single) | bare array            | `username`                                                         | full refresh                         |
+| `contacts`                       | `/marketing/contacts/exports` (export job)                             | export job    | gzipped CSV file(s)   | `contact_id`                                                       | full refresh                         |
 
 Notes:
 
@@ -107,17 +108,18 @@ Notes:
   cap `page_size` at 50, like the Single Send stats. The API has no Automation listing, so the link
   fan-out reads the Automation ids from the stats rows (one lifetime-total row per Automation without
   `group_by`).
-- `/marketing/contacts` is not synced. It returns a sample of up to 50 recent contacts, and its pagination
-  is deprecated. The full set needs the asynchronous export job (`POST /marketing/contacts/exports`, poll
-  the status, then download the files), and the public spec does not document the file layout.
   `singlesend_stats` sends no `singlesend_ids`, so it returns lifetime totals for every Single Send;
   without `group_by` each row has `ab_variation` and `ab_phase` set to `all`. `singlesend_link_stats`
   fans out over `singlesends`, and a 404 for a Single Send deleted mid-sync is skipped. No Single Send
   endpoint takes a time filter, so all three are full refresh. They need `marketing.read` and an
   account with Marketing Campaigns, like `/marketing/lists`.
-- `/marketing/contacts` is not synced. The GET returns a sample of at most 50 recent contacts. The full
-  set needs an asynchronous export job (`POST /marketing/contacts/exports`, then poll, then download
-  files from S3 links), which creates a job in the customer's account.
+- `contacts` comes from a contacts export job, not from `GET /marketing/contacts`, which returns a sample of at most 50 recent contacts and whose pagination is deprecated.
+  The sync sends `POST /marketing/contacts/exports` with `file_type=csv` and no `list_ids` or `segment_ids`, so the export holds every contact.
+  It polls `GET /marketing/contacts/exports/{id}` until `status` is `ready`, then downloads each URL in `urls` without the API key, because the URLs are pre-signed.
+  The public spec does not document the file layout. The files are gzipped CSV with upper-case headers (`EMAIL`, `CONTACT_ID`, custom field names), the same layout the Airbyte connector reads; the sync checks the gzip magic bytes instead of trusting a file name, and the shared CSV reader turns the headers into snake_case columns.
+  The export has no time filter, so the table is full refresh and off by default. Each sync creates one export job in the customer's account.
+  The job id is committed before the first row, and the row count after each batch, so a resumed sync reads the same export and skips written rows. A saved export that failed or expired (404) starts a new one.
+  The permission probe lists exports (`GET /marketing/contacts/exports`) so that it never starts one.
 - The advanced stats breakdowns (`geo_stats`, `mailbox_provider_stats`, `device_stats`, `client_stats`, `browser_stats`) return the same `{date, stats: [{type, name, metrics}]}` nesting as `/stats`, with one `stats` entry per breakdown value. Each entry flattens to one row, so `type` and `name` are in the primary key. `start_date` is required and filters server-side, so they sync incrementally on `date` like `stats`. The docs say these endpoints return 500 items per request by default. All but `/clients/stats` document `limit`/`offset`, so those send `limit=500` and stop on a short page. Each endpoint has its own scope (`geo.stats.read`, `mailbox_providers.stats.read`, `devices.stats.read`, `clients.stats.read`, `browsers.stats.read`). `/geo/stats` is not available for Regional (EU) subusers. The per-client-type `/clients/{client_type}/stats` is not synced, because `/clients/stats` covers every client.
 - `segments` reads `/marketing/segments/2.0`. The prose of the docs says it returns `{"results": [...]}`, but the published schema lists the segment fields at the top level. It documents no page params, so the sync sends no `page_size` and follows `_metadata.next` only when the API returns one. The legacy `/marketing/segments` (v1) is not synced.
 - `subusers` reads `/subusers`, a bare array paged by `limit`/`offset`. No maximum `limit` is documented, so it pages at 100. Only a parent account has subusers (`subusers.read`).
