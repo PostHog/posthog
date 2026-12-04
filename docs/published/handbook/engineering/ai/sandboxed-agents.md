@@ -847,6 +847,7 @@ Source APIs receive bounded natural-language query text and apply their existing
 Search queries retain the end of the current request and reserve space for recent history within the source APIs' 200-character limit.
 The `phai-context-selection-posthog-skills` flag adds the skills PostHog writes as a source, evaluated like the selection flag once shadow or treatment has passed its consent and rate-limit checks.
 The source covers the skills that `learn` serves the run: a skill behind a feature flag is included when that flag is on for the user, and a skill limited to some consumers when the run comes from one of them.
+Nothing is offered when the `mcp-exec-skills` flag, which enables `learn`, is off for the user.
 The selector reads these skills from the deployed checkout and runs no search: System One scores the whole catalog, 32 skills to a request, while retrieval and the rerank run.
 These requests ask whether completing the request involves the work a skill covers, and they include the start of each skill's body. The agent receives the description and a `learn posthog:<name>` reference.
 A failed or slow request drops the whole source for the turn and leaves the other references in place.

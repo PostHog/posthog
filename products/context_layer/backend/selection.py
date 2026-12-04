@@ -3,11 +3,11 @@ import json
 import time
 import hashlib
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import asdict, replace
 from threading import BoundedSemaphore
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -43,6 +43,7 @@ MAX_SOURCE_TEXT = 2_800
 CONFIG_VERSION = "context-selection-v18"
 SELECTION_FLAG = "phai-context-selection"
 POSTHOG_SKILLS_FLAG = "phai-context-selection-posthog-skills"
+LEARN_SKILLS_FLAG = "mcp-exec-skills"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
 # own. Participants' text inside the block is indented or ends in ":", and the request comes after the block, so the
@@ -276,27 +277,26 @@ def selection_flag(run: TaskRun, actor: User) -> FlagDecision:
     return FlagDecision(mode=result.variant, model=payload_model(result.payload))
 
 
-def served_posthog_skills(run: TaskRun, actor: User) -> tuple[PostHogSkill, ...]:
-    """The skills `learn` serves this run. A skill's own flag is read on the user with the organization and project
-    groups, as the MCP server reads it, so a suggested skill is one `learn` returns."""
+def posthog_skills_flag(run: TaskRun, actor: User) -> bool:
     try:
-        if not posthoganalytics.feature_enabled(POSTHOG_SKILLS_FLAG, str(run.task_id), **flag_targeting(run, actor)):
-            return ()
-        skills = [s for s in posthog_skills() if not s.consumers or run.task.origin_product in s.consumers]
-        keys = sorted({s.feature_flag for s in skills if s.feature_flag})
-        flags = (
-            posthoganalytics.get_all_flags(
-                str(actor.distinct_id),
-                groups={"organization": str(run.team.organization_id), "project": str(run.team.uuid)},
-                flag_keys_to_evaluate=keys,
-            )
-            if keys
-            else None
-        ) or {}
+        return bool(
+            posthoganalytics.feature_enabled(POSTHOG_SKILLS_FLAG, str(run.task_id), **flag_targeting(run, actor))
+        )
     except Exception:
         logger.warning("context_selection_posthog_skills_flag_unavailable", exc_info=True)
-        return ()
-    return tuple(s for s in skills if s.feature_flag is None or flags.get(s.feature_flag) is True)
+        return False
+
+
+def served_posthog_skill_names(
+    skills: tuple[PostHogSkill, ...], distinct_id: str, groups: dict[str, str]
+) -> frozenset[str]:
+    """The skills `learn` returns to this user. The MCP server reads the flag for `learn` and each skill's own flag
+    on the user with the organization and project groups, so the same identity is used here."""
+    keys = sorted({LEARN_SKILLS_FLAG, *(s.feature_flag for s in skills if s.feature_flag)})
+    flags = posthoganalytics.get_all_flags(distinct_id, groups=groups, flag_keys_to_evaluate=keys) or {}
+    if flags.get(LEARN_SKILLS_FLAG) is not True:
+        return frozenset()
+    return frozenset(s.name for s in skills if s.feature_flag is None or flags.get(s.feature_flag) is True)
 
 
 def payload_model(payload: object) -> str:
@@ -307,6 +307,21 @@ def payload_model(payload: object) -> str:
             return DEFAULT_DECISION_MODEL
     model = payload.get("model") if isinstance(payload, dict) else None
     return model if isinstance(model, str) and 0 < len(model) <= 128 else DEFAULT_DECISION_MODEL
+
+
+@frozen
+class PendingSkills:
+    started: float
+    served: Future[frozenset[str]]
+    ranked: list[Future[list[tuple[Candidate, float]]]]
+
+    @property
+    def futures(self) -> list[Future[Any]]:
+        return [self.served, *self.ranked]
+
+    def cancel(self) -> None:
+        for future in self.futures:
+            future.cancel()
 
 
 class ContextSelector:
@@ -560,31 +575,45 @@ class ContextSelector:
             for skill, (_, score) in zip(skills, scored)
         ]
 
-    def start_posthog_skills(self, deadline: float) -> list[Future[list[tuple[Candidate, float]]]]:
+    def start_posthog_skills(self, deadline: float) -> PendingSkills | None:
         skills = self.posthog_skills
-        return [
-            _SKILL_WORKERS.submit(self.rank_posthog_skills, skills[start : start + GATEWAY_MAX_QUESTIONS], deadline)
-            for start in range(0, len(skills), GATEWAY_MAX_QUESTIONS)
-        ]
+        if not skills:
+            return None
+        groups = {"organization": str(self.run.team.organization_id), "project": str(self.run.team.uuid)}
+        return PendingSkills(
+            started=time.monotonic(),
+            # The flag service is asked while the catalog is ranked, so a slow answer costs the selection no time.
+            served=_SKILL_WORKERS.submit(served_posthog_skill_names, skills, str(self.actor.distinct_id), groups),
+            ranked=[
+                _SKILL_WORKERS.submit(self.rank_posthog_skills, skills[start : start + GATEWAY_MAX_QUESTIONS], deadline)
+                for start in range(0, len(skills), GATEWAY_MAX_QUESTIONS)
+            ],
+        )
 
-    def finish_posthog_skills(
-        self, pending: list[Future[list[tuple[Candidate, float]]]], deadline: float, started: float
-    ) -> list[tuple[Candidate, float]]:
-        if not pending:
+    def finish_posthog_skills(self, pending: PendingSkills | None, deadline: float) -> list[tuple[Candidate, float]]:
+        if pending is None:
             return []
-        _, unfinished = wait(pending, timeout=max(0, deadline - time.monotonic()))
-        self.source_ms["posthog_skill"] = elapsed_ms(started)
-        for future in unfinished:
-            future.cancel()
+        done, unfinished = wait(
+            pending.futures, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_EXCEPTION
+        )
+        self.source_ms["posthog_skill"] = elapsed_ms(pending.started)
+        pending.cancel()
         try:
+            for future in done:
+                future.result()
             if unfinished:
                 raise TimeoutError("posthog_skills")
-            scored = [pair for future in pending for pair in future.result()]
+            served = pending.served.result()
+            scored = [pair for future in pending.ranked for pair in future.result()]
         except Exception as error:
             # A partly ranked catalog would suggest whichever skills happened to be in the requests that answered.
             self.source_errors["posthog_skill"] = "TimeoutError" if is_timeout(error) else type(error).__name__
             return []
-        return [pair for pair in scored if pair[1] >= MIN_RECORDED_POSTHOG_SKILL_SCORE]
+        return [
+            (candidate, score)
+            for candidate, score in scored
+            if candidate.id in served and score >= MIN_RECORDED_POSTHOG_SKILL_SCORE
+        ]
 
     def timed[T](self, step: str, operation: Callable[[], T]) -> T:
         started = time.monotonic()
@@ -600,7 +629,6 @@ class ContextSelector:
             self.capture_outcome("gate_skipped")
             return PreparedContext(selection_id=self.selection_id, mode=self.mode, reason="gate_skipped")
         remaining = time_remaining(deadline)
-        skills_started = time.monotonic()
         pending_skills = self.start_posthog_skills(deadline)
         candidates = self.timed("retrieval", lambda: self.retrieve(deadline - remaining / 2))
         candidates = collapse_duplicate_passages(candidates, self.selection.exclude)
@@ -614,12 +642,12 @@ class ContextSelector:
             scored += self.timed("rerank", lambda: self.rerank(rest, deadline))
         except Exception as error:
             if not named:
-                for future in pending_skills:
-                    future.cancel()
+                if pending_skills:
+                    pending_skills.cancel()
                 raise
             error_type = type(error).__name__
             logger.warning("context_selection_rerank_failed", selection_id=self.selection_id, error_type=error_type)
-        scored += self.finish_posthog_skills(pending_skills, deadline, skills_started)
+        scored += self.finish_posthog_skills(pending_skills, deadline)
         context = self.render(scored)
         reason = "selected" if context else "empty"
         self.capture_outcome(reason, scored, error_type)
@@ -746,7 +774,9 @@ class ContextSelector:
                 return self.finish("ai_consent_required")
             if not self.admit():
                 return self.finish("rate_limited")
-            self.posthog_skills = served_posthog_skills(self.run, self.actor)
+            if posthog_skills_flag(self.run, self.actor):
+                origin = self.run.task.origin_product
+                self.posthog_skills = tuple(s for s in posthog_skills() if not s.consumers or origin in s.consumers)
             return self.select(deadline)
         except Exception as error:
             error_type = type(error).__name__

@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.conf import settings
 from django.test import SimpleTestCase, override_settings
@@ -51,7 +51,7 @@ from products.context_layer.backend.selection import (
     mentioned_names,
     prepare_context_selection,
     selection_flag,
-    served_posthog_skills,
+    served_posthog_skill_names,
 )
 from products.tasks.backend.models import Task, TaskRun
 
@@ -101,6 +101,12 @@ class TestSelection(SimpleTestCase):
         )
         self.skills_flag = self.enterContext(
             patch("products.context_layer.backend.selection.posthoganalytics.feature_enabled", return_value=False)
+        )
+        self.all_flags = self.enterContext(
+            patch(
+                "products.context_layer.backend.selection.posthoganalytics.get_all_flags",
+                return_value={"mcp-exec-skills": True},
+            )
         )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
@@ -565,9 +571,13 @@ class TestSelection(SimpleTestCase):
         self, _name: str, enabled: bool, fails: bool
     ) -> None:
         self.skills_flag.return_value = enabled
-        catalog = tuple(
-            PostHogSkill(name=f"how-to-{i:02}", description=f"Does job {i}", body=f"BODY-{i:02} steps")
-            for i in range(40)
+        catalog = (
+            *(
+                PostHogSkill(name=f"how-to-{i:02}", description=f"Does job {i}", body=f"BODY-{i:02} steps")
+                for i in range(40)
+            ),
+            PostHogSkill(name="not-served", description="", body="", feature_flag="off-flag"),
+            PostHogSkill(name="slack-only", description="", body="", consumers=("slack",)),
         )
         steps: list[str] = []
 
@@ -578,7 +588,7 @@ class TestSelection(SimpleTestCase):
             if fails and "how-to-39" in titles.values():
                 raise httpx.ReadTimeout("slow")
             self.states.append(state)
-            wanted = ("how-to-07", "activation-guide")
+            wanted = ("how-to-07", "activation-guide", "not-served", "slack-only")
             return parse_system_one_response(
                 {
                     "model": "test",
@@ -604,55 +614,44 @@ class TestSelection(SimpleTestCase):
         self.assertIn("skill-get: skill_name=activation-guide", result.context)
         self.assertEqual("learn posthog:how-to-07" in result.context, enabled and not fails)
         self.assertNotIn("BODY-07", result.context)
-        self.assertEqual(properties["posthog_skill_count"], 40 if enabled else 0)
+        self.assertNotIn("not-served", result.context)
+        self.assertEqual(properties["posthog_skill_count"], 41 if enabled else 0)
         self.assertEqual(properties["source_errors"].get("posthog_skill"), "TimeoutError" if fails else None)
         self.assertEqual(
             [c["ref"] for c in properties["candidates"] if c["kind"] == "posthog_skill"],
             ["how-to-07"] if enabled and not fails else [],
         )
         if enabled and not fails:
-            self.assertEqual(len(ranked), 40)
+            self.assertEqual(len(ranked), 41)
+            self.assertNotIn("slack-only", [c["title"] for c in ranked])
             self.assertTrue(any("BODY-07" in c["text"] for c in ranked))
 
     @parameterized.expand(
         [
-            ("flag_off", "posthog_ai", {}, ["open"]),
-            ("flag_on", "posthog_ai", {"some-flag": True}, ["flagged", "open"]),
-            ("flag_variant", "posthog_ai", {"some-flag": "test"}, ["open"]),
-            ("slack_run", "slack", {}, ["open", "slack-only"]),
-            ("flag_service_down", "posthog_ai", RuntimeError("down"), []),
+            ("skill_flag_off", {"mcp-exec-skills": True}, {"open"}),
+            ("skill_flag_on", {"mcp-exec-skills": True, "some-flag": True}, {"flagged", "open"}),
+            ("skill_flag_variant", {"mcp-exec-skills": True, "some-flag": "test"}, {"open"}),
+            ("learn_off", {"some-flag": True}, set()),
+            ("no_answer", None, set()),
         ]
     )
-    def test_a_run_is_offered_only_the_skills_learn_serves_it(
-        self, _name: str, origin: str, flags: object, expected: list[str]
+    def test_served_skills_are_the_ones_learn_returns_to_the_user(
+        self, _name: str, flags: dict[str, object] | None, expected: set[str]
     ) -> None:
-        self.skills_flag.return_value = True
-        self.run_record.task.origin_product = origin
         catalog = (
             PostHogSkill(name="flagged", description="", body="", feature_flag="some-flag"),
             PostHogSkill(name="open", description="", body=""),
-            PostHogSkill(name="slack-only", description="", body="", consumers=("slack",)),
         )
-        with (
-            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
-            patch(
-                "products.context_layer.backend.selection.posthoganalytics.get_all_flags",
-                side_effect=flags if isinstance(flags, Exception) else None,
-                return_value=flags,
-            ) as get_all_flags,
-        ):
-            served = served_posthog_skills(self.run_record, self.selector.actor)
-        self.assertEqual([skill.name for skill in served], expected)
-        self.assertEqual(get_all_flags.call_args.args, ("actor",))
+        self.all_flags.return_value = flags
+        served = served_posthog_skill_names(catalog, "actor", {"organization": "org", "project": "uuid"})
+        self.assertEqual(served, expected)
         self.assertEqual(
-            get_all_flags.call_args.kwargs,
-            {
-                "groups": {
-                    "organization": str(self.run_record.team.organization_id),
-                    "project": str(self.run_record.team.uuid),
-                },
-                "flag_keys_to_evaluate": ["some-flag"],
-            },
+            self.all_flags.call_args,
+            call(
+                "actor",
+                groups={"organization": "org", "project": "uuid"},
+                flag_keys_to_evaluate=["mcp-exec-skills", "some-flag"],
+            ),
         )
 
     def test_the_posthog_catalog_holds_customer_skills_with_their_limits(self) -> None:
