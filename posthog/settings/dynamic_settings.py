@@ -15,12 +15,6 @@ CONSTANCE_CONFIG = {
         "Copy static cohort members that reached ClickHouse but not Postgres, a few cohorts every 30 minutes.",
         bool,
     ),
-    "MESSAGING_FAILURE_SWEEP_ENABLED": (
-        False,
-        "Run the hourly sweep for failing workflows and send the daily messaging failure emails. Each project also "
-        "needs the messaging-failure-notices flag.",
-        bool,
-    ),
     "AI_OBSERVABILITY_DATASET_RETENTION_ENABLED": (
         True,
         "Enable expiry and deletion of unused AI observability datasets and historical versions in this region.",
@@ -328,7 +322,6 @@ SETTINGS_MOVED_TO_ENV = (
 
 SETTINGS_ALLOWING_API_OVERRIDE = (
     "STATIC_COHORT_RECONCILIATION_ENABLED",
-    "MESSAGING_FAILURE_SWEEP_ENABLED",
     "EXPERIMENTS_RECALCULATION_ENABLED",
     "GROWTH_SIGNUP_ENRICHMENT_ENABLED",
     "GROWTH_ICP_REENRICH_DAILY_CAP",

@@ -11,15 +11,14 @@ import structlog
 from posthog.email import EmailMessage, is_email_available, single_line
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
-from posthog.models.instance_setting import get_instance_setting
 
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models.messaging_notices import MessagingFailureDigest, MessagingFailureDigestEntry
 from products.workflows.backend.services.messaging_failure_notices import (
     DIGEST_CUTOFF,
-    SWEEP_ENABLED_SETTING,
     notice_text,
     still_wanted,
+    sweep_enabled,
 )
 from products.workflows.backend.services.proposal_notifications import defanged
 
@@ -29,7 +28,7 @@ TEMPLATE_NAME = "messaging_failure_digest"
 
 
 def send_due_digests(now: datetime) -> int:
-    if not get_instance_setting(SWEEP_ENABLED_SETTING) or not is_email_available(with_absolute_urls=True):
+    if not sweep_enabled() or not is_email_available(with_absolute_urls=True):
         return 0
     utc = now.astimezone(UTC)
     due = Q(digest_date__lt=utc.date()) | (Q(digest_date=utc.date()) if utc.time() >= DIGEST_CUTOFF else Q())

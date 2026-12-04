@@ -13,7 +13,6 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.models import OrganizationMembership, Team, User
-from posthog.models.instance_setting import override_instance_config
 from posthog.test.fixtures import create_app_metric2
 
 from products.notifications.backend.facade.api import create_notification
@@ -29,7 +28,10 @@ from products.workflows.backend.models import (
     MessagingNoticeEpisode,
 )
 from products.workflows.backend.services import messaging_failure_notices
-from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
+from products.workflows.backend.services.messaging_failure_notices import (
+    MESSAGING_FAILURE_NOTICES_FLAG,
+    MESSAGING_FAILURE_SWEEP_FLAG,
+)
 from products.workflows.backend.services.workflow_failing_sweep import (
     FlowRuns,
     SweepReportsFailed,
@@ -73,12 +75,15 @@ class TestFailingRule(SimpleTestCase):
 class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
     def setUp(self) -> None:
         super().setUp()
+        self.sweep_on = True
         evaluate = posthoganalytics.feature_enabled
         self.enterContext(
             patch(
                 "posthoganalytics.feature_enabled",
                 side_effect=lambda key, *args, **kwargs: (
-                    True
+                    self.sweep_on
+                    if key == MESSAGING_FAILURE_SWEEP_FLAG
+                    else True
                     if key in (MESSAGING_FAILURE_NOTICES_FLAG, "real-time-notifications")
                     else evaluate(key, *args, **kwargs)
                 ),
@@ -87,7 +92,6 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         User.objects.create_and_join(
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
-        self.enterContext(override_instance_config("MESSAGING_FAILURE_SWEEP_ENABLED", True))
 
     def flow(
         self,
@@ -155,13 +159,11 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
         assert bells[0].source_url == f"/project/{self.team.id}/workflows/{failing.id}/invocations"
 
-    def test_with_the_instance_setting_off_the_sweep_queries_nothing(self) -> None:
+    def test_with_the_kill_switch_flag_off_the_sweep_queries_nothing(self) -> None:
         self.metric(self.flow("Welcome"), "failed", 12)
+        self.sweep_on = False
 
-        with (
-            override_instance_config("MESSAGING_FAILURE_SWEEP_ENABLED", False),
-            patch("products.workflows.backend.services.workflow_failing_sweep.sync_execute") as clickhouse,
-        ):
+        with patch("products.workflows.backend.services.workflow_failing_sweep.sync_execute") as clickhouse:
             result = sweep_failing_workflows(timezone.now())
 
         assert (result.failing, result.recovered) == (0, 0)

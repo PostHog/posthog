@@ -14,7 +14,6 @@ from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
-from posthog.models.instance_setting import get_instance_setting
 from posthog.utils import absolute_uri
 
 from products.workflows.backend.facade.contracts import MessagingFailure
@@ -22,7 +21,7 @@ from products.workflows.backend.facade.enums import HogFlowState, MessagingFailu
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.messaging_notices import MessagingNoticeEpisode
 from products.workflows.backend.services.batch_run_outcome import RUN_LEVEL_INSTANCE_ID
-from products.workflows.backend.services.messaging_failure_notices import SWEEP_ENABLED_SETTING, report_failure
+from products.workflows.backend.services.messaging_failure_notices import report_failure, sweep_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -58,7 +57,7 @@ class SweepResult:
 
 
 def sweep_failing_workflows(now: datetime) -> SweepResult:
-    if not get_instance_setting(SWEEP_ENABLED_SETTING):
+    if not sweep_enabled():
         return SweepResult(failing=0, recovered=0)
     # Metrics are hourly, so the window is the last 24 complete hours.
     until = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)

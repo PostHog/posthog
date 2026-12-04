@@ -22,7 +22,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.email import _send_email_now
 from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
-from posthog.models.instance_setting import override_instance_config
 
 from products.access_control.backend.facade.testing import create_access_control
 from products.workflows.backend.facade.api import report_messaging_failure
@@ -30,7 +29,10 @@ from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.messaging_failure_digest import send_due_digests
-from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
+from products.workflows.backend.services.messaging_failure_notices import (
+    MESSAGING_FAILURE_NOTICES_FLAG,
+    MESSAGING_FAILURE_SWEEP_FLAG,
+)
 
 
 @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
@@ -47,12 +49,11 @@ class TestMessagingFailureDigest(BaseTest):
                     self.flag_on and self.flag_only_for in (None, args[0])
                     if key == MESSAGING_FAILURE_NOTICES_FLAG
                     else True
-                    if key == "real-time-notifications"
+                    if key in (MESSAGING_FAILURE_SWEEP_FLAG, "real-time-notifications")
                     else evaluate(key, *args, **kwargs)
                 ),
             )
         )
-        self.enterContext(override_instance_config("MESSAGING_FAILURE_SWEEP_ENABLED", True))
         self.clock = self.enterContext(time_machine.travel("2026-12-03T10:00:00Z", tick=False))
         self.admin = User.objects.create_and_join(
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN

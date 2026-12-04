@@ -13,6 +13,8 @@ from posthog.dataclasses import frozen
 from posthog.email import EmailMessage, is_email_available
 from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.ph_client import feature_enabled_or_false
+from posthog.utils import get_instance_region
 
 from products.access_control.backend.facade import api as access_control
 from products.authorization.backend.facade import api as authorization
@@ -38,9 +40,7 @@ from products.workflows.backend.models.messaging_notices import (
 from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow, workflows_user_can_view
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
-# The instance-wide switch for the hourly sweep and the digest sender, which run across every team before any team's
-# flag is checked.
-SWEEP_ENABLED_SETTING = "MESSAGING_FAILURE_SWEEP_ENABLED"
+MESSAGING_FAILURE_SWEEP_FLAG = "messaging-failure-sweep"
 REMINDER_INTERVAL = timedelta(days=7)
 DIGEST_CUTOFF = time(15, 0)
 
@@ -80,6 +80,21 @@ def notice_text(
 def _shorten(name: str) -> str:
     # Counts code points like Postgres does; `Truncator.chars` skips combining marks.
     return name if len(name) <= _NAME_LIMIT else f"{name[: _NAME_LIMIT - 1]}…"
+
+
+def sweep_enabled() -> bool:
+    """The kill switch for the hourly sweep and the digest sender, which read every team's rows before any team's flag.
+
+    Read from the flags the worker holds, so the check never waits on a request, and a flag the worker has not loaded
+    counts as off.
+    """
+    return feature_enabled_or_false(
+        MESSAGING_FAILURE_SWEEP_FLAG,
+        "internal_messaging_failure_sweep",
+        person_properties={"region": get_instance_region()},
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
 
 
 def notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
