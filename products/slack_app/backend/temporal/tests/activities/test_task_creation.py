@@ -91,17 +91,19 @@ def test_build_description_keeps_the_prompt_bare_without_a_context_block(thread_
         ],
     ],
 )
-def test_build_description_names_the_channel_ahead_of_the_prompt(thread_messages):
+def test_build_description_puts_the_channel_and_its_context_ahead_of_the_prompt(thread_messages):
     out = _build_posthog_code_task_description(
         "do something",
         thread_messages,
         "1234.5678",
         mentioner_slack_user_id="U_GEORGIY",
         channel_name="inc-2026-01-01-example",
+        channel_context="Channel context:\n- Purpose: Incident room",
     )
 
     context, prompt = out.split(f"</{_THREAD_CONTEXT_TAG}>\n\n")
     assert "#inc-2026-01-01-example" in context
+    assert "- Purpose: Incident room" in context
     assert prompt == "do something"
 
 
