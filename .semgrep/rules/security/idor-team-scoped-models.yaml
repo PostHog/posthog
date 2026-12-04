@@ -548,6 +548,7 @@ rules:
                               |SigningSecret
                               |Ticket
                               |TicketView
+                              |TicketExternalReference
                               |TicketMacro
                               |TicketViewFavorite
                               |ZendeskImportJob
@@ -1111,6 +1112,7 @@ rules:
                         |SigningSecret
                         |Ticket
                         |TicketView
+                        |TicketExternalReference
                         |TicketMacro
                         |TicketViewFavorite
                         |ZendeskImportJob
