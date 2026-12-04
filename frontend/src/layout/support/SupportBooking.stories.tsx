@@ -1,0 +1,154 @@
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
+
+import type { Decorator, Meta, StoryObj } from '@storybook/react'
+import { useActions } from 'kea'
+
+import { FEATURE_FLAGS } from 'lib/constants'
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
+import { App } from 'scenes/App'
+import { sceneLogic } from 'scenes/sceneLogic'
+import { Scene } from 'scenes/sceneTypes'
+import { urls } from 'scenes/urls'
+
+import {
+    getFileSystemFrequentListUrl,
+    getFileSystemHomeFolderCreateUrl,
+    getOauthConnectedAppsListUrl,
+} from '~/generated/core/api'
+import { mswDecorator, useStorybookMocks } from '~/mocks/browser'
+import preflight from '~/mocks/fixtures/_preflight.json'
+import { EMPTY_PAGINATED_RESPONSE } from '~/mocks/handlers'
+
+import dashboard from 'products/dashboards/frontend/__mocks__/dashboard1.json'
+import { getDashboardsRetrieveUrl } from 'products/dashboards/frontend/generated/api'
+import {
+    getProductPushCampaignActiveRetrieveUrl,
+    getSupportBookingPopupClaimCreateUrl,
+} from 'products/growth/frontend/generated/api'
+import { getSignalsReportsListUrl, getSignalsScoutConfigListUrl } from 'products/signals/frontend/generated/api'
+import { getTaskActivityListUrl, getTaskChannelsListUrl } from 'products/tasks/frontend/generated/api'
+import { getTodayHighlightsRetrieveUrl, getTodayPulsePinsRetrieveUrl } from 'products/today/frontend/generated/api'
+import type { HighlightsApi } from 'products/today/frontend/generated/api.schemas'
+
+import { LemonSupportBookingCard } from './SupportBookingCard'
+import { SupportBookingPopup } from './SupportBookingPopup'
+
+const bookingLinkSelector = '[data-attr="onboarding-booking-link"]'
+const popupSelector = '[data-attr="onboarding-booking-popup"]'
+
+const eligibleOrganization = mswDecorator({
+    post: {
+        [getSupportBookingPopupClaimCreateUrl(MOCK_DEFAULT_ORGANIZATION.id)]: [200, { claimed: true }],
+    },
+})
+
+const highlights: HighlightsApi = {
+    status: 'ready',
+    day: '2026-09-28',
+    generated_at: '2026-09-28T18:00:00Z',
+    refresh_at: '2026-09-29T00:00:00Z',
+    items: [],
+    pulse: [],
+    pulse_slots: [],
+    pins: [],
+}
+
+const noHealthIssues = { total: 0, by_severity: {}, by_kind: {} }
+
+const home = mswDecorator({
+    get: {
+        [getTodayHighlightsRetrieveUrl(':team_id')]: highlights,
+        [getTodayPulsePinsRetrieveUrl(':team_id')]: { pins: [], hidden: [] },
+        [getSignalsReportsListUrl(':team_id')]: EMPTY_PAGINATED_RESPONSE,
+        [getSignalsScoutConfigListUrl(':team_id')]: [],
+        [getTaskActivityListUrl(':team_id')]: { results: [], unread_count: 0, next_before: null },
+        [getTaskChannelsListUrl(':team_id')]: [],
+        [getFileSystemFrequentListUrl(':team_id')]: [],
+        [getDashboardsRetrieveUrl(':team_id', dashboard.id)]: { ...dashboard, tiles: [] },
+        [getProductPushCampaignActiveRetrieveUrl(MOCK_DEFAULT_ORGANIZATION.id)]: [204],
+        [getOauthConnectedAppsListUrl()]: [],
+        '/api/projects/:team_id/health_issues/summary/': { unsnoozed: noHealthIssues, snoozed: noHealthIssues },
+    },
+    post: {
+        [getFileSystemHomeFolderCreateUrl(':team_id')]: { id: 'home-folder', path: 'Home' },
+    },
+})
+
+const withHomeUser: Decorator = function HomeUser(Story, { globals }) {
+    useStorybookMocks({
+        get: {
+            '/api/users/@me/': {
+                ...MOCK_DEFAULT_USER,
+                theme_mode: globals.theme === 'dark' ? 'dark' : 'light',
+                has_seen_product_intro_for: {
+                    ...MOCK_DEFAULT_USER.has_seen_product_intro_for,
+                    today_rail_customize: true,
+                },
+            },
+        },
+    })
+    return <Story />
+}
+
+function StandalonePopup(): JSX.Element {
+    const { setScene } = useActions(sceneLogic)
+    useOnMountEffect(() => setScene(Scene.ProjectHomepage, undefined, { params: {}, searchParams: {}, hashParams: {} }))
+    return <SupportBookingPopup />
+}
+
+const meta = {
+    title: 'Components/Support booking',
+    decorators: [mswDecorator({ get: { '/_preflight': { ...preflight, cloud: true, realm: 'cloud' } } })],
+    parameters: { mockDate: '2026-09-28 18:30:00' },
+} satisfies Meta
+export default meta
+
+type Story = StoryObj<typeof meta>
+
+export const SidebarCard: Story = {
+    parameters: {
+        featureFlags: { [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test' },
+    },
+    render: () => (
+        <div className="w-72">
+            <LemonSupportBookingCard />
+        </div>
+    ),
+}
+
+export const Popup: Story = {
+    decorators: [eligibleOrganization],
+    parameters: {
+        layout: 'fullscreen',
+        testOptions: { waitForSelector: popupSelector },
+    },
+    render: () => <StandalonePopup />,
+}
+
+export const SidebarCardOnHome: Story = {
+    decorators: [home, withHomeUser],
+    parameters: {
+        layout: 'fullscreen',
+        pageUrl: `${urls.projectHomepage()}#panel=support`,
+        featureFlags: {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+        },
+        testOptions: { includeNavigationInSnapshot: true, waitForSelector: bookingLinkSelector },
+    },
+    render: () => <App />,
+}
+
+export const PopupOnHome: Story = {
+    decorators: [home, withHomeUser, eligibleOrganization],
+    parameters: {
+        layout: 'fullscreen',
+        pageUrl: urls.projectHomepage(),
+        featureFlags: {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED]: true,
+        },
+        testOptions: { includeNavigationInSnapshot: true, waitForSelector: popupSelector },
+    },
+    render: () => <App />,
+}
