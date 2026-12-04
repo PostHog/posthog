@@ -3721,6 +3721,7 @@ export namespace Schemas {
     }>;
     export type WebAnalyticsQueryModifiers = Partial<{
         useDimensionalTables: boolean | null;
+        useDimensionalTablesByDay: boolean | null;
         useDimensionalTopKPaths: boolean | null;
     }>;
     export type WebStatsTableQuery = {

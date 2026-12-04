@@ -23,11 +23,13 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_precompute imp
     DEFAULT_ROLLOUT_TEAM_IDS_BY_REGION,
     DIMENSIONAL_TTL_SECONDS,
     SELECTED_TEAM_IDS_ENV_VAR,
+    DimensionalLayout,
     dimensional_team_ids,
     dimensional_ttl_schedule,
 )
 from products.web_analytics.dags.web_dimensional_precompute import (
     BOUNCES_TABLE,
+    BY_DAY_TEAM_IDS_ENV_VAR,
     PRECOMPUTE_CHUNK_DAYS,
     PRECOMPUTE_WINDOW_DAYS,
     SCHEDULE_INTERVAL_MINUTES,
@@ -36,10 +38,12 @@ from products.web_analytics.dags.web_dimensional_precompute import (
     TimeSpan,
     check_web_dimensional_precompute_coverage,
     chunk_ranges,
+    ensure_web_dimensional_by_day_precompute_op,
     ensure_web_dimensional_precompute,
     precompute_window,
     summarize_coverage,
     team_window,
+    web_dimensional_by_day_precompute_job,
     web_dimensional_precompute_job,
 )
 
@@ -251,6 +255,13 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
     """Orchestration-shaped tests; the ensure_* functions are patched so no
     ClickHouse traffic is needed."""
 
+    def setUp(self):
+        super().setUp()
+        # The day-partitioned copy is off here, so the call counts cover the current tables only.
+        env_patcher = patch.dict(os.environ, {BY_DAY_TEAM_IDS_ENV_VAR: ""})
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+
     def _make_team(self, name: str) -> Team:
         org = Organization.objects.create(name=name)
         return Team.objects.create(organization=org, name=f"{name}-team")
@@ -292,6 +303,35 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         "products.web_analytics.dags.web_dimensional_precompute.ensure_web_stats_dimensional_precomputed",
         return_value=_READY,
     )
+    def test_day_partitioned_copy_is_filled_only_by_its_own_job(self, stats_mock, bounces_mock):
+        t1 = self._make_team("A")
+        t2 = self._make_team("B")
+        with patch.dict(
+            os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{t1.pk},{t2.pk}", BY_DAY_TEAM_IDS_ENV_VAR: str(t1.pk)}
+        ):
+            result = ensure_web_dimensional_precompute(dagster.build_op_context())
+            current_calls = {
+                (c.args[0].pk, c.kwargs["layout"]) for m in (stats_mock, bounces_mock) for c in m.call_args_list
+            }
+            stats_mock.reset_mock()
+            bounces_mock.reset_mock()
+            ensure_web_dimensional_by_day_precompute_op(dagster.build_op_context())
+            copy_calls = {
+                (c.args[0].pk, c.kwargs["layout"]) for m in (stats_mock, bounces_mock) for c in m.call_args_list
+            }
+
+        assert result.failures == 0
+        assert current_calls == {(t1.pk, DimensionalLayout.BY_JOB), (t2.pk, DimensionalLayout.BY_JOB)}
+        assert copy_calls == {(t1.pk, DimensionalLayout.BY_DAY)}
+
+    @patch(
+        "products.web_analytics.dags.web_dimensional_precompute.ensure_web_bounces_dimensional_precomputed",
+        return_value=_READY,
+    )
+    @patch(
+        "products.web_analytics.dags.web_dimensional_precompute.ensure_web_stats_dimensional_precomputed",
+        return_value=_READY,
+    )
     def test_chunking_issues_multiple_bounded_calls(self, stats_mock, bounces_mock):
         # Chunking bounds each ensure call to <= chunk_days so no single INSERT
         # scans the whole window. Exercised here with a 7-day chunk for clarity.
@@ -299,7 +339,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         calls: list[tuple[str, datetime]] = []
 
         def record(table: str):
-            def ensure(_team: Team, start: datetime, _end: datetime) -> LazyComputationResult:
+            def ensure(_team: Team, start: datetime, _end: datetime, **_kwargs) -> LazyComputationResult:
                 calls.append((table, start))
                 return _READY
 
@@ -336,7 +376,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         t1 = self._make_team("A")
         t2 = self._make_team("B")
 
-        def stats_side_effect(team, start, end):
+        def stats_side_effect(team, start, end, **_kwargs):
             if team.pk != t1.pk:
                 return _READY
             if isinstance(failure, Exception):
@@ -365,10 +405,12 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         stats_mock.assert_not_called()
         bounces_mock.assert_not_called()
 
-    def test_job_has_owner_and_runtime_tags(self):
-        tags = web_dimensional_precompute_job.tags
-        assert tags["owner"] == "team-analytics"
-        assert "dagster/max_runtime" in tags
+    @parameterized.expand(
+        [("current", web_dimensional_precompute_job), ("copy", web_dimensional_by_day_precompute_job)]
+    )
+    def test_job_has_owner_and_runtime_tags(self, _name, job):
+        assert job.tags["owner"] == "team-analytics"
+        assert "dagster/max_runtime" in job.tags
 
     def test_current_day_job_expires_before_the_next_run(self):
         assert DIMENSIONAL_TTL_SECONDS["0d"] < SCHEDULE_INTERVAL_MINUTES * 60

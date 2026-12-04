@@ -3875,6 +3875,8 @@ export interface WebAnalyticsQueryModifiers {
     useDimensionalTables?: boolean
     /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
     useDimensionalTopKPaths?: boolean
+    /** Read the day-partitioned copy of the dimensional tables instead of the current one, to compare the two layouts. Applies only to queries that read the dimensional tables. */
+    useDimensionalTablesByDay?: boolean
 }
 
 interface WebAnalyticsQueryBase<R extends Record<string, any>> extends DataNode<R> {
