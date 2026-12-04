@@ -345,7 +345,7 @@ jobs:
         # to 52 s and the `parallel:` group 64 s to 50 s (n=17 on two vCPU against n=14 on
         # four), and the job wall 161 s to 132 s. The type check beside it is the only other
         # job the fan-in gate waits on, so these two jobs are the workflow's wall.
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         # Read by shell guards on the pytest steps below. Those steps sit in a
         # `parallel:` block, where step-level `if:` is untested in this repo.
         env:
@@ -679,7 +679,7 @@ jobs:
         # this job is the other half of the wall the fan-in gate waits on. Over the same runs
         # the type check went 139 s to 102 s and the job wall 166 s to 133 s. The worker count
         # below follows this label: the 16 GB runner fits two workers.
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
 
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -817,7 +817,7 @@ jobs:
         # posthog/ change that breaks a vendor through the SDK, which no filter above sees.
         if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
         name: Warehouse sources checks and tests
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 20
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
