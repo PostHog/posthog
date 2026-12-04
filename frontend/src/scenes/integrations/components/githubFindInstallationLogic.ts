@@ -1,6 +1,8 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers } from 'kea'
 
-import { toastApiError } from 'lib/integrations/integrationsLogic'
+import { lemonToast } from '@posthog/lemon-ui'
+
+import { ApiError } from 'lib/api-error'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { usersIntegrationsGithubStartCreate } from '~/generated/core/api'
@@ -68,7 +70,11 @@ export const githubFindInstallationLogic = kea<githubFindInstallationLogicType>(
                 window.location.href = response.install_url
             } catch (error) {
                 actions.findGitHubInstallationFailure()
-                toastApiError(error, "Couldn't open GitHub sign-in. Try again.")
+                lemonToast.error(
+                    error instanceof ApiError && error.detail
+                        ? error.detail
+                        : "Couldn't open GitHub sign-in. Try again."
+                )
             }
         },
     })),

@@ -7,15 +7,7 @@ import type { GitHubAvailableInstallationApi } from 'products/integrations/front
 
 import { accountLabel, sourceLabel } from './githubInstallationLabels'
 
-export function GitHubInstallationLink({
-    installations,
-    loading,
-    onLink,
-    projectName,
-    emphasizeInstallation = false,
-    personalGithubLogin,
-    onVisibilityChange,
-}: {
+export interface GitHubInstallationLinkProps {
     installations: GitHubAvailableInstallationApi[]
     personalGithubLogin?: string | null
     onVisibilityChange?: (visible: boolean) => void
@@ -24,7 +16,17 @@ export function GitHubInstallationLink({
     /** Named on the button, so it's clear which project the install lands in. */
     projectName?: string
     emphasizeInstallation?: boolean
-}): JSX.Element | null {
+}
+
+export function GitHubInstallationLink({
+    installations,
+    loading,
+    onLink,
+    projectName,
+    emphasizeInstallation = false,
+    personalGithubLogin,
+    onVisibilityChange,
+}: GitHubInstallationLinkProps): JSX.Element | null {
     if (installations.length === 0) {
         return null
     }

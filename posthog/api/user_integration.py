@@ -1044,7 +1044,7 @@ def _team_github_installation_id(team: Any) -> str | None:
 
 
 def _oauth_discover_response(
-    user: User, team: Any, connect_from: object, *, next_url: str | None = None, choose_account: bool = False
+    user: User, team: Team | None, connect_from: object, *, next_url: str | None = None, choose_account: bool = False
 ) -> Response:
     install_url = github_callback_state.build_oauth_discover_authorize_url(
         user_id=user.id,

@@ -58,9 +58,9 @@ const INTEGRATIONS_POLL_INTERVAL_MS = 30_000
 const IN_USE_DISCONNECT_DESCRIPTION =
     "This can't be undone. You can't disconnect an integration while a data warehouse source or destination, an active workflow, an enabled data pipeline, or a batch export uses it. Move them to a different integration first."
 
-export function toastApiError(e: unknown, fallback = 'Something went wrong. Please try again.'): void {
+function toastApiError(e: unknown): void {
     const detail = e instanceof ApiError ? e.detail : null
-    lemonToast.error(detail || fallback)
+    lemonToast.error(detail || 'Something went wrong. Please try again.')
 }
 
 // The integration landing page (`/integrations/:slug`) and the data warehouse source wizard can
