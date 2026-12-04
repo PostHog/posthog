@@ -37,7 +37,7 @@ In one paragraph: `app` wires everything. `consumer` owns the loop and talks to 
 
 ## Known violations and the plan
 
-`baseline.toml` holds them: `batcher-machine` imports `RevokeId` from the facade file `batcher/mod.rs`, which closes a cycle between `batcher-api` and `batcher-machine`. `batcher-machine.md` says how it goes away.
+None: `baseline.toml` has no entry.
 
 ## Status
 
@@ -55,7 +55,7 @@ Kinds: a `hierarchy` is a leaf unit that holds files, a `group` holds units, and
 | `polling` | hierarchy | `polling/` | settlement |
 | `settlement` | hierarchy | `settlement/`, `committer.rs`, `commit_pacer.rs`, `ledger_rejection.rs`, `partition_budget.rs`, `charge_limit.rs` | nothing |
 | `batcher` | group | the three units below | |
-| `batcher-api` | hierarchy | `batcher/` (every file no other batcher unit names): `mod.rs`, `driver.rs`, `worker_pool.rs` | batcher-machine, batcher-queues, transport, workers |
+| `batcher-api` | hierarchy | `batcher/` (every file no other batcher unit names): `mod.rs`, `completion.rs`, `driver.rs`, `worker_pool.rs` | batcher-machine, batcher-queues, transport, workers |
 | `batcher-machine` | hierarchy | `batcher/`: `state_machine.rs`, `drains.rs`, `in_flight.rs`, `governor.rs`, `packer.rs`, `retry_policy.rs`, `worker_assigner.rs` | batcher-queues, workers |
 | `batcher-queues` | hierarchy | `batcher/`: `key_queues.rs`, `request.rs` | nothing |
 | `transport` | hierarchy | `grpc_transport.rs`, `transport.rs`, `readiness.rs` | nothing |

@@ -25,15 +25,14 @@ use metrics::{counter, gauge, histogram};
 use super::drains::PartitionDrains;
 use super::governor::{Adaptation, Governor, GovernorSettings, GovernorSnapshot};
 use super::in_flight::{InFlightRequest, InFlightRequests, RequestId, SentMessage};
-use super::key_queues::{EscalationRule, KeyQueues, KeyRun, Settlement};
+use super::key_queues::{EscalationRule, KeyQueues, KeyRun, RequestClass, Settlement};
 use super::packer::Packer;
-use super::request::{Request, RequestClass};
+use super::request::Request;
 use super::retry_policy::{RetryPolicy, RetryReason};
 use super::worker_assigner::{WorkerAssigner, WorkerInFlight};
-use super::RevokeId;
 use crate::order_sentinel::ack_mark;
 use crate::routing::Candidate;
-use crate::types::SerializedKafkaMessage;
+use crate::types::{RevokeId, SerializedKafkaMessage};
 use crate::worker_registry::WorkerId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

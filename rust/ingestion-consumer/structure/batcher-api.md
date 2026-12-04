@@ -21,7 +21,7 @@ status: proposed
 
 ## Purpose
 
-`Batcher` and `BatcherObserver` are what the rest of the crate sees. `driver.rs` runs one task that feeds inputs to the state machine and performs its effects: sends through the `RequestSender` port (implemented for `GrpcTransport`), reads candidates through the `Workers` port (implemented for `WorkerPoolSource`), emits completions. `worker_pool.rs` gives the current candidates from the registry, narrowed by the aperture.
+`Batcher` and `BatcherObserver` are what the rest of the crate sees. `driver.rs` runs one task that feeds inputs to the state machine and performs its effects: sends through the `RequestSender` port (implemented for `GrpcTransport`), reads candidates through the `Workers` port (implemented for `WorkerPoolSource`), emits completions. `completion.rs` holds what the consumer reads back (`BatcherCompletion`, `BatcherOutputs`) and mints batch ids. `worker_pool.rs` gives the current candidates from the registry, narrowed by the aperture.
 
 ## Belongs here / does not belong here
 
@@ -33,4 +33,4 @@ The only unit of the group that may use `transport`. Uses `workers` for the regi
 
 ## Known violations and the plan
 
-Between units, none of its own: `mod.rs` declares `RevokeId`, which the units below import (their violation, see `batcher-machine.md`). Inside: `mod.rs` and `driver.rs` import each other (`mod.rs` builds the `StateMachineDriver`; `driver.rs` imports `RevokeId`, `BatcherCompletion`, `BatcherOutputs` and `make_batch_id` from `mod.rs`). Both go when `RevokeId` moves to `src/types.rs` and the other three move to `batcher/completion.rs`, a file of this unit.
+None.

@@ -30,4 +30,4 @@ Units outside name the group (`uses: [batcher]`). Inside, each leaf has its own 
 
 ## Known violations and the plan
 
-`batcher-machine` imports from the facade file (see `batcher-machine.md`).
+None.

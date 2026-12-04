@@ -1,16 +1,2 @@
 # Known violations of the declared structure: debt that may only shrink (the check warns on a stale entry).
 # Keys are the check's: [[upward]] from/to are repo-relative files; [[cycle]] units are the ids, sorted.
-
-# The state machine's files import RevokeId from the facade file (batcher-machine.md).
-# Go when RevokeId moves to src/types.rs (vocabulary).
-[[upward]]
-from = "rust/ingestion-consumer/src/batcher/drains.rs"
-to = "rust/ingestion-consumer/src/batcher/mod.rs"
-
-[[upward]]
-from = "rust/ingestion-consumer/src/batcher/state_machine.rs"
-to = "rust/ingestion-consumer/src/batcher/mod.rs"
-
-# batcher-api uses batcher-machine by design, so the two imports above close a loop. Goes with them.
-[[cycle]]
-units = "batcher-api batcher-machine"

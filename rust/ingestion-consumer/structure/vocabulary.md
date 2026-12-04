@@ -17,11 +17,11 @@ status: proposed
 
 ## Purpose
 
-What every unit speaks in or reports to: `SerializedKafkaMessage` and the group aliases (`types.rs`), the debug event recorder behind the `/debug` API (`debug_recorder.rs`), and the per-key order sentinel that checks offsets leave in order (`order_sentinel.rs`).
+What every unit speaks in or reports to: `SerializedKafkaMessage`, the group aliases and `RevokeId` (`types.rs`), the debug event recorder behind the `/debug` API (`debug_recorder.rs`), and the per-key order sentinel that checks offsets leave in order (`order_sentinel.rs`).
 
 ## Belongs here / does not belong here
 
-Belongs: a type or an observer used by three or more units that needs none of them. Does not belong: a type two units share because one calls the other; that is the callee's boundary.
+Belongs: a type or an observer used by three or more units that needs none of them. Does not belong: a type two units share because one calls the other; that is the callee's boundary. An id belongs here when the caller mints it and the callee only carries it back: `rebalance/` mints a `RevokeId`, and the batcher returns it when the drain is done. An id the callee mints is the callee's boundary.
 
 ## Dependencies
 

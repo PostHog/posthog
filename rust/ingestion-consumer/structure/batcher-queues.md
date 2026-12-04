@@ -30,4 +30,4 @@ Uses only `vocabulary`. This is the part of the consumer where an ordering bug l
 
 ## Known violations and the plan
 
-None between units. Inside: `key_queues.rs` and `request.rs` import each other (`RequestClass` one way, `KeyRun` and `ReadyRun` the other); `RequestClass` moves to `key_queues.rs`.
+None.

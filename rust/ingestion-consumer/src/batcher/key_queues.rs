@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use common_kafka_consumer::{Offset, Partition};
 
-use super::request::RequestClass;
 use crate::types::{Group, SerializedKafkaMessage};
 
 #[derive(Clone, Debug)]
@@ -84,6 +83,14 @@ impl std::ops::AddAssign for ReadySize {
         self.messages += other.messages;
         self.bytes += other.bytes;
     }
+}
+
+/// Applies to every message of a request, so a request never mixes classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RequestClass {
+    pub assignment_epoch: u64,
+    pub replay: bool,
+    pub unbudgeted: bool,
 }
 
 pub struct ReadyRun {

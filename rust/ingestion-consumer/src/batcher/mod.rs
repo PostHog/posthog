@@ -16,6 +16,7 @@
 //! are reported on an error channel; the consumer turns them into a process
 //! failure, so the failure decision stays in the consumer loop.
 
+mod completion;
 mod drains;
 mod driver;
 #[cfg(test)]
@@ -36,9 +37,10 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use common_kafka_consumer::{GroupCompletion, Partition};
-use tokio::sync::mpsc;
+use common_kafka_consumer::Partition;
 
+pub(crate) use self::completion::make_batch_id;
+pub use self::completion::{BatcherCompletion, BatcherOutputs};
 use self::driver::StateMachineDriver;
 use self::governor::GovernorSnapshot;
 use self::state_machine::{BatcherSnapshot, BatcherStateMachine};
@@ -47,23 +49,8 @@ use crate::debug_recorder::DebugRecorder;
 use crate::grpc_transport::GrpcTransport;
 use crate::order_sentinel::KeyOrderSentinel;
 use crate::types::Accumulator;
+use crate::types::RevokeId;
 use crate::worker_registry::WorkerId;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RevokeId(pub u64);
-
-pub enum BatcherCompletion {
-    /// One partition and generation of a settled request.
-    Group(GroupCompletion),
-    Drained(RevokeId),
-}
-
-/// The batcher's output channels, held by the consumer loop.
-pub struct BatcherOutputs {
-    pub completions: mpsc::UnboundedReceiver<BatcherCompletion>,
-    /// Fatal orchestration failures.
-    pub errors: mpsc::UnboundedReceiver<String>,
-}
 
 pub struct Batcher {
     driver: StateMachineDriver,
@@ -156,13 +143,4 @@ impl BatcherObserver {
             },
         }
     }
-}
-
-pub(crate) fn make_batch_id() -> String {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let rand: u32 = rand::random();
-    format!("{ts:x}-{rand:08x}")
 }

@@ -37,4 +37,4 @@ Uses `batcher-queues`, and from `workers` the routing types (`Candidate`, `Route
 
 ## Known violations and the plan
 
-`drains.rs` and `state_machine.rs` import `RevokeId` from `batcher/mod.rs`, a file of `batcher-api` (baseline: two upward entries, one cycle). `RevokeId` moves to `src/types.rs` (`vocabulary`); then the entries go.
+None.

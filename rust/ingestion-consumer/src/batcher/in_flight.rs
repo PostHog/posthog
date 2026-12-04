@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::key_queues::KeyRun;
-use super::request::RequestClass;
+use super::key_queues::{KeyRun, RequestClass};
 use crate::types::SerializedKafkaMessage;
 use crate::worker_registry::WorkerId;
 

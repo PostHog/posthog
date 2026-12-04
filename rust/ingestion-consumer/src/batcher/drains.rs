@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use super::in_flight::RequestId;
-use super::RevokeId;
+use crate::types::RevokeId;
 
 #[derive(Default)]
 pub struct PartitionDrains {

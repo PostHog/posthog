@@ -37,4 +37,4 @@ It is the only unit that drives `polling`, `settlement` and the `batcher` togeth
 
 ## Known violations and the plan
 
-None of its own. `rebalance/` imports `RevokeId` from the batcher's boundary file; when `RevokeId` moves to `src/types.rs`, `rebalance/` does not use the batcher.
+None.
