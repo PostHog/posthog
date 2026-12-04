@@ -96,7 +96,18 @@ export const Card = z
         profile: z.string(),
         seed: z.number().int(),
         seedable: z.boolean().optional(),
-        setup: z.object({ teams: z.number().int().min(1) }).strict(),
+        setup: z
+            .object({
+                teams: z.number().int().min(1),
+                hogflows: z
+                    .object({
+                        count: z.number().int().min(1).max(1000),
+                        actionsBytes: z.number().int().min(1000).max(1_000_000),
+                    })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
         drive: z
             .object({
                 for: Duration,
@@ -161,6 +172,14 @@ export const Card = z
             context.addIssue({
                 code: 'custom',
                 message: `declare each bar once on a stopOnBreak card; ${twice.name} is declared twice`,
+                path: ['bars'],
+            })
+        }
+        const judgedAfter = bars.find(({ name }) => name === 'pg_read_bytes_per_minute_under')
+        if (drive.stopOnBreak && judgedAfter) {
+            context.addIssue({
+                code: 'custom',
+                message: `${judgedAfter.name} is judged after the run, so a stopOnBreak card cannot stop on it`,
                 path: ['bars'],
             })
         }

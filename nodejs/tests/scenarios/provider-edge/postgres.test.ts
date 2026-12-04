@@ -444,6 +444,14 @@ describe('the edge in front of the main read database', () => {
         }
     })
 
+    test('counts the bytes the read database sends its clients', async () => {
+        const before = await edge.pgReadBytes()
+
+        await timedRead(reader)
+
+        expect((await edge.pgReadBytes()).bytes - before.bytes).toBeGreaterThanOrEqual(ROW_BYTES)
+    })
+
     test('holds an answer back for the latency, and lets it pass once the throttle is released', async () => {
         const held = throttle({ bytesPerSecond: 10 ** 9, latency: '60m' })
         let answered = false

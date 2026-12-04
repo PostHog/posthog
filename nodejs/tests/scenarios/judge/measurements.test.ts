@@ -243,6 +243,47 @@ describe('measurements', () => {
         ])
     })
 
+    it.each<[string, MeasureEvidence['reads'], object]>([
+        [
+            'counts only the bytes read during the drive',
+            [
+                { at: FROM - 5000, bytes: 100 },
+                { at: FROM, bytes: 400 },
+                { at: FROM + 30_000, bytes: 900 },
+                { at: FROM + 60_000, bytes: 1400 },
+                { at: FROM + 65_000, bytes: 9000 },
+            ],
+            { value: 1000 },
+        ],
+        [
+            'counts the reads between the samples on either side of the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 2000, bytes: 5100 },
+                { at: FROM + 30_000, bytes: 5600 },
+                { at: FROM + 62_000, bytes: 6100 },
+            ],
+            { value: 6000 },
+        ],
+        [
+            'reports no value when no sample came after the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 30_000, bytes: 5600 },
+            ],
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+        [
+            'reports no value when the events consumer read past the edge',
+            undefined,
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes %s', (_story, reads, measured) => {
+        expect(measure([{ name: 'pg_read_bytes', params: {} }], evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes', unit: 'bytes', ...measured },
+        ])
+    })
+
     const at = (ms: number): string => new Date(FROM + ms).toISOString()
     const terminated = (exit: Partial<RoleTermination>): ValveTimelineEntry => ({
         valve: 'role.terminate',

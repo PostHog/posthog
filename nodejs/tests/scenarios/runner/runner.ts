@@ -43,6 +43,7 @@ import {
     Measurement,
     Probed,
     QueueSample,
+    ReadSample,
     Sampled,
     Sampler,
     baselineOf,
@@ -195,7 +196,8 @@ async function startProbes(
     cyclotronUrl: string,
     probe: CyclotronProbe,
     teams: number[],
-    aurora: boolean
+    aurora: boolean,
+    readBytes?: () => Promise<ReadSample | undefined>
 ): Promise<Probes> {
     const writerProbe: WriterProbe = await createWriterProbe(cyclotronUrl, { aurora })
     const writer: Sampling<WriterSample> = sampleEvery(WRITER_PROBE_EVERY_MS, () => writerProbe.sample())
@@ -213,17 +215,24 @@ async function startProbes(
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())
     )
+    // The edge stamps a count when it reads it, since the call to it can take longer than a sample's spacing.
+    const readSample = async (): Promise<ReadSample | undefined> => readBytes?.().catch(() => undefined)
+    // A step's read volume counts from the last sample before it, so the first one has to come before the drive.
+    const firstRead = readBytes && (await readSample())
+    const reads: Sampling<ReadSample | undefined> | undefined =
+        readBytes && sampleEvery(QUEUE_PROBE_EVERY_MS, readSample)
     let stopping: Promise<Probed> | undefined
     return {
         commits: () => writer.taken(),
         queue: () => queue.taken(),
         stop: () =>
             (stopping ??= (async () => {
-                const [writerSamples, queueSamples, activitySamples, vacuumSamples] = await Promise.all([
+                const [writerSamples, queueSamples, activitySamples, vacuumSamples, readSamples] = await Promise.all([
                     writer.stop(),
                     queue.stop(),
                     activity.stop(),
                     vacuum.stop().then(async (taken) => [...taken, await readVacuum()]),
+                    reads?.stop().then(async (taken) => [firstRead, ...taken, await readSample()]),
                 ])
                 await writerProbe.end()
                 return {
@@ -232,6 +241,9 @@ async function startProbes(
                     activity: activitySamples,
                     vacuum: vacuumSamples,
                     vacuumSettings,
+                    ...(readSamples && {
+                        reads: readSamples.filter((sample): sample is ReadSample => sample !== undefined),
+                    }),
                 }
             })()),
     }
@@ -462,7 +474,8 @@ function localTarget(
                     producer = await KafkaProducerWrapper.createWithConfig(undefined, producerConfigOf(specs[0].env))
                 },
                 seed: (signal) => seedWithin(loaded, seedingUrlOf(specs[0]), signal, seedWithinMs),
-                probes: (teams) => startProbes(cyclotronUrl, probe, teams, aurora),
+                probes: (teams) =>
+                    startProbes(cyclotronUrl, probe, teams, aurora, environment.readBytes?.bind(environment)),
                 async offers() {
                     if (!producer) {
                         throw new Error('the load producer is not connected')
@@ -586,7 +599,7 @@ export function createRunner(
             loaded: LoadedCard,
             signal: AbortSignal,
             role?: PairRole,
-            routing: Routing = routingOf(loaded.card.valves)
+            routing: Routing = routingOf(loaded.card)
         ): Promise<Judged> {
             if (restartRequired !== undefined) {
                 throw restartRequired
@@ -1033,7 +1046,7 @@ export function createRunner(
         },
 
         async runPair(loaded, signal) {
-            const control = await stage.judge(controlOf(loaded), signal, 'control', routingOf(loaded.card.valves))
+            const control = await stage.judge(controlOf(loaded), signal, 'control', routingOf(loaded.card))
             const faulted = signal.aborted
                 ? { missing: 'the run was interrupted before the faulted run' }
                 : await stage.judge(loaded, signal).catch((error: unknown) => ({ missing: messageOf(error) }))

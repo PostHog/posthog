@@ -1645,6 +1645,22 @@ describe('runner through seed, drive and judge', () => {
         })
     }, 30_000)
 
+    it('reads the read count before the drive starts, though the edge answers slower than the intake opens', async () => {
+        let bytes = 0
+        const result = await createRunner(
+            {
+                ...environmentOf('none'),
+                readBytes: () =>
+                    new Promise((resolve) => setTimeout(() => resolve({ at: Date.now(), bytes: (bytes += 100) }), 500)),
+            },
+            env
+        ).run(shortSmoke([], 'transactional_email'), NEVER_ABORTED)
+        results.push(result)
+
+        const { drive, reads } = evidenceOf(result, 'probes.json') as { drive: DriveWindow; reads: { at: number }[] }
+        expect(reads[0].at).toBeLessThanOrEqual(drive.startedAt)
+    }, 30_000)
+
     it('ends a run invalid when Postgres refuses two checks in a row, and keeps the refusal in its evidence', async () => {
         const refused = { name: 'postgres', reason: 'connect ECONNREFUSED 127.0.0.1:5432', unanswered: false }
         const result = await createRunner(

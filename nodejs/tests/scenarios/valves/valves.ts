@@ -2,12 +2,14 @@ import { setTimeout as sleep } from 'timers/promises'
 import { z } from 'zod'
 
 import type { Definition } from '../cards/definitions'
-import { CdpRole, ValveEntry } from '../cards/schema'
+import { Card, CdpRole, ValveEntry } from '../cards/schema'
 import type { RunManifest } from '../cloud/lease'
 import { TerminationGrace, durationMs } from '../duration'
 import type { Actuation, Environment } from '../environment/environment'
 import type { Observation } from '../environment/failover'
 import type { RoleTermination } from '../environment/supervisor'
+import { pgReadBytesPerMinuteUnder } from '../judge/bars'
+import { pgReadBytes } from '../judge/measurements'
 import type { CyclotronProbe, Queue } from '../probe/cyclotron-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import {
@@ -317,9 +319,13 @@ export type Routing = { cyclotronThroughEdge: boolean; readerThroughEdge: boolea
 const anyValve = (entries: readonly ValveEntry[], routes: (valve: ValveDefinition) => boolean): boolean =>
     entries.some(({ valve }) => VALVES.some((definition) => definition.name === valve && routes(definition)))
 
-export const routingOf = (entries: readonly ValveEntry[]): Routing => ({
-    cyclotronThroughEdge: anyValve(entries, (valve) => valve.cyclotronThroughEdge === true),
-    readerThroughEdge: anyValve(entries, (valve) => valve.readerThroughEdge === true),
+const READS_COUNTED = new Set([pgReadBytes.name, pgReadBytesPerMinuteUnder.name])
+
+export const routingOf = ({ valves, measure, bars }: Pick<Card, 'valves' | 'measure' | 'bars'>): Routing => ({
+    cyclotronThroughEdge: anyValve(valves, (valve) => valve.cyclotronThroughEdge === true),
+    readerThroughEdge:
+        anyValve(valves, (valve) => valve.readerThroughEdge === true) ||
+        [...measure, ...bars].some(({ name }) => READS_COUNTED.has(name)),
 })
 
 const POLL_MS = 1000

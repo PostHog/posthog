@@ -62,7 +62,7 @@ const UNSHAPED: Shaper = { waitMs: () => 0, heldBy: () => undefined }
 
 const HOLD_RECHECK_MS = 1000
 
-export type PgProxy = { url: string; close(): Promise<void> }
+export type PgProxy = { url: string; bytesSent(): number; close(): Promise<void> }
 
 class FrameError extends Error {}
 
@@ -452,6 +452,7 @@ export async function startPgProxy(
     const sockets = new Set<net.Socket>()
     const shaperFor = shaperOf(reads.throttle)
     let connections = 0
+    let bytesSent = 0
     const track = (socket: net.Socket): net.Socket => {
         sockets.add(socket)
         socket.once('close', () => sockets.delete(socket))
@@ -467,6 +468,7 @@ export async function startPgProxy(
             allowHalfOpen: true,
             noDelay: true,
         })
+        server.on('data', (chunk: Buffer) => (bytesSent += chunk.length))
         connect(track(client), track(server), faults, reads, shaperFor(connections++))
     })
     await new Promise<void>((resolve, reject) => {
@@ -481,6 +483,7 @@ export async function startPgProxy(
     url.port = String((proxy.address() as AddressInfo).port)
     return {
         url: url.toString(),
+        bytesSent: () => bytesSent,
         close: async () => {
             for (const socket of sockets) {
                 socket.destroy()
