@@ -1,5 +1,6 @@
 import io
 import re
+import copy
 import json
 import time
 import pickle
@@ -95,6 +96,7 @@ from posthog.hogql.database.warehouse_rows_cache import (
     WarehouseRows,
     WarehouseRowsCacheMode,
     clear_warehouse_rows_cache,
+    first_difference,
     get_warehouse_rows,
 )
 from posthog.hogql.errors import ExposedHogQLError, QueryError, TableAccessDeniedError
@@ -5672,6 +5674,48 @@ def _insert_expression(test: "TestWarehouseRowsCache") -> None:
         DataWarehouseExpression.objects.create(
             team=test.team, table_name="events", field_name="doubled_event", expression="concat(event, event)"
         )
+
+
+def _warehouse_rows(**collections: tuple[Any, ...]) -> WarehouseRows:
+    return WarehouseRows(
+        **{
+            "saved_queries": (),
+            "endpoint_saved_queries": (),
+            "joins": (),
+            "expressions": (),
+            "tables": (),
+            "backing_table_ids": frozenset(),
+            **collections,
+        }
+    )
+
+
+def _table_with_schemas(table: DataWarehouseTable, schemas: list[ExternalDataSchema]) -> DataWarehouseTable:
+    table = copy.copy(table)
+    table.__dict__["_active_external_data_schemas"] = schemas
+    return table
+
+
+class TestWarehouseRowsComparison(TestCase):
+    @parameterized.expand(
+        [("joins", DataWarehouseJoin), ("expressions", DataWarehouseExpression), ("tables", DataWarehouseTable)]
+    )
+    def test_rows_fetched_in_another_order_compare_equal(self, collection: str, model: type[Any]) -> None:
+        first, second = model(), model()
+
+        cached = _warehouse_rows(**{collection: (first, second)})
+        fresh = _warehouse_rows(**{collection: (second, first)})
+
+        assert first_difference(cached, fresh) is None
+
+    def test_schemas_attached_in_another_order_compare_equal(self) -> None:
+        table = DataWarehouseTable(name="contacts")
+        schemas = [ExternalDataSchema(name="a"), ExternalDataSchema(name="b")]
+
+        cached = _warehouse_rows(tables=(_table_with_schemas(table, schemas),))
+        fresh = _warehouse_rows(tables=(_table_with_schemas(table, schemas[::-1]),))
+
+        assert first_difference(cached, fresh) is None
 
 
 class TestWarehouseRowsCache(NonAtomicBaseTest):

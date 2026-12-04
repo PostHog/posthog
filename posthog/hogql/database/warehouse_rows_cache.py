@@ -1,7 +1,7 @@
 import copy
 import time
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 from enum import StrEnum
@@ -493,6 +493,12 @@ def _table_weight(table: Optional["Model"]) -> int:
     )
 
 
+def _by_pk(rows: Iterable["Model"]) -> list["Model"]:
+    # Joins, expressions and schemas are fetched unordered, and tables created in the same instant tie
+    # on their created_at order, so two fetches of the same rows can differ only in order.
+    return sorted(rows, key=lambda row: str(row.pk))
+
+
 def _snapshot_table(table: Optional["Model"]) -> list[object] | None:
     if table is None:
         return None
@@ -503,7 +509,7 @@ def _snapshot_table(table: Optional["Model"]) -> list[object] | None:
         _field_values(source),
         _field_values(revenue_config),
         _field_values(_attached(table, "credential")),
-        [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
+        [_field_values(schema) for schema in _by_pk(table.__dict__.get("_active_external_data_schemas") or [])],
     ]
 
 
@@ -527,9 +533,12 @@ def first_difference(cached: WarehouseRows, fresh: WarehouseRows) -> str | None:
     comparisons: list[tuple[str, Callable[[WarehouseRows], object]]] = [
         ("DataWarehouseSavedQuery", lambda rows: _snapshot_saved_queries(rows.saved_queries)),
         ("DataWarehouseSavedQuery.endpoint", lambda rows: [sq.pk for sq in rows.endpoint_saved_queries]),
-        ("DataWarehouseJoin", lambda rows: [_field_values(join) for join in rows.joins]),
-        ("DataWarehouseExpression", lambda rows: [_field_values(expression) for expression in rows.expressions]),
-        ("DataWarehouseTable", lambda rows: [_snapshot_table(table) for table in rows.tables]),
+        ("DataWarehouseJoin", lambda rows: [_field_values(join) for join in _by_pk(rows.joins)]),
+        (
+            "DataWarehouseExpression",
+            lambda rows: [_field_values(expression) for expression in _by_pk(rows.expressions)],
+        ),
+        ("DataWarehouseTable", lambda rows: [_snapshot_table(table) for table in _by_pk(rows.tables)]),
         ("DataWarehouseTable.backing", lambda rows: rows.backing_table_ids),
     ]
     for model_name, snapshot in comparisons:
