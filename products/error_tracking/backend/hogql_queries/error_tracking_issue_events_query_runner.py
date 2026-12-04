@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime, timedelta
 
 from posthog.schema import (
@@ -16,7 +17,15 @@ from posthog.models import Team
 from posthog.utils import relative_date_parse
 
 from products.error_tracking.backend.hogql_queries.access import ErrorTrackingQueryRunnerAccessMixin
-from products.error_tracking.backend.hogql_queries.error_tracking_query_runner_utils import validate_uuid_param
+from products.error_tracking.backend.hogql_queries.error_tracking_query_runner import ErrorTrackingQueryRunner
+from products.error_tracking.backend.hogql_queries.error_tracking_query_runner_utils import (
+    issue_events_condition,
+    validate_uuid_param,
+)
+
+# The relative dates `relative_date_parse` accepts, such as "-1h", "-7d" and "mStart". Absolute dates and page
+# cursors do not match.
+RELATIVE_DATE_RE = re.compile(r"-?[0-9]*[hdwmqysHDWMQY](Start|End)?")
 
 
 def _datetime_literal(value: datetime) -> str:
@@ -49,7 +58,7 @@ def recording_condition(issue_id: str, source: EventsQuery, team: Team) -> str:
             AND session_id IN (
                 SELECT DISTINCT $session_id FROM events
                 WHERE event = '$exception'
-                    AND issue_id = toUUID({escape_hogql_string(issue_id)})
+                    AND {issue_events_condition(issue_id)}
                     AND notEmpty($session_id)
                     AND timestamp <= {_datetime_literal(date_to)} {events_from}
             )
@@ -72,6 +81,12 @@ class ErrorTrackingIssueEventsQueryRunner(
     def _events_runner(self) -> EventsQueryRunner:
         issue_id = validate_uuid_param(self.query.issueId, "issueId")
         source = self.query.source.model_copy(deep=True)
+        if source.after and RELATIVE_DATE_RE.fullmatch(source.after):
+            # ErrorTrackingQuery, which draws the volume chart, starts a relative range at the start of the hour or
+            # day. EventsQuery reads "-1h" as exactly one hour ago, so the list would drop exceptions the chart counts.
+            source.after = ErrorTrackingQueryRunner.parse_relative_date_from(
+                source.after, self.team.timezone_info
+            ).isoformat()
         if self.query.onlyWithRecording:
             source.where = [*(source.where or []), recording_condition(issue_id, source, self.team)]
         return EventsQueryRunner(

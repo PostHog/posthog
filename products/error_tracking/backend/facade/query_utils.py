@@ -19,6 +19,7 @@ from products.error_tracking.backend.facade.contracts import (
     StackTraceMissingSymbols,
     SymbolsPlatform,
 )
+from products.error_tracking.backend.hogql_queries.error_tracking_query_runner_utils import issue_events_condition
 
 MAX_NORMALIZED_TEXT_CHARS = 1000
 MAX_STACK_FRAMES = 50
@@ -848,7 +849,7 @@ def build_trend(issue: dict[str, object], first_seen: datetime | None) -> dict[s
 
 
 def build_issue_where(issue_id: str) -> list[str]:
-    return [f"issue_id = toUUID({escape_hogql_string(issue_id)})"]
+    return [issue_events_condition(issue_id)]
 
 
 def build_issue_event_where(issue_id: str, search_query: str | None) -> list[str]:

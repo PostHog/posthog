@@ -173,7 +173,8 @@ export const errorTrackingIssueEventsQuery = ({
     const group = filterGroup.values[0] as UniversalFiltersGroup
     const properties = [...group.values] as AnyPropertyFilter[]
 
-    let where_string = `issue_id = toUUID(${escapeHogQLString(issueId)})`
+    // Matches ErrorTrackingQuery: an exception whose fingerprint mapping has not synced yet counts by its own issue ID.
+    let where_string = `ifNull(issue_id, event_issue_id) = toUUID(${escapeHogQLString(issueId)})`
     if (searchQuery) {
         // This is an ugly hack for the fact I don't think we support nested property filters in
         // the eventsquery

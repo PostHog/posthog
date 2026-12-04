@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from posthog.schema import ErrorTrackingOrderBy, ErrorTrackingQuery, ErrorTrackingQueryIssueSeverity
 
 from posthog.hogql import ast
+from posthog.hogql.escape_sql import escape_hogql_string
 
 
 @overload
@@ -31,6 +32,12 @@ def validate_uuid_param(value: str | None, name: str) -> str | None:
         return str(UUID(value))
     except ValueError:
         raise DRFValidationError(f"{name} must be a valid UUID")
+
+
+def issue_events_condition(issue_id: str) -> str:
+    # `issue_id` reads the ClickHouse fingerprint mapping, which syncs only after the issue exists. Until it does,
+    # ErrorTrackingQuery counts the exception by its own `$exception_issue_id`, so the events list must match that too.
+    return f"ifNull(issue_id, event_issue_id) = toUUID({escape_hogql_string(issue_id)})"
 
 
 def search_tokenizer(query: str) -> list[str]:

@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 
+from parameterized import parameterized
+
 from posthog.schema import ErrorTrackingIssueEventsQuery, EventsQuery
 
 from posthog.models.utils import uuid7
@@ -11,6 +13,7 @@ from posthog.session_recordings.queries.test.session_replay_sql import produce_r
 from products.error_tracking.backend.hogql_queries.error_tracking_issue_events_query_runner import (
     ErrorTrackingIssueEventsQueryRunner,
 )
+from products.error_tracking.backend.hogql_queries.error_tracking_query_runner_utils import issue_events_condition
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueFingerprintV2,
@@ -20,6 +23,7 @@ from products.error_tracking.backend.models import (
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 ISSUE_ID = "01936e7f-d7ff-7314-b2d4-7627981e34f0"
 FINGERPRINT = "linked_data_fingerprint"
+UNSYNCED_ISSUE_ID = "01936e7f-d7ff-7314-b2d4-7627981e34f1"
 
 
 @time_machine.travel(NOW, tick=False)
@@ -30,7 +34,9 @@ class TestErrorTrackingIssueEventsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         ErrorTrackingIssueFingerprintV2.objects.create(team=self.team, issue=issue, fingerprint=FINGERPRINT)
         sync_issues_to_clickhouse(issue_ids=[issue.id], team_id=self.team.pk)
 
-    def _exception(self, ago: timedelta, *, session_id: str) -> str:
+    def _exception(
+        self, ago: timedelta, *, session_id: str, issue_id: str = ISSUE_ID, fingerprint: str = FINGERPRINT
+    ) -> str:
         event_uuid = str(uuid7())
         _create_event(
             event_uuid=event_uuid,
@@ -39,8 +45,8 @@ class TestErrorTrackingIssueEventsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             team=self.team,
             timestamp=NOW - ago,
             properties={
-                "$exception_issue_id": ISSUE_ID,
-                "$exception_fingerprint": FINGERPRINT,
+                "$exception_issue_id": issue_id,
+                "$exception_fingerprint": fingerprint,
                 "$session_id": session_id,
             },
         )
@@ -80,6 +86,45 @@ class TestErrorTrackingIssueEventsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             is_deleted=True,
             ensure_analytics_event_in_session=False,
         )
+
+    def _list(self, issue_id: str, *, after: str, only_with_recording: bool = False) -> list[str]:
+        response = ErrorTrackingIssueEventsQueryRunner(
+            team=self.team,
+            query=ErrorTrackingIssueEventsQuery(
+                kind="ErrorTrackingIssueEventsQuery",
+                issueId=issue_id,
+                source=EventsQuery(
+                    kind="EventsQuery",
+                    event="$exception",
+                    select=["*", "timestamp"],
+                    where=[issue_events_condition(issue_id)],
+                    after=after,
+                ),
+                onlyWithRecording=only_with_recording,
+            ),
+        ).calculate()
+        return [str(row[0]["uuid"]) for row in response.results]
+
+    @parameterized.expand([("all_exceptions", False), ("only_with_recording", True)])
+    def test_lists_exceptions_of_an_issue_before_its_fingerprint_mapping_syncs(
+        self, _name: str, only_with_recording: bool
+    ) -> None:
+        session_id = str(uuid7())
+        exception = self._exception(
+            timedelta(seconds=20), session_id=session_id, issue_id=UNSYNCED_ISSUE_ID, fingerprint="unsynced_fingerprint"
+        )
+        self._recording(session_id, hours_ago=0)
+        flush_persons_and_events()
+
+        assert self._list(UNSYNCED_ISSUE_ID, after="-1h", only_with_recording=only_with_recording) == [exception]
+
+    def test_relative_range_starts_where_the_volume_chart_starts(self) -> None:
+        # "-1d" at 12:00 starts the chart at 00:00 the day before, twelve hours before an exact one-day window.
+        inside_chart_window = self._exception(timedelta(hours=30), session_id=str(uuid7()))
+        self._exception(timedelta(hours=40), session_id=str(uuid7()))
+        flush_persons_and_events()
+
+        assert self._list(ISSUE_ID, after="-1d") == [inside_chart_window]
 
     def test_recording_filter_pages_through_exceptions_with_a_playable_recording(self) -> None:
         sessions = [str(uuid7()) for _ in range(7)]
