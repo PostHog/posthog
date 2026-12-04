@@ -1563,7 +1563,6 @@ rules:
                               |Project
                               |ProxyRecord
                               |ReplayVisionAdmissionBudget
-                              |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
                               |RoleMembership
@@ -1654,7 +1653,6 @@ rules:
                         |Project
                         |ProxyRecord
                         |ReplayVisionAdmissionBudget
-                        |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
                         |RoleMembership
