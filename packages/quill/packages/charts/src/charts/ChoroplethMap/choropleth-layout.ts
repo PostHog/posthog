@@ -147,7 +147,7 @@ function ringsContain(rings: Float32Array[], x: number, y: number): boolean {
     return inside
 }
 
-/** Area index under (x, y), or -1. A drawn dot wins over the shapes under it. */
+/** Area index under (x, y), or -1. The topmost drawn dot wins over everything under it. */
 export function areaAt(layout: MapLayout, showsDot: (index: number) => boolean, x: number, y: number): number {
     const { grid } = layout
     const col = Math.floor((x - grid.left) / GRID_CELL_PX)
@@ -157,7 +157,10 @@ export function areaAt(layout: MapLayout, showsDot: (index: number) => boolean, 
     }
     const reach = DOT_RADIUS + DOT_HIT_SLOP
     let shapeHit = -1
-    for (const index of grid.cells[row * grid.cols + col]) {
+    // Cells list areas in paint order, so walking backwards meets the topmost dot first.
+    const candidates = grid.cells[row * grid.cols + col]
+    for (let i = candidates.length - 1; i >= 0; i--) {
+        const index = candidates[i]
         const area = layout.areas[index]
         if (area.dot && showsDot(index) && Math.hypot(x - area.dot.x, y - area.dot.y) <= reach) {
             return index

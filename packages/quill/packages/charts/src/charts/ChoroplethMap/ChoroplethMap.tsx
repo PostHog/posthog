@@ -191,12 +191,12 @@ function ChoroplethMapInner<Meta = unknown>({
         hoverAnimationMs: HOVER_ANIMATION_MS,
     })
 
-    // Keeps snapshot runners waiting until the shapes load.
+    // Runs after every render, because the draw loop marks the canvas done on each pass while the shapes load.
     useEffect(() => {
         if (ctx && !geography) {
             markPaintPending(ctx.canvas)
         }
-    }, [ctx, geography])
+    })
 
     const renderTooltip =
         tooltip ??

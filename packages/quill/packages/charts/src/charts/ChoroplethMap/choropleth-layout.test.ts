@@ -24,12 +24,14 @@ function square(lon: number, lat: number, size: number): Feature {
 
 const BIG = square(-60, -20, 40)
 const TINY = square(10, 0, 0.01)
+const TINY_NEIGHBOR = square(10.02, 0, 0.01)
 const GEOGRAPHY: MapGeography = {
     areas: [
         { id: 'AA', name: 'Big', feature: BIG, center: undefined },
         { id: 'BB', name: 'Tiny', feature: TINY, center: undefined },
+        { id: 'CC', name: 'Tiny neighbor', feature: TINY_NEIGHBOR, center: undefined },
     ],
-    outline: { type: 'FeatureCollection', features: [BIG, TINY] },
+    outline: { type: 'FeatureCollection', features: [BIG, TINY, TINY_NEIGHBOR] },
     countryBorders: null,
 }
 const PLOT = { left: 0, top: 0, width: 800, height: 400 }
@@ -43,11 +45,12 @@ describe('choropleth-layout', () => {
         expect(areaAt(layout, () => true, x0 - 5, (y0 + y1) / 2)).toBe(-1)
     })
 
-    it('hits a tiny area at its dot only while the dot is drawn', () => {
+    it('hits the topmost drawn dot where tiny areas overlap', () => {
         const layout = computeMapLayout(GEOGRAPHY, PLOT)
         const dot = layout.areas[1].dot!
 
-        expect(areaAt(layout, () => true, dot.x + 3, dot.y)).toBe(1)
+        expect(areaAt(layout, () => true, dot.x + 3, dot.y)).toBe(2)
+        expect(areaAt(layout, (index) => index === 1, dot.x + 3, dot.y)).toBe(1)
         expect(areaAt(layout, () => false, dot.x + 3, dot.y)).toBe(-1)
     })
 })
