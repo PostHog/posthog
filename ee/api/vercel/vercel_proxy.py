@@ -19,7 +19,6 @@ from ee.vercel.client import InstallationTokenError, get_installation_access_tok
 
 logger = structlog.get_logger(__name__)
 
-# Billing calls this once an uninstall has sent its final invoice. See VercelProxyViewSet._finalize_installation.
 FINALIZE_INSTALLATION_PATH = "/billing/finalize"
 
 ALLOWED_VERCEL_PATHS = frozenset(
@@ -31,7 +30,6 @@ ALLOWED_VERCEL_PATHS = frozenset(
     ]
 )
 
-# Vercel answers these once the installation is finalized or removed.
 INSTALLATION_GONE_STATUS_CODES = frozenset({401, 403, 404, 410})
 
 ALLOWED_VERCEL_PATH_PREFIXES = (

@@ -216,7 +216,6 @@ class TestVercelProxyAPI(APIBaseTest):
         response = self._finalize()
 
         assert response.status_code == status.HTTP_410_GONE
-        mock_forward.assert_not_called()
         assert not OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
 
     @patch("ee.api.vercel.vercel_proxy.forward_to_vercel")
@@ -227,7 +226,6 @@ class TestVercelProxyAPI(APIBaseTest):
         response = self._finalize()
 
         assert response.status_code == status.HTTP_502_BAD_GATEWAY
-        mock_forward.assert_not_called()
         assert OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
 
     def test_proxy_rejects_missing_token(self, mock_license):

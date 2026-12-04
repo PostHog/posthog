@@ -496,9 +496,7 @@ class VercelIntegration:
         )
 
         if isinstance(billing_response, dict) and billing_response.get("finalization") == "pending":
-            # Billing still has to send the final invoice. Vercel waits up to 24 hours for it while we answer
-            # finalized: false, and the installation and its token must stay until then. Billing finalizes the
-            # installation through the proxy once the invoice is sent, and the proxy deletes it then.
+            # Vercel waits up to 24 hours for the final invoice, and billing finalizes through the proxy once it's sent.
             logger.info(
                 "Vercel installation pending final invoice",
                 installation_id=installation_id,
