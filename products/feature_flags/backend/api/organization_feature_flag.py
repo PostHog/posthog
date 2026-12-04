@@ -1326,7 +1326,7 @@ class OrganizationFeatureFlagView(
 
     def _copy_feature_flag_to_target(
         self,
-        request,
+        request: Request,
         source_flag: FeatureFlag,
         target_team: Team,
         target_project_id: int,
@@ -1518,7 +1518,7 @@ class OrganizationFeatureFlagView(
                     copied_schedule_dependency_warnings = self._copy_feature_flag_schedules(
                         source_schedules,
                         saved_flag,
-                        request.user,
+                        user,
                         name_to_dest_cohort_id,
                         seen_cohorts_cache,
                         source_context.schedule_dependency_contexts_by_id,

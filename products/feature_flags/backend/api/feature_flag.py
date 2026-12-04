@@ -2295,7 +2295,7 @@ class FeatureFlagSerializer(
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict) -> dict:
         """Validate feature flag creation/update including evaluation tag requirements."""
         # `filters` is declared with source="get_filters", so its absence means the request
         # omitted filters. A supplied-filters request runs the same check in _validate_filters_inner.
