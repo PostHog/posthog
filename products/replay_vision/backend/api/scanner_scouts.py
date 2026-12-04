@@ -13,7 +13,7 @@ from posthog.models import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.scout_permissions import ScoutDataAccessPermission
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin
 from products.replay_vision.backend.scanner_access import scanner_for_recording_derived_read
 from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT

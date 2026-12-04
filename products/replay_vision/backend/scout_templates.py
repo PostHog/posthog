@@ -247,6 +247,39 @@ _ROOT_CAUSE_LENSES: dict[ScannerType, _RootCauseLens] = {
     ),
 }
 
+
+@frozen
+class _VariantLens:
+    """Where a variant scout reads an observation's behavior, written for the one output the type has."""
+
+    summary_select: str
+    reading: str
+
+
+# Only the summarizer and the retired experiment type write a title and a summary; every other
+# format writes its prose to reasoning.
+_TITLE_VARIANT_LENS = _VariantLens(
+    summary_select="`properties.scanner_output_title` and `properties.scanner_output_summary`",
+    reading="The title names the behavior and the summary describes it.",
+)
+
+_REASONING_VARIANT_LENS = _VariantLens(
+    summary_select="`properties.scanner_output_reasoning`",
+    reading=(
+        "The reasoning is the scanner's own account of what it saw on screen, so it is the behavioral "
+        "text here. This format writes no title, so name each theme yourself from the reasoning."
+    ),
+)
+
+_VARIANT_LENSES: dict[ScannerType, _VariantLens] = {
+    ScannerType.MONITOR: _REASONING_VARIANT_LENS,
+    ScannerType.CLASSIFIER: _REASONING_VARIANT_LENS,
+    ScannerType.SCORER: _REASONING_VARIANT_LENS,
+    ScannerType.SUMMARIZER: _TITLE_VARIANT_LENS,
+    ScannerType.EXPERIMENT: _TITLE_VARIANT_LENS,
+}
+
+
 # Root cause needs outcomes to explain, so summarizers get weekly themes instead, and trend watch has
 # no metric to track on a summarizer. Variant analysis leads on experiment scanners.
 _TEMPLATE_KEYS_BY_TYPE: dict[ScannerType, list[ScoutTemplateKey]] = {
@@ -454,20 +487,20 @@ def _weekly_themes(scanner_id: str) -> str:
     )
 
 
-def _variant_analysis(scanner_id: str) -> str:
+def _variant_analysis(scanner_id: str, lens: _VariantLens) -> str:
     # Its runs record a comparison of the variants for the scanner's variants view; the API attaches the record schema.
     return _build_scout_body(
         scanner_id,
         _ScoutFocus(
             heading="Replay Vision variant analysis",
-            role='You compare the variants of the experiment one Replay Vision experiment scanner watches. Read its session summaries variant by variant, name the behaviors they share, and report whether users in each variant behave differently. You keep a running tally of those behaviors across runs, so each run reads only the summaries that are new and still judges the whole experiment. Many experiments change behavior too little to see in a few dozen sessions, so "no clear difference" is an acceptable and expected outcome, not a failed run.',
+            role='You compare the variants of the experiment one Replay Vision scanner watches. Read its session summaries variant by variant, name the behaviors they share, and report whether users in each variant behave differently. You keep a running tally of those behaviors across runs, so each run reads only the summaries that are new and still judges the whole experiment. Many experiments change behavior too little to see in a few dozen sessions, so "no clear difference" is an acceptable and expected outcome, not a failed run.',
             window="Your window is the summaries completed after the `counted_through` time in your running tally (see Read the window). When there is no tally for the current scanner version, it is every summary of that version. The previous run only tells you what you already reported.",
-            reads=f"""- `vision-scanners-get` with id `{scanner_id}` gives `scanner_version`, and `scanner_config.experiment_id`. Read only observations of that version: a prompt edit changes what a summary looks at, so mixing versions compares two different questions.
+            reads=f"""- `vision-scanners-get` with id `{scanner_id}` gives `scanner_version`, and the experiment it watches: `scope.experiment_id` when the scanner has a `scope`, and `scanner_config.experiment_id` otherwise. Read only observations of that version: a prompt edit changes what a summary looks at, so mixing versions compares two different questions.
 - `experiment-get` with that `experiment_id` gives the experiment's hypothesis (its `description`) and the definitions of its `metrics`, `metrics_secondary` and `saved_metrics`. Use them only to learn which behaviors the team cares about. Do not read the experiment's results with `experiment-results` or any other results tool, and ignore `conclusion` and `conclusion_comment`. A metric can move for reasons no replay shows, and knowing a result makes it easy to find a story that fits it.
 - `vision-scanners-variants-list` (scanner_id `{scanner_id}`) gives the variant keys, each variant's observation and people counts, and its sampling rate. Those live counts are the trusted numbers: never restate them from your own reading.
 - `vision-groups-list` (scanner_id `{scanner_id}`, `include_routine=true`, `by_variant=true`, `date_from` at the experiment's start, at most 90 days back) groups summaries that describe the same behavior and splits each group by variant. A group whose variant shares differ from the variants' shares of all observations is a candidate theme to look for while you read. Read two or three of its members per variant (`vision-scanners-observations-list` with `group`, `include_routine=true` and `variant`) before you name it. Group counts move as new sessions join and old ones age out, and they mix scanner versions, so they never replace your tally or the significance check, and the members you read for a theme must still be on the current version. Groups never include themes: experiment scanners have none. When the tool is not available to you, skip this step.
 - Your running tally: `scout-scratchpad-search` with key `{scanner_id}:pattern:variant-tally`. It holds the `scanner_version` it counts, its `counted_through` time, and per variant how many new summaries each run found and how many it read. Per theme it holds what the theme means, the date counting started, and per variant how many summaries were read since that date, how many of them show the theme, and up to 2 example observation ids. Keep it as one JSON block so the next run reads it exactly. When there is no tally, or its `scanner_version` is not the current one, start an empty tally: old counts answer a different prompt, so they do not carry over.
-- The new summaries: `execute-sql` over `$recording_observed` for the current version (`properties.scanner_version`), with `timestamp` after `counted_through` and at or before `now() - INTERVAL 1 HOUR`. The hour of margin lets late events arrive, so none falls behind the cursor unread. Select `properties.experiment_variant`, `properties.session_id`, `properties.scanner_output_title` and `properties.scanner_output_summary`. First count the new summaries per variant. Then read all of them, or, when a variant has more than 50, read a sample of 50 from each variant: `ORDER BY cityHash64(properties.session_id) LIMIT 50 BY properties.experiment_variant`. The hash has no link to time or content, so the sample stays fair to every variant. `vision-observations-get` reads one in full when its summary is not enough, and `vision-observations-list` for a session gives the observation id to cite.""",
+- The new summaries: `execute-sql` over `$recording_observed` for the current version (`properties.scanner_version`), with `timestamp` after `counted_through` and at or before `now() - INTERVAL 1 HOUR`. The hour of margin lets late events arrive, so none falls behind the cursor unread. Select `properties.experiment_variant`, `properties.session_id` and {lens.summary_select}. {lens.reading} First count the new summaries per variant. Then read all of them, or, when a variant has more than 50, read a sample of 50 from each variant: `ORDER BY cityHash64(properties.session_id) LIMIT 50 BY properties.experiment_variant`. The hash has no link to time or content, so the sample stays fair to every variant. `vision-observations-get` reads one in full when its summary is not enough, and `vision-observations-list` for a session gives the observation id to cite.""",
             notable="""Sort each summary you read into the themes in your tally. A theme is one observable behavior ("Reopens the pricing page before checking out"), and it means the same thing in every variant. Prefer behaviors that the hypothesis and the metrics point at. Then add this window to the tally: for every theme, add the summaries you read per variant to its read count, and the ones that show the theme to its theme count.
 
 Keep the themes fixed. Never rename, merge, or redefine a theme: its counts would then mix two meanings. A behavior that no theme covers becomes a new theme. It starts at zero on this run, records today as its start date, and counts only the summaries read from this run on. Keep the list to about 15 themes, so add a new one only for a behavior that recurs in this window.
@@ -540,7 +573,7 @@ def render_template_body(
         case ScoutTemplateKey.WEEKLY_THEMES:
             return _weekly_themes(scanner_id)
         case ScoutTemplateKey.VARIANT_ANALYSIS:
-            return _variant_analysis(scanner_id)
+            return _variant_analysis(scanner_id, _VARIANT_LENSES[resolved])
 
 
 _DESCRIPTIONS: dict[ScoutTemplateKey, str] = {

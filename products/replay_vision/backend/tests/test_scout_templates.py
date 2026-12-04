@@ -78,6 +78,35 @@ class TestScoutTemplates(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("monitor", "scanner_output_reasoning"),
+            ("classifier", "scanner_output_reasoning"),
+            ("scorer", "scanner_output_reasoning"),
+            ("summarizer", "scanner_output_title"),
+            ("experiment", "scanner_output_title"),
+        ]
+    )
+    def test_variant_analysis_reads_the_behavior_from_the_column_the_format_writes(
+        self, scanner_type: str, column: str
+    ) -> None:
+        # The wrong column returns empty strings, so every variant reads the same and nothing differs.
+        body = render_template_body(
+            ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, scanner_type, watches_experiment=True
+        )
+        assert body is not None
+        select = next(line for line in body.splitlines() if "Select `properties.experiment_variant`" in line)
+        assert column in select
+        other = "scanner_output_title" if column == "scanner_output_reasoning" else "scanner_output_reasoning"
+        assert other not in select
+
+    def test_variant_analysis_finds_the_experiment_in_whichever_store_holds_it(self) -> None:
+        # The scope is the store under the flag; a template that reads scanner_config alone finds nothing.
+        body = render_template_body(ScoutTemplateKey.VARIANT_ANALYSIS, SCANNER_ID, "monitor", watches_experiment=True)
+        assert body is not None
+        assert "scope.experiment_id" in body
+        assert "scanner_config.experiment_id" in body
+
+    @parameterized.expand(
+        [
             ("monitor", "verdict mix", "scanner_output_verdict"),
             ("scorer", "scores", "scanner_output_score"),
             # A tag's raw count rises with traffic, so the classifier series must break down by tag.
