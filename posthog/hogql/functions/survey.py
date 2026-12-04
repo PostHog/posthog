@@ -4,6 +4,14 @@ from posthog.hogql import ast
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_expr
 
+from posthog.dataclasses import frozen
+
+
+@frozen
+class _JSONLookup:
+    document: ast.Expr
+    key: ast.Expr
+
 
 def get_survey_response(node: ast.Call, args: list[ast.Expr], use_new_schema: bool = False) -> ast.Expr:
     """
@@ -39,27 +47,30 @@ def get_survey_response(node: ast.Call, args: list[ast.Expr], use_new_schema: bo
     return _build_coalesce_expr(id_based_key, index_based_key, use_new_schema)
 
 
-def _build_id_based_key(question_index: int, question_id: str | None, use_new_schema: bool) -> str | ast.Expr:
-    """Build the ID-based property key. Returns string when static, ast.Expr when dynamic."""
+def _build_id_based_key(question_index: int, question_id: str | None, use_new_schema: bool) -> str | _JSONLookup:
+    """Build the ID-based property key. Returns string when static, a JSON lookup when the key depends on the row."""
     if question_id:
         return f"$survey_response_{question_id}"
 
-    # Dynamic key: extract ID from the question at the given index in the questions array.
-    return ast.Call(
-        name="concat",
-        args=[
-            ast.Constant(value="$survey_response_"),
-            ast.Call(
-                name="JSONExtractString",
-                args=[
-                    ast.ArrayAccess(
-                        array=_build_property_array_raw("$survey_questions", use_new_schema),
-                        property=ast.Constant(value=question_index + 1),
-                    ),
-                    ast.Constant(value="id"),
-                ],
-            ),
-        ],
+    question_entry = ast.ArrayAccess(
+        array=_build_property_array_raw("$survey_questions", use_new_schema),
+        property=ast.Constant(value=question_index + 1),
+    )
+    if use_new_schema:
+        # A native subcolumn path must be a constant, and a key built per row would read every event's whole
+        # properties. So the new events table reads the answer that SDKs also copy into the question's entry in
+        # $survey_questions. An entry without it falls back to the index-based key.
+        return _JSONLookup(document=question_entry, key=ast.Constant(value="response"))
+
+    return _JSONLookup(
+        document=ast.Field(chain=["properties"]),
+        key=ast.Call(
+            name="concat",
+            args=[
+                ast.Constant(value="$survey_response_"),
+                ast.Call(name="JSONExtractString", args=[question_entry, ast.Constant(value="id")]),
+            ],
+        ),
     )
 
 
@@ -70,27 +81,22 @@ def _build_index_based_key(question_index: int) -> str:
     return f"$survey_response_{question_index}"
 
 
-def _build_property_access(key: str | ast.Expr, use_new_schema: bool) -> ast.Expr:
+def _build_property_access(key: str | _JSONLookup, use_new_schema: bool) -> ast.Expr:
     """Build property access expression.
 
-    Native JSON static-key access reads the subcolumn and stringifies the value. Legacy and dynamic-key access use
+    Native JSON static-key access reads the subcolumn and stringifies the value. Legacy and JSON lookups use
     JSONExtractString to keep a consistent String return type.
     """
     if use_new_schema and isinstance(key, str):
         return ast.Call(name="toString", args=[ast.Field(chain=["properties", key])])
 
-    properties = _properties_document() if use_new_schema else ast.Field(chain=["properties"])
-    return ast.Call(
-        name="JSONExtractString",
-        args=[properties, _key_as_expr(key)],
-    )
+    return _build_json_call("JSONExtractString", key)
 
 
-def _build_coalesce_expr(id_based_key: str | ast.Expr, index_based_key: str, use_new_schema: bool) -> ast.Expr:
+def _build_coalesce_expr(id_based_key: str | _JSONLookup, index_based_key: str, use_new_schema: bool) -> ast.Expr:
     """Build COALESCE expression for single-choice survey response."""
     # Always check the id-based key first: modern SDKs store responses under $survey_response_<question_id>.
-    # Runtime keys cannot address a native subcolumn, so only that arm explicitly reconstructs the document.
-    response_keys: list[str | ast.Expr] = [id_based_key, index_based_key]
+    response_keys: list[str | _JSONLookup] = [id_based_key, index_based_key]
 
     coalesce_args: list[ast.Expr] = [
         ast.Call(
@@ -102,17 +108,16 @@ def _build_coalesce_expr(id_based_key: str | ast.Expr, index_based_key: str, use
     return ast.Call(name="coalesce", args=coalesce_args)
 
 
-def _key_as_expr(key: str | ast.Expr) -> ast.Expr:
-    """Convert key to ast.Expr (wrap string in Constant)."""
-    return ast.Constant(value=key) if isinstance(key, str) else key
+def _build_json_call(name: str, key: str | _JSONLookup) -> ast.Expr:
+    lookup = (
+        _JSONLookup(document=ast.Field(chain=["properties"]), key=ast.Constant(value=key))
+        if isinstance(key, str)
+        else key
+    )
+    return ast.Call(name=name, args=[lookup.document, lookup.key])
 
 
-def _properties_document() -> ast.Expr:
-    # A bare `properties` with a runtime key compiles to a read routed by the key. `toString` reads the whole document.
-    return ast.Call(name="toString", args=[ast.Field(chain=["properties"])])
-
-
-def _build_property_array_raw(key: str | ast.Expr, use_new_schema: bool) -> ast.Expr:
+def _build_property_array_raw(key: str | _JSONLookup, use_new_schema: bool) -> ast.Expr:
     if use_new_schema and isinstance(key, str):
         json_value = ast.Call(name="toJSONString", args=[ast.Field(chain=["properties", key])])
         return ast.Call(
@@ -120,25 +125,19 @@ def _build_property_array_raw(key: str | ast.Expr, use_new_schema: bool) -> ast.
             args=[ast.Call(name="ifNull", args=[json_value, ast.Constant(value="[]")])],
         )
 
-    properties = _properties_document() if use_new_schema else ast.Field(chain=["properties"])
-    return ast.Call(
-        name="JSONExtractArrayRaw",
-        args=[properties, _key_as_expr(key)],
-    )
+    return _build_json_call("JSONExtractArrayRaw", key)
 
 
-def _build_property_presence(key: str | ast.Expr, use_new_schema: bool) -> ast.Expr:
+def _build_property_presence(key: str | _JSONLookup, use_new_schema: bool) -> ast.Expr:
     if use_new_schema and isinstance(key, str):
         return ast.Call(name="isNotNull", args=[ast.Field(chain=["properties", key])])
 
-    properties = _properties_document() if use_new_schema else ast.Field(chain=["properties"])
-    return ast.Call(
-        name="JSONHas",
-        args=[properties, _key_as_expr(key)],
-    )
+    return _build_json_call("JSONHas", key)
 
 
-def _build_multiple_choice_expr(id_based_key: str | ast.Expr, index_based_key: str, use_new_schema: bool) -> ast.Expr:
+def _build_multiple_choice_expr(
+    id_based_key: str | _JSONLookup, index_based_key: str, use_new_schema: bool
+) -> ast.Expr:
     """Build if() expression for multiple-choice survey response.
 
     Note: JSONExtractArrayRaw doesn't benefit from materialization like string properties do.
