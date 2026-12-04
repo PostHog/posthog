@@ -6161,8 +6161,8 @@ prod-imports-test	posthog.migrations.0114_fix_team_event_names	?	1
 prod-imports-test	posthog.models.person.util	posthog.test.persons	1
 prod-imports-test	products.cdp.backend.templates.helpers	posthog.test.base	1
 prod-imports-test	products.cohorts.backend.models.cohort	posthog.test.base	1
-prod-imports-test	products.demo.backend.logic.legacy.data_generator	posthog.session_recordings.queries.test.session_replay_sql	1
-prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	posthog.session_recordings.queries.test.session_replay_sql	1
+prod-imports-test	products.demo.backend.logic.legacy.data_generator	products.session_replay.backend.facade.testing	1
+prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	products.session_replay.backend.facade.testing	1
 prod-imports-test	products.marketing_analytics.backend.demo.warehouse	products.warehouse_sources.backend.test.utils	1
 prod-imports-test	products.signals.backend.facade.scout_access	?	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.client	1
@@ -6324,20 +6324,28 @@ receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.re
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
 removed:public-surface	ai_training	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	ai_training	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.filter_from_params_to_query	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.recordings_query_has_event_filters	1
 removed:public-surface	demo	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	demo	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	error_tracking	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	error_tracking	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
+removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
 removed:public-surface	product_analytics	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	product_analytics	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	replay_vision	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	replay_vision	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.playlist_filters.convert_filters_to_recordings_query	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingApiConfigurationError	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingDeletedError	1
 removed:public-surface	signals	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	signals	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	surveys	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	surveys	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
