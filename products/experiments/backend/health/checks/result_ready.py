@@ -126,7 +126,7 @@ def result_ready(ctx: HealthContext) -> CheckOutcome:
     waits_for = _waits_for(ctx.hours_since_launch, readout.metric.window_seconds)
     if waits_for is not None:
         return not_applicable(waits_for)
-    if any(_warns(check(ctx)) for check in _BIAS_CHECKS):
+    if results_questioned(ctx):
         return not_applicable(QUESTIONED_BY_A_WARNING)
     if readout.significance.significant_since:
         return _stayed_significant(ctx, readout)
@@ -139,6 +139,12 @@ def _waits_for(hours_since_launch: float | None, window_seconds: int) -> str | N
     if window_open_for_first_users(window_seconds, hours_since_launch):
         return WAITS_FOR_WINDOW
     return None
+
+
+def results_questioned(ctx: HealthContext) -> bool:
+    """Whether a warning of the health endpoint says that the variants compare users who were not assigned the way the
+    split says, so that the results can be biased."""
+    return any(_warns(check(ctx)) for check in _BIAS_CHECKS)
 
 
 def _warns(outcome: CheckOutcome) -> bool:
