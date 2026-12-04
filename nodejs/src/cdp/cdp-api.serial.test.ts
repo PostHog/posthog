@@ -7447,15 +7447,17 @@ describe('CDP API', () => {
             const hogFlow = await insertHogFlow(pushFlow())
             await arrange()
 
-            const res = await send(hogFlow.id).finally(() =>
-                api['redis'].useClient({ name: 'test' }, async (client) => {
+            try {
+                const res = await send(hogFlow.id)
+
+                expect([res.status, res.body]).toEqual([status, { error }])
+                expect(produced()).toEqual([])
+            } finally {
+                await api['redis'].useClient({ name: 'test' }, async (client) => {
                     const keys = await client.keys(`@posthog/cdp/transactional-push-rate/${team.id}/*`)
                     return keys.length ? client.del(...keys) : 0
                 })
-            )
-
-            expect([res.status, res.body]).toEqual([status, { error }])
-            expect(produced()).toEqual([])
+            }
         })
 
         it('refuses every send while the push key is unset, even one signed with the email key', async () => {
