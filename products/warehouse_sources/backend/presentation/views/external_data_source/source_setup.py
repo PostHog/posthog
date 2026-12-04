@@ -649,6 +649,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         }
         if self.context.get("schemas_list_only"):
             return ExternalDataSchemaListSerializer(schemas, many=True, read_only=True, context=context).data
+        schemas_by_table_id: dict[Any, list[ExternalDataSchema]] = {}
+        for schema in schemas:
+            if schema.table_id is not None:
+                schemas_by_table_id.setdefault(schema.table_id, []).append(schema)
+        context["schemas_by_table_id"] = schemas_by_table_id
         context[WEBHOOK_ISSUES_CONTEXT_KEY] = webhook_issues(instance.team_id, schemas)
         return ExternalDataSchemaSerializer(schemas, many=True, read_only=True, context=context).data
 

@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
     ExternalDataSourceDestination,
+    curated_non_string_columns,
     revenue_analytics_required_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
@@ -47,55 +48,114 @@ from . import base, helpers
 tracer = trace.get_tracer(__name__)
 
 
+def _is_string_clickhouse_column(definition: object) -> bool:
+    ch_type = definition.get("clickhouse") if isinstance(definition, dict) else definition
+    return isinstance(ch_type, str) and ch_type in ("String", "Nullable(String)")
+
+
+def _table_revenue_analytics_conflicts(
+    source: ExternalDataSource,
+    schema: ExternalDataSchema,
+    applicable: list[str],
+    excluded_set: set[str],
+    masked_set: set[str],
+) -> list[str]:
+    table = schema.table
+    if table is None or table.deleted:
+        return []
+
+    parts: list[str] = []
+    if schema.reset_pipeline:
+        parts.append("resync pending")
+    elif schema.status == ExternalDataSchema.Status.RUNNING and not schema.initial_sync_complete:
+        parts.append("resync in progress")
+
+    table_columns = table.columns if isinstance(table.columns, dict) else None
+    if not table_columns:
+        return parts
+
+    synced_by_folded = {fold_column_name(col): definition for col, definition in table_columns.items()}
+    not_yet_synced = sorted(
+        col for col in applicable if col not in excluded_set and fold_column_name(col) not in synced_by_folded
+    )
+    if not_yet_synced:
+        parts.append(f"not yet synced: {', '.join(not_yet_synced)}")
+
+    curated_table_name = f"{source.source_type.lower()}_{schema.name.lower()}"
+    non_string_curated = {fold_column_name(col) for col in curated_non_string_columns(curated_table_name)}
+    still_masked = sorted(
+        col
+        for col in applicable
+        if col not in masked_set
+        and fold_column_name(col) in non_string_curated
+        and fold_column_name(col) in synced_by_folded
+        and _is_string_clickhouse_column(synced_by_folded[fold_column_name(col)])
+    )
+    if still_masked:
+        parts.append(f"still masked in synced table: {', '.join(still_masked)}")
+
+    return parts
+
+
+def _schema_revenue_analytics_conflicts(source: ExternalDataSource, schema: ExternalDataSchema) -> list[str]:
+    required = revenue_analytics_required_columns(
+        source.source_type,
+        schema.name,
+        revenue_analytics_enabled=True,
+    )
+    if not required:
+        return []
+
+    metadata = schema.schema_metadata or {}
+    metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
+    known: set[str] = (
+        {
+            column["name"]
+            for column in metadata_columns
+            if isinstance(column, dict) and isinstance(column.get("name"), str)
+        }
+        if isinstance(metadata_columns, list)
+        else set()
+    )
+    if not known and schema.table is not None:
+        known = {column["name"] for column in schema.table.get_user_facing_columns(raw_names=True)}
+    known_folded = {fold_column_name(column) for column in known}
+    applicable = [col for col in required if not known_folded or fold_column_name(col) in known_folded]
+
+    parts: list[str] = []
+    excluded_set: set[str] = set()
+    if schema.enabled_columns is not None:
+        enabled_folded = {fold_column_name(column) for column in schema.enabled_columns if isinstance(column, str)}
+        excluded = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
+        if excluded:
+            excluded_set = set(excluded)
+            parts.append(f"excluded: {', '.join(excluded)}")
+
+    masked_set: set[str] = set()
+    if schema.masked_columns:
+        masked_folded = {fold_column_name(column) for column in schema.masked_columns if isinstance(column, str)}
+        masked = sorted(col for col in required if fold_column_name(col) in masked_folded)
+        if masked:
+            masked_set = set(masked)
+            parts.append(f"masked: {', '.join(masked)}")
+
+    parts.extend(_table_revenue_analytics_conflicts(source, schema, applicable, excluded_set, masked_set))
+    return parts
+
+
 def _revenue_analytics_enable_error(source: ExternalDataSource, schemas: list[ExternalDataSchema]) -> str | None:
-    """Return an actionable error when any schema excludes or masks a column Revenue Analytics requires."""
+    """Return an actionable error when any schema lacks synced, unmasked columns Revenue analytics requires."""
     conflicts: list[str] = []
     for schema in schemas:
-        required = revenue_analytics_required_columns(
-            source.source_type,
-            schema.name,
-            revenue_analytics_enabled=True,
-        )
-        if not required:
-            continue
-
-        metadata = schema.schema_metadata or {}
-        metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
-        known: set[str] = (
-            {
-                column["name"]
-                for column in metadata_columns
-                if isinstance(column, dict) and isinstance(column.get("name"), str)
-            }
-            if isinstance(metadata_columns, list)
-            else set()
-        )
-        if not known and schema.table is not None:
-            known = {column["name"] for column in schema.table.get_user_facing_columns(raw_names=True)}
-        known_folded = {fold_column_name(column) for column in known}
-        applicable = [col for col in required if not known_folded or fold_column_name(col) in known_folded]
-
-        parts: list[str] = []
-        if schema.enabled_columns is not None:
-            enabled_folded = {fold_column_name(column) for column in schema.enabled_columns if isinstance(column, str)}
-            excluded = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
-            if excluded:
-                parts.append(f"excluded: {', '.join(excluded)}")
-
-        if schema.masked_columns:
-            masked_folded = {fold_column_name(column) for column in schema.masked_columns if isinstance(column, str)}
-            masked = sorted(col for col in required if fold_column_name(col) in masked_folded)
-            if masked:
-                parts.append(f"masked: {', '.join(masked)}")
-
+        parts = _schema_revenue_analytics_conflicts(source, schema)
         if parts:
             conflicts.append(f"{schema.name} ({'; '.join(parts)})")
 
     if not conflicts:
         return None
     return (
-        "Can't enable Revenue analytics because required columns are excluded or masked: "
-        f"{', '.join(conflicts)}. Sync and unmask these columns first, then enable Revenue analytics."
+        "Can't enable Revenue analytics until required columns are synced and unmasked: "
+        f"{', '.join(conflicts)}. Wait for any pending resync to finish, then enable Revenue analytics."
     )
 
 

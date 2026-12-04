@@ -75,6 +75,8 @@ from products.warehouse_sources.backend.models.external_data_source import (
 )
 from products.warehouse_sources.backend.models.external_table_definitions import (
     STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS,
+    curated_non_string_columns,
+    get_hogql_column_name_mapping,
     revenue_analytics_required_columns,
 )
 from products.warehouse_sources.backend.models.pending_source_credential import (
@@ -123,6 +125,8 @@ __all__ = [
     "MAX_FULL_REFRESH_INTERVAL_DAYS",
     "PENDING_CREDENTIAL_TTL",
     "STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS",
+    "curated_non_string_columns",
+    "get_hogql_column_name_mapping",
     "revenue_analytics_required_columns",
     "PendingSourceCredential",
     "SCHEMA_DELETED_JOB_ERROR",

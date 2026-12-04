@@ -72,6 +72,7 @@ from products.warehouse_sources.backend.facade.models import (
     UnsupportedSyncTypeError,
     clear_masked_column_bounds,
     discovered_schema_finder,
+    get_hogql_column_name_mapping,
     is_pinned_schema,
     mark_schema_running_unless_halted,
     request_manual_runs,
@@ -1475,6 +1476,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
+                    "hogql_name": {"type": "string", "nullable": True},
                     "data_type": {"type": "string"},
                     "is_nullable": {"type": "boolean"},
                     "sensitivity": SENSITIVITY_SCHEMA,
@@ -1484,16 +1486,32 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
     )
     def get_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
+        table = schema.table
+        table_name_without_prefix = (
+            table.table_name_without_prefix()
+            if table is not None
+            else f"{schema.source.source_type.lower()}_{schema.name.lower()}"
+        )
+        hogql_by_raw = get_hogql_column_name_mapping(table_name_without_prefix)
+
+        def _with_hogql_name(entry: dict[str, Any]) -> dict[str, Any]:
+            mapped = hogql_by_raw.get(entry["name"])
+            if mapped and mapped != entry["name"]:
+                return {**entry, "hogql_name": mapped}
+            return entry
+
         metadata = schema.schema_metadata or {}
         columns = metadata.get("columns") if isinstance(metadata, dict) else None
         if isinstance(columns, list):
             sql_columns = [
-                {
-                    "name": column["name"],
-                    "data_type": column.get("data_type"),
-                    "is_nullable": column.get("is_nullable"),
-                    "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                }
+                _with_hogql_name(
+                    {
+                        "name": column["name"],
+                        "data_type": column.get("data_type"),
+                        "is_nullable": column.get("is_nullable"),
+                        "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
+                    }
+                )
                 for column in columns
                 if isinstance(column, dict) and isinstance(column.get("name"), str)
             ]
@@ -1504,9 +1522,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        table = schema.table
         return [
-            {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+            _with_hogql_name(
+                {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+            )
             for column in (table.get_user_facing_columns(raw_names=True) if table is not None else [])
         ]
 
@@ -1688,8 +1707,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def get_table(self, schema: ExternalDataSchema) -> Optional[dict]:
         from products.data_warehouse.backend.presentation.views.table import SimpleTableSerializer
 
-        if schema.table and schema.table.deleted:
+        if schema.table is None or schema.table.deleted:
             return None
+
+        if "_active_external_data_schemas" not in schema.table.__dict__:
+            by_table = self.context.get("schemas_by_table_id")
+            active_schemas = by_table.get(schema.table.id) if isinstance(by_table, dict) else None
+            schema.table.__dict__["_active_external_data_schemas"] = (
+                active_schemas if active_schemas is not None else ([] if schema.deleted else [schema])
+            )
 
         # Serializing table columns requires the full HogQL Database, which is expensive to build.
         # Callers that don't need columns (e.g. the source list) set include_columns=False so we skip it.

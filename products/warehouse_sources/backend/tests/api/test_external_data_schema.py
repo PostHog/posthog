@@ -6227,7 +6227,7 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             )
         assert unlocked.status_code == 200, unlocked.json()
 
-    def test_stripe_available_columns_fallback_uses_raw_physical_names(self):
+    def test_stripe_available_columns_fallback_uses_raw_physical_names(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(
             name="stripe_charge",
@@ -6248,7 +6248,61 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
 
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
         assert response.status_code == 200, response.json()
-        assert {col["name"] for col in response.json()["available_columns"]} == {"id", "created", "customer"}
+        by_name = {col["name"]: col for col in response.json()["available_columns"]}
+        assert set(by_name) == {"id", "created", "customer"}
+        assert by_name["created"]["hogql_name"] == "created_at"
+        assert by_name["customer"]["hogql_name"] == "customer_id"
+        assert "hogql_name" not in by_name["id"]
+
+        schema.sync_type_config = {
+            "schema_metadata": {
+                "columns": [
+                    {"name": "id", "data_type": "string", "is_nullable": False},
+                    {"name": "created", "data_type": "int64", "is_nullable": False},
+                    {"name": "customer", "data_type": "string", "is_nullable": True},
+                ]
+            }
+        }
+        schema.save(update_fields=["sync_type_config"])
+
+        from_metadata = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert from_metadata.status_code == 200, from_metadata.json()
+        meta_by_name = {col["name"]: col for col in from_metadata.json()["available_columns"]}
+        assert meta_by_name["created"]["hogql_name"] == "created_at"
+        assert meta_by_name["customer"]["hogql_name"] == "customer_id"
+        assert "hogql_name" not in meta_by_name["id"]
+
+    def test_stripe_source_detail_preloads_schema_masks_without_extra_table_queries(self) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        for schema_name, table_name in (("Charge", "stripe_charge"), ("Customer", "stripe_customer")):
+            table = DataWarehouseTable.objects.create(
+                name=table_name,
+                format="DeltaS3Wrapper",
+                team=self.team,
+                url_pattern=f"https://bucket.s3/{table_name}/*",
+                external_data_source=source,
+                columns={
+                    "id": {"clickhouse": "String"},
+                    "created": {"clickhouse": "Int64"},
+                },
+            )
+            ExternalDataSchema.objects.create(
+                name=schema_name, team=self.team, source=source, table=table, should_sync=True
+            )
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/")
+
+        assert response.status_code == 200, response.json()
+        masked_fallback_queries = [
+            q["sql"]
+            for q in queries
+            if q["sql"].lstrip().lower().startswith('select "posthog_externaldataschema"."masked_columns" from')
+        ]
+        assert masked_fallback_queries == []
 
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):

@@ -10566,15 +10566,31 @@ class TestExternalDataSource(APIBaseTest):
         assert not DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=False).exists()
         assert DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=True).exists()
 
-    def test_enabling_revenue_analytics_rejected_when_required_columns_excluded_or_masked(self):
+    def test_enabling_revenue_analytics_rejected_when_required_columns_excluded_or_masked(self) -> None:
         source = self._create_external_data_source()
         source.revenue_analytics_config_safe.enabled = False
         source.revenue_analytics_config_safe.save()
 
+        charge_table = DataWarehouseTable.objects.create(
+            name=f"{source.prefix or ''}stripe_charge",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "customer": {"clickhouse": "Nullable(String)"},
+                "invoice": {"clickhouse": "Nullable(String)"},
+                "currency": {"clickhouse": "String"},
+                "status": {"clickhouse": "String"},
+            },
+        )
         charge = ExternalDataSchema.objects.create(
             team=self.team,
             source=source,
             name="Charge",
+            table=charge_table,
             enabled_columns=["id", "created", "customer", "invoice", "currency", "status"],
             masked_columns=["currency"],
             sync_type_config={
@@ -10601,7 +10617,45 @@ class TestExternalDataSource(APIBaseTest):
 
         charge.enabled_columns = None
         charge.masked_columns = []
-        charge.save(update_fields=["enabled_columns", "masked_columns"])
+        charge.sync_type_config = {**charge.sync_type_config, "reset_pipeline": True}
+        charge.save(update_fields=["enabled_columns", "masked_columns", "sync_type_config"])
+
+        still_unsynced = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert still_unsynced.status_code == 400
+        unsynced_body = str(still_unsynced.json())
+        assert "not yet synced: amount_captured" in unsynced_body
+        assert "resync pending" in unsynced_body
+
+        charge_table.columns = {
+            **charge_table.columns,
+            "amount_captured": {"clickhouse": "String"},
+        }
+        charge_table.save(update_fields=["columns"])
+        charge.sync_type_config = {k: v for k, v in charge.sync_type_config.items() if k != "reset_pipeline"}
+        charge.status = ExternalDataSchema.Status.RUNNING
+        charge.initial_sync_complete = False
+        charge.save(update_fields=["sync_type_config", "status", "initial_sync_complete"])
+
+        still_rebuilding = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert still_rebuilding.status_code == 400
+        rebuilding_body = str(still_rebuilding.json())
+        assert "resync in progress" in rebuilding_body
+        assert "still masked in synced table: amount_captured" in rebuilding_body
+
+        charge_table.columns = {
+            **charge_table.columns,
+            "amount_captured": {"clickhouse": "Int64"},
+        }
+        charge_table.save(update_fields=["columns"])
+        charge.status = ExternalDataSchema.Status.COMPLETED
+        charge.initial_sync_complete = True
+        charge.save(update_fields=["status", "initial_sync_complete"])
 
         allowed = self.client.patch(
             f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",

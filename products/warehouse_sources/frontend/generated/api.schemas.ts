@@ -531,6 +531,8 @@ export type ExternalDataSchemaApiRowFiltersItem = {
 
 export type ExternalDataSchemaApiAvailableColumnsItem = {
     name: string
+    /** @nullable */
+    hogql_name?: string | null
     data_type?: string
     is_nullable?: boolean
     /**
@@ -793,6 +795,8 @@ export const PatchedExternalDataSchemaApiAvailableColumnsItemSensitivity = {
 
 export type PatchedExternalDataSchemaApiAvailableColumnsItem = {
     name: string
+    /** @nullable */
+    hogql_name?: string | null
     data_type?: string
     is_nullable?: boolean
     /**

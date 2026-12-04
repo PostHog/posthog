@@ -57750,6 +57750,8 @@ export namespace Schemas {
 
     export type ExternalDataSchemaAvailableColumnsItem = {
       name: string;
+      /** @nullable */
+      hogql_name?: string | null;
       data_type?: string;
       is_nullable?: boolean;
       /**
@@ -98474,6 +98476,8 @@ export namespace Schemas {
 
     export type PatchedExternalDataSchemaAvailableColumnsItem = {
       name: string;
+      /** @nullable */
+      hogql_name?: string | null;
       data_type?: string;
       is_nullable?: boolean;
       /**

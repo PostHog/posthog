@@ -1687,6 +1687,18 @@ def revenue_analytics_required_columns(
     return STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS.get(schema_name.lower(), ())
 
 
+def curated_non_string_columns(table_name_without_prefix: str) -> frozenset[str]:
+    """Raw column names whose curated HogQL definition is not string-backed."""
+    fields = external_tables.get(table_name_without_prefix)
+    if not fields:
+        return frozenset()
+    return frozenset(
+        field.name
+        for field in fields.values()
+        if not isinstance(field, ast.ExpressionField) and not isinstance(field, _STRING_BACKED_FIELD_TYPES)
+    )
+
+
 def _referenced_keys(field: ast.ExpressionField) -> set[str]:
     collector = _SingleFieldChainCollector()
     collector.visit(field.expr)
