@@ -145,6 +145,7 @@ rules:
     - match:
           - '/test/repo_invariants/test_email_http_templates.py'
           - '/test/repo_invariants/test_message_preference_styles.py'
+          - '/test/repo_invariants/test_verify_workflows_pins_database_settings.py'
       owners: team-workflows
     - match: '/test/repo_invariants/test_ai_observability_sample_traces.py'
       owners: team-ai-observability

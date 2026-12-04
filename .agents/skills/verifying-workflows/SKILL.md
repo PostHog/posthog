@@ -17,13 +17,14 @@ Run every command from the repository root.
 ## Launch
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
+Run it only on a machine you alone use, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
 Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, or when a database setting points outside the local dev stack: any Postgres or ClickHouse URL, including a `host` in its query string, any setting with a `host=` or `hostaddr=` keyword, a host variable such as `PGHOST`, `PGHOSTADDR` or `CLICKHOUSE_HOST`, or a libpq service in `PGSERVICE` or `PGSERVICEFILE`. It reads them from the environment and from `.env.local`, `.env.development` and `.env.services`, as `bin/start` does, and it refuses a 1Password reference in a database location setting, which it cannot read, since the run's email-sandbox worker takes every job in its queue.
+`launch` does four things. It refuses to start when the ports are taken, or when `.env.local` sets a database setting. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron. It drops the `ngrok` unit, so no tunnel reaches the run's stack.
 2. Adds three units: `maildev`, a container of the compose maildev image bound to 127.0.0.1 only, since the compose one listens on every interface; `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without the last two the test sender skips or fails.

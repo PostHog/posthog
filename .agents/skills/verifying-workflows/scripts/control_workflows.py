@@ -8,7 +8,6 @@ Run it through `scripts/control`, which puts it in the repository's Flox environ
 from __future__ import annotations
 
 import os
-import re
 import sys
 import copy
 import json
@@ -26,7 +25,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 import requests
@@ -66,13 +64,7 @@ SANDBOX_ENV = {
     "INTERNAL_API_SECRET": "posthog123",
     "INTERNAL_API_SECRET_FALLBACKS": "",
 }
-LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
-DATABASE_SCHEMES = {"postgres", "postgresql", "clickhouse"}
-DATABASE_HOST_ENV = re.compile(r"PGHOST|PGHOSTADDR|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
-DATABASE_URL_ENV = re.compile(r"\w*(DATABASE|_DB_|POSTGRES|CLICKHOUSE)\w*_URL")
-DATABASE_LOCATION_ENV = re.compile(rf"{DATABASE_HOST_ENV.pattern}|{DATABASE_URL_ENV.pattern}|\w*DSN")
-KEYWORD_DSN_HOST = re.compile(r"(?:^|\s)(?:host|hostaddr)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
-LIBPQ_SERVICE_ENV = ("PGSERVICE", "PGSERVICEFILE")
+DATABASE_WORDS = {"DATABASE", "DB", "POSTGRES", "POSTGRESQL", "CLICKHOUSE", "PG", "RDS"}
 LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
 INVOCATION_TIMEOUT_S = 120
 HEALTH = {
@@ -249,85 +241,35 @@ def extra_procs(run_id: str) -> dict[str, Any]:
     }
 
 
-def split_hosts(hosts: str) -> list[str]:
-    found = []
-    for part in hosts.split(","):
-        part = part.strip().strip("'")
-        if part.startswith("["):
-            part = part[1 : part.find("]")]
-        elif part.count(":") == 1:
-            part = part.rsplit(":", 1)[0]
-        found.append("localhost" if not part or part.startswith("/") else part)
-    return found
-
-
-def database_hosts(name: str, value: str) -> list[str]:
-    value = value.strip().strip("\"'")
-    if "://" in value:
-        url = urlsplit(value)
-        if url.scheme.split("+")[0] not in DATABASE_SCHEMES and not DATABASE_URL_ENV.fullmatch(name):
-            return []
-        hosts = split_hosts(url.netloc.rpartition("@")[2])
-        for key, query_value in parse_qsl(url.query, keep_blank_values=True):
-            if key in ("host", "hostaddr"):
-                hosts += split_hosts(query_value)
-        return hosts
-    keyword_hosts = KEYWORD_DSN_HOST.findall(value)
-    if keyword_hosts:
-        return [host for match in keyword_hosts for host in split_hosts(match)]
-    if DATABASE_HOST_ENV.fullmatch(name):
-        return split_hosts(value)
-    return []
-
-
 def env_file_entries(path: Path) -> list[tuple[str, str]]:
     lines = [line.strip().partition("=") for line in path.read_text().splitlines()] if path.exists() else []
     return [(name.strip(), value) for name, equals, value in lines if equals and name.strip() and name[0] != "#"]
 
 
-def resolve_launch_env(
-    base: dict[str, str],
-) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str, str]], list[str]]:
-    resolved = {name: (value, "the environment") for name, value in base.items()}
-    overrides, unchecked = [], []
+def is_database_setting(name: str) -> bool:
+    return name.startswith("PG") or not DATABASE_WORDS.isdisjoint(name.split("_"))
+
+
+def refuse_local_database_settings() -> None:
+    names = sorted({name for name, _ in env_file_entries(REPO_ROOT / ".env.local") if is_database_setting(name)})
+    if names:
+        raise ControlError(
+            f".env.local sets {', '.join(names)}. The run pins every database setting to the dev stack's, "
+            "since its email-sandbox worker takes every job in its queue: remove these and run the command again."
+        )
+
+
+def pinned_env(base: dict[str, str]) -> dict[str, str]:
+    env = {name: value for name, value in base.items() if not is_database_setting(name)}
     for file_name in LAUNCH_ENV_FILES:
         for name, value in env_file_entries(REPO_ROOT / file_name):
-            if "op://" in value:
-                if DATABASE_LOCATION_ENV.fullmatch(name):
-                    unchecked.append(f"{name} in {file_name} is a 1Password reference this check cannot read")
-                continue
-            if not resolved.get(name, ("", ""))[0]:
-                resolved[name] = (value, file_name)
-            elif file_name == ".env.local":
-                overrides.append((name, value, file_name))
-    return resolved, overrides, unchecked
-
-
-def launch_env() -> dict[str, str]:
-    resolved, _, _ = resolve_launch_env({**os.environ, **SANDBOX_ENV})
-    return {name: value for name, (value, _) in resolved.items()}
-
-
-def shared_databases(base: dict[str, str]) -> list[str]:
-    resolved, overrides, shared = resolve_launch_env(base)
-    settings = sorted([(name, value, source) for name, (value, source) in resolved.items()] + overrides)
-    for name, value, source in settings:
-        if name in LIBPQ_SERVICE_ENV and value.strip():
-            shared.append(f"{name} from {source} names a libpq service this check cannot read")
-            continue
-        remote = [host for host in database_hosts(name, value) if host not in LOCAL_DATABASE_HOSTS]
-        if remote:
-            shared.append(f"{name} from {source} points at {', '.join(remote)}")
-    return shared
+            if not env.get(name) and "op://" not in value:
+                env[name] = value
+    return env
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
-    shared = shared_databases({**os.environ, **SANDBOX_ENV})
-    if shared:
-        raise ControlError(
-            f"{'; '.join(shared)}. The run's email-sandbox worker consumes every job in its queue, so launch only "
-            "against the local dev databases: unset these and launch again."
-        )
+    refuse_local_database_settings()
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
@@ -364,8 +306,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     )
     flags = [flag for flag in os.environ.get("PERSISTED_FEATURE_FLAGS", "").split(",") if flag.strip()]
     stack_env = {
-        **os.environ,
-        **SANDBOX_ENV,
+        **pinned_env({**os.environ, **SANDBOX_ENV}),
         "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
         "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
         "VERIFY_WORKFLOWS_STANDIN_TOKEN": standin_token,
@@ -556,13 +497,11 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 
 def django_shell(code: str) -> str:
-    shared = shared_databases({**os.environ, **SANDBOX_ENV})
-    if shared:
-        raise ControlError(f"{'; '.join(shared)}. Run this command with the settings the run was launched with.")
+    refuse_local_database_settings()
     result = subprocess.run(
         ["python", "manage.py", "shell", "-c", code],
         cwd=REPO_ROOT,
-        env=launch_env(),
+        env=pinned_env({**os.environ, **SANDBOX_ENV}),
         capture_output=True,
         text=True,
         timeout=300,
