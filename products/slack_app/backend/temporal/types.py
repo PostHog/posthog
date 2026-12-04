@@ -391,6 +391,9 @@ class SlackAppProjectRouteInput(BaseModel):
     user_id: int
     slack_user_id: str
     thread_ts: str | None = None
+    channel: str | None = None
+    # An untagged question that started without the author's click. Only a project that answers it automatically can take it.
+    automatic_untagged_question: bool = False
 
 
 class SlackAppProjectRoute(BaseModel):

@@ -764,7 +764,6 @@ services:
             <<: *ingestion-node-env
             PLUGIN_SERVER_MODE: 'ingestion-api'
             INGESTION_PIPELINE: 'analytics'
-            PERSONS_STORE_MODE: 'personhog'
             PERSONHOG_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_IDENTITY_ADDR: 'personhog-router-leader:50054'
 

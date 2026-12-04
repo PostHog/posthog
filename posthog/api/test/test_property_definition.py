@@ -30,12 +30,8 @@ from posthog.taxonomy.property_definition_api import (
 )
 from posthog.test.fixtures import create_app_metric2
 
-from products.event_definitions.backend.models import (
-    EventDefinition,
-    EventProperty,
-    PropertyDefinition,
-    PropertyDefinitionMetadata,
-)
+from products.event_definitions.backend.facade.testing import set_definition_metadata
+from products.event_definitions.backend.models import EventDefinition, EventProperty, PropertyDefinition
 
 
 def exclude_virtual_properties(results: list) -> list:
@@ -1406,18 +1402,10 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
 class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
     def test_lists_the_first_values_of_visible_event_properties(self) -> None:
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
         PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
         PropertyDefinition.objects.create(team=self.team, name="never_seen", type=PropertyDefinition.Type.EVENT)
-        # The metadata row the list reads `hidden` from is written on commit.
-        with self.captureOnCommitCallbacks(execute=True):
-            EnterprisePropertyDefinition.objects.create(
-                team=self.team, name="secret", type=PropertyDefinition.Type.EVENT
-            )
-        PropertyDefinitionMetadata.all_teams.filter(team=self.team, property_definition__name="secret").update(
-            hidden=True
-        )
+        secret = PropertyDefinition.objects.create(team=self.team, name="secret", type=PropertyDefinition.Type.EVENT)
+        set_definition_metadata("property", secret.pk, hidden=True)
         now = datetime.now()
         sync_execute(
             "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",

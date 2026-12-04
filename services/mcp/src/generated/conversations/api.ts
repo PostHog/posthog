@@ -44,6 +44,12 @@ export const ConversationsTicketsListParams = () => zod.object({
 export const conversationsTicketsListQueryLimitMax = 1000
 
 export const ConversationsTicketsListQueryParams = () => zod.object({
+    ai_handoff: zod
+        .string()
+        .optional()
+        .describe(
+            'Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.'
+        ),
     ai_triage_result: zod
         .string()
         .optional()
@@ -169,6 +175,9 @@ export const ConversationsTicketsRetrieveParams = () => zod.object({
         ),
 })
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const ConversationsTicketsPartialUpdateParams = () => zod.object({
     id: zod.string().describe("The ticket's UUID or its numeric ticket number."),
     project_id: zod

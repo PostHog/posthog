@@ -1,4 +1,3 @@
-import { Message } from 'node-rdkafka'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -10,46 +9,18 @@ import {
 } from '~/ingestion/common/outputs/producers'
 import { Component, newScope } from '~/ingestion/common/scopes'
 import { getDefaultIngestionOutputsConfig } from '~/ingestion/config'
-import {
-    ClientWarningsConsumerConfig,
-    ClientWarningsSharedScope,
-    createClientWarningsConsumer,
-} from '~/ingestion/pipelines/clientwarnings/consumer'
+import { createClientWarningsPipeline, createClientWarningsScope } from '~/ingestion/pipelines/clientwarnings'
+import { GrpcBatchContext, GrpcIngestContext, GrpcIngestInput } from '~/servers/grpc-stream-ingest-driver'
 import { Clickhouse } from '~/tests/helpers/clickhouse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import {
     EventBuilder,
-    IngesterLike,
     createKafkaMessages,
     createTestWithTeamIngester,
     ensureIngestionE2EInfraReady,
     fetchIngestionWarnings,
 } from '~/tests/helpers/ingestion-e2e'
-
-type CapturedBatchHandler = (messages: Message[]) => Promise<{ backgroundTask?: Promise<unknown> } | void>
-
-// Captures the per-batch handler that `KafkaConsumerComponent` wires into the
-// Kafka consumer at start, so the test can drive batches through the real
-// pipeline without a live consumer. Prefixed `mock` so the jest.mock factory
-// is allowed to reference it.
-let mockCapturedHandler: CapturedBatchHandler | undefined
-
-jest.mock('~/common/kafka/consumer', () => {
-    const actual = jest.requireActual('~/common/kafka/consumer')
-    const { HealthCheckResultOk } = jest.requireActual('~/types')
-    return {
-        ...actual,
-        createKafkaConsumer: jest.fn(() => ({
-            connect: (handler: CapturedBatchHandler) => {
-                mockCapturedHandler = handler
-                return Promise.resolve()
-            },
-            disconnect: () => Promise.resolve(),
-            isHealthy: () => new HealthCheckResultOk(),
-            offsetsStore: () => undefined,
-        })),
-    }
-})
+import { ScopedPipelineTestIngester } from '~/tests/helpers/scoped-pipeline-test-ingester'
 
 jest.mock('~/common/utils/logger')
 
@@ -68,39 +39,9 @@ const CAPTURE_ENVELOPE_FIXTURE = parseJSON(
     )
 ) as { event: string; properties: Record<string, unknown> }
 
-class ClientWarningsTestIngester implements IngesterLike {
-    private stopScope?: () => Promise<void>
-
-    constructor(private readonly consumerScope: ReturnType<typeof createClientWarningsConsumer>) {}
-
-    async start(): Promise<void> {
-        const { stop } = await this.consumerScope.start()
-        this.stopScope = stop
-    }
-
-    async stop(): Promise<void> {
-        await this.stopScope?.()
-    }
-
-    async handleKafkaBatch(messages: Message[]): Promise<{ backgroundTask?: Promise<unknown> }> {
-        if (!mockCapturedHandler) {
-            throw new Error('Kafka consumer batch handler was not captured — did the consumer start?')
-        }
-        return (await mockCapturedHandler(messages)) ?? {}
-    }
-}
-
 describe('ClientWarnings consumer E2E', () => {
     const testWithTeamIngester = createTestWithTeamIngester({}, (infra) => {
-        const config: ClientWarningsConsumerConfig = {
-            ...infra.config,
-            ...getDefaultIngestionOutputsConfig(),
-            INGESTION_CONSUMER_GROUP_ID: 'clientwarnings-e2e-test',
-            INGESTION_CONSUMER_CONSUME_TOPIC: 'clientwarnings-e2e-test',
-            INGESTION_PIPELINE: 'clientwarnings',
-            INGESTION_LANE: null,
-            KAFKA_BATCH_START_LOGGING_ENABLED: false,
-        }
+        const config = { ...infra.config, ...getDefaultIngestionOutputsConfig() }
 
         // Empty producer env values fall back to the rdkafka defaults (broker
         // `kafka:9092`), which is the same broker the rest of the test suite
@@ -109,7 +50,7 @@ describe('ClientWarnings consumer E2E', () => {
             ...getDefaultKafkaUpstreamProducerEnvConfig(),
             ...getDefaultKafkaDownstreamProducerEnvConfig(),
         }
-        const sharedScope: ClientWarningsSharedScope = newScope('clientwarnings-e2e-shared', (b) =>
+        const sharedScope = newScope('clientwarnings-e2e-shared', (b) =>
             b
                 .add('postgres', constComponent(infra.postgres))
                 .add('redisPool', constComponent(infra.redisPool))
@@ -120,7 +61,16 @@ describe('ClientWarnings consumer E2E', () => {
                 )
         )
 
-        return new ClientWarningsTestIngester(createClientWarningsConsumer(config, sharedScope))
+        return new ScopedPipelineTestIngester(
+            createClientWarningsScope(config, sharedScope),
+            { pipeline: 'clientwarnings', lane: 'unknown' },
+            (container) =>
+                createClientWarningsPipeline<GrpcIngestInput, GrpcIngestContext, GrpcBatchContext>({
+                    ...container,
+                    teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
+                    concurrentBatches: config.INGESTION_WORKER_CONCURRENT_BATCHES,
+                })
+        )
     })
 
     let clickhouse: Clickhouse

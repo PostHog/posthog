@@ -11,7 +11,6 @@ from posthog.schema import RecordingsQuery
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.listing_recordings.test_utils import create_event
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
@@ -19,6 +18,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     MatchCheckIncomplete,
     has_recent_matching_recording,
 )
+from products.session_replay.backend.queries.test.listing_recordings.test_utils import create_event
 
 
 @time_machine.travel("2026-10-01T12:00:00Z", tick=False)

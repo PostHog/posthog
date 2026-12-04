@@ -2512,6 +2512,12 @@ class TestFacadeReadsAndMappers(TestCase):
         # Without the registration the MCP Store would never narrow a run token.
         assert mcp_installation_allowlist_for_token in get_run_installation_allowlist_resolvers()
 
+    def test_mcp_installation_allowlist_for_token_of_a_profile_without_store_servers(self) -> None:
+        task = self._make_task(profile="context_layer.dream")
+        TaskRun.objects.create(task=task, team=self.team, state={"sandbox_oauth_token_ids": ["tok"]})
+
+        assert mcp_installation_allowlist_for_token(task.id, "tok") == []
+
 
 def _tool_update(tool_response: object) -> dict:
     return {

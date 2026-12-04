@@ -1,6 +1,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from functools import cached_property, partial
@@ -234,6 +235,9 @@ def _event_count_query_builder(runner: "TrendsQueryRunner", series: SeriesWithEx
     )
 
 
+series_values_cache_variant: ContextVar[str] = ContextVar("series_values_cache_variant", default="")
+
+
 class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
     query: TrendsQuery
     cached_response: CachedTrendsQueryResponse
@@ -307,6 +311,9 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
     def __post_init__(self):
         self.update_hogql_modifiers()
         self.series = self.setup_series()
+
+    def get_cache_key_variant(self) -> str:
+        return super().get_cache_key_variant() + series_values_cache_variant.get()
 
     def single_flight_variant(self) -> str:
         # A caller can pass its own execution time, which does not reach the cache key.

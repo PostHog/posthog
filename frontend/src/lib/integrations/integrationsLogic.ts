@@ -45,9 +45,18 @@ import { ChannelType } from 'products/workflows/frontend/Channels/MessageChannel
 
 import type { AvailableSetupTaskIdsEnumApi } from '../../generated/core/api.schemas'
 import type { PreflightStatus, UserBasicType } from '../../types'
-import { ICONS, type IntegrationStateMismatchDetails, getIntegrationNameFromKind } from './utils'
+import {
+    ICONS,
+    type IntegrationStateMismatchDetails,
+    getIntegrationNameFromKind,
+    integrationDisconnectBlockedReason,
+} from './utils'
 
 const INTEGRATIONS_POLL_INTERVAL_MS = 30_000
+
+// The delete API refuses an integration while something listed here uses it.
+const IN_USE_DISCONNECT_DESCRIPTION =
+    "This can't be undone. You can't disconnect an integration while a data warehouse source or destination, an active workflow, an enabled data pipeline, or a batch export uses it. Move them to a different integration first."
 
 function toastApiError(e: unknown): void {
     const detail = e instanceof ApiError ? e.detail : null
@@ -275,6 +284,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -450,6 +460,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -520,6 +531,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -575,6 +587,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -1286,6 +1299,11 @@ export const integrationsLogic = kea<integrationsLogicType>([
             if (!integration) {
                 return
             }
+            const blockedReason = integrationDisconnectBlockedReason(integration)
+            if (blockedReason) {
+                lemonToast.info(blockedReason)
+                return
+            }
 
             const integrationName = getIntegrationNameFromKind(integration.kind)
             LemonDialog.open({
@@ -1296,7 +1314,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                               integration.config?.account?.name || integrationName,
                               !!integration.installation_shared
                           )
-                        : 'This cannot be undone. PostHog resources configured to use this integration will remain but will stop working.',
+                        : IN_USE_DISCONNECT_DESCRIPTION,
                 primaryButton: {
                     children: 'Disconnect',
                     status: 'danger',

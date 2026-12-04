@@ -394,6 +394,24 @@ class TestPlatformAlertAPI(APIBaseTest):
         configuration.refresh_from_db()
         assert configuration.name == "API errors"
 
+    def test_an_appearance_alert_reads_with_its_kind_and_is_not_edited_here(self) -> None:
+        self._set_flag(True)
+        configuration = self._create_configuration(
+            self.team, "New log patterns", owner=PlatformAlertConfiguration.Owner.PLATFORM
+        )
+        with team_scope(self.team.id):
+            PlatformAlertConfiguration.objects.filter(id=configuration.id).update(
+                alert_kind=PlatformAlertConfiguration.Kind.APPEARANCE
+            )
+
+        read = self.client.get(self._edit_url(configuration))
+        edit = self.client.patch(self._edit_url(configuration), {"name": "Renamed"}, format="json")
+
+        assert read.json()["alert_kind"] == "appearance"
+        assert edit.status_code == status.HTTP_409_CONFLICT, edit.json()
+        configuration.refresh_from_db()
+        assert configuration.name == "New log patterns"
+
     @parameterized.expand(
         [
             (
@@ -727,3 +745,22 @@ class TestPlatformAlertAPI(APIBaseTest):
         ), response.json()
         logged = ActivityLog.objects.filter(scope="PlatformAlertConfiguration", activity="reset", user=self.user)
         assert logged.count() == (1 if expected == status.HTTP_200_OK else 0)
+
+    def test_facets_count_each_source_kind_over_every_readable_alert(self) -> None:
+        self._set_flag(True)
+        self._create_configuration(self.team, "Logs one")
+        self._create_configuration(self.team, "Logs two")
+        self._create_configuration(self.team, "Metrics", source_kind=PlatformAlertConfiguration.SourceKind.METRICS)
+        self._create_configuration(self.team, "Traces", source_kind=PlatformAlertConfiguration.SourceKind.TRACES)
+        self._create_configuration(self.organization.teams.create(name="Other"), "Elsewhere")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/facets/?source_kind=metrics")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {
+            "source_kinds": [
+                {"value": "logs", "count": 2},
+                {"value": "metrics", "count": 1},
+                {"value": "traces", "count": 1},
+            ]
+        }

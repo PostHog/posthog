@@ -226,6 +226,7 @@ class SummarizerScanner(BaseScanner, frozen=True):
 
     def prompt_context(self) -> dict[str, Any]:
         return {
+            **super().prompt_context(),
             "length_guidance": _LENGTH_GUIDANCE[self.length],
             "chapter_target": self.chapter_target,
         }

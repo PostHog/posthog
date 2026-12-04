@@ -20,6 +20,7 @@ function renderSection(props: Partial<EvalsToInspectSectionProps> = {}): ReturnT
             onRetry={jest.fn()}
             viewAllHref="/ai-evals/evaluations?date_from=2026-11-12"
             createHref="/ai-evals/evaluations/templates"
+            docsUrl="https://posthog.com/docs/ai-evals/evaluations"
             rowHref={(id) => `/ai-evals/evaluations/${id}?date_from=2026-11-12`}
             renderChange={(row) => <span>{row.id} change</span>}
             renderTrend={(row, buckets) => <span>{`${row.id} over ${buckets.length} buckets`}</span>}
@@ -66,7 +67,7 @@ describe('EvalsToInspectSection', () => {
     })
 
     test.each([
-        { state: 'no_evals', copy: 'No evals yet' },
+        { state: 'no_evals', copy: "Track the quality of your AI's answers" },
         { state: 'no_results', copy: 'No eval results in this range' },
         { state: 'range_too_long', copy: 'Evals compare at most 90 days' },
         { state: 'failed', copy: 'Could not load the evals' },
@@ -85,12 +86,15 @@ describe('EvalsToInspectSection', () => {
         expect(rows(container)).toHaveLength(0)
     })
 
-    it('no evals offers Create eval', () => {
+    it('no evals offers Create eval and the docs', () => {
         const { container } = renderSection({ state: 'no_evals', evaluations: [] })
 
         const create = container.querySelector('[data-attr="home-evals-create"]')
         expect(create?.textContent).toBe('Create eval')
         expect(href(create)).toBe('/ai-evals/evaluations/templates')
+        const learnMore = container.querySelector('[data-attr="home-evals-learn-more"]')
+        expect(learnMore?.getAttribute('href')).toBe('https://posthog.com/docs/ai-evals/evaluations')
+        expect(learnMore?.getAttribute('target')).toBe('_blank')
     })
 
     it('failure calls onRetry', () => {

@@ -392,6 +392,18 @@ export const WizardRunsPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Pick the app a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsAppSelectionCreateBodyAppPathMax = 512
+
+export const WizardRunsAppSelectionCreateBody = /* @__PURE__ */ zod.object({
+    app_path: zod
+        .string()
+        .max(wizardRunsAppSelectionCreateBodyAppPathMax)
+        .describe("Path of the app to work in, as one of the selection's options gives it."),
+})
+
+/**
  * API endpoints for managing Wizard run tasks. Access is scoped to the Wizard only.
  *
  * The Wizard should be the only client that can update the tasks of a run.

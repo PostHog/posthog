@@ -74,7 +74,7 @@ class ContactList:
     invalid_skipped: int = 0
 
 
-def new_people_step(provider_label: str, feature_flag: str | None = None) -> ImportStepSpec:
+def new_people_step(provider_label: str) -> ImportStepSpec:
     return ImportStepSpec(
         key=NEW_PEOPLE_STEP,
         label="New people from contacts",
@@ -85,7 +85,6 @@ def new_people_step(provider_label: str, feature_flag: str | None = None) -> Imp
         ),
         needs=("contacts",),
         counts_as_events=True,
-        feature_flag=feature_flag,
     )
 
 

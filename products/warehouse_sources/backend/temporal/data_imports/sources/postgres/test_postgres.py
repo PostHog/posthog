@@ -2959,6 +2959,14 @@ class TestIsConnectionDroppedError:
                 'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
                 "FATAL:  no primary available for branch ep-cool-branch-12345678"
             ),
+            # PlanetScale Postgres refuses a connect because the branch currently has no
+            # running member to serve it — the same failover/scaling-window shape as Neon's
+            # "no primary available for branch" above. Transient; the reconnect must catch it
+            # rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
+                "FATAL:  no running members available for branch abc123def456"
+            ),
         ],
     )
     def test_connection_dropped_errors_are_detected(self, error):
@@ -7819,6 +7827,15 @@ class TestXminBackfillAgainstPostgres:
             assert dj_cursor.fetchone()[0] == 10
 
 
+_ABORTED_TRANSACTION_ERRORS = [
+    psycopg.errors.InFailedSqlTransaction(
+        "current transaction is aborted, commands ignored until end of transaction block"
+    ),
+    # A DuckDB-backed Postgres-wire engine reports the same state as a generic InternalError.
+    psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)"),
+]
+
+
 class TestXminCapableTablesFromConn:
     def test_pg12_is_never_xmin_capable(self):
         # The PG13 guard short-circuits before any catalog query runs.
@@ -7826,6 +7843,20 @@ class TestXminCapableTablesFromConn:
         connection.info.server_version = 120000
         assert _xmin_capable_tables_from_conn(connection, "public", None) == set()
         connection.cursor.assert_not_called()
+
+    @pytest.mark.parametrize("exc", _ABORTED_TRANSACTION_ERRORS)
+    def test_aborted_transaction_is_not_logged(self, exc):
+        connection = MagicMock()
+        connection.closed = False
+        connection.broken = False
+        connection.info.server_version = 150000
+        connection.cursor.return_value.__enter__.return_value.execute.side_effect = exc
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.structlog.get_logger"
+        ) as get_logger_mock:
+            result = _xmin_capable_tables_from_conn(connection, "public", ["t"])
+        assert result == set()
+        get_logger_mock.return_value.warning.assert_not_called()
 
 
 class TestBuildPartitionQuery:
@@ -10770,6 +10801,21 @@ class TestRlsActiveFromConnErrorHandling:
             psycopg.errors.InFailedSqlTransaction(
                 "current transaction is aborted, commands ignored until end of transaction block"
             )
+        )
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
+    def test_wire_compatible_failed_transaction_error_is_not_captured(self):
+        # Same downstream-aborted-transaction symptom as test_failed_sql_transaction_is_not_captured,
+        # but surfaced by a Postgres-wire-compatible engine through a generic error class instead of
+        # InFailedSqlTransaction (observed as InternalError with this message). Must degrade quietly
+        # too, not just the native-Postgres exception type.
+        conn = self._conn_raising(
+            psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)")
         )
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"

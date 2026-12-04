@@ -422,4 +422,39 @@ describe('health finding reporting', () => {
             ['experiment health finding acted on', 'zero_exposures', 'edit_exposure_criteria'],
         ])
     })
+
+    it("names the server's zero-exposure cause in the closed card and reports it with its subcode", async () => {
+        renderHealth(
+            {
+                ...NO_EXPOSURES,
+                health_findings: [
+                    {
+                        ...exposureFinding(
+                            'zero_exposures',
+                            'No users exposed: the feature flag has no recorded calls',
+                            ['show_setup_code']
+                        ),
+                        subcode: 'flag_not_called',
+                    },
+                ],
+            },
+            Exposures
+        )
+        const zeroExposureEvents = (): (string | null | undefined)[][] =>
+            captureSpy.mock.calls
+                .filter(([, properties]) => properties?.finding_code === 'zero_exposures')
+                .map(([event, properties]) => [event, properties.finding_subcode, properties.action_kind])
+
+        expect(screen.getByText('Flag not called')).toBeInTheDocument()
+        expect(zeroExposureEvents()).toEqual([['experiment health finding shown', 'flag_not_called', undefined]])
+        captureSpy.mockClear()
+
+        await userEvent.click(screen.getByText('Exposures'))
+        await userEvent.click(screen.getByText('Show setup code'))
+        expect(zeroExposureEvents()).toEqual([
+            ['experiment health finding opened', 'flag_not_called', undefined],
+            ['experiment health finding acted on', 'flag_not_called', 'show_setup_code'],
+        ])
+        expect(experimentSceneLogic({ experimentId: EXPERIMENT_ID }).values.activeTabKey).toEqual('code')
+    })
 })

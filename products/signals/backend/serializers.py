@@ -2394,6 +2394,22 @@ class PersonalRankingQuerySerializer(serializers.Serializer):
     )
 
 
+class SignalReportErrorTrackingIssueQuerySerializer(serializers.Serializer):
+    issue_id = serializers.UUIDField(help_text="Id of an error tracking issue in this project.")
+
+
+class SignalReportErrorTrackingIssueResponseSerializer(serializers.Serializer):
+    report_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        help_text=(
+            "Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report "
+            "references the issue when its signals came from the issue, when a scout cited the issue as evidence, "
+            "or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list "
+            "means no report references the issue."
+        ),
+    )
+
+
 class SignalReportSearchQuerySerializer(serializers.Serializer):
     query = serializers.CharField(
         max_length=1000,

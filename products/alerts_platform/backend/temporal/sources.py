@@ -8,6 +8,7 @@ A source absent from this map keeps the noop evaluation path.
 
 import zlib
 import datetime as dt
+from typing import Final
 
 from django.conf import settings
 
@@ -61,6 +62,16 @@ class SourceBinding:
         name = f"{source.value}:{team_id}" if chunk == 0 else f"{source.value}:{team_id}:{chunk}"
         return zlib.crc32(name.encode()) % window_ms / 1000
 
+
+APPEARANCE_WORKFLOW_NAME = "alerts-platform-appearance-evaluate"
+# Every source's appearance alerts run here, whatever binding the source has for its threshold alerts.
+# Their checks read Postgres, plus at most one feed read per project.
+APPEARANCE_BINDING: Final = SourceBinding(
+    workflow=APPEARANCE_WORKFLOW_NAME,
+    task_queue=settings.ALERTS_PLATFORM_EVALUATION_TASK_QUEUE,
+    evaluation_timeout=dt.timedelta(seconds=120),
+    discovery_limit=DISCOVERY_LIMIT_PER_SOURCE,
+)
 
 SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {
     SourceKind.LOGS: SourceBinding(

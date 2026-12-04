@@ -4,13 +4,13 @@ import { urls } from 'scenes/urls'
 
 import { InsightShortId } from '~/types'
 
-import type { ProposedMetricApi } from '../generated/api.schemas'
+import type { SuggestedMetricApi } from '../generated/api.schemas'
 import { surfaceSourceLabel, surfaceSourceUsage } from '../proposedSources'
 
 export function ProposedMetricSources({
     metric,
 }: {
-    metric: Pick<ProposedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'>
+    metric: Pick<SuggestedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'>
 }): JSX.Element {
     return (
         <ul className="m-0 flex list-none flex-col gap-1 py-1 pl-0 text-xs">
