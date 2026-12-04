@@ -103,21 +103,27 @@ export function groupNavProducts(items: FileSystemImport[], search: string): Pro
 }
 
 // Session replay opens its home page, but every recording page under /replay/ belongs to it too.
-function navProductMatchPath(item: FileSystemImport): string | null {
-    return item.path === 'Session replay' ? '/replay' : (item.href?.split(/[?#]/)[0] ?? null)
+const EXTRA_MATCH_PATHS: Partial<Record<string, string[]>> = {
+    'Session replay': ['/replay'],
+    'Data catalog': [urls.models()],
+}
+
+function navProductMatchPaths(item: FileSystemImport): string[] {
+    const hrefPath = item.href?.split(/[?#]/)[0]
+    return [...(hrefPath ? [hrefPath] : []), ...(EXTRA_MATCH_PATHS[item.path] ?? [])]
 }
 
 export function navProductHrefForPath(path: string, items: FileSystemImport[]): string | null {
     let match: { href: string; matchPath: string } | null = null
     for (const item of items) {
-        const matchPath = navProductMatchPath(item)
-        if (
-            item.href &&
-            matchPath &&
-            (path === matchPath || path.startsWith(`${matchPath}/`)) &&
-            (!match || matchPath.length > match.matchPath.length)
-        ) {
-            match = { href: item.href, matchPath }
+        for (const matchPath of navProductMatchPaths(item)) {
+            if (
+                item.href &&
+                (path === matchPath || path.startsWith(`${matchPath}/`)) &&
+                (!match || matchPath.length > match.matchPath.length)
+            ) {
+                match = { href: item.href, matchPath }
+            }
         }
     }
     return match?.href ?? null
