@@ -19,6 +19,8 @@ from products.warehouse_sources.sources.sdk import ResumableSourceManager
         ("", "videos", "/v3/videos", {}),
         (None, "lipsyncs", "/v3/lipsyncs", {}),
         (None, "audio_voices", "/v3/models/audio/voices", {"type": ["private"]}),
+        (None, "ai_clipping", "/v3/ai-clipping", {}),
+        (None, "hyperframes_renders", "/v3/hyperframes/renders", {}),
     ],
 )
 def test_cursor_pages_checkpoint_after_yield(

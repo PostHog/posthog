@@ -134,7 +134,6 @@ procs:
             INGESTION_PIPELINE: analytics
             INGESTION_API_GRPC_PORT: '6839'
             NO_WATCH: '1'
-            PERSONS_STORE_MODE: personhog
             PERSONHOG_ADDR: '127.0.0.1:50054'
             PERSONHOG_IDENTITY_ADDR: '127.0.0.1:50054'
 
