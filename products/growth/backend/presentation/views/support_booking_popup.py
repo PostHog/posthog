@@ -31,4 +31,4 @@ class SupportBookingPopupViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
         claimed = not is_impersonated(request) and claim_support_booking_popup(
             cast(User, request.user), self.organization
         )
-        return Response({"claimed": claimed})
+        return Response(self.get_serializer(instance={"claimed": claimed}).data)
