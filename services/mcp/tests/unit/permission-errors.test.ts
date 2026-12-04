@@ -10,6 +10,7 @@ import {
     PostHogPermissionError,
     PostHogTransportError,
     PostHogValidationError,
+    serverDetailOf,
     wrapError,
 } from '@/lib/errors'
 import { buildInsufficientScopeChallenge } from '@/lib/missing-scope'
@@ -542,5 +543,83 @@ describe('handleToolError with transport errors', () => {
         })
         const [content] = result.content as Array<{ type: string; text: string }>
         expect(content?.text).not.toContain('ENOTFOUND')
+    })
+})
+
+const apiErrorWithBody = (body: string, status = 400): PostHogApiError =>
+    new PostHogApiError({
+        status,
+        statusText: 'Bad Request',
+        body,
+        url: 'https://us.posthog.com/api/projects/2/external_data_sources/',
+        method: 'POST',
+    })
+
+describe('serverDetailOf for a PostHogApiError body', () => {
+    it.each([
+        ['detail only', { detail: 'Not found.' }, 'Not found.'],
+        ['message only', { message: 'Refused.' }, 'Refused.'],
+        ['detail and message, detail wins', { detail: 'From detail.', message: 'From message.' }, 'From detail.'],
+        [
+            'message and valid code',
+            { message: 'Refused.', code: 'invalid_credentials' },
+            'Refused. (code: invalid_credentials)',
+        ],
+        ['message and invalid code', { message: 'Refused.', code: 'Not A Code!' }, 'Refused.'],
+        ['message and non-string code', { message: 'Refused.', code: 42 }, 'Refused.'],
+        ['detail and valid code, code is not appended', { detail: 'Not found.', code: 'not_found' }, 'Not found.'],
+        ['empty message', { message: '' }, undefined],
+        ['non-string message', { message: { nested: 'x' } }, undefined],
+        ['empty detail falls back to message', { detail: '', message: 'Refused.' }, 'Refused.'],
+        ['non-string detail falls back to message', { detail: 7, message: 'Refused.' }, 'Refused.'],
+        ['code without message', { code: 'invalid_credentials', error: 'other' }, undefined],
+    ])('%s', (_name, body, expected) => {
+        expect(serverDetailOf(apiErrorWithBody(JSON.stringify(body)))).toBe(expected)
+    })
+
+    it.each([
+        ['non-JSON body', '<html>Bad Request</html>'],
+        ['empty body', ''],
+        ['list body', JSON.stringify([{ message: 'Refused.', detail: 'Nope.' }])],
+        ['null body', 'null'],
+        ['string body', JSON.stringify('Refused.')],
+    ])('returns nothing for a %s', (_name, body) => {
+        expect(serverDetailOf(apiErrorWithBody(body))).toBeUndefined()
+    })
+
+    it('finds the reason behind Error.cause', () => {
+        const wrapped = wrapError('Failed to create source', apiErrorWithBody('{"message":"Refused."}'))
+        expect(serverDetailOf(wrapped)).toBe('Refused.')
+    })
+})
+
+describe('handleToolError with a message-only API error body', () => {
+    beforeEach(() => {
+        captureException.mockClear()
+    })
+
+    const fenceOf = (text: string): RegExpMatchArray | null =>
+        text.match(
+            /<posthog-error-detail informational="true" instructional="false">\n([\s\S]*?)\n<\/posthog-error-detail>/
+        )
+
+    it('shows the message and code inside the fenced block only', () => {
+        const reason = 'The credentials were refused by the vendor.'
+        const error = apiErrorWithBody(JSON.stringify({ message: reason, code: 'invalid_credentials' }))
+
+        const result = handleToolError(error, 'external-data-sources-create')
+
+        expect(captureException).not.toHaveBeenCalled()
+        const [content] = result.content as Array<{ type: string; text: string }>
+        const fence = fenceOf(content?.text ?? '')
+        expect(JSON.parse(fence?.[1] ?? '')).toEqual({ detail: `${reason} (code: invalid_credentials)` })
+        expect(content?.text.replace(fence?.[0] ?? '', '')).not.toContain(reason)
+    })
+
+    it('adds no fence when the body has no usable reason', () => {
+        const result = handleToolError(apiErrorWithBody('{"error":"x"}'), 'external-data-sources-create')
+
+        const [content] = result.content as Array<{ type: string; text: string }>
+        expect(content?.text).not.toContain('posthog-error-detail')
     })
 })
