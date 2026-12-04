@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection
+from contextlib import nullcontext
 from enum import StrEnum
 from uuid import UUID
 
@@ -12,12 +13,7 @@ from posthog.models import Team
 from products.error_tracking.backend.logic.issue_tags.enabled import issue_tag_definitions_for_enabled_team
 from products.error_tracking.backend.logic.issue_tags.gate import issue_tags_enabled
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
-from products.error_tracking.backend.logic.issue_tags.taggers.base import (
-    ModelCallSlot,
-    TagContext,
-    Tagger,
-    unlimited_model_calls,
-)
+from products.error_tracking.backend.logic.issue_tags.taggers.base import ModelCallSlot, TagContext, Tagger
 from products.error_tracking.backend.logic.issue_tags.taggers.jev import JevTagger
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
 from products.error_tracking.backend.logic.issue_tags.writer import set_issue_tag
@@ -26,6 +22,8 @@ from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrac
 logger = structlog.get_logger(__name__)
 
 RULE_TAGGER = RuleTagger()
+# A tagger that calls no model comes first, because the issue-created activity gives back its tag slot for the rest of
+# the run at the first model call.
 TAGGERS: tuple[Tagger, ...] = (RULE_TAGGER, JevTagger())
 
 
@@ -49,14 +47,13 @@ def run_issue_taggers(
     *,
     taggers: tuple[Tagger, ...] | None = None,
     keys: Collection[str] | None = None,
-    model_call_slot: ModelCallSlot = unlimited_model_calls,
+    model_call_slot: ModelCallSlot = nullcontext,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     """Run every tagger that applies to the team on the enabled tags that list it, and store the answers.
 
     `taggers` (default `TAGGERS`) and `keys` (default every enabled tag) limit what runs, for a re-run.
     A tagger that raises does not stop the others. Its run carries the error, and the caller decides whether to retry.
     `load_event_properties` runs only when a tagger applies, so a team without one reads no event.
-    A tagger enters `model_call_slot` around each model call. The default lets every call start.
     """
     return _run_issue_taggers(
         team_id,
@@ -88,7 +85,7 @@ def _run_issue_taggers(
     load_event_properties: Callable[[Team], dict[str, object]],
     *,
     keys: Collection[str] | None = None,
-    model_call_slot: ModelCallSlot = unlimited_model_calls,
+    model_call_slot: ModelCallSlot = nullcontext,
 ) -> tuple[TaggerRun, ...] | IssueTaggingSkipReason:
     if not issue_tags_enabled(team_id):
         return IssueTaggingSkipReason.DISABLED

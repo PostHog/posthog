@@ -8,12 +8,8 @@ from posthog.models.user import User
 from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag
 
-# A tagger enters this around each model call. It yields whether the call may start now.
-ModelCallSlot = Callable[[], AbstractContextManager[bool]]
-
-
-def unlimited_model_calls() -> AbstractContextManager[bool]:
-    return nullcontext(True)
+# A tagger enters this around each model call. It raises ModelCallBusyError when the call may not start now.
+ModelCallSlot = Callable[[], AbstractContextManager[None]]
 
 
 class ModelCallBusyError(Exception):
@@ -37,7 +33,7 @@ class TagAnswer:
 class TagContext:
     issue: ErrorTrackingIssue
     event_properties: dict[str, object]
-    model_call_slot: ModelCallSlot = unlimited_model_calls
+    model_call_slot: ModelCallSlot = nullcontext
 
 
 class Tagger(Protocol):

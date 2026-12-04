@@ -10,7 +10,7 @@ from products.error_tracking.backend.logic.issue_tags.registry import (
     IssueTagDefinition,
     JevTaggerConfig,
 )
-from products.error_tracking.backend.logic.issue_tags.taggers.base import ModelCallBusyError, TagAnswer, TagContext
+from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer, TagContext
 from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssueTag
@@ -41,7 +41,6 @@ class JevTagger:
 
         Answer nothing, and make no model call, for an event without a stack trace. Ask only the first
         MAX_JEV_RULES_PER_TEAM tags, in the order given, and answer nothing for the tags after them.
-        Raise ModelCallBusyError, and make no model call, when the context's model call slot is not free.
         """
         properties = {name: value for name, value in context.event_properties.items() if name in JEV_STATE_PROPERTIES}
         stacktrace = render_stacktrace(properties, TAG_STATE_MAX_TOKENS)
@@ -67,9 +66,7 @@ class JevTagger:
             ai_product=ISSUE_TAGS_AI_PRODUCT,
             privacy_mode=True,
         )
-        with context.model_call_slot() as call_may_start:
-            if not call_may_start:
-                raise ModelCallBusyError
+        with context.model_call_slot():
             result = ml_inference.decide_when_available(request, timeout_seconds=JEV_CALL_TIMEOUT_SECONDS)
         answers: dict[str, TagAnswer] = {}
         for definition in asked:

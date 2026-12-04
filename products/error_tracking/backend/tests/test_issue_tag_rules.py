@@ -106,15 +106,15 @@ def _event_filter(key: str, operator: str, value: Any) -> dict[str, Any]:
     return {"type": "AND", "values": [{"type": "AND", "values": [leaf]}]}
 
 
-def _new_issue_inputs(issue: ErrorTrackingIssue) -> IssueCreatedWorkflowInputs:
+def _issue_created_inputs(team_id: int, issue_id: str, fingerprint: str = "fingerprint") -> IssueCreatedWorkflowInputs:
     return IssueCreatedWorkflowInputs(
         notification_id=str(uuid4()),
-        team_id=issue.team_id,
-        issue_id=str(issue.id),
+        team_id=team_id,
+        issue_id=issue_id,
         issue=IssueCreatedSnapshot(
             name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
         ),
-        fingerprint=str(uuid4()),
+        fingerprint=fingerprint,
         event_uuid=str(uuid4()),
         event_timestamp="2026-07-21T12:00:00Z",
     )
@@ -422,17 +422,7 @@ class TestIssueTagRules(_IssueTagRuleTest):
 
     def _merged_inputs(self, fingerprint: str) -> IssueCreatedWorkflowInputs:
         # The merge deleted the issue that cymbal created for the exception, so issue_id names no issue.
-        return IssueCreatedWorkflowInputs(
-            notification_id=str(uuid4()),
-            team_id=self.team.id,
-            issue_id=str(uuid4()),
-            issue=IssueCreatedSnapshot(
-                name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
-            ),
-            fingerprint=fingerprint,
-            event_uuid=str(uuid4()),
-            event_timestamp="2026-07-21T12:00:00Z",
-        )
+        return _issue_created_inputs(self.team.id, str(uuid4()), fingerprint)
 
 
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
@@ -512,7 +502,8 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
         jev_slots = threading.BoundedSemaphore(1)
 
         def tag_the_other_issue_then_answer(*args: object, **kwargs: object) -> DecisionResult:
-            tag_issue_created_activity(_new_issue_inputs(other))
+            assert not jev_slots.acquire(blocking=False), "the model call must hold a Jev slot"
+            tag_issue_created_activity(_issue_created_inputs(other.team_id, str(other.id)))
             return self._answer(0.95)
 
         with (
@@ -521,7 +512,7 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
             patch(FETCH_EVENT_PROPERTIES, return_value=BIG_UNHANDLED_ORDER_WITH_TRACE),
             patch(DECIDE, side_effect=tag_the_other_issue_then_answer) as decide,
         ):
-            tag_issue_created_activity(_new_issue_inputs(waiting))
+            tag_issue_created_activity(_issue_created_inputs(waiting.team_id, str(waiting.id)))
 
         decide.assert_called_once()
         other_tags = ErrorTrackingIssueTag.objects.for_team(other_team.id).filter(issue=other)
@@ -540,7 +531,7 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
             patch(DECIDE) as decide,
             patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
         ):
-            tag_issue_created_activity(_new_issue_inputs(issue))
+            tag_issue_created_activity(_issue_created_inputs(issue.team_id, str(issue.id)))
 
         decide.assert_not_called()
         rows = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue)

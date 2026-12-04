@@ -93,7 +93,7 @@ ISSUE_TAG_WORKER_SLOTS = threading.BoundedSemaphore(
 JEV_CALL_WORKER_SLOTS = threading.BoundedSemaphore(
     max(1, (settings.MAX_CONCURRENT_ACTIVITIES or DEFAULT_MAX_CONCURRENT_TASKS) // 16)
 )
-# Rule runs on merge targets block on event reads, so they get their own eighth. A slow Jev run then cannot hold them.
+# Rule runs on merge targets block on event reads, so they get their own eighth.
 MERGE_TARGET_TAG_WORKER_SLOTS = threading.BoundedSemaphore(
     max(1, (settings.MAX_CONCURRENT_ACTIVITIES or DEFAULT_MAX_CONCURRENT_TASKS) // 8)
 )
@@ -395,13 +395,18 @@ class _HeldSlot:
 
 
 @contextmanager
-def _jev_call_slot(tag_slot: _HeldSlot) -> Iterator[bool]:
+def _jev_call_slot(tag_slot: _HeldSlot) -> Iterator[None]:
+    """Give back the tag slot for the rest of the run, not only for the model call.
+
+    The Jev tag writes then run without a slot, and the release in `_tag_issue_created` does nothing.
+    """
     tag_slot.release()
-    jev_slot = _HeldSlot(JEV_CALL_WORKER_SLOTS)
+    if not JEV_CALL_WORKER_SLOTS.acquire(blocking=False):
+        raise ModelCallBusyError
     try:
-        yield jev_slot.held
+        yield
     finally:
-        jev_slot.release()
+        JEV_CALL_WORKER_SLOTS.release()
 
 
 def _tag_issue_created(
@@ -419,7 +424,11 @@ def _tag_issue_created(
         outcomes.labels(tagger="none", outcome=IssueTaggerOutcome.WORKER_BUSY).inc()
         return
     try:
-        _run_taggers(inputs, outcomes, run_taggers, lambda: _jev_call_slot(tag_slot))
+        _run_taggers(
+            inputs,
+            outcomes,
+            lambda load_event_properties: run_taggers(load_event_properties, lambda: _jev_call_slot(tag_slot)),
+        )
     finally:
         tag_slot.release()
 
@@ -427,16 +436,13 @@ def _tag_issue_created(
 def _run_taggers(
     inputs: IssueCreatedWorkflowInputs,
     outcomes: Counter,
-    run_taggers: Callable[
-        [Callable[[Team], dict[str, object]], ModelCallSlot], "tuple[TaggerRun, ...] | IssueTaggingSkipReason"
-    ],
-    model_call_slot: ModelCallSlot,
+    run_taggers: Callable[[Callable[[Team], dict[str, object]]], "tuple[TaggerRun, ...] | IssueTaggingSkipReason"],
 ) -> None:
     # The runner imports the lifecycle rendering module, whose package imports this module.
     from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason  # noqa: PLC0415
 
     try:
-        result = run_taggers(lambda team: fetch_event_properties(team, inputs), model_call_slot)
+        result = run_taggers(lambda team: fetch_event_properties(team, inputs))
     except IssueCreatedEventNotFoundError:
         # Tags are best effort, so a missing event skips them without a retry or an error tracking report.
         outcomes.labels(tagger="none", outcome=IssueTaggerOutcome.EVENT_MISSING).inc()

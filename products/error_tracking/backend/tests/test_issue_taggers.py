@@ -203,7 +203,7 @@ class TestJevTagger(SimpleTestCase):
             SEVERITY_INFERENCE_MODEL,
             "error_tracking_issue_tags",
         )
-        assert decide.call_args.kwargs["timeout_seconds"] < ISSUE_TAGS_START_TO_CLOSE_TIMEOUT.total_seconds()
+        assert decide.call_args.kwargs["timeout_seconds"] <= ISSUE_TAGS_START_TO_CLOSE_TIMEOUT.total_seconds() / 2
         assert list(answers) == ["blocks_checkout"]
 
     def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
