@@ -146,6 +146,7 @@ from products.warehouse_sources.backend.temporal.data_imports.util import (
 )
 from products.warehouse_sources.backend.temporal.data_imports.workload_report import aworkload_reporting
 from products.warehouse_sources.backend.types import ExternalDataSchemaSyncType
+from products.warehouse_sources_queue.backend.sdk import BatchQueue
 
 LOGGER = get_logger(__name__)
 
@@ -257,7 +258,8 @@ CONTINUABLE_SYNC_TYPES = frozenset(
 # The errors of a job that PostHog's side stopped: hand-offs from workers that shut down, or an
 # activity that timed out. The stalled error covers a worker that died or stopped heartbeating, and
 # also a bookkeeping activity that timed out before or after the import, so a job with it may have
-# no cursor or a cursor from a finished walk. The loader still drains the queued batches of both
+# no cursor (`_continue_newest_cursor`) or a cursor from a finished walk
+# (`_jobs_before_a_finished_extraction`). The loader still drains the queued batches of both
 # (`loader_drains_failed_job`), so the next job can continue the cursor without losing a row.
 CONTINUABLE_JOB_ERRORS = frozenset({WORKER_RESTART_ERROR_MESSAGE, SYNC_RUN_STALLED_MESSAGE})
 
@@ -332,6 +334,22 @@ def _stalled_jobs_without_progress(chain: list[ExternalDataJob]) -> int:
             break
         count += 1
     return count
+
+
+def _jobs_before_a_finished_extraction(
+    chain: list[ExternalDataJob], finished_job_ids: set[str]
+) -> list[ExternalDataJob]:
+    """The jobs of the chain that are newer than the newest job whose extraction finished.
+
+    A stalled job can be one whose import finished before a later bookkeeping activity timed out.
+    Its cursor then belongs to a finished walk, and a resume state can hold tokens that only live
+    as long as one walk, such as an export or report id. Such a job queued the final batch of its
+    run, so the chain stops before it and the next job reads the source from the start.
+    """
+    for index, previous in enumerate(chain):
+        if str(previous.id) in finished_job_ids:
+            return chain[:index]
+    return chain
 
 
 def _continue_newest_cursor(
@@ -990,6 +1008,15 @@ async def _import_data_with_reporting(
                             if use_stored_cursors and not reads_from_start
                             else []
                         )
+                        if jobs_to_continue:
+                            finished_job_ids = await asyncio.to_thread(
+                                BatchQueue.get_jobs_with_final_batch_sync,
+                                settings.WAREHOUSE_SOURCES_DATABASE_URL,
+                                team_id=schema.team_id,
+                                schema_id=str(schema.id),
+                                job_ids=[str(previous.id) for previous in jobs_to_continue],
+                            )
+                            jobs_to_continue = _jobs_before_a_finished_extraction(jobs_to_continue, finished_job_ids)
                         if jobs_to_continue:
                             # The copy runs only while this job has no state of its own, so a later
                             # execution never brings back a namespace this job already cleared.

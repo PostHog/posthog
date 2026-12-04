@@ -101,6 +101,7 @@ from products.warehouse_sources.backend.temporal.data_imports.workflow_activitie
     import_data_activity_sync,
 )
 from products.warehouse_sources.backend.types import DataWarehouseTableFormat, IncrementalFieldType
+from products.warehouse_sources_queue.backend.sdk import BatchQueue
 
 
 class _FakeAsyncCM:
@@ -1440,12 +1441,17 @@ async def test_reset_run_drops_cursors_but_preserves_sync_history(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reset_pipeline,copied,continues",
-    [(False, True, True), (False, False, True), (True, False, False)],
-    ids=["first_execution", "later_execution", "reset"],
+    "reset_pipeline,copied,finished_job_ids,continues",
+    [
+        (False, True, set(), True),
+        (False, False, set(), True),
+        (True, False, set(), False),
+        (False, True, {"interrupted-job"}, False),
+    ],
+    ids=["first_execution", "later_execution", "reset", "interrupted_job_finished_its_extraction"],
 )
 async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unless_it_resets(
-    reset_pipeline: bool, copied: bool, continues: bool
+    reset_pipeline: bool, copied: bool, finished_job_ids: set[str], continues: bool
 ) -> None:
     source = mock.MagicMock(spec=ResumableSource)
     source.parse_config.return_value = {}
@@ -1462,6 +1468,7 @@ async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unles
     with (
         _patched_activity_reaching_run(source, schema) as run_mock,
         mock.patch.object(module, "_jobs_to_continue", new=mock.AsyncMock(return_value=[interrupted, earlier])),
+        mock.patch.object(BatchQueue, "get_jobs_with_final_batch_sync", return_value=finished_job_ids),
         mock.patch.object(module, "_carry_billable_usage", new=mock.AsyncMock()) as carry,
     ):
         await import_data_activity_sync(dataclasses.replace(_inputs_no_reset(), reset_pipeline=reset_pipeline))
@@ -1498,6 +1505,7 @@ async def test_a_full_refresh_to_an_external_destination_reads_the_source_from_t
         _patched_activity_reaching_run(source, schema) as run_mock,
         mock.patch.object(module, "external_destination_ids_for", return_value=external_destination_ids),
         mock.patch.object(module, "_jobs_to_continue", new=mock.AsyncMock(return_value=[interrupted])),
+        mock.patch.object(BatchQueue, "get_jobs_with_final_batch_sync", return_value=set()),
         mock.patch.object(module, "_carry_billable_usage", new=mock.AsyncMock()),
     ):
         await import_data_activity_sync(_inputs_no_reset())
