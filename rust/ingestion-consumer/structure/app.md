@@ -15,6 +15,7 @@ members:
   - src/main.rs
   - src/lib.rs
   - src/startup_gate.rs
+  - src/debug_api.rs
 owners:
   - "@PostHog/team-ingestion"
 status: proposed
@@ -24,7 +25,7 @@ status: proposed
 
 ## Purpose
 
-The composition root. `main.rs` reads the config, builds each part once in a fixed order (registry, peer tracking, transport, batcher, discovery, HTTP server, gates, consumer) and hands the parts to each other. `startup_gate.rs` holds readiness closed until the consumer may take traffic.
+The composition root. `main.rs` reads the config, builds each part once in a fixed order (registry, peer tracking, transport, batcher, discovery, HTTP server, gates, consumer) and hands the parts to each other; `async_main` is that order; the longer stages are functions below it. `debug_api.rs` is the `/debug` routes (load, state, the SSE event feed) and their auth check; it is a module of the binary, not of the library. `startup_gate.rs` holds readiness closed until the consumer may take traffic.
 
 ## Belongs here / does not belong here
 
@@ -36,4 +37,4 @@ May use every unit except `polling` and `settlement`, which only `consumer` driv
 
 ## Known violations and the plan
 
-None. `async_main` is one 553-line function; splitting it into stages and moving the debug API to `src/debug_api.rs` (a new member of this unit) is planned.
+None.

@@ -51,7 +51,7 @@ Kinds: a `hierarchy` is a leaf unit that holds files, a `group` holds units, and
 
 | unit | kind | files | may use (and `vocabulary`) |
 | --- | --- | --- | --- |
-| `app` | hierarchy | `main.rs`, `lib.rs`, `startup_gate.rs` | consumer, config, batcher, transport, workers |
+| `app` | hierarchy | `main.rs`, `lib.rs`, `startup_gate.rs`, `debug_api.rs` | consumer, config, batcher, transport, workers |
 | `consumer` | hierarchy | `consumer.rs`, `rebalance/`, `kafka_stats.rs` | config, polling, settlement, batcher-api, transport, workers |
 | `config` | hierarchy | `config.rs` | settlement, batcher-machine, batcher-queues, workers |
 | `polling` | hierarchy | `polling/` | settlement |
