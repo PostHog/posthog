@@ -969,24 +969,28 @@ describe('tool response budgets', () => {
             }
         )
 
-        it('keeps a requested column over the pointer size ahead of the attributes of a row with a long body', async () => {
+        it('keeps the identifying fields, then a requested column over the pointer size, ahead of the rest of a shortened row', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
-            giveRowsNewResource(response, 300)
+            const { 'k8s.pod.labels': labels } = giveRowsNewResource(response, 36)
             const expression = 'resource_attributes.k8s.pod.labels'
             const alias = `col_${createHash('sha256').update(expression).digest('hex').slice(0, 12)}`
-            const labels = 'l'.repeat(530)
-            response.results = (response.results as Record<string, any>[]).map((row) => ({ [alias]: labels, ...row }))
+            response.results = (response.results as Record<string, any>[]).map((row) => ({
+                [alias]: row.resource_attributes['k8s.pod.labels'] ?? null,
+                ...row,
+            }))
             response.columns = [alias]
             const sent = (response.results as Record<string, any>[])[0]!
             sent.body = 'Error: widget 0 could not be rendered\n'.repeat(1_000)
 
-            const capped = capLogs(await shapeLogs(response, [expression]), 'json', 4_000)
+            const capped = capLogs(await shapeLogs(response, [expression]), 'json', 2_500)
 
             expect(capped.results[0]).toMatchObject({
                 [alias]: labels,
                 uuid: sent.uuid,
                 timestamp: sent.timestamp,
                 severity_text: sent.severity_text,
+                trace_id: sent.trace_id,
+                span_id: sent.span_id,
                 body: expect.stringMatching(/^Error: widget 0 could not be rendered/),
             })
         })

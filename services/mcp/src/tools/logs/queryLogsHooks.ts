@@ -5,7 +5,7 @@ import type { ToolHooks } from '@/tools/tool-hooks'
 import { omitResponseFields } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 
-const IDENTIFYING_FIELDS = ['uuid', 'timestamp', 'body', 'severity_text', 'resource_fingerprint']
+const IDENTIFYING_FIELDS = ['uuid', 'timestamp', 'body', 'severity_text', 'trace_id', 'span_id', 'resource_fingerprint']
 
 /** Every row from one pod repeats its resource attributes, which are most of a page's size. */
 function groupResourceAttributes(result: unknown): unknown {
