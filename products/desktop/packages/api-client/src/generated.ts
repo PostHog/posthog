@@ -12312,6 +12312,16 @@ export namespace Schemas {
         | "not_registered"
         | "missing_inputs"
         | "not_routed";
+    export type ProtectedColumn = {
+        /**
+         * Source column name that must remain synced and unmasked.
+         */
+        name: string;
+        /**
+         * Why this column cannot be excluded or masked.
+         */
+        reason: string;
+    };
     export type ExternalDataSourceApiVersionDeprecation = {
         /**
          * The deprecated vendor API version this source is pinned to.
@@ -12484,6 +12494,10 @@ export namespace Schemas {
                   )
                 | undefined;
         }>;
+        /**
+         * Source columns that must stay synced and unmasked because an enabled feature on this source (for example, Revenue analytics) depends on them, along with the reason each column is locked.
+         */
+        protected_columns: Array<ProtectedColumn>;
         /**
          * Whether exact source-side column metadata is available for safe source-query projection.
          */
