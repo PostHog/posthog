@@ -16,10 +16,10 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.companion_jobs
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     LOADED_PREFIX_PROMOTION_TOTAL,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
-    SCD2_PROJECTION,
-    ExportSignalMessage,
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.projections import (
+    extra_projections,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import merge_cursor_payloads
 from products.warehouse_sources_queue.backend.core.jobs_db import BatchQueue
@@ -86,9 +86,10 @@ def promote_loaded_prefixes(
     if not settings.DATA_WAREHOUSE_IMPORT_PREFIX_WATERMARK_ENABLED:
         return
     if (schema.keeps_history and schema.cdc_table_mode == "both") or any(
-        SCD2_PROJECTION in signal.projections for signal in signals
+        extra_projections(signal) for signal in signals
     ):
-        # The history table loads apart from these batches, so only the run's completion moves the cursor.
+        # History, from a lane or a projection, publishes apart from these batches, so only the run's
+        # completion moves the cursor.
         return
     completed = {signal.run_uuid for signal in finals}
     signals_by_run: dict[str, list[ExportSignalMessage]] = {}
