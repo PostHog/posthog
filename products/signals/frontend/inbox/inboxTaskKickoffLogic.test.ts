@@ -13,6 +13,7 @@ import { REPORT_AI_PANEL } from '~/layout/ai/aiPanelIds'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { SidePanelTab } from '~/types'
@@ -882,6 +883,21 @@ describe('inboxTaskKickoffLogic', () => {
                 taskId: 'report-task',
                 runId: 'report-run',
             })
+        })
+
+        it('refreshes Recent so the AI panel header shows the new task title', async () => {
+            const loadRecentTasks = jest.fn()
+            const findMounted = jest.spyOn(todaySpacesLogic, 'findMounted').mockReturnValue({
+                actions: { loadRecentTasks },
+            } as unknown as ReturnType<typeof todaySpacesLogic.findMounted>)
+            try {
+                await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+
+                expect(createdTasks[0]).toMatchObject({ title: report.title })
+                expect(loadRecentTasks).toHaveBeenCalledTimes(1)
+            } finally {
+                findMounted.mockRestore()
+            }
         })
 
         it('keeps the optimistic stream when View task opens the run already shown in the panel', () => {
