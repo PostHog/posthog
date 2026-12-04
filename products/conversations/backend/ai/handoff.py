@@ -78,7 +78,9 @@ def filter_ai_handoffs(
     # Comments are stored on the project's root team, and tickets stay on the environment.
     # The team ids are passed as constants because a `team_id=OuterRef(...)` filter on this
     # manager expands to a correlated OR that keeps Postgres off the (team_id, scope, item_id) index.
-    comment_team_ids = {team.id, team.parent_team_id} - {None}
+    comment_team_ids = {team.id}
+    if team.parent_team_id:
+        comment_team_ids.add(team.parent_team_id)
     teammate_reply_since_run = (
         Comment.objects.filter(
             team_id__in=comment_team_ids,
