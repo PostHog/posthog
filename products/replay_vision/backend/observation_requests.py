@@ -352,20 +352,21 @@ def _creator_still_allowed(request: ReplayObservationRequest) -> bool:
     if request.source == ObservationRequestSource.PROJECT_SECRET_API_KEY:
         return True
     team = request.team
-    access = recording_viewer_access(request.created_by, team)
-    if access is None:
-        return False
-    if request.scanner is not None:
+    with authorization.authorization_session():
+        access = recording_viewer_access(request.created_by, team)
+        if access is None:
+            return False
+        if request.scanner is not None:
+            return authorization.check(
+                resource=resource_for_object(request.scanner, team=team),
+                action=Action.EDIT,
+                subject=Subject(user_id=access.user.pk),
+            ) is True and can_read_targeted_experiment(access, team.id, request.scanner)
         return authorization.check(
-            resource=resource_for_object(request.scanner, team=team),
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
             action=Action.EDIT,
             subject=Subject(user_id=access.user.pk),
-        ) is True and can_read_targeted_experiment(access, team.id, request.scanner)
-    return authorization.check(
-        resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
-        action=Action.EDIT,
-        subject=Subject(user_id=access.user.pk),
-    )
+        )
 
 
 def _refuse_start(request: ReplayObservationRequest) -> None:
@@ -536,7 +537,8 @@ def complete_settled_requests(
                     return completed
                 wrapped, cursor = True, None
                 continue
-            page_completed, stopped_at = _complete_page(page, now, deadline)
+            with authorization.authorization_session():
+                page_completed, stopped_at = _complete_page(page, now, deadline)
             completed += page_completed
             if stopped_at is not None:
                 if stopped_at:
@@ -666,6 +668,7 @@ def step_result(
             access_cache[cache_key] = access
     if access is None or session is None:
         return _step_answer("failed", None, ["The workflow's owner can no longer view session recordings."])
+    authorization.reuse_current_rules(access)
     scanner = request.scanner
     if scanner is not None:
         can_read_scanner = bool(

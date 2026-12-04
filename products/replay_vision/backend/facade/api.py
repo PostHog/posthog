@@ -324,10 +324,11 @@ def observation_viewer_user_ids(*, team_id: int, observation_id: str, user_ids: 
         organization_id=team.organization_id, user_id__in=list(user_ids), user__is_active=True
     ).values_list("user_id", flat=True)
     viewer_ids: set[int] = set()
-    for user in User.objects.filter(id__in=list(member_ids)):
-        access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
-        if access.has_project_access and _can_view_loaded_observation(access, team_id, observation):
-            viewer_ids.add(user.id)
+    with authorization.authorization_session():
+        for user in User.objects.filter(id__in=list(member_ids)):
+            access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
+            if access.has_project_access and _can_view_loaded_observation(access, team_id, observation):
+                viewer_ids.add(user.id)
     return viewer_ids
 
 
@@ -338,6 +339,7 @@ def _observation_for_access_check(team_id: int, observation_id: str) -> ReplayOb
 
 
 def _can_view_loaded_observation(access: UserAccessControl, team_id: int, observation: ReplayObservation) -> bool:
+    authorization.reuse_current_rules(access)
     if not authorization.check(
         resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team_id),
         action=Action.VIEW,
