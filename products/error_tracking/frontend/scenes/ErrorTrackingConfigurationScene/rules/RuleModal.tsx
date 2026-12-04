@@ -31,6 +31,8 @@ interface RuleModalProps {
     samplingRate?: number
     filtersOptional?: boolean
     showTestButton?: boolean
+    /** False for a rule that does not match on filters: no filters, no test button, and a save needs no filter. */
+    showFilters?: boolean
 }
 
 export function RuleModal({
@@ -49,13 +51,14 @@ export function RuleModal({
     samplingRate,
     filtersOptional = false,
     showTestButton = true,
+    showFilters = true,
 }: RuleModalProps): JSX.Element {
     const { isOpen, rule, hasFilters, matchResult, matchResultLoading, savingLoading, deletingLoading, dateRange } =
         useValues(logic)
     const { closeModal, updateRule, loadMatchCount, saveRule, deleteRule, increaseDateRange } = useActions(logic)
 
     const isEditing = rule.id !== 'new'
-    const defaultSaveDisabled = !filtersOptional && !hasFilters ? 'Add at least one filter' : undefined
+    const defaultSaveDisabled = showFilters && !filtersOptional && !hasFilters ? 'Add at least one filter' : undefined
     const resolvedSaveDisabled = errorTrackingEditAccessDisabledReason() ?? saveDisabledReason ?? defaultSaveDisabled
 
     const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -120,6 +123,7 @@ export function RuleModal({
                 samplingRate={samplingRate}
                 filtersOptional={filtersOptional}
                 showTestButton={showTestButton}
+                showFilters={showFilters}
                 deleteLabel={confirmingDelete ? 'Confirm delete' : 'Delete'}
                 deleteDisabledReason={deleteDisabledReason}
                 onDeleteClick={handleDeleteClick}
@@ -153,7 +157,7 @@ export function RuleModal({
                         {footerExtra}
                     </div>
                     <div className="flex gap-2">
-                        {showTestButton && (
+                        {showTestButton && showFilters && (
                             <LemonButton
                                 type="secondary"
                                 size="small"
@@ -184,49 +188,51 @@ export function RuleModal({
             <div className="space-y-4 py-2">
                 {rule.disabled_data && <DisabledRuleBanner rule={rule} onClose={closeModal} />}
                 {leadingFields}
-                <div>
-                    <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-3">
-                            <span className="font-semibold text-sm">Filters</span>
-                            {filterLabels && (
-                                <>
-                                    <span className="text-muted">·</span>
-                                    {filterLabels}
-                                </>
-                            )}
+                {showFilters && (
+                    <div>
+                        <div className="flex items-center justify-between mb-3">
+                            <div className="flex items-center gap-3">
+                                <span className="font-semibold text-sm">Filters</span>
+                                {filterLabels && (
+                                    <>
+                                        <span className="text-muted">·</span>
+                                        {filterLabels}
+                                    </>
+                                )}
+                            </div>
+                            <div className="flex gap-2 items-center">
+                                <span className="text-secondary text-sm">Match</span>
+                                <LemonSegmentedButton
+                                    size="xsmall"
+                                    value={rule.filters.type}
+                                    onChange={(type: FilterLogicalOperator) =>
+                                        updateRule({ ...rule, filters: { ...rule.filters, type } })
+                                    }
+                                    options={[
+                                        { label: 'All', value: FilterLogicalOperator.And },
+                                        { label: 'Any', value: FilterLogicalOperator.Or },
+                                    ]}
+                                />
+                            </div>
                         </div>
-                        <div className="flex gap-2 items-center">
-                            <span className="text-secondary text-sm">Match</span>
-                            <LemonSegmentedButton
-                                size="xsmall"
-                                value={rule.filters.type}
-                                onChange={(type: FilterLogicalOperator) =>
-                                    updateRule({ ...rule, filters: { ...rule.filters, type } })
-                                }
-                                options={[
-                                    { label: 'All', value: FilterLogicalOperator.And },
-                                    { label: 'Any', value: FilterLogicalOperator.Or },
-                                ]}
-                            />
-                        </div>
+                        <PropertyFilters
+                            editable
+                            propertyFilters={(rule.filters.values as AnyPropertyFilter[]) ?? []}
+                            taxonomicGroupTypes={taxonomicGroupTypes}
+                            onChange={(properties: AnyPropertyFilter[]) =>
+                                updateRule({
+                                    ...rule,
+                                    filters: { ...rule.filters, values: properties },
+                                })
+                            }
+                            pageKey={pageKey}
+                            buttonSize="small"
+                            propertyGroupType={rule.filters.type}
+                            hasRowOperator={false}
+                            disablePopover
+                        />
                     </div>
-                    <PropertyFilters
-                        editable
-                        propertyFilters={(rule.filters.values as AnyPropertyFilter[]) ?? []}
-                        taxonomicGroupTypes={taxonomicGroupTypes}
-                        onChange={(properties: AnyPropertyFilter[]) =>
-                            updateRule({
-                                ...rule,
-                                filters: { ...rule.filters, values: properties },
-                            })
-                        }
-                        pageKey={pageKey}
-                        buttonSize="small"
-                        propertyGroupType={rule.filters.type}
-                        hasRowOperator={false}
-                        disablePopover
-                    />
-                </div>
+                )}
 
                 {extraFields}
 

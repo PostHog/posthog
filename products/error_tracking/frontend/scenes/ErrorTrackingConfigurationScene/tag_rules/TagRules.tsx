@@ -1,6 +1,7 @@
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
 import { IssueTag } from '../../../components/IssueTag/IssueTag'
+import { IssueTagRuleKindEnumApi } from '../../../generated/api.schemas'
 import { RuleList } from '../rules/RuleList'
 import { ErrorTrackingRuleType, ErrorTrackingTagRule } from '../rules/types'
 import { TagRuleModal } from './TagRuleModal'
@@ -28,6 +29,11 @@ export function TagRules(): JSX.Element {
                     <IssueTag className="max-w-40" title={rule.label} label={rule.label} color={rule.color} />
                 </>
             )}
+            summarizeRule={(rule: ErrorTrackingTagRule) =>
+                rule.kind === IssueTagRuleKindEnumApi.DecisionModel
+                    ? { label: 'Decision model', text: rule.question }
+                    : null
+            }
         />
     )
 }

@@ -7,15 +7,22 @@ import {
     errorTrackingTagRulesList,
     errorTrackingTagRulesReorderPartialUpdate,
 } from '../../../generated/api'
+import type { DecisionModelRuleAvailabilityEnumApi } from '../../../generated/api.schemas'
 import { ErrorTrackingRule, ErrorTrackingTagRule } from './types'
 
 function projectId(): string {
     return String(teamLogic.values.currentTeamId)
 }
 
-export async function listTagRules(): Promise<ErrorTrackingTagRule[]> {
-    const { results } = await errorTrackingTagRulesList(projectId())
-    return results.map((rule) => ({ ...rule, filters: rule.filters as UniversalFiltersGroup }))
+export async function listTagRules(): Promise<{
+    rules: ErrorTrackingTagRule[]
+    decisionModelRuleAvailability: DecisionModelRuleAvailabilityEnumApi
+}> {
+    const { results, decision_model_rules } = await errorTrackingTagRulesList(projectId())
+    return {
+        rules: results.map((rule) => ({ ...rule, filters: rule.filters as UniversalFiltersGroup })),
+        decisionModelRuleAvailability: decision_model_rules,
+    }
 }
 
 export async function destroyTagRule(id: ErrorTrackingRule['id']): Promise<void> {
