@@ -13,6 +13,7 @@ from posthog.hogql.direct_sql.trino_adapter import (
 from posthog.hogql.errors import ExposedHogQLError
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTrinoConnectionUnavailable
+from products.managed_warehouse.backend.logic.console_labels import schema_discovery_principal
 from products.managed_warehouse.backend.logic.sql_editor import managed_warehouse_sql_editor_uses_trino
 from products.managed_warehouse.backend.sql_editor_limits import map_scan_limit_error, sql_editor_limits
 from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_SQL_EDITOR, connect_managed_warehouse_trino
@@ -83,7 +84,7 @@ class ManagedTrinoAdapter:
 def discover_managed_trino_schemas(organization_id: str, team_id: int) -> list[SourceSchema]:
     with connect_managed_warehouse_trino(
         organization_id,
-        principal=f"posthog:sql-editor-schema-discovery:team:{team_id}",
+        principal=schema_discovery_principal(team_id),
         source=TRINO_SOURCE_SQL_EDITOR,
     ) as connection:
         with bounded_trino_cursor(connection, MANAGED_TRINO_SCHEMA_DISCOVERY_TIMEOUT_SECONDS, team_id=team_id) as (

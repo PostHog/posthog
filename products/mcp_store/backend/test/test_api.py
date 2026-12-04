@@ -1222,6 +1222,88 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
         )
         return installation, tool
 
+    @parameterized.expand(
+        [
+            (
+                f"{route}_{'write' if 'write' in scope else 'read'}_token_{tool_kind}_tool",
+                route,
+                scope,
+                tool_kind,
+                expected,
+            )
+            for route in ("call_tool", "proxy")
+            for scope, tool_kind, expected in (
+                ("project:read", "read_only", True),
+                ("project:read", "writing", False),
+                ("project:read", "writing_marked_read_only", False),
+                ("project:read project:write", "writing", True),
+            )
+        ]
+    )
+    @patch("products.mcp_store.backend.presentation.views.call_upstream_tool", return_value={"content": []})
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_read_only_token_runs_only_read_only_tools(
+        self, _name: str, route: str, scope: str, tool_kind: str, reaches_upstream: bool, mock_client_cls, mock_call
+    ) -> None:
+        installation, tool = self._installation_with_tool()
+        installation.sensitive_configuration = {"api_key": "sk-test"}
+        installation.save(update_fields=["sensitive_configuration"])
+        tool.approval_state = "approved"
+        tool.tool_name = "search" if tool_kind == "read_only" else "create_issue"
+        tool.annotations = {} if tool_kind == "writing" else {"readOnlyHint": True}
+        tool.save(update_fields=["approval_state", "tool_name", "annotations"])
+        upstream_response = MagicMock(status_code=200, headers={"content-type": "application/json"})
+        upstream_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client_cls.return_value.send.return_value = upstream_response
+        base = f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}"
+        client = self._oauth_client(scope)
+
+        with ALLOW_URL:
+            if route == "call_tool":
+                client.post(f"{base}/call_tool/", {"tool_name": tool.tool_name, "arguments": {}}, format="json")
+            else:
+                client.post(
+                    f"{base}/proxy/",
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool.tool_name, "arguments": {}},
+                    },
+                    format="json",
+                )
+
+        assert (mock_call.called or mock_client_cls.return_value.send.called) == reaches_upstream
+
+    @parameterized.expand(
+        [
+            ("read_token_logging_change", "project:read", "logging/setLevel", False),
+            ("read_token_resource_read", "project:read", "resources/read", True),
+            ("read_token_initialized_notification", "project:read", "notifications/initialized", True),
+            ("read_token_custom_notification", "project:read", "notifications/custom/write", False),
+            ("write_token_logging_change", "project:read project:write", "logging/setLevel", True),
+        ]
+    )
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_read_only_token_sends_only_read_requests(
+        self, _name: str, scope: str, method: str, reaches_upstream: bool, mock_client_cls
+    ) -> None:
+        installation, _tool = self._installation_with_tool()
+        installation.sensitive_configuration = {"api_key": "sk-test"}
+        installation.save(update_fields=["sensitive_configuration"])
+        upstream_response = MagicMock(status_code=200, headers={"content-type": "application/json"})
+        upstream_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client_cls.return_value.send.return_value = upstream_response
+
+        with ALLOW_URL:
+            self._oauth_client(scope).post(
+                f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}/proxy/",
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"uri": "file:///notes.md"}},
+                format="json",
+            )
+
+        assert mock_client_cls.return_value.send.called is reaches_upstream
+
     @parameterized.expand([("install_custom",), ("update_tool_approval",), ("destroy",)])
     def test_read_only_oauth_token_cannot_change_installations(self, action_name: str) -> None:
         installation, tool = self._installation_with_tool()
@@ -1285,10 +1367,13 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         )
         return client
 
-    def _agent_token(self, account: MCPServiceAccount, *, credential_owner_id: int | None = None) -> str:
+    def _agent_token(
+        self, account: MCPServiceAccount, *, credential_owner_id: int | None = None, may_run_write_tools: bool = True
+    ) -> str:
         return create_gateway_agent_token(
             account,
             credential_owner_id=credential_owner_id if credential_owner_id is not None else self.user.id,
+            may_run_write_tools=may_run_write_tools,
         )
 
     def _oauth_client(self, *, built_in_agent: bool) -> APIClient:
@@ -1920,7 +2005,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         if run_has_owner:
             runner = User.objects.create_and_join(self.organization, "lane-runner@posthog.com", "password")
             runner_id = runner.id
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=runner_id))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=runner_id, may_run_write_tools=True)
+        )
 
         catalog_response = client.get("/api/mcp_store/gateway/servers/")
         proxy_response = client.post(
@@ -1949,7 +2036,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
             team_id=self.team.id, gateway_server=server, user=self.user, revoked_by=admin
         )
         owner_id = self.user.id if run_has_owner else None
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=owner_id))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=owner_id, may_run_write_tools=True)
+        )
 
         catalog_response = client.get("/api/mcp_store/gateway/servers/")
         proxy_response = client.post(
@@ -1970,7 +2059,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         url = "https://mcp.two-shares.example.com/mcp"
         server, _mine = self._server_granted_by(account, self.user, scope="team", url=url)
         _server, theirs = self._server_granted_by(account, teammate, scope="team", url=url)
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=None))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=None, may_run_write_tools=True)
+        )
 
         response = client.post(
             f"/api/mcp_store/gateway/servers/{server.id}/proxy/?credential_owner={teammate.id}",
@@ -1987,7 +2078,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         account = self._active_scout_account()
         url = "https://mcp.many-shares.example.com/mcp"
         server, _mine = self._server_granted_by(account, self.user, scope="team", url=url)
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=None))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=None, may_run_write_tools=True)
+        )
 
         def proxy_query_count() -> int:
             with CaptureQueriesContext(connection) as queries:
@@ -2618,6 +2711,24 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         response = self._agent_client(account).get("/api/mcp_store/gateway/servers/")
 
         assert [server["url"] for server in response.json()["results"]] == ["https://mcp.redact.example.com:8443"]
+
+    @parameterized.expand([("read_only_run", False), ("write_run", True)])
+    @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
+    def test_agent_proxy_carries_the_runs_write_capability(self, _name: str, may_write: bool, mock_proxy) -> None:
+        mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
+        account = self._active_scout_account()
+        server, _installation = self._server_granted_by(
+            account, self.user, scope="team", url="https://mcp.read-only-run.example.com/mcp"
+        )
+        client = self._agent_client(account, self._agent_token(account, may_run_write_tools=may_write))
+
+        client.post(
+            f"/api/mcp_store/gateway/servers/{server.id}/proxy/",
+            data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+            format="json",
+        )
+
+        assert mock_proxy.call_args.kwargs["may_run_write_tools"] is may_write
 
     def test_agent_catalog_query_count_does_not_grow_with_accessible_servers(self) -> None:
         account = self._active_scout_account()

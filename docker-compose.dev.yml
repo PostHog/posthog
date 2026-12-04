@@ -245,10 +245,10 @@ services:
         profiles:
             - ingestion
 
-    ingestion-general:
+    ingestion-analytics-processor:
         extends:
             file: docker-compose.base.yml
-            service: ingestion-general
+            service: ingestion-analytics-processor
         image: ghcr.io/posthog/posthog-node:${POSTHOG_NODE_TAG:-master}
         ports:
             - '6739:6738'
@@ -256,7 +256,137 @@ services:
             DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_DB_NAME:-posthog}
             PERSONS_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
             CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-posthog}
-            # The combined-mode AI consumer reads persons through PersonHog
+        depends_on:
+            kafka:
+                condition: service_started
+            redis7:
+                condition: service_healthy
+            db:
+                condition: service_healthy
+            personhog-router-leader:
+                condition: service_started
+            personhog-leader:
+                condition: service_started
+            personhog-identity:
+                condition: service_started
+        healthcheck: &ingestion-node-healthcheck
+            test: ['CMD', 'curl', '-f', 'http://localhost:6738/_ready']
+            interval: 5s
+            timeout: 5s
+            retries: 30
+            start_period: 15s
+        profiles:
+            - ingestion
+
+    ingestion-heatmaps-processor:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-heatmaps-processor
+        image: ghcr.io/posthog/posthog-node:${POSTHOG_NODE_TAG:-master}
+        environment:
+            DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_DB_NAME:-posthog}
+            PERSONS_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
+            CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-posthog}
+        depends_on:
+            kafka:
+                condition: service_started
+            redis7:
+                condition: service_healthy
+            db:
+                condition: service_healthy
+        healthcheck: *ingestion-node-healthcheck
+        profiles:
+            - ingestion
+
+    ingestion-clientwarnings-processor:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-clientwarnings-processor
+        image: ghcr.io/posthog/posthog-node:${POSTHOG_NODE_TAG:-master}
+        environment:
+            DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_DB_NAME:-posthog}
+            PERSONS_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
+            CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-posthog}
+        depends_on:
+            kafka:
+                condition: service_started
+            redis7:
+                condition: service_healthy
+            db:
+                condition: service_healthy
+        healthcheck: *ingestion-node-healthcheck
+        profiles:
+            - ingestion
+
+    ingestion-analytics-main-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-main-consumer
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_healthy
+        profiles:
+            - ingestion
+
+    ingestion-analytics-historical-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-historical-consumer
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_healthy
+        profiles:
+            - ingestion
+
+    ingestion-analytics-overflow-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-analytics-overflow-consumer
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-analytics-processor:
+                condition: service_healthy
+        profiles:
+            - ingestion
+
+    ingestion-heatmaps-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-heatmaps-consumer
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-heatmaps-processor:
+                condition: service_healthy
+        profiles:
+            - ingestion
+
+    ingestion-clientwarnings-consumer:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-clientwarnings-consumer
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            ingestion-clientwarnings-processor:
+                condition: service_healthy
+        profiles:
+            - ingestion
+
+    ingestion-ai:
+        extends:
+            file: docker-compose.base.yml
+            service: ingestion-ai
+        image: ghcr.io/posthog/posthog-node:${POSTHOG_NODE_TAG:-master}
+        environment:
+            DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_DB_NAME:-posthog}
+            PERSONS_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
+            CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-posthog}
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
         depends_on:
@@ -267,17 +397,12 @@ services:
             db:
                 condition: service_healthy
             objectstorage:
-                # The combined AI consumer's blob store healthchecks the ai-blobs bucket at
-                # startup, and SeaweedFS creates it asynchronously, so wait for the sentinel.
+                # The blob store healthchecks the ai-blobs bucket at startup, and SeaweedFS
+                # creates it asynchronously, so wait for the sentinel.
                 condition: service_healthy
             personhog-router:
                 condition: service_started
-        healthcheck:
-            test: ['CMD', 'curl', '-f', 'http://localhost:6738/_ready']
-            interval: 5s
-            timeout: 5s
-            retries: 30
-            start_period: 15s
+        healthcheck: *ingestion-node-healthcheck
         profiles:
             - ingestion
 
@@ -764,19 +889,37 @@ services:
         profiles:
             - ingestion
 
-    # Seeds the changelog config the personhog services read at boot;
-    # idempotent, and the same key bin/mprocs.yaml writes for hogli runs.
+    personhog-publisher:
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-publisher
+        environment:
+            PRIMARY_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
+        depends_on:
+            db:
+                condition: service_healthy
+            kafka-init:
+                condition: service_completed_successfully
+        profiles:
+            - ingestion
+
+    personhog-changelog-relay:
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-changelog-relay
+        depends_on:
+            kafka-init:
+                condition: service_completed_successfully
+            personhog-etcd-init:
+                condition: service_completed_successfully
+        profiles:
+            - ingestion
+
+    # The same key bin/mprocs.yaml writes for hogli runs.
     personhog-etcd-init:
-        image: quay.io/coreos/etcd:v3.6.8
-        restart: 'no'
-        entrypoint:
-            [
-                'etcdctl',
-                '--endpoints=http://etcd:2379',
-                'put',
-                '/personhog/config/changelog',
-                '{"topic":"personhog_updates","partitions":4,"epoch":1,"writer_group":"personhog-writer","draining":[]}',
-            ]
+        extends:
+            file: docker-compose.base.yml
+            service: personhog-etcd-init
         depends_on:
             etcd:
                 condition: service_healthy

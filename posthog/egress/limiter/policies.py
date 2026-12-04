@@ -90,6 +90,33 @@ class RatePolicy:
 PolicyProvider = Callable[[str], RatePolicy]
 
 
+def per_minute_and_window_policy(
+    *,
+    per_minute_setting: str,
+    per_minute_default: int,
+    window_setting: str,
+    window_default: int,
+    window_seconds: float,
+    reserve: Mapping[Priority, float] = DEFAULT_RESERVE,
+) -> PolicyProvider:
+    """A provider for a per-minute rate that smooths bursts and a longer window that caps total
+    spend, such as a vendor's per-day limit (``window_seconds=86400``). Both counts are read from
+    settings on each acquire so an override applies without a process restart. ``in_memory_divider``
+    is 4 because a Redis outage leaves each worker process with its own counter."""
+
+    def provider(_key: str) -> RatePolicy:
+        return RatePolicy(
+            limits=(
+                (int(getattr(settings, per_minute_setting, per_minute_default)), 60.0),
+                (int(getattr(settings, window_setting, window_default)), window_seconds),
+            ),
+            in_memory_divider=4,
+            reserve=reserve,
+        )
+
+    return provider
+
+
 def per_minute_and_hourly_policy(
     *,
     per_minute_setting: str,
@@ -98,22 +125,15 @@ def per_minute_and_hourly_policy(
     hourly_default: int,
     reserve: Mapping[Priority, float] = DEFAULT_RESERVE,
 ) -> PolicyProvider:
-    """A provider for the common budget: a per-minute rate that smooths bursts and an hourly rate
-    that caps total spend, both read from settings on each acquire so an override applies without a
-    process restart. ``in_memory_divider`` is 4 because a Redis outage leaves each worker process
-    with its own counter."""
-
-    def provider(_key: str) -> RatePolicy:
-        return RatePolicy(
-            limits=(
-                (int(getattr(settings, per_minute_setting, per_minute_default)), 60.0),
-                (int(getattr(settings, hourly_setting, hourly_default)), 3600.0),
-            ),
-            in_memory_divider=4,
-            reserve=reserve,
-        )
-
-    return provider
+    """:func:`per_minute_and_window_policy` with an hourly window, the common budget."""
+    return per_minute_and_window_policy(
+        per_minute_setting=per_minute_setting,
+        per_minute_default=per_minute_default,
+        window_setting=hourly_setting,
+        window_default=hourly_default,
+        window_seconds=3600.0,
+        reserve=reserve,
+    )
 
 
 _REGISTRY: dict[str, PolicyProvider] = {}

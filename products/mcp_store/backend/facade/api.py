@@ -164,7 +164,9 @@ def resolve_member_unlisted_tool_state(
 ) -> str:
     """Re-list an unknown tool and refuse it unless the server advertises it."""
     installation = MCPServerInstallation.objects.filter(id=installation_id, team_id=team_id).first()
-    tool = _registered_tool(installation, tool_name) if installation is not None else None
+    if installation is None:
+        return "do_not_use"
+    tool = _registered_tool(installation, tool_name)
     if tool is None or tool.removed_at is not None:
         return "do_not_use"
     if gateway_server_id is None:
@@ -174,6 +176,7 @@ def resolve_member_unlisted_tool_state(
         caller=GatewayCaller(kind="member", user_id=user_id),
         gateway_server_id=gateway_server_id,
         legacy_rows={},
+        installation_owner_id=installation.user_id,
     )
     state = _member_tool_state(context, tool_name, tool.annotations, block_locked_approvals=True)
     return state if state == "do_not_use" else "needs_approval"
@@ -397,10 +400,13 @@ def _agent_installation_infos(
     agent_account: MCPServiceAccount,
     mounts: list[tuple[MCPServiceAccountServerAccess, MCPServerInstallation]],
     credential_owner_id: int | None,
+    may_run_write_tools: bool,
 ) -> list[ActiveInstallation]:
     if not mounts:
         return []
-    proxy_token = create_gateway_agent_token(agent_account, credential_owner_id=credential_owner_id)
+    proxy_token = create_gateway_agent_token(
+        agent_account, credential_owner_id=credential_owner_id, may_run_write_tools=may_run_write_tools
+    )
     mounts_per_server = Counter(access.gateway_server_id for access, _installation in mounts)
 
     infos: list[ActiveInstallation] = []
@@ -707,6 +713,7 @@ def resolve_installations_for_sandbox(
     credential_owner_id: int | None = None,
     allowed_installation_ids: list[str] | None = None,
     allowed_gateway_server_ids: list[str] | None = None,
+    may_run_write_tools: bool = False,
 ) -> SandboxInstallations:
     """Return MCP installations for sandbox agent use.
 
@@ -840,7 +847,7 @@ def resolve_installations_for_sandbox(
     results: list[ActiveInstallation]
     if agent_key is not None:
         results = (
-            _agent_installation_infos(agent_account, agent_mounts, credential_owner_id)
+            _agent_installation_infos(agent_account, agent_mounts, credential_owner_id, may_run_write_tools)
             if agent_account is not None
             else []
         )

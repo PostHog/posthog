@@ -63,6 +63,8 @@ export const signalsConfigCreateBodyImplementationRepositoriesItemMax = 255
 
 export const signalsConfigCreateBodyImplementationRepositoriesMax = 20
 
+export const signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin = 0
+
 export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
     autostart_enabled: zod
         .boolean()
@@ -204,6 +206,13 @@ export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             "Whether anomaly scoring runs while the Product analytics source (analytics \/ anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered."
+        ),
+    auto_close_inactive_reports_after_days: zod
+        .number()
+        .min(signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin)
+        .optional()
+        .describe(
+            'Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.'
         ),
 })
 
@@ -3055,6 +3064,9 @@ export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMax = 32767
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3293,6 +3305,23 @@ export const SignalsScoutConfigUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()

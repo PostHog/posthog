@@ -9,6 +9,7 @@ import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse, HttpResponseRedirect
 from django.test import RequestFactory, override_settings
 
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from parameterized import parameterized
 
 from posthog.admin.oauth2 import AdminOAuth2Middleware, _get_email_from_id_token, admin_oauth2_callback
+from posthog.admin.oauth_views import admin_auth_check
 from posthog.models import User
 from posthog.session.backend import SessionStore
 
@@ -409,23 +411,37 @@ class TestMiddlewareVerification(BaseTest):
         assert isinstance(response, HttpResponseRedirect)
         self.assertIn("accounts.google.com", response.url)
 
+    @parameterized.expand([(ADMIN_API_PATH,), ("/admin/auth_check",)])
     @override_settings(
         ADMIN_AUTH_GOOGLE_OAUTH2_KEY="test_client_id",
         ADMIN_AUTH_GOOGLE_OAUTH2_SECRET="test_secret",
         ADMIN_OAUTH2_COOKIE_SECURE=False,
     )
-    def test_api_admin_unverified_returns_403(self):
+    def test_unverified_status_paths_return_403_without_starting_sign_in(self, path):
         # No /admin/api/ route exists right now, but the middleware still branches on that
         # prefix (ee/middleware.py) to answer 403 instead of redirecting to Google. The
         # middleware is called directly here, so the branch is covered without a route.
-        request = self.factory.get(ADMIN_API_PATH)
+        request = self.factory.get(path)
         request.user = self.user
         request.session = SessionStore()
+        request.session[AdminOAuth2Middleware.SESSION_STATE_KEY] = "state-of-the-open-popup"
 
         middleware = AdminOAuth2Middleware(get_response=lambda r: HttpResponse("OK"))
         response = middleware(request)
 
         self.assertEqual(response.status_code, 403)
+        self.assertEqual(request.session[AdminOAuth2Middleware.SESSION_STATE_KEY], "state-of-the-open-popup")
+
+    @parameterized.expand([("anonymous", None, 403), ("non_staff", False, 403), ("staff", True, 200)])
+    def test_auth_check_only_confirms_staff(self, _name, is_staff, expected_status):
+        request = self.factory.get("/admin/auth_check")
+        if is_staff is None:
+            request.user = AnonymousUser()
+        else:
+            self.user.is_staff = is_staff
+            request.user = self.user
+
+        self.assertEqual(admin_auth_check(request).status_code, expected_status)
 
     @override_settings(
         ADMIN_AUTH_GOOGLE_OAUTH2_KEY="test_client_id",

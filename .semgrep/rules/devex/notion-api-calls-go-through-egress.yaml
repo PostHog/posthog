@@ -1,0 +1,67 @@
+rules:
+    - id: notion-api-calls-go-through-egress
+      message: |
+          Outbound Notion API calls must go through the recorded egress domain.
+
+          Use `posthog.egress.notion.transport.notion_request`. It sends the token and the
+          `Notion-Version` header and records the call. Warehouse sources keep their own client.
+          See `posthog/egress/notion/README.md`.
+
+          This rule only catches URLs that name the host inside a `requests` call, passed by position
+          or as `url=`. `notion-api-calls-go-through-egress-wide` flags the host anywhere else.
+          Suppress a legitimate exception with
+          `# nosemgrep: notion-api-calls-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: requests.$METHOD($URL, ...)
+                - pattern: requests.$METHOD(..., url=$URL, ...)
+                - pattern: requests.request($METHOD, $URL, ...)
+          - metavariable-regex:
+                metavariable: $URL
+                regex: .*api\.notion\.com.*
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
+
+    - id: notion-api-calls-go-through-egress-wide
+      message: |
+          Outbound Notion API calls must go through the recorded egress domain. This rule flags every
+          string that names the `api.notion.com` host, so a URL kept in a constant and called later
+          through a variable, a session, `httpx`, `aiohttp` or `urllib.request` is caught where the
+          host is written. It skips strings inside a `requests` call, which
+          `notion-api-calls-go-through-egress` reports.
+
+          Use `posthog.egress.notion.transport.notion_request`. See `posthog/egress/notion/README.md`.
+
+          Suppress a legitimate exception with
+          `# nosemgrep: notion-api-calls-go-through-egress-wide -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: |
+                      "=~/api\.notion\.com/"
+                - pattern: |
+                      f"=~/api\.notion\.com/"
+          - pattern-not-inside: requests.$METHOD(...)
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'

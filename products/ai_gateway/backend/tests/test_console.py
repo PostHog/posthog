@@ -1,5 +1,7 @@
 import re
 from datetime import UTC, date, datetime
+from html import unescape
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -13,6 +15,7 @@ from posthog.llm.gateway_internal_client import (
     LedgerEntry,
     OrgProductSpend,
     OrgSpend,
+    PricingPolicy,
     Wallet,
 )
 from posthog.models.team import Team
@@ -208,6 +211,113 @@ class TestAIGatewayConsole(BaseTest):
         content = response.content.decode()
         assert expected in content
         assert "Back to the organization" in content
+
+    PRODUCTS_URL = "/admin/console/tools/ai-gateway-products/"
+
+    @staticmethod
+    def _table_rows(content: str) -> list[list[str]]:
+        body = content.split("<tbody", 1)[1].split("</tbody>", 1)[0]
+        return [
+            [unescape(re.sub(r"<[^>]+>", "", cell)).strip() for cell in re.findall(r"<td.*?</td>", row, re.S)]
+            for row in re.findall(r"<tr.*?</tr>", body, re.S)
+        ]
+
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_the_products_tool_shows_rule_price_and_cost_by_product(self) -> None:
+        policies = [
+            PricingPolicy(product="alpha_product", kind="percentage", rate_bps=0),
+            PricingPolicy(product="beta_product", kind="percentage", rate_bps=250),
+        ]
+        usage = [
+            {"keys": {"product": "alpha_product"}, "requests": 12, "charged_usd": "42.18", "list_usd": "50"},
+            {"keys": {"product": None}, "requests": 3, "charged_usd": "0", "list_usd": "3.5"},
+            {"keys": {"product": "gamma_product"}, "requests": 40, "charged_usd": "1100.004", "list_usd": "0.004"},
+        ]
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies", return_value=policies),
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows", return_value=usage) as get_rows,
+        ):
+            content = self.client.get(self.PRODUCTS_URL, {"period": "last-month"}).content.decode()
+
+        get_rows.assert_called_once_with(
+            {"group_by": "product", "from": "2026-02-01T00:00:00Z", "to": "2026-03-01T00:00:00Z"}
+        )
+        assert self._table_rows(content) == [
+            ["gamma_product", "None", "$1,100.00", "<$0.01"],
+            ["alpha_product", "Cost + 0%", "$42.18", "$50.00"],
+            ["beta_product", "Cost + 2.5%", "$0.00", "$0.00"],
+            ["unattributed", "None", "$0.00", "$3.50"],
+        ]
+        assert "Feb 1, 2026 to Feb 28, 2026" in content
+        # The totals over every row: price, then cost.
+        assert "$1,142.18" in content
+        assert "$53.50" in content
+
+    def test_the_products_tool_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
+        self.control_plane_flag.return_value = False
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies") as get_policies,
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows") as get_rows,
+        ):
+            content = self.client.get(self.PRODUCTS_URL).content.decode()
+
+        assert "not turned on for your account" in content
+        assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
+        get_policies.assert_not_called()
+        get_rows.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("not_configured", AIGatewayNotConfigured(), [], "not configured in this region"),
+            (
+                "policies_read_fails",
+                AIGatewayInternalError("policies down"),
+                [],
+                "The products report is unavailable: policies down",
+            ),
+            (
+                "usage_read_fails",
+                [],
+                AIGatewayInternalError("usage down"),
+                "The products report is unavailable: usage down",
+            ),
+            (
+                "amount_is_not_a_number",
+                [],
+                [{"keys": {"product": "alpha_product"}, "charged_usd": "lots", "list_usd": "0"}],
+                "charged_usd is not a decimal",
+            ),
+            (
+                "amount_is_not_finite",
+                [],
+                [{"keys": {"product": "alpha_product"}, "charged_usd": "0", "list_usd": "NaN"}],
+                "list_usd is not a decimal",
+            ),
+            (
+                "row_has_no_product_key",
+                [],
+                [{"keys": {}, "charged_usd": "1", "list_usd": "1"}],
+                "usage report row had no product key",
+            ),
+        ]
+    )
+    def test_the_products_tool_says_why_it_is_unavailable(
+        self,
+        _name: str,
+        policies: list[PricingPolicy] | Exception,
+        usage: list[dict[str, Any]] | Exception,
+        expected: str,
+    ) -> None:
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies", side_effect=[policies]),
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows", side_effect=[usage]),
+        ):
+            response = self.client.get(self.PRODUCTS_URL)
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert expected in content
+        assert "<tbody" not in content
 
     @patch(
         "products.ai_gateway.backend.facade.api.add_team_credit",

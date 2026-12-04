@@ -5,11 +5,13 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '
 
 import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
-import { showAction } from '../../tiles/menu/appearanceActions'
+import { useAppearance } from '../../panels/core/appearance'
+import { colorThemeAction, showAction } from '../../tiles/menu/appearanceActions'
 import { useDashboard } from '../core/dashboardContext'
 import { gridTabs } from '../document/dashboardTypes'
 import { contentTilesInOrder, everyTile } from '../document/tileTree'
-import { imageActions } from './dashboardImage'
+import { exportActions } from './dashboardImage'
+import { exportDocument, jsonEntries } from './dashboardJson'
 
 /**
  * The dashboard's own actions, after the host's `dashboardActions`.
@@ -28,13 +30,16 @@ function useDashboardActions(): MenuAction[] {
         dashboardActions,
         filters,
         showSlideshow,
+        showLockFilters,
     } = useDashboard()
+    const colorThemes = useAppearance().themes
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
+    const hasFilters = (dashboard.filters ?? []).length > 0
     // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
     const severalTabs = gridTabs(dashboard).length > 1
     const downloadLabel = severalTabs ? 'Download tab as' : 'Download as'
-    const copyLabel = severalTabs ? 'Copy tab as image' : 'Copy as image'
+    const copyLabel = severalTabs ? 'Copy tab as' : 'Copy as'
     const firstSlide = contentTilesInOrder(activeTab.tiles)[0]?.id
     return useMemo(() => {
         const actions: MenuAction[] = []
@@ -49,7 +54,7 @@ function useDashboardActions(): MenuAction[] {
             })
         }
         actions.push(
-            ...imageActions({
+            ...exportActions({
                 downloadLabel,
                 copyLabel,
                 dataAttrPrefix: 'dashboard-v2',
@@ -57,6 +62,12 @@ function useDashboardActions(): MenuAction[] {
                 download: (format) => downloadImage(format),
                 copy: () => copyImage(),
                 downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
+                // The image is the tab on screen, but the JSON is always the whole dashboard.
+                data: jsonEntries({
+                    dataAttrPrefix: 'dashboard-v2',
+                    section: severalTabs ? 'Whole dashboard' : 'Data',
+                    document: () => exportDocument(dashboard),
+                }),
             })
         )
         const appearance = showAction(
@@ -69,22 +80,47 @@ function useDashboardActions(): MenuAction[] {
         if (appearance) {
             actions.push(appearance)
         }
+        const colorTheme = colorThemeAction({
+            menu: { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-color-theme' },
+            themes: colorThemes,
+            current: dashboard.colorTheme,
+            defaultLabel: 'Default',
+            disabledReason: disabledReasonFor('setColorTheme'),
+            onPick: (themeId) => onEdit({ edit: 'setColorTheme', themeId }),
+        })
+        if (colorTheme) {
+            actions.push(colorTheme)
+        }
         if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',
-                label: 'Show filter bar',
+                label: 'Show filter bar to everyone',
                 dataAttr: 'dashboard-v2-allow-filters',
+                group: 'filters',
                 disabledReason: disabledReasonFor('setShowFilterBar'),
                 checked: showFilterBar,
                 onSelect: () => onEdit({ edit: 'setShowFilterBar', shown: !showFilterBar }),
             })
         }
+        const lockReason = disabledReasonFor('setFilterLocked')
+        if (showFilterBar && hasFilters && lockReason === null) {
+            actions.push({
+                key: 'lock-filters',
+                label: 'Lock filters for viewers…',
+                dataAttr: 'dashboard-v2-lock-filters',
+                group: 'filters',
+                disabledReason: null,
+                onSelect: () => showLockFilters(true),
+            })
+        }
         return dashboardActions ? dashboardActions(actions) : actions
     }, [
         firstSlide,
+        dashboard,
         showSlideshow,
         downloadLabel,
         copyLabel,
+        severalTabs,
         downloadImage,
         downloadAllTabsImage,
         copyImage,
@@ -96,6 +132,10 @@ function useDashboardActions(): MenuAction[] {
         onEdit,
         hasFilterKinds,
         showFilterBar,
+        hasFilters,
+        showLockFilters,
+        colorThemes,
+        dashboard.colorTheme,
     ])
 }
 
