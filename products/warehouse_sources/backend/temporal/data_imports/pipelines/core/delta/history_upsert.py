@@ -5,8 +5,8 @@ with the table on every batch. Here each batch only appends to a staging table. 
 staged rows to deltalite's `scd2_upsert`, which opens new versions, closes the versions they
 replace, and commits both in one Delta commit.
 
-`scd2_upsert` drops every row that is not newer than its key's open version, or, with a dedupe column,
-whose change the key already holds, so a call with input it already applied changes nothing. A crash after a commit and before the staging cleanup is
+`scd2_upsert` drops every row that is not newer than its key's open version, so a call with input
+it already applied changes nothing. A crash after a commit and before the staging cleanup is
 therefore harmless: the re-run applies nothing twice.
 """
 
@@ -72,8 +72,6 @@ CHUNK_TARGET_BYTES = 512 * 1024 * 1024
 # Rows per scanned batch, so one decoded batch of wide rows stays small next to the call budget.
 _SCAN_BATCH_ROWS = 16_384
 _MAX_OPEN_CHUNK_FILES = 256
-# Fine enough that a call over deltalite's source limit can split by key until one key is left.
-_SPLIT_BUCKETS = 4096
 # deltalite's source guard also counts its copies of the key, order and tie-break columns (about twice their
 # size) and a key-map entry plus two row indexes per row.
 _INDEX_BYTES_PER_ROW = 48 + 2 * 4
@@ -82,8 +80,6 @@ _SUMMED_STATS = (
     "rows_deduped",
     "rows_reread",
     "rows_backwards",
-    "rows_redelivered",
-    "rows_order_mismatch",
     "versions_opened",
     "versions_closed",
     "chain_rows_closed",
@@ -92,6 +88,10 @@ _SUMMED_STATS = (
     "bytes_read",
     "bytes_written",
 )
+
+
+# The loader matches it to fail the run without retries: every attempt of the call fails the same way.
+HISTORY_CALL_TOO_LARGE_ERROR = "A history write is above deltalite's source limit"
 
 
 class HistoryChunkTooLargeError(ValueError):
@@ -106,14 +106,6 @@ class _SpillOutOfDisk(Exception):
 
 
 @frozen
-class _KeyHalf:
-    """One of the two key-disjoint local files a too-large call splits into, with its in-memory footprint."""
-
-    path: Path
-    footprint: int
-
-
-@frozen
 class HistoryFinalizeResult:
     staged_rows: int
     calls: int
@@ -121,9 +113,6 @@ class HistoryFinalizeResult:
     rows_deduped: int = 0
     rows_reread: int = 0
     rows_backwards: int = 0
-    rows_redelivered: int = 0
-    # Dropped in dedupe mode because `valid_from` fell between the versions the order put around it.
-    rows_order_mismatch: int = 0
     versions_opened: int = 0
     versions_closed: int = 0
     chain_rows_closed: int = 0
@@ -142,9 +131,8 @@ async def stage(
     run_uuid: str,
     batch_index: int,
     order_columns: Sequence[str] = (),
-    dedupe_column: str | None = None,
 ) -> None:
-    """Stage one batch. Each row needs the key columns, `valid_from`, and the columns `finalize` orders and dedupes by.
+    """Stage one batch. Each row needs the key columns, `valid_from`, and the columns `finalize` orders by.
 
     The commit carries the batch's `run_uuid` and `batch_index`, so the load path's redelivery
     check finds it on the staging table. A batch staged twice still makes one version per row.
@@ -154,7 +142,7 @@ async def stage(
         return
     key_columns = _normalized_keys(key_columns)
     data = relax_batch_nullability(realign_decimal_buffers(data))
-    required = (*key_columns, naming.valid_from, *order_columns, *([dedupe_column] if dedupe_column else []))
+    required = (*key_columns, naming.valid_from, *order_columns)
     missing = [c for c in dict.fromkeys(required) if c not in data.column_names]
     if missing:
         raise ValueError(f"History batch is missing column(s) {missing}")
@@ -206,14 +194,12 @@ async def finalize(
     max_call_bytes: int = MAX_CALL_BYTES,
     chunk_target_bytes: int = CHUNK_TARGET_BYTES,
     order_columns: Sequence[str] = (),
-    dedupe_column: str | None = None,
 ) -> HistoryFinalizeResult | None:
     """Write every staged row into the history table, then delete the staged rows. None when nothing is staged.
 
     A key's versions are ordered by `order_columns`, or by `valid_from` when none are given, and `valid_from`
-    must not decrease as the order grows. With a
-    `dedupe_column`, a row whose value the key already holds is a redelivery and is dropped, and rows that
-    share an order value are distinct versions, so a change stream keeps every change of one commit.
+    must not decrease as the order grows. Rows that share a key and an order value are one version, so a
+    change stream orders by a value unique to each change.
 
     Staged rows that fit one call go in one commit. Larger syncs split by a hash of the key, one commit
     per chunk. Chunks hold disjoint keys, so a crash between two chunk commits leaves each key either
@@ -242,11 +228,7 @@ async def finalize(
     # The batch tags are only needed for the cleanup, so they never reach the upsert.
     columns = [name for name in staging_dataset.schema.names if name != STAGED_BATCH_COLUMN]
     order = list(order_columns) or [naming.valid_from]
-    narrow_columns = list(
-        dict.fromkeys(
-            [*key_columns, naming.valid_from, *order, *([dedupe_column] if dedupe_column else []), STAGED_ROW_COLUMN]
-        )
-    )
+    narrow_columns = list(dict.fromkeys([*key_columns, naming.valid_from, *order, STAGED_ROW_COLUMN]))
     call_bytes, batch_tags = await asyncio.to_thread(_measure, staging_dataset, columns, narrow_columns)
     # One handle for every chunk, so each call does not load the table's log and checkpoint again.
     handle = await asyncio.to_thread(_open_deltalite, await table.get_table_uri(), table.get_storage_options())
@@ -272,35 +254,14 @@ async def finalize(
                 chunk=calls,
                 chunks=chunks,
                 order_columns=order,
-                dedupe_column=dedupe_column,
             )
         except DeltaLiteSourceTooLargeError as e:
             # The table rows a call reads for its keys count against the limit too, which the staged size can't
-            # see. Retrying the same rows fails the same way, so the call splits by key.
-            with tempfile.TemporaryDirectory(prefix="history-split-") as split_directory:
-                # The split holds the call's rows and both halves, so it takes the call's own reservation.
-                async with get_governor().admit(source_bytes=2 * footprint, n_partitions=1):
-                    halves = await asyncio.to_thread(
-                        _split_by_key,
-                        handle,
-                        history_table.schema(),
-                        load,
-                        key_columns,
-                        narrow_columns,
-                        Path(split_directory),
-                    )
-                if halves is None:
-                    raise HistoryChunkTooLargeError(
-                        f"{table.resource_name}: the versions of one key and the history they touch are above "
-                        "deltalite's source limit"
-                    ) from e
-                for index, half in enumerate(halves):
-                    is_last_half = index == len(halves) - 1
-                    await _apply(
-                        functools.partial(_read_chunk, half.path), half.footprint, chunks, last=last and is_last_half
-                    )
-                    half.path.unlink()
-            return
+            # see. The same rows fail the same way on every attempt.
+            raise HistoryChunkTooLargeError(
+                f"{HISTORY_CALL_TOO_LARGE_ERROR}: {table.resource_name} has a key chunk whose rows and the open "
+                "versions they touch do not fit one call"
+            ) from e
         staged_rows += rows
         calls += 1
         for name in _SUMMED_STATS:
@@ -475,48 +436,6 @@ def _spill_chunks(
     return [(paths[bucket], footprints[bucket]) for bucket in buckets if footprints[bucket]]
 
 
-def _split_by_key(
-    handle: Any,
-    history_schema: Any,
-    load: Callable[[], pa.Table],
-    key_columns: Sequence[str],
-    narrow_columns: list[str],
-    directory: Path,
-) -> list[_KeyHalf] | None:
-    """Write one call's rows into two local files that hold disjoint keys. None when the rows share one key bucket.
-
-    Hashed after the decimal alignment, as `_spill_chunks` does, so two values that become one table key stay
-    together. Raises `HistoryChunkTooLargeError` once the halves bring the free disk below half of what was free.
-    """
-    free_floor = _free_bytes(directory) // 2
-    data = align_incoming_decimals_to_delta(load(), history_schema).combine_chunks()
-    if data.num_rows == 0:
-        return None
-    ids = pa.concat_arrays(
-        [handle.key_buckets(batch, list(key_columns), _SPLIT_BUCKETS) for batch in data.to_batches()]
-    )
-    counts = np.bincount(ids.to_numpy(zero_copy_only=False), minlength=_SPLIT_BUCKETS)
-    cut = int(np.searchsorted(np.cumsum(counts), data.num_rows / 2)) + 1
-    in_first = pc.less(ids, pa.scalar(cut, type=ids.type))
-    halves = (data.filter(in_first), data.filter(pc.invert(in_first)))
-    if any(half.num_rows == 0 for half in halves):
-        return None
-    written: list[_KeyHalf] = []
-    options = pa.ipc.IpcWriteOptions(compression="zstd")
-    for index, half in enumerate(halves):
-        path = directory / f"half-{index}.arrow"
-        with pa.ipc.new_file(str(path), half.schema, options=options) as writer:
-            writer.write_table(half)
-        if _free_bytes(directory) < free_floor:
-            raise HistoryChunkTooLargeError(
-                f"Splitting a history call needs more than half the free local disk ({free_floor} bytes)"
-            )
-        written.append(
-            _KeyHalf(path=path, footprint=sum(_footprint(batch, narrow_columns) for batch in half.to_batches()))
-        )
-    return written
-
-
 def _read_chunk(path: Path) -> pa.Table:
     with pa.OSFile(str(path), "rb") as source:
         return pa.ipc.open_file(source).read_all()
@@ -548,7 +467,6 @@ async def _history_upsert(
     chunk: int,
     chunks: int,
     order_columns: list[str],
-    dedupe_column: str | None,
 ) -> tuple[Any, int]:
     """Read one call's rows inside its governor admission and write them. Returns the stats and the row count."""
     max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES
@@ -568,7 +486,6 @@ async def _history_upsert(
                 CURRENT_HISTORY_PARTITION,
                 STAGED_ROW_COLUMN,
                 commit_metadata=commit_metadata,
-                dedupe_column=dedupe_column,
                 max_row_group_bytes=max_row_group_bytes if max_row_group_bytes > 0 else None,
                 **adm.upsert_kwargs,
             )
