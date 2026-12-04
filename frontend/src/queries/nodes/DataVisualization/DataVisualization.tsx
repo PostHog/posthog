@@ -384,7 +384,7 @@ function DataTableVisualizationContent({
         [biConfig, effectiveVisualizationType]
     )
 
-    const { toggleChartSettingsPanel, setSideBarTab } = useActions(dataVisualizationLogic)
+    const { toggleChartSettingsPanel, setSideBarTab, loadData } = useActions(dataVisualizationLogic)
 
     const { queryId, pollResponse } = useValues(dataNodeLogic)
 
@@ -519,6 +519,7 @@ function DataTableVisualizationContent({
                 <InsightErrorState
                     query={props.query}
                     excludeDetail
+                    onRetry={() => loadData('force_blocking')}
                     title={
                         queryCancelled
                             ? 'The query was cancelled'

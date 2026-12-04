@@ -137,6 +137,14 @@ class TestFanOut:
                 {"id": "q1"},
             ),
             (
+                "site_spaces",
+                "sites",
+                "/orgs/{org}/sites/{parent}/site-spaces",
+                "site_id",
+                {"id": "ss1", "space": {"id": "sp1", "title": "Docs"}},
+                {"id": "ss1", "space": {"id": "sp1", "title": "Docs"}, "space_id": "sp1"},
+            ),
+            (
                 "team_members",
                 "teams",
                 "/orgs/{org}/teams/{parent}/members",
@@ -180,34 +188,49 @@ class TestFanOut:
 
     @parameterized.expand(
         [
-            ("incremental", True, datetime(2026, 5, 1, 12, 30, 15, 250000, tzinfo=UTC), "2026-05-01T12:30:15Z"),
-            ("incremental_first_sync", True, None, "1970-01-01T00:00:00Z"),
-            ("full_refresh", False, datetime(2026, 5, 1, tzinfo=UTC), None),
+            (f"{endpoint}_{name}", endpoint, segment, cursor, param, incremental, last_value, expected)
+            for endpoint, segment, cursor, param in [
+                ("site_answers", "answers", "createdAt", "from"),
+                ("site_findings", "findings", "updatedAt", "updatedAfter"),
+            ]
+            for name, incremental, last_value, expected in [
+                ("incremental", True, datetime(2026, 5, 1, 12, 30, 15, 250000, tzinfo=UTC), "2026-05-01T12:30:15Z"),
+                ("incremental_first_sync", True, None, "1970-01-01T00:00:00Z"),
+                ("full_refresh", False, datetime(2026, 5, 1, tzinfo=UTC), None),
+            ]
         ]
     )
-    def test_site_answers_filter_on_watermark_only_when_incremental(
-        self, _name: str, incremental: bool, last_value: Optional[datetime], expected_from: Optional[str]
+    def test_site_children_filter_on_watermark_only_when_incremental(
+        self,
+        _name: str,
+        endpoint: str,
+        segment: str,
+        cursor: str,
+        param: str,
+        incremental: bool,
+        last_value: Optional[datetime],
+        expected_param: Optional[str],
     ) -> None:
-        answers = "/v1/orgs/org1/sites/s1/answers"
+        child = f"/v1/orgs/org1/sites/s1/{segment}"
         result = _driver().run(
-            "site_answers",
+            endpoint,
             route(
                 {
                     "/orgs": [_page([{"id": "org1"}])],
                     "/orgs/org1/sites": [_page([{"id": "s1"}])],
-                    answers: [_page([{"id": "a1"}], next_page="tok2"), _page([{"id": "a2"}])],
+                    child: [_page([{"id": "a1"}], next_page="tok2"), _page([{"id": "a2"}])],
                 }
             ),
             should_use_incremental_field=incremental,
             db_incremental_field_last_value=last_value,
-            incremental_field="createdAt" if incremental else None,
+            incremental_field=cursor if incremental else None,
         )
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["a1", "a2"]
-        answer_requests = [request for request in result.requests if request.path == answers]
-        assert len(answer_requests) == 2
+        child_requests = [request for request in result.requests if request.path == child]
+        assert len(child_requests) == 2
         # The watermark filter stays on every page, not just the first.
-        assert all(request.param("from") == expected_from for request in answer_requests)
+        assert all(request.param(param) == expected_param for request in child_requests)
 
     def test_resume_skips_completed_parents_and_resumes_current_at_token(self) -> None:
         result = _driver().run(

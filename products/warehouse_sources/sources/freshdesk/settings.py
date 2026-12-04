@@ -39,6 +39,12 @@ class FreshdeskEndpointConfig:
     # Server-side incremental filter param name (e.g. "updated_since", "_updated_since").
     # ``None`` means the endpoint has no server-side timestamp filter -> full refresh only.
     updated_since_param: Optional[str] = None
+    # Sent as `updated_since_param` when there is no watermark. The tickets list returns only
+    # tickets created in the last 30 days unless the request sets `updated_since`.
+    default_updated_since: Optional[str] = None
+    # The highest `page` the endpoint serves for one query. Past it, the walk starts a new
+    # `updated_since` window at the `updated_at` of the last row it read.
+    max_pages: Optional[int] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
     # Stable field used for datetime partitioning. Always a creation timestamp, never a
@@ -77,10 +83,11 @@ FRESHDESK_ENDPOINTS: dict[str, FreshdeskEndpointConfig] = {
     "tickets": FreshdeskEndpointConfig(
         name="tickets",
         path="/api/v2/tickets",
-        # Freshdesk caps the tickets list at ~300 pages per query. Syncing incrementally on
-        # `updated_since` keeps each window small and lets the watermark advance across runs,
-        # which is the documented way to page beyond that cap.
+        # Freshdesk serves at most 300 pages (30,000 tickets) for one query, and without
+        # `updated_since` only tickets created in the last 30 days.
         updated_since_param="updated_since",
+        default_updated_since="2000-01-01T00:00:00Z",
+        max_pages=300,
         default_incremental_field="updated_at",
         incremental_fields=[_datetime_incremental_field("updated_at")],
         partition_key="created_at",

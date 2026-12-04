@@ -1,6 +1,9 @@
 import { useActions, useValues } from 'kea'
 
-import { Button, DataTable, type DataTableProps, Skeleton, Text } from '@posthog/quill'
+import { Badge, Button, DataTable, type DataTableProps, Skeleton, Switch, Text } from '@posthog/quill'
+
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { QueryHistoryRowApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
@@ -16,7 +19,12 @@ import { WarehouseSection } from '../WarehouseConsole/WarehouseSection'
 import { WarehouseStatusBadge } from '../WarehouseConsole/WarehouseStatusBadge'
 import { WarehouseTime } from '../WarehouseConsole/WarehouseTime'
 import { WarehouseFilterSelect } from './WarehouseFilterSelect'
-import { type HistoryRangeFilter, type HistoryStatusFilter, warehouseQueriesLogic } from './warehouseQueriesLogic'
+import {
+    type HistoryRangeFilter,
+    type HistoryStatusFilter,
+    isCanceledQuery,
+    warehouseQueriesLogic,
+} from './warehouseQueriesLogic'
 import { WarehouseSqlBlock } from './WarehouseSqlBlock'
 
 // pinned: the data-attr values and analytics event names in this file feed autocapture and dashboards, so renaming them breaks both.
@@ -51,10 +59,19 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
     )
 }
 
+function outcomeRow(row: QueryHistoryRowApi): JSX.Element | null {
+    if (isCanceledQuery(row)) {
+        return <DetailRow label="Outcome">Canceled by a user</DetailRow>
+    }
+    if (row.state === 'FAILED') {
+        return <DetailRow label="Error">{errorSummary(row) ?? 'Unknown'}</DetailRow>
+    }
+    return null
+}
+
 function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
     const { expandedRowIds, teamNames } = useValues(warehouseQueriesLogic)
     const expanded = expandedRowIds.includes(row.id)
-    const error = errorSummary(row)
 
     if (!expanded) {
         return row.query === null ? (
@@ -86,10 +103,15 @@ function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
                 <DetailRow label="Project">
                     {row.team_id == null ? '-' : (teamNames[row.team_id] ?? `Project ${row.team_id}`)}
                 </DetailRow>
+                {row.internal ? (
+                    <DetailRow label="Run by">
+                        PostHog ran this query to list the warehouse's tables. It is not billed.
+                    </DetailRow>
+                ) : null}
                 <DetailRow label="Queued">{formatDuration(row.queued_ms)}</DetailRow>
                 <DetailRow label="Started">{formatAbsoluteTime(row.created_at) || '-'}</DetailRow>
                 <DetailRow label="Finished">{formatAbsoluteTime(row.completed_at) || '-'}</DetailRow>
-                {row.state === 'FAILED' ? <DetailRow label="Error">{error ?? 'Unknown'}</DetailRow> : null}
+                {outcomeRow(row)}
             </dl>
         </div>
     )
@@ -139,11 +161,13 @@ const COLUMNS: DataTableProps<QueryHistoryRowApi, unknown>['columns'] = [
         header: 'Status',
         enableSorting: false,
         cell: ({ row }) => {
-            const failed = row.original.state === 'FAILED'
+            const canceled = isCanceledQuery(row.original)
+            const failed = row.original.state === 'FAILED' && !canceled
             const error = errorSummary(row.original)
             return (
                 <div className="flex items-center gap-2 whitespace-nowrap">
-                    <WarehouseStatusBadge status={row.original.state} />
+                    <WarehouseStatusBadge status={canceled ? 'canceled' : row.original.state} />
+                    {row.original.internal ? <Badge variant="default">PostHog</Badge> : null}
                     {failed && error ? (
                         <code className="block max-w-20 truncate font-mono text-xs text-muted-foreground" title={error}>
                             {error}
@@ -169,7 +193,7 @@ const COLUMNS: DataTableProps<QueryHistoryRowApi, unknown>['columns'] = [
     },
     {
         id: 'estimated_cost_usd',
-        header: 'Est. cost',
+        header: 'List price',
         enableSorting: false,
         meta: { align: 'right' },
         cell: ({ row }) => numeric(row.original.billable ? formatUsd(row.original.estimated_cost_usd) : 'Not billed'),
@@ -188,6 +212,7 @@ export function WarehouseQueryHistory(): JSX.Element {
         sourceFilter,
         principalFilter,
         rangeFilter,
+        showInternal,
         sourceOptions,
         principalOptions,
     } = useValues(warehouseQueriesLogic)
@@ -196,6 +221,7 @@ export function WarehouseQueryHistory(): JSX.Element {
         setSourceFilter,
         setPrincipalFilter,
         setRangeFilter,
+        setShowInternal,
         toggleHistoryRow,
         loadMoreHistory,
         retryHistory,
@@ -260,6 +286,19 @@ export function WarehouseQueryHistory(): JSX.Element {
     return (
         <WarehouseSection
             title="History"
+            description={
+                <>
+                    List price is what a query costs before the monthly free allowance. The{' '}
+                    <LinkPrimitive
+                        to={urls.warehouseUsage()}
+                        className="underline"
+                        data-attr="warehouse-history-usage-link"
+                    >
+                        Usage page
+                    </LinkPrimitive>{' '}
+                    shows what you pay.
+                </>
+            }
             flush
             data-attr="warehouse-query-history"
             controls={
@@ -292,6 +331,14 @@ export function WarehouseQueryHistory(): JSX.Element {
                         onChange={(value) => setRangeFilter(value as HistoryRangeFilter)}
                         data-attr="warehouse-history-filter-range"
                     />
+                    <Switch
+                        size="sm"
+                        checked={showInternal}
+                        onCheckedChange={(checked) => setShowInternal(checked)}
+                        data-attr="warehouse-history-filter-internal"
+                    >
+                        Show PostHog's own queries
+                    </Switch>
                 </>
             }
         >

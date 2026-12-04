@@ -211,6 +211,7 @@ Find your project API keys in your Langfuse **Project settings > API Keys**. Set
             "Read timed out",
             "Max retries exceeded with url",
             "Connection broken",
+            "Response ended prematurely",
         }
 
     def get_schemas(
