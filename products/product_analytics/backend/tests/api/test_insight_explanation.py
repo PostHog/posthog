@@ -82,6 +82,7 @@ class TestInsightExplanationCreateSerializer(SimpleTestCase):
             ("evidence_link_to_a_github_file", _with_evidence(url="https://github.com/example/app/raw/main/setup.exe")),
             ("evidence_insight_id_with_a_path", _with_evidence(insightShortId="../admin")),
             ("redrawable_query_of_another_kind", _with_evidence(query={"kind": "HogQLQuery"}, redrawable=True)),
+            ("redrawable_query_with_a_list_kind", _with_evidence(query={"kind": []}, redrawable=True)),
             (
                 "legacy_redraw_tool_for_another_kind",
                 _with_evidence(query={"kind": "HogQLQuery"}, queryTool="query-trends"),

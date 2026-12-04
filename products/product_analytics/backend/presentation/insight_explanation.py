@@ -154,7 +154,8 @@ class StoryEvidenceSerializer(serializers.Serializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if attrs.get("redrawable"):
             query = attrs.get("query") or {}
-            if query.get("kind", "TrendsQuery") not in REDRAWABLE_QUERY_KINDS:
+            kind = query.get("kind", "TrendsQuery")
+            if not isinstance(kind, str) or kind not in REDRAWABLE_QUERY_KINDS:
                 raise serializers.ValidationError({"redrawable": "The page cannot redraw a query of this kind."})
         return attrs
 
