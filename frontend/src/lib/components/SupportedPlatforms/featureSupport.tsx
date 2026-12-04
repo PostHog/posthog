@@ -1,21 +1,88 @@
 import { Link } from '@posthog/lemon-ui'
 
-import { Feature, PlatformSupportConfig } from './types'
+import { Feature, HybridSdkSupport, PlatformSupportConfig, SdkSupport } from './types'
+
+const VIA_CODE_CONFIG = 'via code config'
+
+const REACT_NATIVE_EXCEPTION_AUTOCAPTURE: SdkSupport = {
+    version: '4.9.0',
+    note: (
+        <>
+            <Link to="https://posthog.com/docs/error-tracking/installation/react-native#set-up-exception-autocapture">
+                Exception autocapture is supported on React Native
+            </Link>{' '}
+            and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+        </>
+    ),
+}
+
+const FLUTTER_EXCEPTION_AUTOCAPTURE: SdkSupport = {
+    version: '5.9.0',
+    note: (
+        <>
+            <Link to="https://posthog.com/docs/error-tracking/installation/flutter#set-up-exception-autocapture">
+                Exception autocapture is supported on Flutter
+            </Link>{' '}
+            but is not controlled remotely by this toggle
+        </>
+    ),
+}
+
+const KMP_EXCEPTION_AUTOCAPTURE: SdkSupport = { version: '0.4.0', note: VIA_CODE_CONFIG }
+
+const REACT_NATIVE_MASKING: SdkSupport = {
+    version: '4.88.4',
+    note: (
+        <>
+            Requires <code>@posthog/react-native-plugin</code> 3.0.0 or later
+        </>
+    ),
+}
+
+const FLUTTER_MASKING: SdkSupport = { version: '6.3.0' }
+const KMP_MASKING: SdkSupport = { version: '1.2.0' }
+const REACT_NATIVE_AUTOCAPTURE: SdkSupport = { note: VIA_CODE_CONFIG }
+const REACT_NATIVE_SURVEYS: SdkSupport = { version: '3.12.0' }
+
+const REACT_NATIVE_LOG_CAPTURE: SdkSupport = {
+    version: '3.9.0',
+    note: (
+        <>
+            <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=React+Native">
+                Console log recording is supported on Android only
+            </Link>{' '}
+            and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+        </>
+    ),
+}
+
+const REACT_NATIVE_CAPTURE_REQUESTS: SdkSupport = {
+    version: '3.2.0',
+    note: (
+        <>
+            <Link to="https://posthog.com/docs/session-replay/network-recording?tab=React+Native">
+                Network recording is supported on iOS only
+            </Link>{' '}
+            and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+        </>
+    ),
+}
+
+const EXCEPTION_AUTOCAPTURE_HYBRID_SDKS: HybridSdkSupport = {
+    reactNative: REACT_NATIVE_EXCEPTION_AUTOCAPTURE,
+    flutter: FLUTTER_EXCEPTION_AUTOCAPTURE,
+    kmp: KMP_EXCEPTION_AUTOCAPTURE,
+}
+const MASKING_HYBRID_SDKS: HybridSdkSupport = {
+    reactNative: REACT_NATIVE_MASKING,
+    flutter: FLUTTER_MASKING,
+    kmp: KMP_MASKING,
+}
+const AUTOCAPTURE_HYBRID_SDKS: HybridSdkSupport = { reactNative: REACT_NATIVE_AUTOCAPTURE }
 
 export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
     errorTrackingExceptionAutocapture: {
-        web: { version: '1.207.8', note: 'Not supported by the js-lite package' },
-        android: {
-            version: '3.24.0',
-            note: (
-                <>
-                    <Link to="https://posthog.com/docs/error-tracking/installation/android#set-up-exception-autocapture">
-                        Exception autocapture is supported on Android
-                    </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
-                </>
-            ),
-        },
+        web: { version: '1.63.2', note: 'Not supported by the js-lite package' },
         ios: {
             version: '3.50.0',
             note: (
@@ -27,30 +94,35 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     capture crashes on the first app launch, also enable it in your SDK config.
                 </>
             ),
+            hybridSdks: EXCEPTION_AUTOCAPTURE_HYBRID_SDKS,
         },
-        flutter: {
+        android: {
+            version: '3.24.0',
             note: (
                 <>
-                    <Link to="https://posthog.com/docs/error-tracking/installation/flutter#set-up-exception-autocapture">
-                        Exception autocapture is supported on Flutter
+                    <Link to="https://posthog.com/docs/error-tracking/installation/android#set-up-exception-autocapture">
+                        Exception autocapture is supported on Android
                     </Link>{' '}
-                    but is not controlled remotely by this toggle
+                    and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
                 </>
             ),
-        },
-        reactNative: {
-            version: '4.14.0',
-            note: (
-                <>
-                    <Link to="https://posthog.com/docs/error-tracking/installation/react-native#set-up-exception-autocapture">
-                        Exception autocapture is supported on React Native
-                    </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
-                </>
-            ),
+            hybridSdks: EXCEPTION_AUTOCAPTURE_HYBRID_SDKS,
         },
     },
     sessionReplayLogCapture: {
+        web: { version: '1.18.0', note: 'Controlled by this toggle from version 1.31.1' },
+        ios: {
+            version: '3.26.0',
+            note: (
+                <>
+                    <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=iOS">
+                        Console log recording is supported on iOS
+                    </Link>{' '}
+                    and can be controlled remotely using this toggle when running SDK version 3.41.0 or higher.
+                </>
+            ),
+            hybridSdks: { reactNative: false, flutter: false },
+        },
         android: {
             version: '3.4.0',
             note: (
@@ -61,55 +133,26 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
                 </>
             ),
-        },
-        ios: {
-            version: '3.26.0',
-            note: (
-                <>
-                    <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=iOS">
-                        Console log recording is supported on iOS
-                    </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 3.41.1 or higher.
-                </>
-            ),
-        },
-        web: { version: '1.18.0' },
-        reactNative: {
-            version: '3.9.0',
-            note: (
-                <>
-                    <Link to="https://posthog.com/docs/session-replay/console-log-recording?tab=React+Native">
-                        Console log recording is supported on Android only
-                    </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
-                </>
-            ),
+            hybridSdks: { reactNative: REACT_NATIVE_LOG_CAPTURE, flutter: false },
         },
     },
     sessionReplayCanvasCapture: {
-        flutter: {
-            version: '4.7.0',
-            note: (
-                <>
-                    If you're using the <code>canvaskit</code> renderer on Flutter Web, you must also enable canvas
-                    capture
-                </>
-            ),
+        web: {
+            version: '1.101.0',
+            hybridSdks: {
+                flutter: {
+                    note: (
+                        <>
+                            If you're using the <code>canvaskit</code> renderer on Flutter Web, you must also enable
+                            canvas capture
+                        </>
+                    ),
+                },
+            },
         },
-        web: { version: '1.101.0' },
     },
     sessionReplayCaptureRequests: {
-        android: {
-            version: '3.4.0',
-            note: (
-                <>
-                    <Link to="https://posthog.com/docs/session-replay/network-recording?tab=Android">
-                        Network recording is supported on Android
-                    </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
-                </>
-            ),
-        },
+        web: { version: '1.39.0' },
         ios: {
             version: '3.12.6',
             note: (
@@ -120,18 +163,19 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     and can be controlled remotely using this toggle when running SDK version 3.41.1 or higher.
                 </>
             ),
+            hybridSdks: { reactNative: REACT_NATIVE_CAPTURE_REQUESTS, flutter: false },
         },
-        web: { version: '1.39.0' },
-        reactNative: {
-            version: '3.2.0',
+        android: {
+            version: '3.4.0',
             note: (
                 <>
-                    <Link to="https://posthog.com/docs/session-replay/network-recording?tab=React+Native">
-                        Network recording is supported on iOS only
+                    <Link to="https://posthog.com/docs/session-replay/network-recording?tab=Android">
+                        Network recording is supported on Android
                     </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+                    and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
                 </>
             ),
+            hybridSdks: { reactNative: false, flutter: false },
         },
     },
     sessionReplayCaptureHeadersAndPayloads: {
@@ -142,40 +186,67 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
     },
     sessionReplayMasking: {
         web: { version: '1.227.0' },
-        android: { version: '4.2.0' },
-        ios: { version: '4.2.0' },
-        flutter: { version: '6.3.0' },
-        reactNative: {
-            version: '4.88.4',
-            note: (
-                <>
-                    Requires <code>@posthog/react-native-plugin</code> 3.0.0 or later
-                </>
-            ),
+        ios: {
+            version: '4.2.0',
+            hybridSdks: MASKING_HYBRID_SDKS,
         },
-        kmp: { version: '1.2.0' },
+        android: {
+            version: '4.2.0',
+            hybridSdks: MASKING_HYBRID_SDKS,
+        },
     },
     autocapture: {
-        web: { version: '1.0.0' },
-        reactNative: { note: 'via code config' },
-        ios: { note: 'via code config' },
+        web: { version: '1.0.0', note: 'Controlled by this toggle from version 1.50.9' },
+        ios: {
+            version: '3.15.0',
+            note: VIA_CODE_CONFIG,
+            hybridSdks: AUTOCAPTURE_HYBRID_SDKS,
+        },
+        android: {
+            version: '3.68.0',
+            note: VIA_CODE_CONFIG,
+            hybridSdks: AUTOCAPTURE_HYBRID_SDKS,
+        },
     },
     heatmaps: {
-        web: { version: '1.102.0' },
+        web: { version: '1.129.0' },
     },
     deadClicks: {
-        web: { version: '1.165.0' },
+        web: { version: '1.179.0' },
+        android: { version: '3.68.0', note: VIA_CODE_CONFIG },
     },
     webVitals: {
         web: { version: '1.141.2' },
     },
     surveys: {
         web: { version: '1.81.1' },
-        android: { note: 'via API' },
-        ios: { version: '3.31.0' },
-        reactNative: { version: '3.12.0' },
+        ios: {
+            version: '3.22.0',
+            note: 'Enabled by default from version 3.31.0',
+            hybridSdks: { reactNative: REACT_NATIVE_SURVEYS, flutter: { version: '5.1.0' } },
+        },
+        android: {
+            version: '3.21.0',
+            note: (
+                <>
+                    Needs your own survey UI or the <code>posthog-android-surveys-compose</code> module
+                </>
+            ),
+            hybridSdks: {
+                reactNative: REACT_NATIVE_SURVEYS,
+                flutter: { version: '5.4.0' },
+                kmp: {
+                    version: '0.11.0',
+                    note: (
+                        <>
+                            Requires the <code>posthog-android-surveys-compose</code> module
+                        </>
+                    ),
+                },
+            },
+        },
     },
     logsCapture: {
-        web: { version: '1.329.0' },
+        web: { version: '1.319.0' },
     },
 }

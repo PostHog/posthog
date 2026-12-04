@@ -15,7 +15,18 @@ export type Feature =
     | 'surveys'
     | 'logsCapture'
 
-export type PlatformSupport = false | { note?: ReactNode; version?: string }
+export type Platform = 'web' | 'ios' | 'android'
+export type HybridSdk = 'reactNative' | 'flutter' | 'kmp'
 
-type SupportedPlatform = 'android' | 'ios' | 'flutter' | 'web' | 'reactNative' | 'kmp'
-export type PlatformSupportConfig = Partial<Record<SupportedPlatform, PlatformSupport>>
+type SdkSupportConfig = { note?: ReactNode; version?: string }
+
+export type SdkSupport = false | SdkSupportConfig
+
+export type HybridSdkSupport = Partial<Record<HybridSdk, SdkSupport>>
+
+/** `version` and `note` describe the platform's native SDK; `hybridSdks` are the SDKs that wrap it. */
+export type PlatformSupport = false | (SdkSupportConfig & { hybridSdks?: HybridSdkSupport })
+
+export type PlatformSupportConfig = Partial<Record<Platform, PlatformSupport>>
+
+export type SupportStatus = 'supported' | 'caveat' | 'unsupported'
