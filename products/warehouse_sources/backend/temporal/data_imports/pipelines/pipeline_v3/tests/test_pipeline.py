@@ -26,6 +26,9 @@ from posthog.temporal.common.shutdown import ShutdownMonitor, WorkerShuttingDown
 from products.warehouse_sources.backend.models import external_data_schema as schema_models
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager import CONSOLIDATED_WRITE_MODE
+from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
+    IncrementalHistoryUnavailableError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract import (
     finalize_desc_sort_incremental_value,
     handle_reset_or_full_refresh,
@@ -60,7 +63,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     LanedPipelineV3,
     _LaneWriter,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
+    ReplaceScopeRef,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import (
     PipelineV3,
     StagedSchemeWithoutResetError,
@@ -3507,12 +3514,14 @@ class TestSourcePreemption:
             ),
             pytest.param(True, False, True, None, True, True, (False, "webhook"), id="webhook"),
             pytest.param(False, True, True, None, True, True, (False, "multiple_tables"), id="multiple_tables"),
+            # The history staging spans the run, so another worker cannot pick it up halfway.
+            pytest.param(False, "history", True, None, True, True, (False, "multiple_tables"), id="history"),
         ],
     )
     def test_only_a_run_that_another_worker_can_continue_is_preempted(
         self,
         is_webhook: bool,
-        lanes: bool,
+        lanes: bool | str,
         resumable: bool,
         checkpoint: str | None,
         carry_over: bool,
@@ -3521,7 +3530,10 @@ class TestSourcePreemption:
     ) -> None:
         pipeline = _make_pipeline()
         pipeline._schema = MagicMock(is_webhook=is_webhook, should_use_incremental_field=checkpoint is not None)
-        pipeline._resource = MagicMock(lanes=[MagicMock()] if lanes else None)
+        pipeline._resource = MagicMock(
+            lanes=[MagicMock()] if lanes is True else None,
+            projections=[IDENTITY_PROJECTION, SCD2_PROJECTION] if lanes == "history" else None,
+        )
         pipeline._resumable_source_manager = MagicMock() if resumable else None
         pipeline._preemption = PreemptionConfig(quiet_period_seconds=60.0, watermark_carry_over_enabled=carry_over)
         if checkpoint is not None:
@@ -3544,11 +3556,12 @@ class TestSourcePreemption:
             pytest.param(False, False, ["a", "b", "c"], "deadline", id="no_progress_rides_out_to_the_deadline"),
             pytest.param(True, False, ["a", "b"], "progress", id="progress_hands_off_at_once"),
             pytest.param(False, True, ["a", "b"], "legacy", id="laned_run_keeps_the_legacy_rule"),
+            pytest.param(False, "history", ["a", "b"], "legacy", id="history_run_keeps_the_legacy_rule"),
         ],
     )
     @pytest.mark.asyncio
     async def test_a_run_without_durable_progress_rides_out_the_shutdown(
-        self, checkpoints: bool, laned: bool, expected_ids: list[str], expected_reason: str
+        self, checkpoints: bool, laned: bool | str, expected_ids: list[str], expected_reason: str
     ) -> None:
         redis = MagicMock()
         manager = _manager()
@@ -3570,8 +3583,11 @@ class TestSourcePreemption:
             raise RuntimeError("end of the source")
 
         pipeline = _runnable_pipeline(manager, items)
-        if laned:
+        if laned is True:
             pipeline._resource.lanes = [OutputLane(name="users_cdc")]
+        elif laned == "history":
+            pipeline._resource.projections = [IDENTITY_PROJECTION, SCD2_PROJECTION]
+            pipeline._check_history_batch = MagicMock()  # type: ignore[method-assign]
         # A long quiet period keeps the preemptor out of it: the item loop makes the decision.
         switch = _with_ride_out(pipeline, clock, quiet_period_seconds=7200.0)
 
@@ -3712,3 +3728,19 @@ class TestSourcePreemption:
         staged, resume_value = events[0][1], events[-1][1]
         next_attempt = [row["n"] for row in rows if row["n"] > resume_value]
         assert sorted(set(staged) | set(next_attempt)) == [row["n"] for row in rows]
+
+
+class TestHistoryBatchCheck:
+    @pytest.mark.asyncio
+    async def test_a_batch_the_loader_cannot_stamp_fails_the_run_before_it_is_staged(self) -> None:
+        # In the loader the error would retry the batch; here it disables the schema, as on a companion job.
+        pipeline = _make_pipeline()
+        pipeline._schema = MagicMock(incremental_field="updated_at")
+        pipeline._schema.name = "orders"
+        pipeline._resource = MagicMock(projections=[IDENTITY_PROJECTION, SCD2_PROJECTION])
+        pipeline._s3_batch_writer = MagicMock()
+
+        with pytest.raises(IncrementalHistoryUnavailableError, match="orders"):
+            await pipeline._stage_batch(pa.table({"id": [1], "updated_at": [5]}), batch_index=0, row_count=1)
+
+        pipeline._s3_batch_writer.write_batch.assert_not_called()

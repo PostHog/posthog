@@ -7,7 +7,11 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import psycopg
 
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
+    ReplaceScopeRef,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
     PostgresProducer,
 )
@@ -126,6 +130,7 @@ class TestPostgresProducerSendBatch:
             partition_count=4,
             cdc_write_mode="upsert",
             cdc_table_mode="merge",
+            projections=[IDENTITY_PROJECTION, SCD2_PROJECTION],
         )
         producer.replace_scope = ReplaceScopeRef(column="_file_name", manifest_path="s3://bucket/manifest.parquet")
         batch_result = dataclasses.replace(_make_batch_result(batch_index=1), arrow_bytes=4096)
@@ -142,6 +147,8 @@ class TestPostgresProducerSendBatch:
         assert metadata["cdc_table_mode"] == "merge"
         assert metadata["replace_scope"] == {"column": "_file_name", "manifest_path": "s3://bucket/manifest.parquet"}
         assert metadata["timestamp_ns"] == 123456789
+        # Without them the loader writes the table only, and the run's history is lost.
+        assert metadata["projections"] == [IDENTITY_PROJECTION, SCD2_PROJECTION]
 
     @pytest.mark.parametrize(
         "source_type, expected_metadata",
