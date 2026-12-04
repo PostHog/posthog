@@ -104,6 +104,10 @@ const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const aeoImage = suite('cd-aeo-image.yml')
 const containerImages = suite('container-images-cd.yml')
 const PUBLIC_IMAGES_PAUSED = { CD_DEPLOY_ENABLED: 'true', PUBLIC_IMAGE_PUSH_PAUSED: 'true' }
+const dispatchExpecting = (expectedSha: string): ReturnType<typeof workflowDispatch> => {
+    const github = workflowDispatch()
+    return { ...github, event: { ...(github.event as object), inputs: { 'expected-sha': expectedSha } } }
+}
 const noWorkerChanges = {
     posthog_build: {
         check_temporal_worker_changes: pathsFilter({ nodejs: false, selfDriving: false }),
@@ -1426,7 +1430,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             runs,
         }))
     ),
-    ...['force-shared-image-channels', 'build-python-images'].flatMap((step) =>
+    ...['dispatch-releases'].flatMap((step) =>
         [
             { name: 'branch still at the built commit', current: 'true', runs: true },
             { name: 'branch moved past the built commit', current: 'false', runs: false },
@@ -1440,6 +1444,28 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 vars: PUBLIC_IMAGES_PAUSED,
                 steps: { paused_release_fanout: { 'branch-head': { outputs: { current } } } },
             },
+            runs,
+        }))
+    ),
+    ...[
+        { file: 'container-images-cd.yml', job: 'posthog_build' },
+        { file: 'cd-llm-analytics-image.yml', job: 'posthog_llm_analytics_build' },
+        { file: 'cd-aeo-image.yml', job: 'posthog_aeo_build' },
+    ].flatMap(({ file, job }) =>
+        [
+            { name: 'master push', github: push(), runs: false },
+            { name: 'plain dispatch', github: dispatchExpecting(''), runs: false },
+            {
+                name: 'dispatch at the expected commit',
+                github: dispatchExpecting(String(workflowDispatch().sha)),
+                runs: false,
+            },
+            { name: 'dispatch resolved to a newer commit', github: dispatchExpecting('f'.repeat(40)), runs: true },
+        ].map(({ name, github, runs }) => ({
+            file,
+            job,
+            step: 'expected-sha',
+            scenario: { name, github, vars: PUBLIC_IMAGES_PAUSED },
             runs,
         }))
     ),

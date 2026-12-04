@@ -41,6 +41,10 @@ on:
                 description: 'Approved seeds as a JSON object or array of objects with channel, revision and digest'
                 type: string
                 default: ''
+            expected-sha:
+                description: 'Refuse to build unless the dispatched ref still points at this commit'
+                type: string
+                default: ''
 
 # Serialize runs for the same commit so a push racing a manual re-run/dispatch can't both
 # preflight "absent" and both rebuild, moving an immutable sha-* tag to a new digest. Keyed
@@ -118,6 +122,15 @@ jobs:
             packages: write # allow push to ghcr.io
 
         steps:
+            - name: Refuse a dispatch that resolved to another commit
+              id: expected-sha
+              if: inputs.expected-sha != '' && inputs.expected-sha != github.sha
+              env:
+                  EXPECTED_SHA: ${{ inputs.expected-sha }}
+              run: |
+                  echo "::error::Dispatched for ${EXPECTED_SHA}, but the ref resolved to ${GITHUB_SHA}. That commit's own push run releases it."
+                  exit 1
+
             - name: Check out
               uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
@@ -622,6 +635,7 @@ jobs:
 
             - name: Trigger Ingestion Cloud deployment
               id: deploy-ingestion
+              continue-on-error: ${{ vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true' }}
               if: steps.check_temporal_worker_changes.outputs.nodejs == 'true' || vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
@@ -644,6 +658,7 @@ jobs:
 
             - name: Trigger Self-driving Temporal Worker Cloud deployment
               id: deploy-self-driving
+              continue-on-error: ${{ vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true' }}
               if: steps.check_temporal_worker_changes.outputs.selfDriving == 'true' || vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
@@ -1007,32 +1022,50 @@ jobs:
                   sparse-checkout: .github/shared-image-releases.yaml
                   sparse-checkout-cone-mode: false
 
-            - name: Force every shared-image channel
-              id: force-shared-image-channels
+            - name: Dispatch every fleet's release
+              id: dispatch-releases
               if: steps.branch-head.outputs.current == 'true'
               env:
                   GH_TOKEN: ${{ github.token }}
                   REF: ${{ github.ref_name }}
               run: |
-                  set -euo pipefail
-                  channels=$(yq -o=json -I=0 '.images[strenv(ECR_REPOSITORY)].channels // {} | keys | map(strenv(ECR_REPOSITORY) + "/" + .)' .github/shared-image-releases.yaml)
-                  echo "Forcing ${channels}"
-                  gh workflow run container-images-cd.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f shared-image-force="$channels"
+                  set -uo pipefail
+                  failed=()
+                  dispatch() {
+                      local workflow="$1"
+                      shift
+                      for attempt in 1 2 3; do
+                          if gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF" -f expected-sha="$GITHUB_SHA" "$@"; then
+                              echo "Dispatched ${workflow}."
+                              return 0
+                          fi
+                          echo "::warning::Dispatching ${workflow} failed on attempt ${attempt}."
+                          sleep $((attempt * 10))
+                      done
+                      failed+=("$workflow")
+                  }
 
-            - name: Build every separately built Python image
-              id: build-python-images
-              if: steps.branch-head.outputs.current == 'true'
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  REF: ${{ github.ref_name }}
-              run: |
-                  set -euo pipefail
+                  if channels=$(yq -o=json -I=0 '.images[strenv(ECR_REPOSITORY)].channels // {} | keys | map(strenv(ECR_REPOSITORY) + "/" + .)' .github/shared-image-releases.yaml); then
+                      echo "Forcing ${channels}"
+                      dispatch container-images-cd.yml -f shared-image-force="$channels"
+                  else
+                      failed+=("container-images-cd.yml (channel list)")
+                  fi
+
                   for workflow in cd-llm-analytics-image.yml cd-aeo-image.yml; do
-                      runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --json databaseId --jq length)
-                      if [ "$runs" -gt 0 ]; then
-                          echo "${workflow} already runs for ${GITHUB_SHA}."
+                      if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --json status,conclusion \
+                          --jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length'); then
+                          failed+=("$workflow (run lookup)")
                           continue
                       fi
-                      gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF"
-                      echo "Dispatched ${workflow}."
+                      if [ "$runs" -gt 0 ]; then
+                          echo "${workflow} already has a live or successful run for ${GITHUB_SHA}."
+                          continue
+                      fi
+                      dispatch "$workflow"
                   done
+
+                  if [ "${#failed[@]}" -gt 0 ]; then
+                      echo "::error::Could not release: ${failed[*]}"
+                      exit 1
+                  fi
