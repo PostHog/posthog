@@ -56,6 +56,7 @@ from ..adapters.repo_merge import RepoMergeAdapter, pull_request_dedupe_id
 from ..facade.contracts import AdapterVerdict, DocsRequest, MergeCheckReport
 from ..facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from ..facade.finished_check_hooks import FinishedDocsCheck, get_finished_docs_check_hooks
+from ..feature_flags import is_facts_writes_flag_enabled
 from ..logic import facts_limits, intake
 from ..logic.facts_github import (
     FactsMaterializeFn,
@@ -769,6 +770,7 @@ class _PrecheckClients:
     facts_gh: GitHubIntegration
     source_gh: GitHubIntegration
     diff_by_path: dict[str, str]
+    facts_writes: bool
 
 
 @frozen
@@ -786,7 +788,8 @@ def _resolve_precheck_clients(
     writer = writer_settings()
     if writer is None or writer.team_id != inputs.team_id or not writer.facts_repository:
         return None
-    if not is_derived_knowledge_enabled(Team.objects.get(id=inputs.team_id), facts_repository=writer.facts_repository):
+    team = Team.objects.get(id=inputs.team_id)
+    if not is_derived_knowledge_enabled(team, facts_repository=writer.facts_repository):
         return None
     diff_by_path = read_diff_by_path(github, change, max_diff_bytes=facts_limits.MAX_PRECHECK_DIFF_BYTES)
     if not diff_by_path:
@@ -795,7 +798,13 @@ def _resolve_precheck_clients(
     source_gh = _unwrap_github_integration(github, inputs.team_id, change.repository)
     if facts_gh is None or source_gh is None:
         return None
-    return _PrecheckClients(writer=writer, facts_gh=facts_gh, source_gh=source_gh, diff_by_path=diff_by_path)
+    return _PrecheckClients(
+        writer=writer,
+        facts_gh=facts_gh,
+        source_gh=source_gh,
+        diff_by_path=diff_by_path,
+        facts_writes=is_facts_writes_flag_enabled(team),
+    )
 
 
 def _initial_matched_products(
@@ -872,7 +881,7 @@ def _run_precheck_for_product(
             )
         )
         if not decision.needs_writer:
-            if decision.needs_facts_publish:
+            if decision.needs_facts_publish and clients.facts_writes:
                 _publish_pin_refresh_if_needed(
                     do_publish,
                     clients.facts_gh,
@@ -884,7 +893,7 @@ def _run_precheck_for_product(
                     before_files=before_files,
                 )
             return _PrecheckProductResult(decision=decision, reached_products=reached)
-        if decision.cross_product_dirty:
+        if decision.cross_product_dirty and clients.facts_writes:
             _publish_cross_product_bubble_if_needed(
                 do_publish,
                 clients.facts_gh,

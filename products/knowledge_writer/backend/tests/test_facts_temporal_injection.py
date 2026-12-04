@@ -8,6 +8,7 @@ import base64
 import asyncio
 import hashlib
 import subprocess
+import dataclasses
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
@@ -32,6 +33,7 @@ from posthog.models.integration import GitHubIntegration, Integration
 from products.knowledge_writer.backend.facade.contracts import AdapterVerdict, DocsRequest, TriagedFactsState
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
+from products.knowledge_writer.backend.feature_flags import FACTS_WRITES_FLAG
 from products.knowledge_writer.backend.logic import (
     facts_launch,
     facts_limits,
@@ -199,6 +201,12 @@ def test_launch_injects_typed_execution_state_and_skips_bundle_upload() -> None:
     assert artifacts.clone_specs[1].branch == "feat/register-seed"
     assert artifacts.state_entries[FACTS_BASE_BRANCH_STATE_KEY] == "feat/register-seed"
     assert artifacts.extra_run_state["fail_on_any_clone_failure"] is True
+
+    reader = build_derived_launch_artifacts(dataclasses.replace(cfg, facts_writes=False))
+    assert reader.state_entries == {}
+    assert "`facts query` and `facts impact`" in reader.prompt_section
+    assert not any(command in reader.prompt_section for command in ("facts bind", "facts export", "--pin"))
+    assert reader.clone_specs == artifacts.clone_specs
 
 
 def test_independent_judge_batches_register_io_to_single_load_and_save(tmp_path: Path) -> None:
@@ -595,7 +603,10 @@ def test_settle_derived_register_reads_seaweed_pointer_and_opens_pr_not_main_pus
     assert updated_ptr.settlement_status == "closed"
 
 
-def test_derived_merge_precheck_tip_bump_opens_reviewed_pr_and_submits_no_docs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("facts_writes_enabled", [True, False])
+def test_derived_merge_precheck_tip_bump_opens_reviewed_pr_and_submits_no_docs(
+    tmp_path: Path, facts_writes_enabled: bool
+) -> None:
     fake_team = SimpleNamespace(id=2)
     ws = given_workspace(tmp_path)
     orig_validator = (ws.source_dir / "src/ingest/validator.rs").read_text(encoding="utf-8")
@@ -645,7 +656,10 @@ def test_derived_merge_precheck_tip_bump_opens_reviewed_pr_and_submits_no_docs(t
     diff_map = {"src/ingest/validator.rs": "@@ -1,4 +1,5 @@\n+// trailing comment outside symbol\n"}
     with (
         patch.object(merge_workflow, "writer_settings", return_value=writer_cfg),
-        patch("products.knowledge_writer.backend.feature_flags.team_flag_state", return_value=True),
+        patch(
+            "products.knowledge_writer.backend.feature_flags.team_flag_state",
+            side_effect=lambda flag, _team: facts_writes_enabled or flag != FACTS_WRITES_FLAG,
+        ),
         patch.object(merge_workflow.Team.objects, "get", return_value=fake_team),
         patch.object(merge_workflow, "docs_github", return_value=facts_gh),
         patch.object(merge_workflow, "read_diff_by_path", return_value=diff_map),
@@ -669,6 +683,9 @@ def test_derived_merge_precheck_tip_bump_opens_reviewed_pr_and_submits_no_docs(t
         )
 
     assert finished is not None and finished.status == "no_docs"
+    if not facts_writes_enabled:
+        assert events == ["submit"]
+        return
     assert events == ["publish_pr", "submit"]
     assert published_branches == [f"knowledge-writer/facts-refresh-sample-product-{new_sha[:12]}"]
 
