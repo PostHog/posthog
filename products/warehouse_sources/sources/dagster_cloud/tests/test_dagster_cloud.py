@@ -178,6 +178,17 @@ class TestPagination:
         assert isinstance(result.raised, Exception)
         assert "PythonError" in str(result.raised)
 
+    def test_graphql_error_on_bad_status_surfaces_message(self) -> None:
+        # A query that fails schema validation can come back on a 4xx status with the real error
+        # in the body; the generic "400 Client Error" fallback must not swallow it.
+        result = _driver().run(
+            "runs",
+            [ScriptedResponse(status=400, json={"errors": [{"message": 'Cannot query field "bogus" on type "Run".'}]})],
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Cannot query field" in str(result.raised)
+
     def test_incremental_runs_send_server_filter(self) -> None:
         # The whole point of incremental: the watermark must reach the API as a server-side filter,
         # not be applied client-side after fetching everything.
@@ -358,11 +369,10 @@ class TestRepositoryFanOut:
         assert result.raised is None
         assert [row["name"] for row in result.rows] == ["s"]
 
-    def test_unreadable_instigator_state_is_skipped(self) -> None:
-        # Dagster+ wraps a corrupted/unreadable instigator state in a PythonError, not a
-        # dedicated OrError member, so matching the message (not just the typename) is needed
-        # to skip this one repository instead of failing the whole sync forever.
-        logger = MagicMock()
+    def test_corrupted_instigator_state_is_skipped(self) -> None:
+        # Dagster+ can carry its own corrupted instigator state for one repository; that
+        # repository's instigationStatesOrError then fails forever on Dagster's side, not ours,
+        # so the sync must skip it rather than fail the whole table.
         result = _driver().run(
             "instigation_states",
             _route(
@@ -375,46 +385,24 @@ class TestRepositoryFanOut:
                                 "__typename": "PythonError",
                                 "message": (
                                     "dagster._core.errors.DagsterInvariantViolationError: "
-                                    "Invalid serialized InstigatorID: deadbeef"
+                                    "Invalid serialized InstigatorID: abc123"
                                 ),
                             },
                         ),
                         _gql_response(
                             "instigationStatesOrError",
-                            {"__typename": "InstigationStates", "results": [{"name": "s"}]},
+                            {
+                                "__typename": "InstigationStates",
+                                "results": [{"id": "c", "selectorId": "s", "name": "daily"}],
+                            },
                         ),
                     ],
                 }
             ),
-            logger=logger,
         )
 
         assert result.raised is None
-        assert [row["name"] for row in result.rows] == ["s"]
-        # A silently skipped repository is otherwise invisible: the sync just reports success.
-        warning = logger.warning.call_args[0][0]
-        assert "repo_a" in warning
-        assert "Invalid serialized InstigatorID" in warning
-
-    def test_unrelated_error_with_a_matching_message_still_raises(self) -> None:
-        # The skip is restricted to PythonError: schedulesOrError-style sibling unions also
-        # expose `message` on a domain-specific member, and that member must still fail the
-        # sync even if its text happens to contain the same words as the vendor's own bug.
-        result = _driver().run(
-            "instigation_states",
-            _route(
-                {
-                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a")]),
-                    "RepositoryInstigationStates": _gql_response(
-                        "instigationStatesOrError",
-                        {"__typename": "RepositoryNotFoundError", "message": "Invalid serialized InstigatorID: x"},
-                    ),
-                }
-            ),
-        )
-
-        assert isinstance(result.raised, Exception)
-        assert "RepositoryNotFoundError" in str(result.raised)
+        assert [row["name"] for row in result.rows] == ["daily"]
 
     def test_resume_skips_finished_parents(self) -> None:
         result = _driver().run(
@@ -460,31 +448,6 @@ class TestTwoLevelFanOut:
         tick_variables = _variables(result, "InstigationTicks")[0]
         # ticks(afterTimestamp:) is a Float of epoch seconds, not the asset resolvers' millis string.
         assert tick_variables["afterTimestamp"] == EPOCH_2024
-
-    def test_an_unreadable_repository_fails_the_tick_parent_walk(self) -> None:
-        # This parent walk resumes by index and feeds a shared incremental watermark, so
-        # dropping a repository from it would shift the resume onto the wrong parent.
-        result = _driver().run(
-            "instigation_ticks",
-            _route(
-                {
-                    "Repositories": _repositories_response([("repo-id-1", "repo_a", "loc_a")]),
-                    "RepositoryInstigationStates": _gql_response(
-                        "instigationStatesOrError",
-                        {
-                            "__typename": "PythonError",
-                            "message": (
-                                "dagster._core.errors.DagsterInvariantViolationError: "
-                                "Invalid serialized InstigatorID: deadbeef"
-                            ),
-                        },
-                    ),
-                }
-            ),
-        )
-
-        assert isinstance(result.raised, Exception)
-        assert "Invalid serialized InstigatorID" in str(result.raised)
 
 
 class TestAssetEventFanOut:

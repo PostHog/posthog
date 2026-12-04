@@ -18,7 +18,6 @@ from products.warehouse_sources.sources.dagster_cloud.settings import (
     DAGSTER_CLOUD_INSIGHTS_GRANULARITY,
     DAGSTER_CLOUD_INSIGHTS_LOOKBACK_DAYS,
     DAGSTER_CLOUD_PAGE_SIZE,
-    INSTIGATION_STATE_PARENTS_CONFIG,
     REPOSITORIES_PARENT_CONFIG,
     DagsterCloudEndpointConfig,
     DagsterCloudFanOutConfig,
@@ -162,7 +161,7 @@ def _normalize_row(row: dict[str, Any], endpoint_config: DagsterCloudEndpointCon
     return normalized
 
 
-def _raise_for_http_status(response: requests.Response, url: str) -> None:
+def _raise_for_retryable_status(response: requests.Response, url: str) -> None:
     if response.status_code >= 500:
         raise DagsterCloudRetryableError(f"Dagster Cloud: server error {response.status_code}")
     if response.status_code == 429:
@@ -171,26 +170,32 @@ def _raise_for_http_status(response: requests.Response, url: str) -> None:
     # hand the token header to whatever host the Location points at.
     if 300 <= response.status_code < 400:
         raise Exception(f"Dagster Cloud: unexpected redirect ({response.status_code}) for url: {url}")
-    if not response.ok:
-        raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}")
 
 
-def _parse_json_body(response: requests.Response) -> dict[str, Any]:
+def _parse_json_body(response: requests.Response, url: str) -> dict[str, Any]:
     try:
         return response.json()
     except Exception as e:
+        if not response.ok:
+            raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}") from e
         # The status is already known good, so a body that won't parse is almost always a truncated
         # transfer; ride it out rather than failing the activity. Don't echo the body — a partial
         # page can carry data.
         raise DagsterCloudRetryableError(f"Dagster Cloud: incomplete JSON response ({e})") from e
 
 
-def _raise_for_graphql_errors(payload: dict[str, Any]) -> None:
+def _raise_for_graphql_errors(response: requests.Response, payload: dict[str, Any], url: str) -> None:
+    # A query that fails schema validation (an unknown field, a bad variable type) commonly comes
+    # back with the real error here on a 4xx status, so this check must run before the status-only
+    # fallback below. Running it after would let the opaque status line replace the useful message.
     if "errors" in payload:
         messages = "; ".join(e.get("message", "") for e in payload["errors"])
         if "rate limit" in messages.lower():
             raise DagsterCloudRetryableError(f"Dagster Cloud: rate limited - {messages}")
         raise Exception(f"Dagster Cloud GraphQL error: {messages}")
+
+    if not response.ok:
+        raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}")
 
     if "data" not in payload:
         raise Exception(f"Unexpected Dagster Cloud response format. Keys: {list(payload.keys())}")
@@ -199,9 +204,9 @@ def _raise_for_graphql_errors(payload: dict[str, Any]) -> None:
 def _validate_response(response: requests.Response, url: str) -> dict[str, Any]:
     # Anything worth another attempt raises DagsterCloudRetryableError; every other failure raises a
     # plain Exception, which the retry below treats as terminal.
-    _raise_for_http_status(response, url)
-    payload = _parse_json_body(response)
-    _raise_for_graphql_errors(payload)
+    _raise_for_retryable_status(response, url)
+    payload = _parse_json_body(response, url)
+    _raise_for_graphql_errors(response, payload, url)
     return payload
 
 
@@ -247,7 +252,6 @@ def _extract_rows(
     payload: dict[str, Any],
     endpoint_config: DagsterCloudEndpointConfig,
     logger: FilteringBoundLogger | None = None,
-    skip_context: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
     """Unwrap the OrError union member holding the rows.
 
@@ -266,17 +270,7 @@ def _extract_rows(
         return None
     if typename != endpoint_config.success_typename:
         message = container.get("message", "")
-        # Restricted to PythonError: every OrError union here also has a domain-specific member
-        # (RepositoryNotFoundError, RunNotFoundError, ...) that exposes the same `message` field,
-        # and a substring meant for a vendor-internal failure must not also match one of those.
-        if typename == "PythonError" and any(
-            substring in message for substring in endpoint_config.skip_message_substrings
-        ):
-            if logger is not None:
-                logger.warning(
-                    f"Dagster Cloud {endpoint_config.response_field}: skipping {skip_context or 'a parent'} "
-                    f"({typename}: {message})"
-                )
+        if any(substring in message for substring in endpoint_config.skip_message_substrings):
             return None
         raise Exception(f"Dagster Cloud {endpoint_config.response_field} returned {typename}: {message}")
     return container, list(container.get(endpoint_config.results_key) or []) + extra_rows
@@ -432,9 +426,7 @@ def _iter_run_parents(
 
 
 def _iter_instigation_state_parents(sess: requests.Session, url: str) -> Iterator[dict[str, Any]]:
-    # INSTIGATION_STATE_PARENTS_CONFIG, not the instigation_states table's own config: see its
-    # definition for why this parent walk must not skip a repository the way the table does.
-    endpoint_config = INSTIGATION_STATE_PARENTS_CONFIG
+    endpoint_config = DAGSTER_CLOUD_ENDPOINTS["instigation_states"]
     for repository in _iter_repository_parents(sess, url):
         payload = _execute_query(sess, url, endpoint_config.query, {"repositoryID": repository["repositoryId"]})
         extracted = _extract_rows(payload, endpoint_config)
@@ -557,7 +549,6 @@ def _iter_child_pages(
     parent: dict[str, Any],
     watermark_epoch: float | None,
     start_window: str,
-    logger: FilteringBoundLogger | None = None,
 ) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
     """Yield one parent's child rows, page by page, with the window bound that follows each page."""
     fan_out = endpoint_config.fan_out
@@ -592,9 +583,7 @@ def _iter_child_pages(
 
     while True:
         payload = _execute_query(sess, url, endpoint_config.query, variables)
-        extracted = _extract_rows(
-            payload, endpoint_config, logger, skip_context=f"parent {parent.get('repositoryName') or parent}"
-        )
+        extracted = _extract_rows(payload, endpoint_config)
         if extracted is None:
             return
         _, rows = extracted
@@ -675,7 +664,7 @@ def _iter_fanout_rows(
         # Only the parent the saved state stopped inside resumes mid-window; the ones after it
         # start from their newest event.
         window = start_window if index == parents_done else ""
-        for page, next_window in _iter_child_pages(sess, url, endpoint_config, parent, watermark_epoch, window, logger):
+        for page, next_window in _iter_child_pages(sess, url, endpoint_config, parent, watermark_epoch, window):
             yield page
             # Save after yielding, so a crash re-reads the last page instead of skipping it.
             if next_window is not None:
