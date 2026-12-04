@@ -132,6 +132,7 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
             ("last send failed", {"job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
             ("last send stopped", {"job": "cancelled"}, BroadcastCheck.LAST_SEND_FAILED),
             ("resend failed after a send", {"later_job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
+            ("older send still queued", {"job": "queued", "later_job": "completed"}, BroadcastCheck.STILL_SENDING),
             # The newer send queues its own check once it settles, and may still settle failed.
             ("newer send not settled yet", {"newer_job": "completed"}, BroadcastCheck.NEWER_SEND),
             ("last occurrence claimed half an hour ago", {"recent_schedule": True}, BroadcastCheck.RECENTLY_CHANGED),
@@ -190,7 +191,7 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
 
         self.count_mock.side_effect = start_a_run
 
-        assert self._check(flow) == BroadcastCheck.MORE_TO_SEND
+        assert self._check(flow) == BroadcastCheck.NEWER_SEND
         flow.refresh_from_db()
         assert flow.status == HogFlow.State.ACTIVE
 
@@ -228,6 +229,23 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
             )
         else:
             enqueue.assert_not_called()
+
+    def test_a_broker_error_fails_the_settle_before_the_status_write(self) -> None:
+        flow = self._broadcast(job="completed")
+        job = HogFlowBatchJob.objects.get(hog_flow=flow)
+
+        with (
+            patch(
+                f"{OUTCOME}.fetch_batch_run_send_counts",
+                return_value=BatchRunSendCounts(started=2, finished=2, errored=1),
+            ),
+            patch.object(archive_broadcast_when_finished, "apply_async", side_effect=ConnectionError()),
+            self.assertRaises(ConnectionError),
+        ):
+            settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
+
+        job.refresh_from_db()
+        assert job.status == "completed"
 
     def test_the_check_retries_while_sends_are_queued_then_gives_up(self) -> None:
         flow = self._broadcast()
@@ -276,3 +294,80 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
         assert response.json()["archived_as_sent"] is False
         flow.refresh_from_db()
         assert (flow.status, flow.archived_as_sent) == (status, False)
+
+
+class TestRetryRestoresArchivedBroadcast(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.reload = patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+        self.reload.start()
+        self.addCleanup(self.reload.stop)
+        self.rerun = patch("products.workflows.backend.presentation.views.hog_flow.rerun_hog_invocations")
+        self.rerun_mock = self.rerun.start()
+        self.rerun_mock.return_value = MagicMock(status_code=200, json=lambda: {"queued_count": 1, "skipped_count": 0})
+        self.addCleanup(self.rerun.stop)
+        self.dispatch = patch(
+            "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+        )
+        self.dispatch.start()
+        self.addCleanup(self.dispatch.stop)
+
+    def _archived_broadcast(self, archived_as_sent: bool) -> tuple[HogFlow, HogFlowBatchJob]:
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Spring sale",
+            status=HogFlow.State.ARCHIVED,
+            disabled_from_active=True,
+            archived_as_sent=archived_as_sent,
+            origin_product="broadcasts",
+            trigger=TRIGGER["config"],
+            actions=[TRIGGER, EMAIL, EXIT],
+        )
+        [job] = HogFlowBatchJob.objects.bulk_create(
+            [HogFlowBatchJob(team=self.team, hog_flow=flow, status="partially_failed")]
+        )
+        return flow, job
+
+    def _retry(self, flow: HogFlow, endpoint: str) -> Any:
+        body = (
+            {"filter": {"window_start": "2026-10-13T00:00:00Z", "window_end": "2026-10-14T00:00:00Z"}}
+            if endpoint == "rerun"
+            else {}
+        )
+        with patch.object(archive_broadcast_when_finished, "apply_async") as enqueue:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}/{endpoint}/", body, format="json"
+            )
+        return response, enqueue
+
+    @parameterized.expand([("rerun",), ("batch_jobs",)])
+    def test_a_retry_makes_a_broadcast_archived_after_its_send_active_again(self, endpoint: str) -> None:
+        flow, job = self._archived_broadcast(archived_as_sent=True)
+
+        response, enqueue = self._retry(flow, endpoint)
+
+        assert response.status_code == 200, response.json()
+        flow.refresh_from_db()
+        assert (flow.status, flow.archived_as_sent, flow.disabled_from_active) == (HogFlow.State.ACTIVE, False, False)
+        # The check archives it again once the retried sends leave the job queue.
+        enqueue.assert_called_once_with(
+            args=(self.team.id, str(flow.id), str(job.id)), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
+        )
+        entry = ActivityLog.objects.filter(scope="HogFlow", item_id=str(flow.id), activity="updated").get()
+        assert entry.user == self.user
+        if endpoint == "rerun":
+            self.rerun_mock.assert_called_once()
+        else:
+            assert HogFlowBatchJob.objects.filter(hog_flow=flow).count() == 2
+
+    @parameterized.expand([("rerun", 200), ("batch_jobs", 400)])
+    def test_a_retry_leaves_a_broadcast_a_person_archived_archived(self, endpoint: str, status_code: int) -> None:
+        flow, _job = self._archived_broadcast(archived_as_sent=False)
+
+        response, enqueue = self._retry(flow, endpoint)
+
+        assert response.status_code == status_code, response.json()
+        flow.refresh_from_db()
+        assert (flow.status, flow.archived_as_sent) == (HogFlow.State.ARCHIVED, False)
+        enqueue.assert_not_called()
+        assert HogFlowBatchJob.objects.filter(hog_flow=flow).count() == 1

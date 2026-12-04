@@ -2780,6 +2780,9 @@ export const HogFlowsPublishCreateBody = /* @__PURE__ */ zod.object({
  *
  * Because rerun replays historical event/person/group data, it requires
  * `person:read` and `group:read` on top of `hog_flow:write`.
+ *
+ * A broadcast that was archived automatically after its send is made
+ * active again first, so the retried invocations run.
  */
 export const hogFlowsRerunCreateBodyFilterOneErrorMessageContainsMax = 200
 

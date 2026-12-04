@@ -122,14 +122,18 @@ def _database_check(team_id: int, hog_flow_id: UUID, now: datetime, batch_job_id
     if schedules.filter(status__in=OPEN_SCHEDULE_STATES).exists():
         return BroadcastCheck.MORE_TO_SEND
     batch_jobs = HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=hog_flow_id)
-    if batch_jobs.filter(status__in=UNFINISHED_BATCH_JOB_STATES).exists():
-        return BroadcastCheck.MORE_TO_SEND
     latest = batch_jobs.order_by("-created_at").values_list("id", "status").first()
     if latest is None:
         return BroadcastCheck.NEVER_SENT
     latest_id, latest_status = latest
     if batch_job_id is not None and latest_id != batch_job_id:
         return BroadcastCheck.NEWER_SEND
+    if batch_jobs.filter(status__in=UNFINISHED_BATCH_JOB_STATES).exists():
+        # When only an older run is unfinished, the check for the latest send must keep checking. The older
+        # run's own check stops at NEWER_SEND, so no other check would archive the broadcast.
+        if batch_job_id is not None and latest_status not in UNFINISHED_BATCH_JOB_STATES:
+            return BroadcastCheck.STILL_SENDING
+        return BroadcastCheck.MORE_TO_SEND
     if latest_status not in SENT_BATCH_JOB_STATES:
         return BroadcastCheck.LAST_SEND_FAILED
     quiet_since = now - QUIET_PERIOD
@@ -248,3 +252,49 @@ def archive_finished_broadcasts(*, team_ids: Collection[int] | None, apply: bool
                     logger.exception("finished_broadcast_archive_failed", team_id=team.id, hog_flow_id=str(hog_flow_id))
                     results[BroadcastCheck.FAILED] += 1
     return results
+
+
+def restore_broadcast_archived_as_sent(*, actor: WorkflowActor, hog_flow_id: UUID) -> bool:
+    """Make a broadcast that the system archived after its send active again, so that a retry or a new run
+    of it sends. The workers cancel any run of a workflow that is not active. A broadcast that a person
+    archived stays archived. Returns True when the broadcast was restored."""
+    before: dict[str, object] = {}
+
+    def restore_under_lock(_locked: WorkflowEditState) -> dict[str, Any] | None:
+        nonlocal before
+        row = HogFlow.objects.get(team_id=actor.team_id, pk=hog_flow_id)
+        if row.status != HogFlow.State.ARCHIVED or not row.archived_as_sent:
+            return None
+        before = field_values(row)
+        return {"status": HogFlow.State.ACTIVE}
+
+    after = save_validated_workflow(team_id=actor.team_id, hog_flow_id=hog_flow_id, validate=restore_under_lock)
+    if after is None:
+        return False
+    log_workflow_activity(
+        actor=actor,
+        workflow_id=hog_flow_id,
+        name=after.name,
+        activity="updated",
+        previous=before,
+        current=field_values(after),
+    )
+    logger.info("finished_broadcast_restored", team_id=actor.team_id, hog_flow_id=str(hog_flow_id))
+    latest_batch_job_id = (
+        HogFlowBatchJob.objects.filter(team_id=actor.team_id, hog_flow_id=hog_flow_id)
+        .order_by("-created_at")
+        .values_list("id", flat=True)
+        .first()
+    )
+    if latest_batch_job_id is not None:
+        from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
+            schedule_broadcast_archive_check,
+        )
+
+        # The restore moved updated_at, so this check waits out the quiet period, and then it waits while the
+        # job queue holds a run of the broadcast. It archives the broadcast again once the retried sends finish,
+        # or when the retry never reached the job queue. A new run makes it stop at NEWER_SEND.
+        schedule_broadcast_archive_check(
+            team_id=actor.team_id, hog_flow_id=str(hog_flow_id), batch_job_id=str(latest_batch_job_id)
+        )
+    return True

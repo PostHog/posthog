@@ -121,9 +121,10 @@ def schedule_batch_run_settle(*, team_id: int, batch_job_id: str) -> None:
 
 # The first check runs 20 minutes after the run settles, past the quiet period of its own status write, so a
 # normal send is archived on it. Later checks back off to the maximum interval and give up after about a week.
+# Jitter picks each wait between zero and the backoff, so the retry budget assumes half the maximum interval.
 BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS = 20 * 60
 BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS = 30 * 60
-BROADCAST_ARCHIVE_MAX_RETRIES = 7 * 24 * 2
+BROADCAST_ARCHIVE_MAX_RETRIES = 7 * 24 * 4
 
 
 class BroadcastStillSending(Exception):
@@ -140,7 +141,8 @@ class BroadcastStillSending(Exception):
     autoretry_for=(Exception,),
     retry_backoff=60,
     retry_backoff_max=BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS,
-    retry_jitter=False,
+    # Spreads the retries of broadcasts that settled together, so they don't ask for the job queue count at once.
+    retry_jitter=True,
     max_retries=BROADCAST_ARCHIVE_MAX_RETRIES,
 )
 @skip_team_scope_audit

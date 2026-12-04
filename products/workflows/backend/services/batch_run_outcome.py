@@ -9,8 +9,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
-
 import structlog
 from prometheus_client import Counter
 
@@ -149,17 +147,19 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             finished=counts.finished,
             errored=counts.errored,
         )
-    written = True
+    if outcome != HogFlowBatchJobState.FAILED:
+        # Queued before the status write, so a broker error fails this settle and its retry queues the check
+        # again. After the write, a retry stops at the status guard above and the check would be lost. A
+        # second check from a retry is harmless, because each check reads the state and writes conditionally.
+        _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=job.id)
     if outcome != HogFlowBatchJobState.COMPLETED:
         # Conditional, so a status that something else wrote since the read above wins.
-        written = set_batch_job_status(
+        set_batch_job_status(
             team_id=team_id,
             batch_job_id=job.id,
             status=outcome,
             from_statuses=[HogFlowBatchJobState.COMPLETED],
         )
-    if written and outcome != HogFlowBatchJobState.FAILED:
-        _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=job.id)
     return True
 
 
@@ -177,9 +177,4 @@ def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> No
         schedule_broadcast_archive_check,
     )
 
-    transaction.on_commit(
-        lambda: schedule_broadcast_archive_check(
-            team_id=team_id, hog_flow_id=str(hog_flow_id), batch_job_id=str(batch_job_id)
-        ),
-        robust=True,
-    )
+    schedule_broadcast_archive_check(team_id=team_id, hog_flow_id=str(hog_flow_id), batch_job_id=str(batch_job_id))

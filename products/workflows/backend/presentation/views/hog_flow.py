@@ -190,6 +190,7 @@ from products.workflows.backend.facade.batch_jobs import (
     list_batch_jobs,
     rate_limit_change_unpaces_batch,
     request_audience_snapshot,
+    restore_broadcast_archived_as_sent,
     set_batch_job_status,
 )
 from products.workflows.backend.facade.blast_radius import (
@@ -6531,11 +6532,18 @@ class HogFlowViewSet(
 
         Because rerun replays historical event/person/group data, it requires
         `person:read` and `group:read` on top of `hog_flow:write`.
+
+        A broadcast that was archived automatically after its send is made
+        active again first, so the retried invocations run.
         """
         hog_flow = self._workflow_ref()
         serializer = HogInvocationRerunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        if hog_flow.archived_as_sent:
+            # Committed before the rerun reaches the job queue, so the workers load the broadcast as active and
+            # run the retried invocations instead of canceling them.
+            restore_broadcast_archived_as_sent(actor=self._activity_actor(), hog_flow_id=hog_flow.id)
 
         # `serializer.data` runs `to_representation`, which converts the
         # `DateTimeField`s on `filter.window_start` / `filter.window_end` to
@@ -8764,7 +8772,7 @@ class HogFlowViewSet(
             # A batch run sends real messages, so only fire for an enabled workflow. The scheduler applies the
             # same gate (see internal_process_due_schedules) and the UI disables the manual trigger for non-active
             # workflows; enforce it here too so API/MCP callers can't start a run the consumer would only drop.
-            if hog_flow.status != HogFlowState.ACTIVE:
+            if hog_flow.status != HogFlowState.ACTIVE and not hog_flow.archived_as_sent:
                 raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
 
             # A batch run is an irreversible mass send: interactive agent surfaces must prove they
@@ -8786,6 +8794,10 @@ class HogFlowViewSet(
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
 
+            if hog_flow.archived_as_sent:
+                # Committed before the job is saved, because saving it dispatches the run to the workers, and
+                # they cancel a run of a workflow that is not active.
+                restore_broadcast_archived_as_sent(actor=self._activity_actor(), hog_flow_id=hog_flow.id)
             batch_job_id = UUIDT()
 
             def log_start() -> None:
