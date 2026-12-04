@@ -26,6 +26,7 @@ export interface CdpBillableInvocation {
 export class CdpUsageReporterService {
     private batch: UsageRecordBatch
     private timer: NodeJS.Timeout | null = null
+    private inFlight = new Set<Promise<void>>()
 
     constructor(
         client: UsageIngestionClient | null,
@@ -51,19 +52,30 @@ export class CdpUsageReporterService {
 
     /** For a consumer that is stopping: keeps flushing until nothing is left in memory. */
     async shutdown(): Promise<void> {
-        await this.send(() => this.batch.drain())
+        do {
+            await this.send(() => this.batch.drain())
+            if (this.inFlight.size > 0) {
+                await Promise.all([...this.inFlight])
+            }
+        } while (this.batch.size > 0 || this.inFlight.size > 0)
     }
 
-    private async send(sendBatch: () => Promise<unknown>): Promise<void> {
+    private send(sendBatch: () => Promise<unknown>): Promise<void> {
         if (this.timer) {
             clearTimeout(this.timer)
             this.timer = null
         }
-        try {
-            await sendBatch()
-        } catch (error) {
-            logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
-        }
+        const task: Promise<void> = (async () => {
+            try {
+                await sendBatch()
+            } catch (error) {
+                logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
+            }
+        })().finally(() => {
+            this.inFlight.delete(task)
+        })
+        this.inFlight.add(task)
+        return task
     }
 
     private scheduleFlush(): void {

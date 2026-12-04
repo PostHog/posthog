@@ -39,7 +39,7 @@ import {
     getEmailQueuePriority,
     getEmailQueuePriorityClass,
 } from './messaging/email-priority'
-import { EmailService } from './messaging/email.service'
+import { EmailSendFence, EmailService } from './messaging/email.service'
 import { PushNotificationService } from './messaging/push-notification.service'
 import { RecipientTokensService, preferencesTokenSourceForInvocation } from './messaging/recipient-tokens.service'
 import {
@@ -85,6 +85,7 @@ export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
     // unworked), and messaging channels skip metrics/assets so a test doesn't pollute the workflow's
     // Metrics and Assets tabs.
     isTest?: boolean
+    emailSendFence?: EmailSendFence
 }
 
 /**
@@ -195,7 +196,13 @@ export class HogExecutorAsyncService {
                             nextInvocation.queuePriority = getEmailQueuePriority(nextInvocation.hogFunction.metadata)
                         }
                         // isTest is forwarded so a test send stays out of the email's engagement tracking.
-                        result = await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false)
+                        result = await this.deps.emailService.executeSendEmail(
+                            nextInvocation,
+                            options?.isTest ?? false,
+                            {
+                                sendFence: options?.emailSendFence,
+                            }
+                        )
                     }
                 } else {
                     throw new Error(`Unknown queue type: ${queueParamsType}`)

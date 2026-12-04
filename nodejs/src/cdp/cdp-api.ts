@@ -54,6 +54,7 @@ import {
 import { EmailStep, filesWorkflowShape } from './services/hogflows/files-workflow-shape'
 import { HogFlowExecutorService, createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
+import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { hogFlowPersonLookup, loadHogFlowPerson } from './services/hogflows/hogflow-person'
 import { HOG_FLOW_QUOTA_LIMITED_MESSAGE } from './services/hogflows/hogflow-quota-limiting'
@@ -169,6 +170,7 @@ import {
     findLiquidTemplateError,
 } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
+import { settleAllThenThrowFirst } from './utils/settle-all'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Code send fields that each team gets only once its email workers can send them.
@@ -399,6 +401,7 @@ export class CdpApi {
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
+    private hogFlowInvocationRunner: HogFlowInvocationRunner
     private hogFlowFunctionsService: HogFlowFunctionsService
     private hogWatcher: HogWatcherService
     private hogWatcherMirror: HogWatcherService
@@ -456,6 +459,7 @@ export class CdpApi {
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
+        this.hogFlowInvocationRunner = services.hogFlowInvocationRunner
         this.hogFlowFunctionsService = services.hogFlowFunctionsService
         this.nativeDestinationExecutorService = services.nativeDestinationExecutorService
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
@@ -584,10 +588,11 @@ export class CdpApi {
 
     async stop(): Promise<void> {
         // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
-        await Promise.all([
+        await settleAllThenThrowFirst([
             this.cdpSourceWebhooksConsumer.stop(),
             this.batchExportHogFunctionService.stop(),
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
+            this.hogFlowInvocationRunner.drainUsage(),
             this.invocationResultsService.stop(),
         ])
     }

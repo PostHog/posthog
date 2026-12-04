@@ -1,4 +1,5 @@
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { countPendingTrigger, hasLeftFrequencyCapHold } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import {
     HogFlowPersonLookup,
     hogFlowPersonLookup,
@@ -55,7 +56,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
     ): Promise<CyclotronJobInvocationResult[]> {
         const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
-        const executed = await Promise.all(loadedInvocations.map((item) => this.hogFlowExecutor.execute(item)))
+        const executed = await Promise.all(
+            loadedInvocations.map((item) => this.hogFlowInvocationRunner.executeInBatch(item))
+        )
         const results = [...canceledResults, ...executed]
         await this.releaseLeftFrequencyCapHolds(heldLines, results)
         results.forEach(countPendingTrigger)
@@ -69,11 +72,8 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const resultsById = new Map(results.map((result) => [result.invocation.id, result]))
         await Promise.all(
             [...heldLines].map(async ([id, { teamId, line }]) => {
-                const result = resultsById.get(id)
-                const lineNow = (result?.invocation.state as HogFlowInvocationContext | undefined)?.currentAction
-                    ?.frequencyCapHoldLine
                 // A run dropped while loading has no result and leaves its step too.
-                if (!result || result.finished || lineNow?.member !== line.member || lineNow.key !== line.key) {
+                if (hasLeftFrequencyCapHold(line, resultsById.get(id))) {
                     await this.recipientPreferencesService.releaseFrequencyCapHold(teamId, line)
                 }
             })
@@ -247,25 +247,4 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }
     }
-}
-
-// The transactional email API and the intake consumer queue runs that skip the trigger pipeline, so the worker counts
-// them as triggered when it first runs them.
-// The flag is cleared on the state that the job queue persists, so a throttled or rate-limited reschedule of the
-// same job does not count it again. A canceled run counts too, because the API accepted it.
-export function countPendingTrigger(result: CyclotronJobInvocationResult): void {
-    const state = result.invocation.state as CyclotronJobInvocationHogFlow['state'] | null | undefined
-    if (!state?.triggerMetricPending) {
-        return
-    }
-    delete state.triggerMetricPending
-    result.metrics.push({
-        team_id: result.invocation.teamId,
-        app_source_id: result.invocation.functionId,
-        metric_kind: 'other',
-        metric_name: 'triggered',
-        count: 1,
-        // A send can wait past the hour it was queued, and `conversion_by_start` files the run under that hour.
-        timestamp: result.invocation.queueCreatedAt,
-    })
 }

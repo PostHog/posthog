@@ -160,6 +160,10 @@ export function createHogFlowInvocation(
     }
 }
 
+export interface HogFlowExecuteOptions {
+    hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+}
+
 export class HogFlowExecutorService {
     private readonly actionHandlers: Record<HogFlowAction['type'], ActionHandler>
     private readonly duplicateObserver: HogFlowDuplicateObserverService | null
@@ -342,7 +346,8 @@ export class HogFlowExecutorService {
     }
 
     async execute(
-        invocation: CyclotronJobInvocationHogFlow
+        invocation: CyclotronJobInvocationHogFlow,
+        options?: HogFlowExecuteOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null = null
         const metrics: MinimalAppMetric[] = []
@@ -395,7 +400,10 @@ export class HogFlowExecutorService {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            result = await this.executeCurrentAction(nextInvocation, {
+                hogExecutorOptions: options?.hogExecutorOptions,
+                emailSentEarlierInDequeue,
+            })
             emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {

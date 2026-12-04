@@ -88,6 +88,7 @@ import {
 import {
     MessageHeader,
     SesEmail,
+    SesSendOutcome,
     SesSendOutcomeKind,
     SesSendOutcomeOf,
     SesThrottleErrorName,
@@ -541,6 +542,18 @@ export function teamEmailCapBucket(teamId: number, dailyCap: number): TeamEmailC
     }
 }
 
+export interface EmailSendFenceContext {
+    invocation: CyclotronJobInvocationHogFunction
+    messageId: string
+    send: () => Promise<SesSendOutcome>
+}
+
+export type EmailSendFence = (context: EmailSendFenceContext) => Promise<SesSendOutcome>
+
+export interface ExecuteSendEmailOptions {
+    sendFence?: EmailSendFence
+}
+
 export interface EmailServiceConfig {
     sesAccessKeyId: string
     sesSecretAccessKey: string
@@ -783,7 +796,8 @@ export class EmailService {
     // embedded in the email tells the SES webhook to skip recording metrics for test traffic.
     public async executeSendEmail(
         invocation: CyclotronJobInvocationHogFunction,
-        isTest = false
+        isTest = false,
+        options?: ExecuteSendEmailOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         if (invocation.queueParameters?.type !== 'email') {
             throw new Error('Invocation passed to sendEmail is not an email function')
@@ -950,7 +964,8 @@ export class EmailService {
                     isTest,
                     queueWait,
                     files,
-                    deadline
+                    deadline,
+                    options?.sendFence
                 )
             }
 
@@ -1663,9 +1678,11 @@ export class EmailService {
         isTest = false,
         queueWait?: EmailQueueWait,
         files: LoadedAttachment[] = [],
-        deadline?: AbortSignal
+        deadline?: AbortSignal,
+        sendFence?: EmailSendFence
     ): Promise<string> {
-        if (!this.sesTransport) {
+        const sesTransport = this.sesTransport
+        if (!sesTransport) {
             throw new Error('SES is not configured - set SES_REGION and AWS credentials')
         }
         if (!trackingEnabled && !this.sesConfig.sesUntrackedConfigurationSet) {
@@ -1813,22 +1830,33 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
-        if (queueWait) {
-            emailQueueToSendMs
-                .labels({
-                    source: queueWait.source,
-                    priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
-                    team_capped: queueWait.teamCapped ? 'true' : 'false',
-                    with_files: withFiles,
-                })
-                .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+        const sendToSes = (): Promise<SesSendOutcome> => {
+            if (queueWait) {
+                emailQueueToSendMs
+                    .labels({
+                        source: queueWait.source,
+                        priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                        team_capped: queueWait.teamCapped ? 'true' : 'false',
+                        with_files: withFiles,
+                    })
+                    .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+            }
+
+            return sesTransport.send(
+                deadline
+                    ? { email: sendEmailParams, files, deadline }
+                    : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
+            )
         }
 
-        const outcome = await this.sesTransport.send(
-            deadline
-                ? { email: sendEmailParams, files, deadline }
-                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
-        )
+        const outcome =
+            sendFence && !isTest
+                ? await sendFence({
+                      invocation: result.invocation,
+                      messageId: messageIdOf(result.invocation),
+                      send: sendToSes,
+                  })
+                : await sendToSes()
         return messageIdOrSendError(outcome, from.email)
     }
 
