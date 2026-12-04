@@ -94,12 +94,13 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 400
             assert error in str(response.json())
 
-    def test_a_clicks_test_ignores_a_leftover_goal(self):
-        graph = _with(lambda g, c: c.update(goal={"filters": [{"key": "plan"}], "window": "0d"}))
+    def test_a_clicks_test_drops_a_leftover_goal(self):
+        goal = {"events": [{"filters": {"events": 1, "bytecode": ["_H", 1, 32, "client"]}}], "window": "0d"}
         with _flag(True):
-            response = self._create(graph)
+            response = self._create(_with(lambda g, c: c.update(goal=goal)))
 
         assert response.status_code == 201, response.json()
+        assert "goal" not in HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]
 
     def test_the_web_builder_saves_a_conversion_test_before_its_goal_is_picked(self):
         with _flag(True):

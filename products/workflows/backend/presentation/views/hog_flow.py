@@ -2518,11 +2518,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
                 enabled=_ab_tests_enabled_once,
             )
-            # The goal is kept as authored, and only a conversion test reads it.
-            if (
-                data["config"].get("goal") is not None
-                and data["config"].get("metric") == HogFlowABTestMetric.CONVERSION
-            ):
+            # Only a conversion test reads a goal, so any other test stores none.
+            if data["config"].get("metric") != HogFlowABTestMetric.CONVERSION:
+                data["config"].pop("goal", None)
+            elif data["config"].get("goal") is not None:
                 goal = HogFlowConversionSerializer(data=data["config"]["goal"])
                 if not goal.is_valid():
                     raise serializers.ValidationError({"config": {"goal": goal.errors}})
