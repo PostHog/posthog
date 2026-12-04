@@ -1073,11 +1073,9 @@ services:
             file: docker-compose.base.yml
             service: seaweedfs
         container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
-        command: server -s3 -s3.port=8333 -filer -dir=/data
+        command: server -s3 -s3.port=8333 -filer -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 -s3.autoCreateBucket=false
         ports:
             - '127.0.0.1:8333:8333' # S3 API
-            - '127.0.0.1:9333:9333' # Master server
-            - '127.0.0.1:8888:8888' # SeaweedFS Filer UI
         volumes:
             - 'seaweedfs-data:/data'
 
