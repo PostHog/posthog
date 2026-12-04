@@ -118,7 +118,7 @@ async fn main() {
     // would collapse their lifecycle metrics into a single bucket in Grafana.
     let mut manager = lifecycle::Manager::builder(config.otel_service_name.as_str())
         .with_trap_signals(true)
-        .with_prestop_check(true)
+        .with_prestop_action(setup::prestop_action(&config))
         .with_health_poll_interval(Duration::from_secs(2))
         .build();
 

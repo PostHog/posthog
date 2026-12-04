@@ -406,6 +406,12 @@ pub struct Config {
     // Set env var to enable; unset to disable.
     pub http1_header_read_timeout_ms: Option<u64>,
 
+    /// Seconds to keep serving after the pre-stop file appears, while Kubernetes removes the
+    /// pod from the Service. 0 starts shutdown as soon as the file appears. Set it to the
+    /// chart's preStop sleep, because SIGTERM arrives when that sleep ends.
+    #[envconfig(default = "0")]
+    pub prestop_drain_secs: u64,
+
     // Body chunk read timeout in milliseconds. If a client stops sending data
     // for this duration mid-upload, the request is aborted with 408 to avoid
     // pointless gateway retries of stalled mobile requests that can't succeed.

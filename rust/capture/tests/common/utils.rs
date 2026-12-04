@@ -149,8 +149,9 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     ai_max_event_bytes_overrides_csv: None,
     ai_gateway_signing_secret: None,
     http1_header_read_timeout_ms: Some(5000), // 5 seconds default
-    body_chunk_read_timeout_ms: None,         // disabled by default in tests
-    body_read_chunk_size_kb: 256,             // 256KB default
+    prestop_drain_secs: 0,
+    body_chunk_read_timeout_ms: None, // disabled by default in tests
+    body_read_chunk_size_kb: 256,     // 256KB default
     continuous_profiling: ContinuousProfilingConfig::default(),
     capture_v1_max_compressed_body_bytes: None,
     capture_v1_max_decompressed_body_bytes: None,

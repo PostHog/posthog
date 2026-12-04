@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::Extension;
 use axum::{
     routing::{get, post},
@@ -356,6 +358,7 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
         .layer(DefaultBodyLimit::max(BATCH_BODY_SIZE))
         .layer(Extension(WireBodyLimit(BATCH_BODY_SIZE)));
 
+    let drain_readiness = readiness.clone();
     let status_router = Router::new()
         .route("/", get(index))
         .route(
@@ -513,6 +516,10 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
             }),
         )
         .layer(axum::middleware::from_fn(track_metrics))
+        .layer(axum::middleware::from_fn_with_state(
+            drain_readiness,
+            close_connection_unless_ready,
+        ))
         .layer(SetSensitiveRequestHeadersLayer::new([
             header::AUTHORIZATION,
             header::PROXY_AUTHORIZATION,
@@ -528,6 +535,24 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
     } else {
         router
     }
+}
+
+/// Once the pod drains, asks HTTP/1.1 clients to close the connection after this response.
+/// Their next request opens a new connection through the Service, which no longer routes to
+/// this pod. Without it, a client that pools keep-alive connections keeps sending on this pod
+/// until shutdown closes the connection under it.
+async fn close_connection_unless_ready(
+    axum::extract::State(readiness): axum::extract::State<ReadinessHandler>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    if !readiness.is_ready() {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
 }
 
 #[cfg(test)]

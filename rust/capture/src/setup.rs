@@ -48,6 +48,15 @@ pub struct LifecycleHandles {
     pub liveness: lifecycle::LivenessHandler,
 }
 
+pub fn prestop_action(config: &Config) -> lifecycle::PrestopAction {
+    match config.prestop_drain_secs {
+        0 => lifecycle::PrestopAction::Shutdown,
+        secs => lifecycle::PrestopAction::Drain {
+            max: Duration::from_secs(secs),
+        },
+    }
+}
+
 pub fn register_components(manager: &mut lifecycle::Manager, config: &Config) -> LifecycleHandles {
     let server = manager.register(
         "server",
