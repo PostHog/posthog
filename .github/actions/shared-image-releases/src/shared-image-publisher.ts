@@ -136,16 +136,13 @@ async function copyVerified(
   tag: string,
   existing?: Publication
 ): Promise<ChannelResult> {
+  if (existing) {
+    await verifyImage(registry.identity(selected.destination.registry, selected.destination.repository, digest), revision)
+    return publication(selected.key, existing, tag, digest, true)
+  }
   if (Date.now() >= bound.deadline) throw new Error(`${selected.key}: ${bound.reached}`)
-  await verifyImage(
-    existing
-      ? registry.identity(selected.destination.registry, selected.destination.repository, digest)
-      : context.sourceIdentity(selected.source, digest),
-    revision
-  )
-  if (Date.now() >= bound.deadline) throw new Error(`${selected.key}: ${bound.reached}`)
-  const publicationResult = existing ?? await registry.publish(selected.source, selected.destination, digest, tag)
-  return publication(selected.key, publicationResult, tag, digest, Boolean(existing))
+  await verifyImage(context.sourceIdentity(selected.source, digest), revision)
+  return publication(selected.key, await registry.publish(selected.source, selected.destination, digest, tag), tag, digest)
 }
 
 async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, context: ChannelContext, registry: ReleaseRegistry, bound: ChannelBound): Promise<ChannelEvaluation> {

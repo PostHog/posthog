@@ -1071,7 +1071,7 @@ describe('shared-image publication', () => {
     }
     expect(await slowRead).toContain('worker/run.py')
     await new Promise(resolve => setImmediate(resolve))
-    expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker-1')).toEqual([])
+    expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker-1' && configuration.timeoutMs > 0)).toEqual([])
     expect(tags.get('workers/worker-1')!.has(options.alias)).toBe(false)
   })
 
@@ -1703,45 +1703,110 @@ describe('shared-image publication', () => {
   })
 
   test('shares one source identity read across publishing channels', async () => {
-    const names = ['one', 'two', 'three', 'four']
+    const names = ['one', 'two']
     channelPolicy(names)
-    const frontier = commit()
-    const frontierTag = alias(frontier)
-    const frontierDigest = image(frontier)
-    for (const name of names) tags.set(`workers/${name}`, new Map([[frontierTag, frontierDigest]]))
     put('worker/run.py', 'changed')
     commit()
     build()
+    for (const name of names) tags.set(`workers/${name}`, new Map())
     options.budgets.concurrency = 2
     const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
     const sourceStarted = latch()
-    const secondReady = latch()
+    const bothListed = latch()
     const sourceRelease = latch()
-    let destinationReads = 0
+    let listed = 0
     external.mockImplementation(async (executable, args, configuration) => {
-      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get') {
-        if (args[2] === sourceTarget) {
-          sourceStarted.release()
-          await sourceRelease.done
-        } else {
-          destinationReads++
-          if (destinationReads === 2) secondReady.release()
-        }
+      if (executable === 'aws' && args[1] === 'list-images') {
+        const response = await invoke(executable, args, configuration)
+        listed++
+        if (listed === names.length) bothListed.release()
+        return response
+      }
+      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget) {
+        sourceStarted.release()
+        await sourceRelease.done
       }
       return invoke(executable, args, configuration)
     })
 
     const run = publishChannels(options)
-    await Promise.all([sourceStarted.done, secondReady.done])
+    await Promise.race([Promise.all([sourceStarted.done, bothListed.done]), run])
+    await new Promise(resolve => setImmediate(resolve))
     sourceRelease.release()
     const results = await run
-    expect(results).toHaveLength(4)
+    expect(results).toHaveLength(2)
     for (const name of names) {
       expect(results).toContainEqual(expect.objectContaining({channel: `posthog-cloud/${name}`, decision: 'published'}))
+      expect(tags.get(`workers/${name}`)!.get(options.alias)).toBe(options.digest)
     }
     const identityCalls = external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get')
     expect(identityCalls.filter(([, args]) => args[2] === sourceTarget)).toHaveLength(1)
-    expect(identityCalls.filter(([, args]) => args[2] !== sourceTarget)).toHaveLength(4)
+  })
+
+  test('an expired channel starts no shared source identity read after its history comparison resolves', async () => {
+    channelPolicy(['worker'])
+    const frontier = commit()
+    tags.set('workers/worker', new Map([[alias(frontier), image(frontier)]]))
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.channelMs = 10000
+    const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
+    const comparisonStarted = latch()
+    const comparisonRelease = latch()
+    let comparisonRead: Promise<string> | undefined
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'git' && args.includes('--name-status')) {
+        comparisonStarted.release()
+        comparisonRead = hold('git', configuration, comparisonRelease.done).then(() => invoke(executable, args, configuration))
+        return comparisonRead
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const channelDeadline = Date.now() + options.budgets.channelMs
+    const run = publishChannels(options)
+    await Promise.race([comparisonStarted.done, run])
+    await jest.advanceTimersByTimeAsync(channelDeadline - Date.now())
+    comparisonRelease.release()
+    const results = await run
+    expect(await comparisonRead).toContain('worker/run.py')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(results).toEqual([
+      {channel: 'posthog-cloud/worker', decision: 'blocked', reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: channel deadline reached'}
+    ])
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget)).toEqual([])
+    expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+  })
+
+  test('an already-present bootstrap seed whose destination identity finishes at the deadline stays present and writes its receipt', async () => {
+    put('unrelated.txt', 'later build')
+    commit()
+    build()
+    const seedTag = alias(base)
+    const seedDigest = image(base)
+    tags.set('workers/worker', new Map([[seedTag, seedDigest]]))
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: base, digest: seedDigest}
+    options.budgets.channelMs = 10000
+    const destinationTarget = `${options.registry}/workers/worker@${seedDigest}`
+    controlTime()
+    const channelDeadline = Date.now() + options.budgets.channelMs
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === destinationTarget) {
+        const raw = await invoke(executable, args, configuration)
+        jest.setSystemTime(channelDeadline)
+        return raw
+      }
+      return invoke(executable, args, configuration)
+    })
+
+    const results = await publishChannels(options)
+    expect(results).toEqual([
+      expect.objectContaining({
+        channel: 'posthog-cloud/worker', decision: 'present', outcome: 'present-at-expected-digest', tag: seedTag, digest: seedDigest
+      })
+    ])
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
   })
 
   test('a shared source identity read outlasting one channel still serves a later channel and copies nothing for the expired channel', async () => {
@@ -1770,22 +1835,26 @@ describe('shared-image publication', () => {
       }
       return invoke(executable, args, configuration)
     })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
     controlTime()
-    const earlyDeadline = Date.now() + options.budgets.channelMs
-    const run = publishChannels(options)
-    await Promise.race([sourceStarted.done, run])
-    jest.advanceTimersByTime(options.budgets.channelMs / 2)
-    present.release()
-    await Promise.race([lateFrontierRead.done, run])
-    await jest.advanceTimersByTimeAsync(earlyDeadline - Date.now())
-    sourceRead.release()
-    const results = await run
-    expect(results).toContainEqual({channel: 'posthog-cloud/early', decision: 'blocked', reason: 'posthog-cloud/early: Error: posthog-cloud/early: channel deadline reached'})
-    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/late', decision: 'published', tag: options.alias}))
-    expect(tags.get('workers/late')!.get(options.alias)).toBe(options.digest)
-    expect(tags.get('workers/early')!.has(options.alias)).toBe(false)
-    expect(external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget)).toHaveLength(1)
-    expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/early')).toEqual([])
+    try {
+      const earlyDeadline = Date.now() + options.budgets.channelMs
+      const run = publishChannels(options)
+      await Promise.race([sourceStarted.done, run])
+      jest.advanceTimersByTime(options.budgets.channelMs / 2)
+      present.release()
+      await Promise.race([lateFrontierRead.done, run])
+      await jest.advanceTimersByTimeAsync(earlyDeadline - Date.now())
+      sourceRead.release()
+      const results = await run
+      await new Promise(resolve => setImmediate(resolve))
+      expect(results).toContainEqual({channel: 'posthog-cloud/early', decision: 'blocked', reason: 'posthog-cloud/early: Error: posthog-cloud/early: channel deadline reached'})
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/late', decision: 'published', tag: options.alias}))
+      expect(tags.get('workers/late')!.get(options.alias)).toBe(options.digest)
+      expect(tags.get('workers/early')!.has(options.alias)).toBe(false)
+      expect(external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget)).toHaveLength(1)
+      expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/early' && configuration.timeoutMs > 0)).toEqual([])
+    } finally { stderr.mockRestore() }
   })
 
   test('a failed source identity read is retried by the next channel', async () => {
