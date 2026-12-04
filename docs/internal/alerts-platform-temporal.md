@@ -72,6 +72,16 @@ The editor overview lists the alert's saved and pending destinations. **Add dest
 **Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
 Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Issue description and fingerprint filters are unsupported and are not offered in the picker.
+
+The `error-tracking-platform-alerts-*` MCP tools manage platform-backed alert configurations and their direct destinations.
+These tools retain call metrics but omit argument, result, and span payload capture, including calls routed through exec.
+Native Error tracking source configurations allow at most 20 property filters and 32 KiB of compact UTF-8 JSON.
+The platform validates these limits on create and source-config updates, and the evaluator validates stored configurations before compiling their filters. Legacy HogFunction filters are unchanged.
+They use the same `platform-alerts-source-error-tracking` flag and require both alert and Error tracking API scopes.
+The Error tracking flag alone opens this source's configuration and destination APIs; the global platform or warehouse flag is not required.
+Create the configuration first, then attach Slack, Microsoft Teams, Discord, or an HTTPS webhook. Creating a configuration alone sends no notification.
+These tools keep per-issue grouping and support issue-created, reopened, and assigned triggers. They do not expose spiking, resolution, email, in-app, or incident-manager destinations.
+Legacy `error-tracking-alerts-*` tools continue to manage HogFunction notifications separately.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -650,29 +660,34 @@ The alert code does what that decision says.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
 The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
 A stored day is read only when it was built at least that many hours after it ended.
-A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
+It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
+Where `alerts-series-values-precompute` is on for the project, a partly served check still starts a comparison, because the comparison is what builds the missing days.
+That comparison records `served` and counts no buckets, because its reference already holds the stored days the check read.
+With the flag off no comparison starts, so turning the flag off stops every comparison and its build.
 A check whose range reaches today reads the day that ended at the last midnight UTC.
-That day ended less than 24 hours ago, so a value of 24 or more serves no such check.
+That day ended less than 24 hours ago, so a value of 24 or more always leaves it on events.
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
-The check can then be served until the next midnight UTC.
+The check can then be served for its whole range until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
-Do not add `event_property_filters` to `kinds` yet.
-A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
-Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
+A stored count belongs to the types of the properties its filter reads.
+After one of those types changes, the counts stored under the old type are no longer read, and a comparison builds new ones.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
-A served check is not compared.
+A check served for its whole range is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
 A check answered from the serving cache records the outcome of the check that filled the cache.
 When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
+A comparison whose stored read runs out of time records `unavailable` with the reason `query_timed_out`, like one refused for load, and is not reported as an error.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.
 Events that arrive after that build are missing from the count until the day is rebuilt.
 Events deleted after that build stay in the count until then.
-Choose `settled_hours` from how late events arrive, and keep it below 24.
+Choose `settled_hours` from how late events arrive.
+With 24 or more, a check whose range reaches today is never served for its whole range, so it is still compared.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.

@@ -981,6 +981,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'stack trace',
                     'adaptive',
                     'sampling',
+                    'auto-resolve',
+                    'inactive issues',
                 ],
             },
             {

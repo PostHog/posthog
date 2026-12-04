@@ -5512,7 +5512,7 @@ jobs:
                       --event-path /tmp/verdict/runtime/event.json \
                       > /tmp/verdict/runtime/verdict.json
                   jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
-                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20]}' \
+                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20], runtime_reasons: $runtime.reasons[:20]}' \
                       /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
 
             - name: Upload verdict
