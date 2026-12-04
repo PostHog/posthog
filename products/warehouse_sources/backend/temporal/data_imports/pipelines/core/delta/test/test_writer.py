@@ -1506,14 +1506,16 @@ class TestDeltaliteWritePath:
 
     @parameterized.expand([("false_negatives", 2), ("no_false_negatives", 0)])
     @pytest.mark.asyncio
-    async def test_forwards_pk_index_stats_to_logs_and_metrics(self, _name: str, false_negatives: int):
+    async def test_forwards_pk_index_stats_to_logs_and_metrics(self, _name: str, false_negatives: int) -> None:
         from prometheus_client import REGISTRY
 
         def sample(name: str, labels: dict[str, str] | None = None) -> float:
             return REGISTRY.get_sample_value(f"warehouse_load_deltalite_pk_index_{name}", labels or {}) or 0.0
 
         schema_id = f"sch-{_name}"
-        fn_labels = {"team_id": "2", "schema_id": schema_id}
+        false_negative_counter = "warehouse_load_deltalite_pk_index_shadow_false_negatives_total"
+        before_false_negatives = REGISTRY.get_sample_value(false_negative_counter)
+        assert before_false_negatives is not None
         before = {
             "skipped": sample("files_total", {"mode": "shadow", "decision": "skipped"}),
             "fallback": sample("fallbacks_total", {"reason": "ordinal"}),
@@ -1538,6 +1540,7 @@ class TestDeltaliteWritePath:
             await self._upsert_through_fake_deltalite(helper, stats)
 
         log_kwargs = logger.ainfo.call_args.kwargs
+        assert (log_kwargs["team_id"], log_kwargs["schema_id"]) == (2, schema_id)
         assert log_kwargs["pk_index_shadow_false_negatives"] == false_negatives
         assert log_kwargs["pk_index_fallbacks_ordinal"] == 3
         assert log_kwargs["files_index_skipped"] == 7
@@ -1546,9 +1549,7 @@ class TestDeltaliteWritePath:
         assert sample("fallbacks_total", {"reason": "ordinal"}) == before["fallback"] + 3
         assert sample("write_failures_total", {"mode": "shadow"}) == before["write_failed"] + 1
         assert sample("shadow_false_positives_total") == before["false_positives"] + 1
-        # A series per team and schema appears only on a false negative.
-        series = REGISTRY.get_sample_value("warehouse_load_deltalite_pk_index_shadow_false_negatives_total", fn_labels)
-        assert series == (false_negatives or None)
+        assert REGISTRY.get_sample_value(false_negative_counter) == before_false_negatives + false_negatives
 
     def test_unreadable_post_commit_stats_are_ignored(self):
         class UnreadableStats:

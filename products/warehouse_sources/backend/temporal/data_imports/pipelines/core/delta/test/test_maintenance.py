@@ -1,9 +1,11 @@
 import os
 import json
 import time
+import asyncio
 import datetime as dt
 import tempfile
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -58,8 +60,8 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 _MAINTENANCE_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance"
 
 
-# The classes that exercise the pk-index GC after a vacuum. Elsewhere it would open the fake table URI.
-_PK_INDEX_GC_OPT_IN_CLASSES = {"TestVacuumIfDue", "TestPkIndexGcOnARealTable"}
+# GC needs a local Delta table or a storage stub to keep tests off S3.
+_PK_INDEX_GC_OPT_IN_CLASSES = {"TestVacuumIfDue", "TestPkIndexGcOnARealTable", "TestVacuumOnARealTable"}
 
 
 @pytest.fixture(autouse=True)
@@ -1253,8 +1255,9 @@ class TestVacuumIfDue:
         warnings = [call.args[0] for call in logger.awarning.call_args_list]
         assert any(message.startswith("pk_index_gc: failed") for message in warnings) is warned
 
+    @parameterized.expand([("listing",), ("cleanup",)])
     @pytest.mark.asyncio
-    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum_or_start_another(self) -> None:
+    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum_or_start_another(self, slow_step: str) -> None:
         def due_table() -> MagicMock:
             table = MagicMock()
             table.version = MagicMock(side_effect=[150, 152])
@@ -1263,34 +1266,93 @@ class TestVacuumIfDue:
         first, second = _make_maintenance(due_table()), _make_maintenance(due_table())
         first_logger, second_logger = make_logger(), make_logger()
         first._logger, second._logger = first_logger, second_logger
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
         release = threading.Event()
+        wait_for = asyncio.wait_for
+
+        def block() -> None:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(10)
+
+        async def expire_after_start(running: asyncio.Future[dict[str, Any] | None], timeout: float) -> None:
+            await wait_for(started.wait(), timeout=5)
+            await wait_for(running, timeout=0)
+
+        def list_segments(_table: deltalake.DeltaTable) -> bool:
+            if slow_step == "listing":
+                block()
+            return True
+
+        def collect_segments(*, min_age_hours: int) -> dict[str, int]:
+            if slow_step == "cleanup":
+                block()
+            return {"deleted": 1}
+
         handle = MagicMock()
-        handle.pk_index_gc.side_effect = lambda **_: release.wait(10)
-        try:
-            with (
-                patch.object(DeltaMaintenance, "_vacuum", new=AsyncMock(return_value=3)),
-                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
-                patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
-                patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
-                patch(f"{_MAINTENANCE_MODULE}.PK_INDEX_GC_TIMEOUT_SECONDS", 0.05),
-                patch.object(deltalite.DeltaLiteTable, "open", return_value=handle) as open_handle,
-            ):
+        handle.pk_index_gc.side_effect = collect_segments
+        with (
+            patch.object(DeltaMaintenance, "_vacuum", new=AsyncMock(return_value=3)),
+            patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", side_effect=list_segments),
+            patch.object(asyncio, "wait_for", side_effect=expire_after_start),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle) as open_handle,
+        ):
+            try:
                 first_decision = await first.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
                 second_decision = await second.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
-        finally:
-            release.set()
-            # The timed-out GC still holds the slot until its thread returns.
-            assert _PK_INDEX_GC_SLOT.acquire(timeout=10)
-            _PK_INDEX_GC_SLOT.release()
+                assert open_handle.call_count == (1 if slow_step == "cleanup" else 0)
+            finally:
+                release.set()
+                assert _PK_INDEX_GC_SLOT.acquire(timeout=10)
+                _PK_INDEX_GC_SLOT.release()
 
         for decision in (first_decision, second_decision):
             assert decision is not None and decision.watermarks.version == 152
         capture.assert_not_called()
-        open_handle.assert_called_once()
         first_warnings = [call.args[0] for call in first_logger.awarning.call_args_list]
         assert any(message.startswith("pk_index_gc: still running") for message in first_warnings)
         second_infos = [call.args[0] for call in second_logger.ainfo.call_args_list]
         assert "pk_index_gc: skipped, another GC still runs in this process" in second_infos
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_queued_pk_index_gc_leaves_room_for_the_next_vacuum(self) -> None:
+        table = MagicMock(table_uri="s3://bucket/table")
+        table.version.side_effect = [150, 152, 152, 154]
+        maintenance = _make_maintenance(table)
+        logger = make_logger()
+        maintenance._logger = logger
+        submitted = asyncio.Event()
+        queued: Future[dict[str, int]] = Future()
+
+        def submit(_run: Any) -> Future[dict[str, int]]:
+            submitted.set()
+            return queued
+
+        executor = MagicMock(submit=submit)
+        handle = MagicMock()
+        handle.pk_index_gc.return_value = {"deleted": 1}
+        with (
+            patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
+            patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            patch(f"{_MAINTENANCE_MODULE}._PK_INDEX_GC_SLOT", new=threading.Lock()),
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
+        ):
+            with patch(f"{_MAINTENANCE_MODULE}._PK_INDEX_GC_EXECUTOR", new=executor):
+                vacuum = asyncio.create_task(maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE))
+                try:
+                    await asyncio.wait_for(submitted.wait(), timeout=5)
+                finally:
+                    vacuum.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await vacuum
+            assert queued.cancelled()
+            decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+
+        assert decision is not None and decision.watermarks.version == 154
+        assert logger.ainfo.call_args.kwargs["pk_index_gc_deleted"] == 1
 
     @pytest.mark.asyncio
     async def test_no_table(self):
@@ -1599,10 +1661,7 @@ class TestPkIndexGcOnARealTable:
 
             table = deltalake.DeltaTable(root)
             maintenance = _make_maintenance(table)
-            with (
-                patch.object(maintenance._table, "get_table_uri", AsyncMock(return_value=root)),
-                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
-            ):
+            with patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"):
                 decision = await maintenance.vacuum_if_due(_watermarks(0, 6, 1), _CADENCE)
 
             assert decision is not None and decision.reason is not None
@@ -1618,7 +1677,6 @@ class TestPkIndexGcOnARealTable:
             logger = make_logger()
             maintenance._logger = logger
             with (
-                patch.object(maintenance._table, "get_table_uri", AsyncMock(return_value=root)),
                 patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
                 patch.object(deltalite.DeltaLiteTable, "open", side_effect=AssertionError("opened")) as open_handle,
             ):

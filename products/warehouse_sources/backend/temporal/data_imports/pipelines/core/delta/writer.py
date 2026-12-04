@@ -48,6 +48,14 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     PkIndexMode,
     pk_index_mode_for_job,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index_metrics import (
+    DELTALITE_PK_INDEX_FALLBACKS_TOTAL,
+    DELTALITE_PK_INDEX_FILES_TOTAL,
+    DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL,
+    DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL,
+    DELTALITE_PK_INDEX_UPSERTS_TOTAL,
+    DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL,
+)
 from products.warehouse_sources.backend.temporal.data_imports.workload_report import report_buffer_bytes, report_phase
 
 if TYPE_CHECKING:
@@ -190,18 +198,7 @@ def _stat_int(stats: Any, name: str) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _record_pk_index_metrics(stats: Any, mode: PkIndexMode, *, team_id: Any, schema_id: Any) -> None:
-    """Count the primary-key index fields of a committed upsert's ``UpsertStats``."""
-    # Lazy for the same reason as the other write metrics in `_write_via_deltalite`.
-    from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
-        DELTALITE_PK_INDEX_FALLBACKS_TOTAL,
-        DELTALITE_PK_INDEX_FILES_TOTAL,
-        DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL,
-        DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL,
-        DELTALITE_PK_INDEX_UPSERTS_TOTAL,
-        DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL,
-    )
-
+def _record_pk_index_metrics(stats: Any, mode: PkIndexMode) -> None:
     DELTALITE_PK_INDEX_UPSERTS_TOTAL.labels(mode=mode).inc()
     for decision in ("hit", "skipped", "unknown"):
         if count := _stat_int(stats, f"files_index_{decision}"):
@@ -214,9 +211,7 @@ def _record_pk_index_metrics(stats: Any, mode: PkIndexMode, *, team_id: Any, sch
     if getattr(stats, "pk_index_write_failed", False) is True:
         DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL.labels(mode=mode).inc()
     if false_negatives := _stat_int(stats, "pk_index_shadow_false_negatives"):
-        DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL.labels(team_id=str(team_id), schema_id=str(schema_id)).inc(
-            false_negatives
-        )
+        DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL.inc(false_negatives)
     if false_positives := _stat_int(stats, "pk_index_shadow_false_positives"):
         DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL.inc(false_positives)
 
@@ -576,6 +571,8 @@ class DeltaWriter:
             # through here without a code change.
             await self._logger.ainfo(
                 "deltalite write: committed",
+                team_id=self._table.job.team_id,
+                schema_id=str(self._table.job.schema_id),
                 duration_ms=round(duration_s * 1000),
                 governor_mode=adm.mode,
                 governor_predicted_peak_mb=adm.predicted_peak_mb,
@@ -614,9 +611,7 @@ class DeltaWriter:
             )
             DELTALITE_WRITE_TOTAL.labels(outcome="written").inc()
             DELTALITE_WRITE_DURATION_SECONDS.observe(duration_s)
-            _record_pk_index_metrics(
-                stats, pk_index, team_id=self._table.job.team_id, schema_id=self._table.job.schema_id
-            )
+            _record_pk_index_metrics(stats, pk_index)
         except Exception as e:  # noqa: BLE001 - the write is committed; bookkeeping must never raise
             with contextlib.suppress(Exception):
                 await self._logger.awarning(f"deltalite write committed but post-commit bookkeeping failed: {e}")

@@ -765,29 +765,26 @@ class DeltaMaintenance:
             import deltalite  # noqa: PLC0415 - keeps deltalite off the import path of processes that never use it
         except ImportError:
             return
-        if not await asyncio.to_thread(_has_pk_index_segments, table):
-            return
         try:
-            uri = await self._table.get_table_uri()
-            storage_options = self._table.get_storage_options()
             if not _PK_INDEX_GC_SLOT.acquire(blocking=False):
                 await self._logger.ainfo("pk_index_gc: skipped, another GC still runs in this process")
                 return
 
-            def _run() -> dict[str, Any]:
-                try:
-                    return deltalite.DeltaLiteTable.open(uri, storage_options).pk_index_gc(
-                        min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
-                    )
-                finally:
-                    _PK_INDEX_GC_SLOT.release()
+            def _run() -> dict[str, Any] | None:
+                if not _has_pk_index_segments(table):
+                    return None
+                return deltalite.DeltaLiteTable.open(table.table_uri, self._table.get_storage_options()).pk_index_gc(
+                    min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
+                )
 
             try:
-                running = asyncio.get_running_loop().run_in_executor(_PK_INDEX_GC_EXECUTOR, _run)
+                running = _PK_INDEX_GC_EXECUTOR.submit(_run)
             except BaseException:
                 _PK_INDEX_GC_SLOT.release()
                 raise
-            gc_stats = await asyncio.wait_for(running, timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
+            # A cancelled vacuum can stop queued work before _run starts.
+            running.add_done_callback(lambda _: _PK_INDEX_GC_SLOT.release())
+            gc_stats = await asyncio.wait_for(asyncio.wrap_future(running), timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
         except TimeoutError:
             await self._logger.awarning(
                 f"pk_index_gc: still running after {PK_INDEX_GC_TIMEOUT_SECONDS}s, the next vacuum continues it"
@@ -802,9 +799,10 @@ class DeltaMaintenance:
                 capture_exception(e)
             await self._logger.awarning(f"pk_index_gc: failed, the next vacuum retries: {e}")
             return
-        await self._logger.ainfo(
-            "pk_index_gc: done", **{f"pk_index_gc_{key}": value for key, value in (gc_stats or {}).items()}
-        )
+        if gc_stats is not None:
+            await self._logger.ainfo(
+                "pk_index_gc: done", **{f"pk_index_gc_{key}": value for key, value in gc_stats.items()}
+            )
 
     async def _log_compact_fallback(self, reason: str) -> None:
         await self._logger.ainfo(

@@ -72,28 +72,19 @@ def team_flag_variant(team_id: int, flag: str, *, schema_id: str | None = None) 
     person_properties = {"team_id": str(team_id)}
     if schema_id is not None:
         person_properties["schema_id"] = schema_id
-    team = _load_team(team_id, raise_on_error=True)
+    team = _load_team(team_id)
     if team is None:
         return None
     variant = posthoganalytics.get_feature_flag(flag, str(team.uuid), **_team_flag_kwargs(team, person_properties))
     return variant if isinstance(variant, str) else None
 
 
-def _load_team(team_id: int, *, raise_on_error: bool) -> Team | None:
+def _load_team(team_id: int) -> Team | None:
     from posthog.models import Team  # noqa: PLC0415 — keeps this module importable before app registry setup
 
     try:
         return retry_on_db_connection_drop(lambda: Team.objects.only("uuid", "organization_id").get(id=team_id))
     except Team.DoesNotExist:
-        return None
-    except (OperationalError, InterfaceError) as e:
-        # retry_on_db_connection_drop already retried once; a second failure is a genuinely degraded
-        # DB, not a bug here. Some callers (repartition_table.py) evaluate this flag with no enclosing
-        # try/except, so this function's contract of "never raises, defaults to disabled" must hold on
-        # its own.
-        capture_exception(e)
-        if raise_on_error:
-            raise
         return None
 
 
@@ -117,7 +108,13 @@ def _is_flag_enabled_for_team(
     *,
     raise_on_error: bool = False,
 ) -> bool:
-    team = _load_team(team_id, raise_on_error=raise_on_error)
+    try:
+        team = _load_team(team_id)
+    except (OperationalError, InterfaceError) as e:
+        capture_exception(e)
+        if raise_on_error:
+            raise
+        return False
     if team is None:
         return False
     try:

@@ -107,7 +107,6 @@ async def _run_post_load(
     logger = MagicMock(adebug=AsyncMock(), ainfo=AsyncMock())
 
     prepare_s3 = AsyncMock(return_value="orders__query_1")
-    run_scheduled = AsyncMock()
     with (
         patch(f"{_LOAD_MODULE}.prepare_s3_files_for_querying", prepare_s3),
         patch(f"{_LOAD_MODULE}.own_linked_table", lambda schema, _pipeline: schema.table),
@@ -116,7 +115,7 @@ async def _run_post_load(
         patch(f"{_LOAD_MODULE}.sync_revenue_analytics_views", MagicMock()),
         patch(f"{_LOAD_MODULE}.DataWarehouseTable", MagicMock()),
         patch(f"{_LOAD_MODULE}.set_initial_sync_complete", AsyncMock()),
-        patch.object(DeltaMaintenance, "run_scheduled", run_scheduled),
+        patch.object(DeltaMaintenance, "run_scheduled", autospec=True) as run_scheduled,
         patch(f"{_PIPELINE_SYNC_MODULE}.update_last_synced_at", AsyncMock()),
         patch(f"{_PIPELINE_SYNC_MODULE}.validate_schema_and_update_table", validate or AsyncMock()),
         patch(f"{_PIPELINE_SYNC_MODULE}.register_cdc_companion_table", register_companion or AsyncMock()),
@@ -143,31 +142,51 @@ class TestRunPostLoadDeltaMaintenance:
     """Post-load routes every schema kind through threshold maintenance; the threshold/watermark
     mechanics themselves are covered in core/delta/test/test_maintenance.py."""
 
-    @parameterized.expand([("cdc", True, "incremental", False), ("non_cdc", False, None, True)])
+    @parameterized.expand(
+        [
+            ("cdc", "cdc", "incremental", False, ["id"]),
+            ("incremental", "incremental", None, True, ["id"]),
+            ("full_refresh", "full_refresh", None, True, None),
+        ]
+    )
     @pytest.mark.asyncio
     async def test_uses_threshold_maintenance_not_unconditional_compact(
-        self, _name: str, is_cdc: bool, cdc_write_mode: str | None, compact_small_files: bool
+        self,
+        _name: str,
+        sync_type: str,
+        cdc_write_mode: str | None,
+        compact_small_files: bool,
+        expected_keys: list[str] | None,
     ) -> None:
         # CDC finals land every tick, and a non-CDC final batch usually leaves nothing to compact,
         # so an unconditional compact+vacuum here paid a full file listing and rewrite plan per sync.
         # A non-CDC table still needs its small merge files compacted: without that they pile up in
         # the newest partition, reads slow down, and the inflated partition trips a false repartition.
-        schema = _make_schema(is_cdc=is_cdc, sync_type_config={"last_vacuum_version": 41})
+        schema = _make_schema(is_cdc=sync_type == "cdc", sync_type_config={"last_vacuum_version": 41})
+        schema.sync_type = sync_type
+        schema.primary_key_columns = ["id"]
 
         run_scheduled, _ = await _run_post_load(schema, _make_helper(), cdc_write_mode=cdc_write_mode)
 
-        run_scheduled.assert_awaited_once_with(schema, is_cdc_companion=False, compact_small_files=compact_small_files)
+        maintenance = run_scheduled.await_args.args[0]
+        run_scheduled.assert_awaited_once_with(
+            maintenance, schema, is_cdc_companion=False, compact_small_files=compact_small_files
+        )
+        assert maintenance._primary_keys == expected_keys
 
     @pytest.mark.asyncio
-    async def test_cdc_companion_write_runs_companion_maintenance(self):
+    async def test_cdc_companion_write_runs_companion_maintenance(self) -> None:
         # The snapshot and _cdc companion are different delta tables, so a companion (scd2_append)
         # write must run maintenance in companion mode — run_scheduled then uses the companion's own
         # watermark key and layout instead of the snapshot's (see test_maintenance.TestRunScheduled).
         schema = _make_schema(is_cdc=True, sync_type_config={"last_vacuum_version": 41, "last_vacuum_version_cdc": 7})
+        schema.primary_key_columns = ["id"]
 
         run_scheduled, _ = await _run_post_load(schema, _make_helper(), cdc_write_mode="scd2_append")
 
-        run_scheduled.assert_awaited_once_with(schema, is_cdc_companion=True, compact_small_files=False)
+        maintenance = run_scheduled.await_args.args[0]
+        run_scheduled.assert_awaited_once_with(maintenance, schema, is_cdc_companion=True, compact_small_files=False)
+        assert maintenance._primary_keys is None
 
     @parameterized.expand([("non_cdc", False), ("cdc", True)])
     @pytest.mark.asyncio

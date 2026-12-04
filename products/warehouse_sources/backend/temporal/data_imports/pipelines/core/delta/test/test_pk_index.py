@@ -5,7 +5,11 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.db import OperationalError
+
 from parameterized import parameterized
+
+from posthog.models import Team
 
 from products.warehouse_sources.backend.temporal.data_imports import schema_flags
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta import pk_index
@@ -65,21 +69,23 @@ class TestResolvePkIndexMode:
 
     @parameterized.expand(
         [
-            ("team_missing", None, None, "off"),
-            ("team_lookup_error", None, RuntimeError("db down"), "off"),
+            ("team_missing", Team.DoesNotExist(), False),
+            ("team_lookup_error", OperationalError("db down"), True),
         ]
     )
-    def test_team_lookup_failures_are_off(
-        self, _name: str, team: Any, lookup_error: Exception | None, expected: str
-    ) -> None:
+    def test_team_lookup_failures_are_off(self, _name: str, lookup_error: Exception, report_error: bool) -> None:
         get_flag = MagicMock(return_value="on")
         with (
-            patch.object(schema_flags, "_load_team", side_effect=lookup_error, return_value=team),
+            patch.object(schema_flags, "retry_on_db_connection_drop", side_effect=lookup_error),
             patch.object(schema_flags.posthoganalytics, "get_feature_flag", get_flag),
-            patch.object(pk_index, "capture_exception"),
+            patch.object(schema_flags, "capture_exception") as lookup_capture,
+            patch.object(pk_index, "capture_exception") as flag_capture,
         ):
-            assert resolve_pk_index_mode(2, "sch-1") == expected
+            assert resolve_pk_index_mode(2, "sch-1") == "off"
         get_flag.assert_not_called()
+        assert [call.args for call in lookup_capture.call_args_list + flag_capture.call_args_list] == (
+            [(lookup_error,)] if report_error else []
+        )
 
 
 class TestPkIndexModeForJob:
