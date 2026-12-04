@@ -151,21 +151,27 @@ def _workflow_exists(team_id: int, hog_flow_id: UUID) -> bool:
 def get_template_test_category(team_id: int, template_id: UUID | str) -> TemplateTestCategory:
     """Raises `MessageTemplateMissing` for a template the team doesn't have or deleted, `TemplateNotSendable` for
     one that isn't an email, and `MarketingTemplate` for a transactional template in a marketing category. A template
-    whose workflow was deleted is no longer transactional, as on the live send."""
+    whose workflow was deleted is no longer transactional, so its test sends in its saved category, while its live
+    send is refused until it is made transactional again."""
     try:
         template = templates_service.team_template_with_any_category(team_id, template_id)
     except (MessageTemplate.DoesNotExist, ValidationError, ValueError, TypeError) as e:
         raise MessageTemplateMissing() from e
     if template.type not in ("email", ""):
         raise TemplateNotSendable("The template isn't an email template.")
-    category_type = template.message_category.category_type if template.message_category else None
+    category = (
+        template.message_category
+        if template.message_category and template.message_category.team_id == team_id
+        else None
+    )
+    category_type = category.category_type if category else None
     if template.transactional_hog_flow_id and _workflow_exists(team_id, template.transactional_hog_flow_id):
         if category_type is not None:
             check_category_sendable(category_type)
         category_type = MessageCategoryType.TRANSACTIONAL.value
     return TemplateTestCategory(
         sensitive=template.sensitive,
-        message_category_id=template.message_category_id,
+        message_category_id=category.id if category else None,
         message_category_type=category_type,
     )
 

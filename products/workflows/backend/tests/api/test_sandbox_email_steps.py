@@ -1431,6 +1431,8 @@ class TestSandboxSenderSetupAfterCommit(NonAtomicAPIBaseTest):
 
 class TestSandboxTestOfASavedTemplate(APIBaseTest):
     def _sandbox_step_to_me(self) -> dict[str, Any]:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
         step = _sandbox_step()
         step["config"]["inputs"]["email"]["value"]["to"] = {"email": self.user.email, "name": ""}
         return step
@@ -1450,6 +1452,29 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
                 team_id=team_id or self.team.id, name="Welcome", content=content or {}, **fields
             )
         )
+
+    def _converted_template(self, category_id: UUID | None) -> tuple[str, str]:
+        template_id = self._template(
+            message_category_id=category_id, content={"email": {"subject": "Welcome", "html": "<p>Hi</p>"}}
+        )
+        sender = Integration.objects.create(
+            team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
+        )
+        converted = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/{template_id}/make_transactional/",
+            {"from_integration_id": sender.id},
+            format="json",
+        )
+        assert converted.status_code == 200, converted.json()
+        return template_id, converted.json()["transactional_hog_flow_id"]
+
+    def _turn_marketing(self, category_id: UUID | None) -> None:
+        turned_marketing = self.client.patch(
+            f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
+            {"category_type": "marketing"},
+            format="json",
+        )
+        assert turned_marketing.status_code == 200, turned_marketing.json()
 
     def _test(
         self, template_id: str | None, step: dict[str, Any] | None = None, staged_in: HogFlow | None = None
@@ -1491,7 +1516,15 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             ("transactional_template_without_category", None, False, True, "transactional"),
             ("no_category", None, False, False, None),
             ("template_with_a_blank_type", "marketing", False, False, "marketing", ""),
-            ("transactional_template_whose_workflow_was_deleted", "marketing", False, True, "marketing", "email", True),
+            (
+                "transactional_template_whose_workflow_was_deleted",
+                "transactional",
+                False,
+                True,
+                "marketing",
+                "email",
+                True,
+            ),
         ]
     )
     def test_a_saved_template_test_sends_as_the_saved_template(
@@ -1505,21 +1538,18 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         workflow_deleted: bool = False,
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
-        workflow_id = None
         if transactional:
-            workflow = HogFlow.objects.create(team=self.team, name="Welcome", status="active", actions=[_trigger()])
-            workflow_id = workflow.id
-            if workflow_deleted:
-                workflow.delete()
+            template_id, workflow_id = self._converted_template(category_id)
+        else:
+            template_id = self._template(message_category_id=category_id, type=template_type)
+        if workflow_deleted:
+            deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
+            assert deleted.status_code == 204
+            self._turn_marketing(category_id)
         step = self._sandbox_step_to_me()
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",
-        )
-        template_id = self._template(
-            message_category_id=category_id,
-            transactional_hog_flow_id=workflow_id,
-            type=template_type,
         )
 
         response, forwarded = self._test(template_id, step)
@@ -1536,6 +1566,17 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
 
         assert response.status_code == 200, response.json()
         assert self._sent_category(forwarded) == (claimed_category, "marketing")
+
+    def test_a_category_of_another_team_does_not_classify_the_test(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        category_id = create_message_category_for_test(
+            team_id=other_team.id, key="account", name="Account", category_type="transactional"
+        )
+
+        response, forwarded = self._test(self._template(message_category_id=category_id))
+
+        assert response.status_code == 200, response.json()
+        assert self._sent_category(forwarded) == (None, None)
 
     def _other_team_template(self) -> str:
         other_team = Team.objects.create(organization=self.organization, name="Other")
@@ -1565,24 +1606,8 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             template_id = self._template(type="push")
         elif case == "transactional_in_marketing_category":
             category_id = self._category("transactional")
-            template_id = self._template(
-                message_category_id=category_id, content={"email": {"subject": "Welcome", "html": "<p>Hi</p>"}}
-            )
-            sender = Integration.objects.create(
-                team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
-            )
-            converted = self.client.post(
-                f"/api/projects/{self.team.id}/messaging_templates/{template_id}/make_transactional/",
-                {"from_integration_id": sender.id},
-                format="json",
-            )
-            assert converted.status_code == 200, converted.json()
-            turned_marketing = self.client.patch(
-                f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
-                {"category_type": "marketing"},
-                format="json",
-            )
-            assert turned_marketing.status_code == 200, turned_marketing.json()
+            template_id, _ = self._converted_template(category_id)
+            self._turn_marketing(category_id)
         elif case == "not_a_test_sender_step":
             template_id = self._template()
             step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
