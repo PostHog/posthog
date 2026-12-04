@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { initKeaTests } from '~/test/init'
 
+import type { Ticket } from '../../types'
 import { TicketSidebar } from './TicketSidebar'
 import { type TicketSidebarState, useTicketSidebar } from './useTicketSidebar'
 
@@ -24,6 +25,7 @@ function sidebarState(): TicketSidebarState {
         tags: [],
         snoozedUntil: null,
         ticketUpdating: false,
+        ticketDeleting: false,
         deleteDisabledReason: undefined,
         setStatus: jest.fn(),
         setPriority: jest.fn(),
@@ -31,6 +33,7 @@ function sidebarState(): TicketSidebarState {
         setTags: jest.fn(),
         setSnoozedUntil: jest.fn(),
         deleteTicket: jest.fn(),
+        confirmDeleteTicket: jest.fn(),
         user: null,
     }
 }
@@ -56,5 +59,19 @@ describe('TicketSidebar', () => {
         const deleteButton = container.querySelector('[data-attr="ticket-delete"]')
         expect(deleteButton).toHaveAccessibleName('Delete ticket')
         expect(deleteButton).toBeEnabled()
+    })
+
+    test('the quill sidebar confirms a delete in a quill dialog', () => {
+        jest.mocked(useFeatureFlag).mockReturnValue(true)
+        jest.mocked(useTicketSidebar).mockReturnValue({
+            ...sidebarState(),
+            ticket: { id: 'ticket-1', ticket_number: 42, status: 'open', channel_source: 'widget' } as Ticket,
+        })
+
+        const { container } = render(<TicketSidebar ticketId="ticket-1" />)
+        fireEvent.click(container.querySelector('[data-attr="ticket-delete"]')!)
+
+        expect(screen.getByText('Delete ticket #42?')).toBeInTheDocument()
+        expect(document.querySelector('[data-attr="ticket-delete-confirm"]')).toHaveTextContent('Delete')
     })
 })

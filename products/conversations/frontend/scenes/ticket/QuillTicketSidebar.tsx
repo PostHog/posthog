@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { type CSSProperties, useRef } from 'react'
+import { type CSSProperties, useRef, useState } from 'react'
 
 import { IconCopy, IconExternal, IconTrash } from '@posthog/icons'
 import {
@@ -40,6 +40,7 @@ import { QuillTicketChannel } from '../../components/QuillTicketChannel/QuillTic
 import { getSlaState } from '../../components/SlaDisplay/SlaDisplay'
 import { SupportTicketSidebarWidgets } from '../../components/SupportTicketSidebarWidgets/SupportTicketSidebarWidgets'
 import { type TicketPriority, type TicketStatus, priorityOptions, statusOptionsWithoutAll } from '../../types'
+import { QuillDeleteTicketDialog } from './QuillDeleteTicketDialog'
 import { QuillTicketSnooze } from './QuillTicketSnooze'
 import { personDistinctIdForTicket, ticketPerson } from './ticketPerson'
 import type { TicketSidebarProps } from './TicketSidebar'
@@ -86,6 +87,7 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
         { label: 'Pylon ID', value: ticket?.pylon_issue_id || null },
     ].filter((id): id is { label: string; value: string } => !!id.value)
 
+    const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
     const sidebarRef = useRef<HTMLDivElement>(null)
     const resizerProps: ResizerLogicProps = {
         containerRef: sidebarRef,
@@ -174,7 +176,7 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                     size="sm"
                                     variant="destructive"
                                     disabledReason={sidebar.deleteDisabledReason}
-                                    onClick={() => sidebar.deleteTicket()}
+                                    onClick={() => setDeleteDialogOpen(true)}
                                     data-attr="ticket-delete"
                                 >
                                     <IconTrash />
@@ -378,6 +380,15 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                     </Card>
                     <SupportTicketSidebarWidgets ticketId={ticketId} />
                 </div>
+                {ticket ? (
+                    <QuillDeleteTicketDialog
+                        ticketNumber={ticket.ticket_number}
+                        open={deleteDialogOpen}
+                        onOpenChange={setDeleteDialogOpen}
+                        onDelete={sidebar.confirmDeleteTicket}
+                        deleting={sidebar.ticketDeleting}
+                    />
+                ) : null}
             </div>
         </QuillSurfaceContext.Provider>
     )

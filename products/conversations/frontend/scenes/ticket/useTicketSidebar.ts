@@ -10,11 +10,25 @@ import {
 
 export type TicketSidebarState = Pick<
     supportTicketSceneLogicValues,
-    'ticket' | 'status' | 'priority' | 'assignee' | 'tags' | 'snoozedUntil' | 'ticketUpdating' | 'deleteDisabledReason'
+    | 'ticket'
+    | 'status'
+    | 'priority'
+    | 'assignee'
+    | 'tags'
+    | 'snoozedUntil'
+    | 'ticketUpdating'
+    | 'ticketDeleting'
+    | 'deleteDisabledReason'
 > &
     Pick<
         supportTicketSceneLogicType['actions'],
-        'setStatus' | 'setPriority' | 'setAssignee' | 'setTags' | 'setSnoozedUntil' | 'deleteTicket'
+        | 'setStatus'
+        | 'setPriority'
+        | 'setAssignee'
+        | 'setTags'
+        | 'setSnoozedUntil'
+        | 'deleteTicket'
+        | 'confirmDeleteTicket'
     > &
     Pick<userLogicValues, 'user'>
 
@@ -32,7 +46,8 @@ export function useTicketSidebar(ticketId: string): TicketSidebarState {
         ticketDeleting,
         deleteDisabledReason,
     } = useValues(logic)
-    const { setStatus, setPriority, setAssignee, setTags, setSnoozedUntil, deleteTicket } = useActions(logic)
+    const { setStatus, setPriority, setAssignee, setTags, setSnoozedUntil, deleteTicket, confirmDeleteTicket } =
+        useActions(logic)
     const { user } = useValues(userLogic)
 
     return {
@@ -43,6 +58,7 @@ export function useTicketSidebar(ticketId: string): TicketSidebarState {
         tags,
         snoozedUntil,
         ticketUpdating,
+        ticketDeleting,
         deleteDisabledReason: deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined),
         setStatus,
         setPriority,
@@ -50,6 +66,7 @@ export function useTicketSidebar(ticketId: string): TicketSidebarState {
         setTags,
         setSnoozedUntil,
         deleteTicket,
+        confirmDeleteTicket,
         user,
     }
 }

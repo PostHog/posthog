@@ -1494,11 +1494,12 @@ describe('supportTicketSceneLogic deleteTicket', () => {
         expect(open).toHaveBeenCalled()
         const dialog = open.mock.calls[0][0] as {
             title: string
-            primaryButton: { onClick: () => Promise<void> }
+            primaryButton: { onClick: () => void }
         }
         expect(dialog.title).toBe('Delete ticket #42?')
 
-        await dialog.primaryButton.onClick()
+        dialog.primaryButton.onClick()
+        await expectLogic(logic).toFinishAllListeners()
 
         expect(destroyMock).toHaveBeenCalledWith(expect.any(String), 'ticket-1')
         expect(push).toHaveBeenCalled()

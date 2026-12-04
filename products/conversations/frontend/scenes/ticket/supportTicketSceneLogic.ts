@@ -98,6 +98,7 @@ import type {
 import { conversationsDraftModeLogic } from '../settings/conversationsDraftModeLogic'
 import { supportTicketsSceneLogic } from '../tickets/supportTicketsSceneLogic'
 import { aiRerunRefresh } from './aiRerunRefresh'
+import { DELETE_TICKET_DESCRIPTION, deleteTicketTitle } from './deleteTicketCopy'
 import { changedTicketFields } from './ticketFieldChanges'
 
 const MESSAGE_POLL_INTERVAL = 5000 // 5 seconds
@@ -378,6 +379,9 @@ export interface supportTicketSceneLogicActions {
         value: true
     }
     closeFullEmail: () => {
+        value: true
+    }
+    confirmDeleteTicket: () => {
         value: true
     }
     deleteMessage: (messageId: string) => {
@@ -762,6 +766,7 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
         stashDraftForEdit: (content: string | JSONContent | null, isPrivate: boolean) => ({ content, isPrivate }),
         deleteMessage: (messageId: string) => ({ messageId }),
         deleteTicket: true,
+        confirmDeleteTicket: true,
         setTicketDeleting: (deleting: boolean) => ({ deleting }),
 
         submitAiReplyFeedback: (
@@ -1887,38 +1892,37 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 return
             }
             LemonDialog.open({
-                title: `Delete ticket #${ticket.ticket_number}?`,
-                description:
-                    'The ticket and its messages disappear for your team and the customer right away, and are permanently deleted after 14 days. Messages already sent to Slack, Teams, email, or GitHub stay there.',
+                title: deleteTicketTitle(ticket.ticket_number),
+                description: DELETE_TICKET_DESCRIPTION,
                 primaryButton: {
                     children: 'Delete',
                     status: 'danger',
-                    onClick: async () => {
-                        if (values.ticketDeleting) {
-                            return
-                        }
-                        actions.setTicketDeleting(true)
-                        try {
-                            await conversationsTicketsDestroy(String(getCurrentTeamId()), ticket.id)
-                            const listLogic = supportTicketsSceneLogic.findMounted()
-                            if (listLogic) {
-                                listLogic.actions.setTickets(
-                                    listLogic.values.tickets.filter((item) => item.id !== ticket.id)
-                                )
-                            }
-                            lemonToast.success('Ticket deleted')
-                            // The ticket is gone, so unsaved edits on it can no longer be saved.
-                            cache.skipUnsavedChangesPrompt = true
-                            router.actions.push(urls.supportTickets())
-                        } catch {
-                            lemonToast.error('Failed to delete ticket. Try again.')
-                        } finally {
-                            actions.setTicketDeleting(false)
-                        }
-                    },
+                    onClick: () => actions.confirmDeleteTicket(),
                 },
                 secondaryButton: { children: 'Cancel' },
             })
+        },
+        confirmDeleteTicket: async () => {
+            const ticket = values.ticket
+            if (!ticket || values.ticketDeleting) {
+                return
+            }
+            actions.setTicketDeleting(true)
+            try {
+                await conversationsTicketsDestroy(String(getCurrentTeamId()), ticket.id)
+                const listLogic = supportTicketsSceneLogic.findMounted()
+                if (listLogic) {
+                    listLogic.actions.setTickets(listLogic.values.tickets.filter((item) => item.id !== ticket.id))
+                }
+                lemonToast.success('Ticket deleted')
+                // The ticket is gone, so unsaved edits on it can no longer be saved.
+                cache.skipUnsavedChangesPrompt = true
+                router.actions.push(urls.supportTickets())
+            } catch {
+                lemonToast.error('Failed to delete ticket. Try again.')
+            } finally {
+                actions.setTicketDeleting(false)
+            }
         },
         deleteMessage: async ({ messageId }) => {
             if (!values.ticket?.id) {
