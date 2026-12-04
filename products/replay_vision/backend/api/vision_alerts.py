@@ -21,6 +21,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import as_drf_validation_error
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
+from posthog.permissions import request_subject
 
 from products.alerts.backend.facade.destinations import (
     build_alert_destination_config,
@@ -39,6 +40,11 @@ from products.alerts_platform.backend.facade.contracts import (
 )
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_restriction
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.alert_destinations import (
     EVENT_KIND_CONFIG,
     MATCH_EVENT_KINDS,
@@ -271,7 +277,11 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
         scanner_for_access = attrs.get("scanner") if instance is None else getattr(instance, "scanner", None)
         if view is not None and scanner_for_access is not None:
             # Alerts inherit access from their scanner; a per-scanner grant must gate them.
-            if not view.user_access_control.check_access_level_for_object(scanner_for_access, "editor"):
+            if not authorization.check(
+                resource=resource_for_object(scanner_for_access, team=view.team),
+                action=Action.EDIT,
+                subject=request_subject(view.request),
+            ):
                 raise PermissionDenied("You don't have access to this scanner.")
 
         if kind == VisionAlertKind.METRIC:
@@ -589,8 +599,10 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 queryset = queryset.filter(scanner_id=scanner_id)
             # Alerts carry no object-level rows of their own; a scanner-level restriction
             # must hide that scanner's alerts from the list.
-            accessible_scanners = self.user_access_control.filter_queryset_by_access_level(
-                ReplayScanner.objects.filter(team_id=self.team_id)
+            accessible_scanners = filter_queryset(
+                ReplayScanner.objects.filter(team_id=self.team_id),
+                resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=self.team_id),
+                subject=request_subject(self.request),
             )
             queryset = queryset.filter(scanner_id__in=accessible_scanners.values_list("id", flat=True))
         return queryset.filter(team_id=resolve_effective_team_id(self.team_id)).select_related(

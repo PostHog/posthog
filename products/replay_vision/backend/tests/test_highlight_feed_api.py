@@ -520,11 +520,8 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
     def test_a_scope_with_no_readable_scanner_returns_an_empty_feed(self) -> None:
         hidden = self._create_scanner(name="hidden")
         self._succeeded_observation(hidden, "hidden-sess", 1, self._monitor_result("no"))
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.none() if qs.model is ReplayScanner else qs,
-        ):
-            resp = self.client.get(self.feed_url)
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(self.feed_url)
         self.assertEqual(resp.status_code, 200, resp.json())
         self.assertEqual(resp.json()["results"], [])
 
@@ -541,11 +538,8 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             scanner_config={"prompt": "p"},
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.exclude(pk=hidden.pk) if qs.model is ReplayScanner else qs,
-        ):
-            resp = self.client.get(f"{self.feed_url}?scanner_ids={visible.id},{hidden.id},{foreign.id}")
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(f"{self.feed_url}?scanner_ids={visible.id},{hidden.id},{foreign.id}")
         self.assertEqual(resp.status_code, 200, resp.json())
         self.assertEqual([item["observation"]["session_id"] for item in resp.json()["results"]], ["visible-sess"])
 

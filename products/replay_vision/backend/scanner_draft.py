@@ -48,6 +48,9 @@ from posthog.models.user import User
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.billing import observation_credits_for_model
@@ -393,7 +396,11 @@ def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> li
     out: list[_ExistingScanner] = []
     try:
         qs = ReplayScanner.objects.filter(team_id=team.id)
-        qs = user_access_control.filter_queryset_by_access_level(qs)
+        qs = filter_queryset(
+            qs,
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+            subject=Subject(user_id=user_access_control.user.pk),
+        )
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
             stored = parse_scanner_config(scanner_type, config)

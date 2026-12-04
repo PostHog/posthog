@@ -9,8 +9,11 @@ from rest_framework.response import Response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.models import User
+from posthog.permissions import request_subject
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.scout_permissions import ScoutDataAccessPermission
 from products.replay_vision.backend.models.replay_scanner import ScannerType
@@ -111,8 +114,11 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         scanner = scanner_for_recording_derived_read(self)
         # Creating a scout points an agent at this scanner's observations on a schedule and spends
         # credits doing it, so it takes the same editor access as changing the scanner itself.
-        access = UserAccessControl(user=cast(User, self.request.user), team=self.team)
-        if not access.check_access_level_for_object(scanner, required_level="editor"):
+        if not authorization.check(
+            resource=resource_for_object(scanner, team=self.team),
+            action=Action.EDIT,
+            subject=request_subject(self.request),
+        ):
             raise PermissionDenied("Creating a scout for this scanner requires editor access to it.")
         return scanner
 

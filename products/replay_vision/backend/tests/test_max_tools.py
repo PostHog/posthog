@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 import time_machine
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.db import connection
@@ -1047,8 +1047,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         tool = self._tool(GetReplayVisionScanResultsTool)
 
-        with patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac:
-            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+        with patch("products.replay_vision.backend.max_tools.authorization.check", return_value=False):
             _, artifact = await tool._arun_impl(scan_id=str(scanner.id))
 
         assert artifact["error"] == "not_found"
@@ -1214,8 +1213,7 @@ class TestReplayVisionToolAuthorization(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         tool = self._tool(ScanReplayVisionSessionsTool)
 
-        with patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac:
-            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+        with patch("products.replay_vision.backend.max_tools.authorization.check", return_value=False):
             preview = await tool.format_dangerous_operation_preview(session_ids=["s1"], scanner_id=str(scanner.id))
 
         assert "secret-scanner" not in preview
@@ -1226,10 +1224,7 @@ class TestReplayVisionToolAuthorization(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         tool = self._tool(ScanReplayVisionSessionsTool)
 
-        with (
-            patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac,
-        ):
-            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+        with patch("products.replay_vision.backend.max_tools.authorization.check", return_value=False):
             _, artifact = await tool._arun_impl(session_ids=["s1"], scanner_id=str(scanner.id))
 
         assert artifact["error"] == "not_found"
@@ -1525,10 +1520,7 @@ class TestUpdateReplayVisionScannerTool(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         tool = self._tool()
 
-        with (
-            patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac,
-        ):
-            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+        with patch("products.replay_vision.backend.max_tools.authorization.check", return_value=False):
             _, artifact = await tool._arun_impl(scanner_id=str(scanner.id), enabled=True)
 
         assert artifact["error"] == "not_found"
