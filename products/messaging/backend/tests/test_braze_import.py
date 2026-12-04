@@ -298,7 +298,8 @@ class TestBrazeLiquid(SimpleTestCase):
             ("braze_tag_shows_as_text", "{% abort_message('no') %}", "{{ \"{%\" }} abort_message('no') %}"),
             ("plain_liquid_untouched", "{{ 'now' | date: '%Y' }}", "{{ 'now' | date: '%Y' }}"),
             ("block_including_itself", "{{content_blocks.${loop}}}", '{{ "{{" }}content_blocks.${loop}}}'),
-            ("unclosed_run_of_values", "{{" + "${a}" * 60, "{{" + "${a}" * 60),
+            ("unclosed_run_of_values", "{{" + "${a}" * 60, '{{ "{{" }}' + "${a}" * 60),
+            ("value_that_never_closes", "{% abort_message('${') %}", "{{ \"{%\" }} abort_message('${') %}"),
         ]
     )
     def test_convert(self, _name: str, source: str, expected: str) -> None:

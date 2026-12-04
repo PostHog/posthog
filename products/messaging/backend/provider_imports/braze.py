@@ -155,19 +155,35 @@ class _Probe:
     path: str
     params: Mapping[str, Any] | None = None
     body: Mapping[str, Any] | None = None
+    # The probe asks for an ID that doesn't exist, so Braze's 400 or 404 for it means the key may read.
+    asks_for_missing_id: bool = True
 
 
 def _probes(today: date) -> Mapping[str, tuple[_Probe, ...]]:
     """Small requests that show whether the key has each permission a step needs. A request for an ID that doesn't
     exist reads nothing. Braze documents a 403 for a missing permission, and the check assumes Braze answers it before
     it looks at the ID, which no real workspace has confirmed yet."""
-    # Braze wants the start before the end.
-    one_day = {"start_date": (today - timedelta(days=1)).isoformat(), "end_date": today.isoformat(), "limit": 1}
+    # The same end date as the run sends, so a refusal of it shows here. Braze wants the start before the end.
+    one_day = {"start_date": today.isoformat(), "end_date": (today + timedelta(days=1)).isoformat(), "limit": 1}
     return {
         "suppressions": (
-            _Probe(permission="email.hard_bounces", method="GET", path="/email/hard_bounces", params=one_day),
+            _Probe(
+                permission="email.hard_bounces",
+                method="GET",
+                path="/email/hard_bounces",
+                params=one_day,
+                asks_for_missing_id=False,
+            ),
         ),
-        "opt_outs": (_Probe(permission="email.unsubscribe", method="GET", path="/email/unsubscribes", params=one_day),),
+        "opt_outs": (
+            _Probe(
+                permission="email.unsubscribe",
+                method="GET",
+                path="/email/unsubscribes",
+                params=one_day,
+                asks_for_missing_id=False,
+            ),
+        ),
         "contacts": (
             _Probe(permission="segments.list", method="GET", path="/segments/list", params={"page": 0}),
             _Probe(
@@ -215,7 +231,7 @@ _STEP_LABELS = {
     "suppressions": "Hard bounces",
     "opt_outs": "Email unsubscribes",
     "contacts": "Contacts",
-    "push_devices": "Push devices",
+    "push_devices": push_devices_step("Braze").label,
     "templates": "Email templates",
 }
 
@@ -391,8 +407,7 @@ def _allowed(client: BrazeClient, probe: _Probe) -> bool:
     except BrazeAccessDenied:
         return False
     except BrazeAPIError as e:
-        # The probes ask for IDs that don't exist, which Braze answers with a 400 or 404 once the key may read.
-        if e.status_code not in (400, 404):
+        if not probe.asks_for_missing_id or e.status_code not in (400, 404):
             raise
     return True
 
@@ -717,7 +732,9 @@ def _fetch_templates(
         # save, which runs in a transaction.
         converter = LiquidConverter(blocks.content)
         templates = [
-            _Template(listed=row, info=None) if _template_key(row) in taken else _read_template(client, row, converter)
+            _Template(listed=row, converted=None)
+            if _template_key(row) in taken
+            else _read_template(client, row, converter)
             for row in listed
         ]
         yield ImportPage(
@@ -766,9 +783,8 @@ class _ContentBlocks:
 class _Template:
     listed: dict[str, Any]
     # None when PostHog didn't read it: the key is taken, or Braze wouldn't share it, as `problem` says.
-    info: dict[str, Any] | None
-    # Set along with `info`.
-    converted: ConvertedTemplate | None = None
+    converted: ConvertedTemplate | None
+    braze_description: str = ""
     problem: str = ""
 
 
@@ -781,7 +797,7 @@ def _read_template(client: BrazeClient, listed: dict[str, Any], converter: Liqui
         if e.status_code in (400, 404):
             return _Template(
                 listed=listed,
-                info=None,
+                converted=None,
                 problem="Braze can't share this template, for example one built in the drag-and-drop editor. Copy it "
                 "from Braze by hand.",
             )
@@ -789,7 +805,7 @@ def _read_template(client: BrazeClient, listed: dict[str, Any], converter: Liqui
     converted = convert_template(
         info.get("subject"), info.get("body"), info.get("plaintext_body"), info.get("preheader"), converter
     )
-    return _Template(listed=listed, info=info, converted=converted)
+    return _Template(listed=listed, converted=converted, braze_description=str(info.get("description") or "").strip())
 
 
 def _template_key(listed: Mapping[str, Any]) -> str:
@@ -816,11 +832,11 @@ def _save_templates(context: ImportContext, templates: list[_Template]) -> Saved
                 )
             )
             continue
-        if template.info is None or template.converted is None:
+        converted = template.converted
+        if converted is None:
             counts["not_imported"] += 1
             items.append(ImportItem(label=name, status="failed", notes=(template.problem,)))
             continue
-        info, converted = template.info, template.converted
         if not converted.has_content:
             counts["not_imported"] += 1
             items.append(ImportItem(label=name, status="failed", notes=("This template has no content in Braze.",)))
@@ -834,7 +850,7 @@ def _save_templates(context: ImportContext, templates: list[_Template]) -> Saved
             email["preheader"] = converted.preheader.replace("<", "&lt;")
         notes = (*converted.notes, "Braze templates have no sender. Choose one before you send it.")
         description = ["Imported from Braze."]
-        if braze_description := str(info.get("description") or "").strip():
+        if braze_description := template.braze_description:
             shown = braze_description[:500]
             description.append(f"Braze description: {shown}{'' if shown[-1] in '.!?' else '.'}")
         created = create_template(

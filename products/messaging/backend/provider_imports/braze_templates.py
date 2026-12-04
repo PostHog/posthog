@@ -134,7 +134,20 @@ class LiquidConverter:
                 return literal_liquid(span)
             return converted
 
-        return _SPAN.sub(replace, source)
+        parts: list[str] = []
+        end = 0
+        for match in _SPAN.finditer(source):
+            parts.extend((self._plain(source[end : match.start()], conversion), replace(match)))
+            end = match.end()
+        parts.append(self._plain(source[end:], conversion))
+        return "".join(parts)
+
+    def _plain(self, text: str, conversion: _Conversion) -> str:
+        """Text between spans. A `{{` or `{%` here never closed, so PostHog's Liquid couldn't parse it."""
+        if "{{" not in text and "{%" not in text:
+            return text
+        conversion.unsupported.append("a {{ or {% that never closes")
+        return literal_liquid(text)
 
     def _include(self, name: str, span: str, conversion: _Conversion, including: tuple[str, ...]) -> str:
         content = self._blocks(name) if name not in including and len(including) < MAX_BLOCK_DEPTH else None
