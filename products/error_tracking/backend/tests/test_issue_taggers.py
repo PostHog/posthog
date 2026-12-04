@@ -52,6 +52,9 @@ from products.error_tracking.backend.temporal.lifecycle.issue_created.types impo
     SeverityInferenceSkipReason,
     SeveritySource,
 )
+from products.error_tracking.backend.temporal.lifecycle.issue_created.workflow import (
+    SEVERITY_INFERENCE_START_TO_CLOSE_TIMEOUT,
+)
 from products.ml_inference.backend.facade.contracts import (
     ChoiceAnswer,
     DecisionGatewayError,
@@ -141,8 +144,8 @@ def _severity_answer(severity: str) -> ChoiceAnswer:
     return ChoiceAnswer(choice=severity, confidence=0.9, probabilities={severity: 0.9})
 
 
-def _answer_every_question(severity: str) -> Callable[[DecisionRequest], DecisionResult]:
-    def decide(request: DecisionRequest) -> DecisionResult:
+def _answer_every_question(severity: str) -> Callable[..., DecisionResult]:
+    def decide(request: DecisionRequest, *, timeout_seconds: float | None = None) -> DecisionResult:
         return DecisionResult(
             model="jev-model",
             answers={
@@ -613,6 +616,7 @@ class TestSeverityActivityTagQuestions(BaseTest):
             result = infer_issue_created_severity_activity(self._inputs())
 
         assert [list(request_call.args[0].questions) for request_call in decide.call_args_list] == [["severity"]]
+        assert decide.call_args.kwargs == {"timeout_seconds": None}
         assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
         assert not [query for query in queries.captured_queries if "errortrackingissuetagrule" in query["sql"]]
         logger.warning.assert_not_called()
@@ -659,6 +663,9 @@ class TestSeverityActivityTagQuestions(BaseTest):
             ["severity", self.card_declined.key, self.timed_out.key],
             ["severity"],
         ]
+        time_limits = [request_call.kwargs["timeout_seconds"] for request_call in decide.call_args_list]
+        assert time_limits == [10.0, 20.0]
+        assert sum(time_limits) < SEVERITY_INFERENCE_START_TO_CLOSE_TIMEOUT.total_seconds()
         assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
         self.issue.refresh_from_db()
         assert self.issue.severity == "critical"

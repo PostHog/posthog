@@ -259,6 +259,14 @@ def _decision_error_skip_reason(inputs: IssueCreatedWorkflowInputs, error: Excep
     raise error
 
 
+# The request that holds tag questions and the severity-only request that follows a rejection share one activity
+# attempt. Their time limits add up to less than the attempt's start-to-close timeout, so the severity-only request
+# can always finish. When the first request runs out of time, the retry asks for the severity alone, and it fits in
+# what is left of the activity's schedule-to-close timeout.
+TAG_QUESTIONS_REQUEST_TIMEOUT_SECONDS = 10.0
+SEVERITY_AFTER_REJECTION_TIMEOUT_SECONDS = 20.0
+
+
 @frozen
 class _SeverityDecision:
     severity: ChoiceAnswer | None
@@ -295,7 +303,12 @@ def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _Severit
     definitions = _severity_request_tag_definitions(inputs)
     if definitions:
         try:
-            result = ask_severity(inputs.team_id, state, extra_questions=build_jev_questions(definitions))
+            result = ask_severity(
+                inputs.team_id,
+                state,
+                extra_questions=build_jev_questions(definitions),
+                timeout_seconds=TAG_QUESTIONS_REQUEST_TIMEOUT_SECONDS,
+            )
         except DecisionGatewayError as error:
             if error.status_code == 429 or error.status_code >= 500:
                 raise
@@ -310,9 +323,10 @@ def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _Severit
                 severity=read_severity(inputs.team_id, result),
                 jev_tag_answers=read_jev_answers(inputs.team_id, definitions, result),
             )
-    return _SeverityDecision(
-        severity=read_severity(inputs.team_id, ask_severity(inputs.team_id, state)), jev_tag_answers=None
-    )
+        result = ask_severity(inputs.team_id, state, timeout_seconds=SEVERITY_AFTER_REJECTION_TIMEOUT_SECONDS)
+    else:
+        result = ask_severity(inputs.team_id, state)
+    return _SeverityDecision(severity=read_severity(inputs.team_id, result), jev_tag_answers=None)
 
 
 def _apply_severity_answer(

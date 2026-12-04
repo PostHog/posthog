@@ -96,12 +96,17 @@ def page_without_query(current_url: object) -> str | None:
 
 
 def ask_severity(
-    team_id: int, state: str, *, extra_questions: Mapping[str, DecisionQuestion] | None = None
+    team_id: int,
+    state: str,
+    *,
+    extra_questions: Mapping[str, DecisionQuestion] | None = None,
+    timeout_seconds: float | None = None,
 ) -> DecisionResult:
     """Ask the decision model for a severity. Raises the ml_inference gateway errors unchanged.
 
     `extra_questions` are other questions about the same state. The model answers them in the same request. An
-    extra question with the id of the severity question is left out.
+    extra question with the id of the severity question is left out. Without `timeout_seconds` the request has the
+    decision client's own time limit.
     """
     questions = {_SEVERITY_QUESTION_ID: _SEVERITY_QUESTION}
     for question_id, question in (extra_questions or {}).items():
@@ -113,7 +118,8 @@ def ask_severity(
             questions=questions,
             model=SEVERITY_INFERENCE_MODEL,
             privacy_mode=True,
-        )
+        ),
+        timeout_seconds=timeout_seconds,
     )
 
 
