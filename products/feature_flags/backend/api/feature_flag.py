@@ -807,6 +807,21 @@ def _describe_runtime(flag_runtime: str | None) -> str:
     return _RUNTIME_DESCRIPTIONS.get(runtime, runtime)
 
 
+def _narrow_to_readable_flags(
+    queryset: QuerySet[FeatureFlag], user: Any, access: Optional[ListAccessFilter]
+) -> QuerySet[FeatureFlag]:
+    """Apply a list-access decision to a flag queryset. A creator keeps access to their own flags."""
+    if user is not None and user.is_anonymous:
+        return queryset.none()
+    if access is None:
+        return queryset
+    if access.only_allowed:
+        return queryset.filter(Q(id__in=access.allowed_ids) | Q(created_by=user))
+    if access.blocked_ids:
+        return queryset.exclude(Q(id__in=access.blocked_ids) & ~Q(created_by=user))
+    return queryset
+
+
 def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runtime: str | None) -> bool:
     # The flags service drops a flag outside the request's runtime and evaluates a dependency on it
     # as false. The dependency must therefore evaluate everywhere the dependent does.
@@ -2442,16 +2457,7 @@ class FeatureFlagSerializer(
     def _readable_flags(self, queryset: QuerySet[FeatureFlag]) -> QuerySet[FeatureFlag]:
         """Narrow a flag queryset to the flags the caller can read, as the retrieve and keys endpoints do."""
         user = getattr(self.context.get("request"), "user", None)
-        if user is not None and user.is_anonymous:
-            return queryset.none()
-        access = self._read_list_access
-        if access is None:
-            return queryset
-        if access.only_allowed:
-            return queryset.filter(Q(id__in=access.allowed_ids) | Q(created_by=user))
-        if access.blocked_ids:
-            return queryset.exclude(Q(id__in=access.blocked_ids) & ~Q(created_by=user))
-        return queryset
+        return _narrow_to_readable_flags(queryset, user, self._read_list_access)
 
     def _visible_flags(self, flags: list[FeatureFlag]) -> list[FeatureFlag]:
         readable_ids = set(
@@ -6400,12 +6406,13 @@ class FeatureFlagViewSet(
 
     def _visible_flags(self, flags: builtins.list[FeatureFlag]) -> builtins.list[FeatureFlag]:
         """The flags the caller can read, in the order given."""
-        readable_ids = set(
-            self.user_access_control.filter_queryset_by_access_level(
-                FeatureFlag.objects.filter(id__in=[flag.id for flag in flags], team__project_id=self.project_id),
-                include_all_if_admin=True,
-            ).values_list("id", flat=True)
+        user = self.request.user
+        readable = _narrow_to_readable_flags(
+            FeatureFlag.objects.filter(id__in=[flag.id for flag in flags], team__project_id=self.project_id),
+            user,
+            list_access_filter(user=cast(User, user), team=self.team, resource="feature_flag"),
         )
+        readable_ids = set(readable.values_list("id", flat=True))
         return [flag for flag in flags if flag.id in readable_ids]
 
     def _ids_user_can_edit(self, queryset: QuerySet[FeatureFlag]) -> builtins.list[int]:
