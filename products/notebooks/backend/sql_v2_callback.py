@@ -9,7 +9,7 @@ import json
 
 from django.core import signing
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
 
 import structlog
@@ -46,7 +46,7 @@ MAX_ENVELOPE_BYTES = 8_000_000
         "Idempotent: re-delivery of the same run_id upserts the same row."
     ),
 )
-def notebook_sql_v2_callback(request, run_id: str) -> JsonResponse:
+def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
 

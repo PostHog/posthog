@@ -1918,7 +1918,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["GET"], url_path="kernel/status", detail=True, required_scopes=["notebook:read"])
-    def kernel_status(self, request: Request, **kwargs):
+    def kernel_status(self, request: Request, **kwargs) -> Response:
         notebook = self._get_notebook_for_kernel()
         user = self._current_user()
         runtime = (
@@ -2228,7 +2228,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         assert_read_scopes_readable(running_kernel_read_scopes(notebook, user), self.team, user, self.request)
 
     @action(methods=["POST"], url_path="kernel/execute", detail=True)
-    def kernel_execute(self, request: Request, **kwargs):
+    def kernel_execute(self, request: Request, **kwargs) -> Response:
         serializer = NotebookKernelExecuteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self._get_notebook_for_kernel()
@@ -2269,7 +2269,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["GET"], url_path="sql_v2/state", detail=True, required_scopes=["notebook:read", "query:read"])
-    def sql_v2_state(self, request: Request, **kwargs):
+    def sql_v2_state(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
         notebook = self._get_notebook_for_kernel()
         # Cell code and result metadata derive from the user's data, so the same query
@@ -2337,7 +2337,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["POST"], url_path="sql_v2/run", detail=True, required_scopes=["notebook:write", "query:read"])
-    def sql_v2_run(self, request: Request, **kwargs):
+    def sql_v2_run(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
         serializer = NotebookSQLV2RunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -2401,7 +2401,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["POST"], url_path="runs", detail=True, required_scopes=["notebook:write", "query:read"])
-    def notebook_runs(self, request: Request, **kwargs):
+    def notebook_runs(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
 
         serializer = NotebookRunStartRequestSerializer(data=request.data)
