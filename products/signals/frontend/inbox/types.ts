@@ -260,6 +260,11 @@ export const SOURCE_DEFAULT_NOT_ACTIONABLE_KEY = 'default_not_actionable'
 export const SOURCE_STEERING_MAX_LENGTH = 2000
 /** Linear source only: the Linear team ids it reads issues from. Absent or empty means every team. */
 export const SOURCE_LINEAR_TEAM_IDS_KEY = 'linear_team_ids'
+/** Sentry issue source only: hold an issue back until it has this many events or affected users. Mirrors
+ * MIN_EVENT_COUNT_KEY / MIN_USER_COUNT_KEY / MIN_OCCURRENCE_MAX in products/signals/backend/contracts.py. */
+export const SOURCE_MIN_EVENT_COUNT_KEY = 'min_event_count'
+export const SOURCE_MIN_USER_COUNT_KEY = 'min_user_count'
+export const SOURCE_MIN_OCCURRENCE_MAX = 1_000_000
 /** Error tracking source only: the issue filter, compiled by the server, saved on every error tracking row. */
 export const SOURCE_ISSUE_FILTERS_KEY = 'issue_filters'
 /**

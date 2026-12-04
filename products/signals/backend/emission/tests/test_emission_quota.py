@@ -22,6 +22,7 @@ def team():
 async def test_warehouse_defers_billing_admission_to_per_signal_pipeline(team):
     config = MagicMock()
     config.record_fetcher.return_value = []
+    config.occurrence_fields = None
     module = "products.signals.backend.emission.emit_signals"
     with (
         patch(f"{module}.Heartbeater"),

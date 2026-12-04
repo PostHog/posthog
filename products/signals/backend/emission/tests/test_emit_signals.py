@@ -57,7 +57,7 @@ from products.signals.backend.emission.pipeline import (
     run_signal_pipeline,
     summarize_long_descriptions,
 )
-from products.signals.backend.emission.registry import SignalEmitterOutput, SignalSourceTableConfig
+from products.signals.backend.emission.registry import OccurrenceFields, SignalEmitterOutput, SignalSourceTableConfig
 from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.models import (
@@ -190,6 +190,36 @@ class TestQueryNewRecords:
             value=datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
         )
         assert records == [{"id": 1, "name": "alice"}]
+
+    def test_read_by_id_replaces_the_sync_window(self):
+        config = _make_config(
+            partition_field="updated_at",
+            where_clause="status != 'resolved'",
+            occurrence_fields=OccurrenceFields(id_field="id", event_count_field="count", user_count_field="users"),
+        )
+        mock_result = MagicMock()
+        mock_result.columns = ["id"]
+        mock_result.results = [("issue-1",)]
+
+        with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result):
+            with patch(f"{FETCHER_MODULE_PATH}.parse_select", return_value="parsed") as mock_parse:
+                data_warehouse_record_fetcher(
+                    team=MagicMock(),
+                    config=config,
+                    context={
+                        "table_name": "test_table",
+                        "last_synced_at": "2025-01-01T00:00:00Z",
+                        "source_ids": ["issue-1", "issue-2"],
+                    },
+                )
+
+        query_arg = mock_parse.call_args[0][0]
+        assert "toString(id) IN {source_ids}" in query_arg
+        assert "status != 'resolved'" in query_arg
+        assert "updated_at" not in query_arg
+        assert mock_parse.call_args.kwargs["placeholders"]["source_ids"] == ast.Tuple(
+            exprs=[ast.Constant(value="issue-1"), ast.Constant(value="issue-2")]
+        )
 
     def test_continuous_sync_wraps_string_partition_field(self):
         config = _make_config(partition_field="updated_at", partition_field_is_datetime_string=True)

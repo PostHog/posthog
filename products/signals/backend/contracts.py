@@ -123,6 +123,26 @@ ISSUE_FILTER_SOURCES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# ── Minimum occurrences ─────────────────────────────────────────────────────────
+# `SignalSourceConfig.config` keys that hold a source record back until it has this many events or affected
+# users. A held record is checked again on later syncs (see `emission/occurrence_gate.py`). Only the
+# sources in `MIN_OCCURRENCE_SOURCES` read them.
+MIN_EVENT_COUNT_KEY = "min_event_count"
+MIN_USER_COUNT_KEY = "min_user_count"
+MIN_OCCURRENCE_KEYS: tuple[str, ...] = (MIN_EVENT_COUNT_KEY, MIN_USER_COUNT_KEY)
+MIN_OCCURRENCE_MAX = 1_000_000
+MIN_OCCURRENCE_SOURCES: frozenset[tuple[str, str]] = frozenset({(SignalSourceProduct.SENTRY, SignalSourceType.ISSUE)})
+
+
+def min_occurrence_problem(value: object) -> str | None:
+    """Why `value` is not a valid minimum, or None when it is. The gate ignores a stored value that fails it."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MIN_OCCURRENCE_MAX:
+        return f"must be a whole number from 1 to {MIN_OCCURRENCE_MAX:,}, or null"
+    return None
+
+
 # ── HogQL source filters ────────────────────────────────────────────────────────
 # `SignalSourceConfig.config` key holding a boolean expression over the source's filter catalog fields.
 # Clients send the expression as a string. The server stores it with the catalog version it was validated

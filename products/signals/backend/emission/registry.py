@@ -60,6 +60,17 @@ class PreviewRecordDisplay:
     url: str
 
 
+class OccurrenceFields(BaseModel):
+    """Columns that count a record's occurrences, for the minimum occurrence gate (see `occurrence_gate.py`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # The column the gate reads held records back by. Must be unique per record.
+    id_field: str
+    event_count_field: str
+    user_count_field: str
+
+
 class SignalSourceTableConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -116,6 +127,9 @@ class SignalSourceTableConfig(BaseModel):
     # `scope_config_key` names the list of allowed ids on `SignalSourceConfig.config`.
     scope_field: str | None = None
     scope_config_key: str | None = None
+    # Set for sources whose records carry occurrence counts, so a team can hold records back until they
+    # reach a minimum. The pair must also be listed in `contracts.MIN_OCCURRENCE_SOURCES`.
+    occurrence_fields: OccurrenceFields | None = None
 
     @model_validator(mode="after")
     def _validate_prompt_placeholders(self) -> SignalSourceTableConfig:

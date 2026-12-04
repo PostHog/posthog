@@ -33,6 +33,8 @@ WINDOW_END_ID_KEY = "window_end_id"
 WINDOW_CAPPED_KEY = "window_capped"
 # With `last_synced_at`, reads rows after that exact (timestamp, cursor id) position.
 RESUME_AFTER_ID_KEY = "resume_after_id"
+# Reads only the rows whose id column (`occurrence_fields.id_field`) is in this list, ignoring the sync window.
+SOURCE_IDS_KEY = "source_ids"
 WINDOW_POSITION_COLUMN = "__signal_window_position"
 WINDOW_POSITION_ID_COLUMN = "__signal_window_position_id"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -88,8 +90,14 @@ def data_warehouse_record_fetcher(
     partition_expr = config.partition_expression
     cursor_id_expr = f"toString({config.cursor_id_field})" if config.cursor_id_field else None
     resume_after_id = context.get(RESUME_AFTER_ID_KEY)
+    source_ids: list[str] | None = context.get(SOURCE_IDS_KEY)
+    if source_ids is not None:
+        if config.occurrence_fields is None:
+            raise ValueError("Reading records by id needs occurrence_fields on the source config")
+        where_parts.append(f"toString({config.occurrence_fields.id_field}) IN {{source_ids}}")
+        placeholders["source_ids"] = ast.Tuple(exprs=[ast.Constant(value=source_id) for source_id in source_ids])
     # Continuous sync — filter records since last sync
-    if last_synced_at is not None and resume_after_id and cursor_id_expr:
+    elif last_synced_at is not None and resume_after_id and cursor_id_expr:
         where_parts.append(
             f"({partition_expr} > {{last_synced_at}} OR "
             f"({partition_expr} = {{last_synced_at}} AND {cursor_id_expr} > {{resume_after_id}}))"

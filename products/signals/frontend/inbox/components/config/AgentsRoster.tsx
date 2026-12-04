@@ -34,6 +34,7 @@ import { issueFilterCount } from '../../errorTrackingIssueFilters'
 import { ExternalSignalSource, isExternalSignalSource } from '../../externalSignalSources'
 import { signalTeamConfigLogic } from '../../logics/signalTeamConfigLogic'
 import { SourceFilterCatalogState, sourceFilterCatalogLogic } from '../../logics/sourceFilterCatalogLogic'
+import { sourceMinOccurrencesSummary } from '../../logics/sourceMinOccurrencesModalLogic'
 import { sourceSteeringIsSet } from '../../logics/sourceSteeringModalLogic'
 import { signalSourcesLogic } from '../../signalSourcesLogic'
 import type { SourceProductDataStatus, SourceProductStatus } from '../../signalSourcesLogic'
@@ -54,6 +55,7 @@ import { ErrorTrackingIssueFiltersModal } from './ErrorTrackingIssueFiltersModal
 import { LinearTeamsModal } from './LinearTeamsModal'
 import { SourceAgentIcon } from './SourceAgentIcon'
 import { SourceFilterModal } from './SourceFilterModal'
+import { SourceMinOccurrencesModal } from './SourceMinOccurrencesModal'
 import { SourceSteeringModal } from './SourceSteeringModal'
 
 type AgentRosterStatus = 'standby' | 'watching' | 'syncing' | 'sync_failed'
@@ -901,6 +903,10 @@ export function AgentsRoster(): JSX.Element {
     // Which modal is open is a view concern; the form and save live in sourceSteeringModalLogic.
     const [steeringTarget, setSteeringTarget] = useState<{ configs: SignalSourceConfig[]; label: string } | null>(null)
     const [issueFiltersConfigs, setIssueFiltersConfigs] = useState<SignalSourceConfig[] | null>(null)
+    const [minOccurrencesTarget, setMinOccurrencesTarget] = useState<{
+        config: SignalSourceConfig
+        label: string
+    } | null>(null)
     const { catalogStateFor } = useValues(sourceFilterCatalogLogic)
     const { loadFilterCatalogs } = useActions(sourceFilterCatalogLogic)
     const [expressionFilterTarget, setExpressionFilterTarget] = useState<{
@@ -1229,28 +1235,42 @@ export function AgentsRoster(): JSX.Element {
                           },
                       }
                     : undefined
-            const filters: SourceFilters | undefined = errorTrackingConfigs
-                ? errorTrackingSourceFilters(
-                      errorTrackingConfigs,
-                      () => setIssueFiltersConfigs(errorTrackingConfigs),
-                      state.loading ? 'Saving' : sourceConfigsLoading ? 'Refreshing' : undefined
-                  )
-                : agent.source === 'linear' &&
-                    !teamsInEditor &&
-                    linearIssuesConfig &&
-                    !linearIssuesConfig.id.startsWith('new_')
-                  ? {
-                        summary: linearTeamsSummary(linearIssuesConfig),
-                        changeLabel: 'Change teams',
-                        onChange: () => openLinearTeamsPicker({ enableOnSave: false, viaSetupWizard: false }),
-                        // A save or reload can replace the row, and the picker reads it on open.
-                        disabledReason: isLinearIssuesToggling
-                            ? 'Saving'
-                            : sourceConfigsLoading
-                              ? 'Refreshing'
-                              : undefined,
-                    }
-                  : undefined
+            const minOccurrencesConfig =
+                agent.source === 'sentry' &&
+                featureFlags[FEATURE_FLAGS.SELF_DRIVING_SOURCE_MIN_OCCURRENCES] &&
+                filterConfig &&
+                !filterConfig.id.startsWith('new_')
+                    ? filterConfig
+                    : null
+            const filters: SourceFilters | undefined = minOccurrencesConfig
+                ? {
+                      summary: sourceMinOccurrencesSummary(minOccurrencesConfig),
+                      changeLabel: 'Set minimums',
+                      onChange: () => setMinOccurrencesTarget({ config: minOccurrencesConfig, label: agent.label }),
+                      disabledReason: sourceConfigsLoading ? 'Refreshing' : undefined,
+                  }
+                : errorTrackingConfigs
+                  ? errorTrackingSourceFilters(
+                        errorTrackingConfigs,
+                        () => setIssueFiltersConfigs(errorTrackingConfigs),
+                        state.loading ? 'Saving' : sourceConfigsLoading ? 'Refreshing' : undefined
+                    )
+                  : agent.source === 'linear' &&
+                      !teamsInEditor &&
+                      linearIssuesConfig &&
+                      !linearIssuesConfig.id.startsWith('new_')
+                    ? {
+                          summary: linearTeamsSummary(linearIssuesConfig),
+                          changeLabel: 'Change teams',
+                          onChange: () => openLinearTeamsPicker({ enableOnSave: false, viaSetupWizard: false }),
+                          // A save or reload can replace the row, and the picker reads it on open.
+                          disabledReason: isLinearIssuesToggling
+                              ? 'Saving'
+                              : sourceConfigsLoading
+                                ? 'Refreshing'
+                                : undefined,
+                      }
+                    : undefined
             return (
                 <AgentRow
                     key={agent.source}
@@ -1298,6 +1318,7 @@ export function AgentsRoster(): JSX.Element {
             loadFilterCatalogs,
             expressionFilterTarget,
             openableFilterConfig,
+            featureFlags,
         ]
     )
 
@@ -1372,6 +1393,14 @@ export function AgentsRoster(): JSX.Element {
                     catalog={expressionFilterCatalogState.catalog}
                     sourceLabel={expressionFilterTarget.label}
                     onClose={() => setExpressionFilterTarget(null)}
+                />
+            )}
+            {minOccurrencesTarget && (
+                <SourceMinOccurrencesModal
+                    key={minOccurrencesTarget.config.id}
+                    sourceConfig={minOccurrencesTarget.config}
+                    sourceLabel={minOccurrencesTarget.label}
+                    onClose={() => setMinOccurrencesTarget(null)}
                 />
             )}
             {steeringTarget && (

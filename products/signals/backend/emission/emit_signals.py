@@ -16,6 +16,7 @@ from posthog.temporal.common.heartbeat import LivenessHeartbeater as Heartbeater
 
 from products.signals.backend.emission import get_signal_config
 from products.signals.backend.emission.fetch_window import complete_fetch, fetch_records
+from products.signals.backend.emission.occurrence_gate import apply_occurrence_gate, complete_occurrence_gate
 from products.signals.backend.emission.pipeline import run_signal_pipeline
 from products.signals.backend.emission.steering import afetch_source_config
 from products.warehouse_sources.backend.facade.hooks import EmitSignalsActivityInputs
@@ -46,8 +47,9 @@ async def emit_data_import_signals_activity(inputs: EmitSignalsActivityInputs) -
         # Before the record fetch: fetchers record emission optimistically, so a failure after
         # they return would permanently skip this batch on the Temporal retry.
         source_config = await afetch_source_config(team.id, config.source_product, config.source_type)
+        table_name = get_data_warehouse_table_name(schema.source, schema.table.name)
         fetcher_context = {
-            "table_name": get_data_warehouse_table_name(schema.source, schema.table.name),
+            "table_name": table_name,
             "last_synced_at": inputs.last_synced_at,
             "extra": inputs.properties_to_log,
             "source_config": source_config,
@@ -55,14 +57,25 @@ async def emit_data_import_signals_activity(inputs: EmitSignalsActivityInputs) -
         fetched = await database_sync_to_async(fetch_records, thread_sensitive=False)(
             team, config, fetcher_context, schema_id=inputs.schema_id
         )
+        gate = await database_sync_to_async(apply_occurrence_gate, thread_sensitive=False)(
+            team,
+            config,
+            fetched.records,
+            table_name=table_name,
+            source_config=source_config,
+            extra=inputs.properties_to_log,
+        )
         result = await run_signal_pipeline(
             team=team,
             config=config,
-            records=fetched.records,
+            records=gate.records,
             extra=inputs.properties_to_log,
             source_config=source_config,
         )
         await database_sync_to_async(complete_fetch, thread_sensitive=False)(fetched)
+        await database_sync_to_async(complete_occurrence_gate, thread_sensitive=False)(team, config, gate)
+        if gate.held or gate.released:
+            return {**result, "records_held": gate.held, "records_released": gate.released}
         return result
 
 

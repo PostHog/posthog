@@ -60,6 +60,7 @@ from products.signals.backend.filter_catalog import (
     SignalFilterSourceDefinition as SignalFilterSourceDefinition,
 )
 from products.signals.backend.filter_state import SignalSourceFilterState as SignalSourceFilterState
+from products.signals.backend.held_records import SignalHeldRecord as SignalHeldRecord
 from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.rated_usage_models import SignalRatedUsage as SignalRatedUsage
 from products.signals.backend.report_checks import MAX_CHECK_TITLE_LENGTH

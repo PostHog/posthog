@@ -956,6 +956,26 @@ class TestSignalSourceConfigSerializerValidation(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("event_minimum", "sentry", "issue", "min_event_count", 10, True),
+            ("user_minimum", "sentry", "issue", "min_user_count", 3, True),
+            ("null_means_no_minimum", "sentry", "issue", "min_event_count", None, True),
+            ("zero", "sentry", "issue", "min_event_count", 0, False),
+            ("over_cap", "sentry", "issue", "min_user_count", 1_000_001, False),
+            ("not_a_whole_number", "sentry", "issue", "min_event_count", 2.5, False),
+            ("boolean", "sentry", "issue", "min_event_count", True, False),
+            ("source_without_counts", "linear", "issue", "min_event_count", 10, False),
+        ]
+    )
+    def test_min_occurrences(self, _name, source_product, source_type, key, value, expected_valid):
+        serializer = SignalSourceConfigSerializer(
+            data={"source_product": source_product, "source_type": source_type, "config": {key: value}}
+        )
+        assert serializer.is_valid() is expected_valid, serializer.errors
+        if not expected_valid:
+            assert key in str(serializer.errors["config"])
+
+    @parameterized.expand(
+        [
             ("investigated_only", "analytics", "anomaly_investigation", "investigated_only", True),
             ("all_firing_alerts", "analytics", "anomaly_investigation", "all_firing_alerts", True),
             ("off", "analytics", "anomaly_investigation", "off", True),

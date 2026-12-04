@@ -736,6 +736,7 @@ Per-team configuration for which signal sources are enabled.
   Both signal paths read them through `facade.source_configs.get_analytics_alert_name_patterns(team_id=...)` and decide with the pure `evaluate_alert_filter`. The read ignores the patterns while the `signals-analytics-all-alerts` flag is off. It fails closed: a stored list that no longer validates, or a flag check that raises, drops every alert.
   The inbox settings edit both lists under the same flag. Before a save, `POST source_configs/alert_pattern_preview/` runs `alert_patterns_problem` and `evaluate_alert_filter` over the team's enabled alerts (newest first, insights the caller can view), so the form shows the save's validation errors and which alerts each pattern set drops. It saves nothing.
   `alert_firing` applies the filter after the scope and episode gates and before it charges the cap, so a filtered alert spends no token and makes no guidance call, and logs `filtered` or `filter_invalid`. The investigation workflow applies it after the verdict gate and before `emit_signal`, with the same two reasons on `anomaly_investigation.signal_skipped`. The filter decides only what reaches the inbox, not alert evaluation, notifications, or whether the agent runs.
+- The Sentry issue source accepts `config.min_event_count` and `config.min_user_count` (whole numbers up to `MIN_OCCURRENCE_MAX`, or null). The serializer rejects them on every source outside `contracts.MIN_OCCURRENCE_SOURCES`. Behind the `self-driving-source-min-occurrences` flag, `emission/occurrence_gate.py` holds an issue under either minimum in `SignalHeldRecord` before it reaches AI processing. The sync window moves past a held issue, so each later sync reads the held issues again by id, through the same fetcher with the same where clause, scope and saved filter, and releases the ones that reached every minimum that is set. A held issue that the query no longer returns (resolved or ignored), or that stays under the minimums for 30 days, is dropped. Holds for released issues are deleted only after the pipeline succeeds. A source opts in by setting `occurrence_fields` on its `SignalSourceTableConfig` and listing its pair in `MIN_OCCURRENCE_SOURCES`. Each sync with minimums or holds captures `signal_source_occurrence_gate_applied` with `held`, `released` and `dropped` counts.
 - The serializer exposes a computed `status` field:
   - data-import-backed sources (`github`, `linear`, `zendesk`) derive status from `ExternalDataSchema`
 - The `signals_scout` source variant pairs with `source_type=cross_source_issue` and is the emission channel used by the headless Signals agent's `emit_signal_*` tools. It is the only `(source_product, source_type)` pair the agent emits today.
@@ -876,6 +877,10 @@ Tracks which source records have been emitted as signals. Owned by the signals a
 
 **Constraints:** Unique on `(team, source_product, source_type, source_id)`
 **Indexes:** `(team, source_product, source_type)`
+
+### `SignalHeldRecord`
+
+A warehouse source record held back by the minimum occurrence gate, one row per record, with the time it was first held (`held_at`). Unique on `(team, source_product, source_type, source_id)`. At most `MAX_HELD_RECORDS` rows per source, newest first, so each sync's re-read stays bounded.
 
 ---
 
