@@ -78,6 +78,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.retry_policy import RetryableHTTPError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import TemporaryHostResolutionError
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (
+    OAUTH2_PERMANENT_ERROR_MARKER,
+    OAuth2AuthRequestError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.rest_client import (
     RESTClientNonRetryableError,
     RESTClientRetryableError,
@@ -753,6 +757,18 @@ async def test_unknown_resource_error_reraised_as_non_reportable():
         # An SSH server at its limit of new connections closes the excess ones, while it serves the
         # other schemas of the same source. A later attempt gets through, so it must not report.
         (SSHGatewayClosedBeforeBannerError(), SSH_GATEWAY_CLOSED_BEFORE_BANNER_ERROR),
+        # The customer's OAuth2 token endpoint answered 5xx, or did not answer, while the sync minted
+        # its token. The next attempt mints again, so it must not report as a bug.
+        (
+            OAuth2AuthRequestError("HTTP 503 from the OAuth2 token endpoint", is_permanent=False),
+            "HTTP 503 from the OAuth2 token endpoint",
+        ),
+        (
+            OAuth2AuthRequestError(
+                "HTTPSConnectionPool(host='auth.example.com', port=443): Read timed out. (read timeout=30)"
+            ),
+            "Read timed out",
+        ),
     ],
 )
 async def test_transient_connect_error_reraised_as_non_reportable(error: Exception, expected_fragment: str):
@@ -773,6 +789,47 @@ async def test_transient_connect_error_reraised_as_non_reportable(error: Excepti
     assert expected_fragment in str(exc_info.value)
     logger.awarning.assert_awaited_once()
     logger.aexception.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("non_retryable_errors", "expected_error"),
+    [
+        # A source that maps the marker stops the sync through the non-retryable path.
+        ({OAUTH2_PERMANENT_ERROR_MARKER: "Check the OAuth2 config."}, NonRetryableException),
+        # A source that does not map the marker still must not hide the error as a transient blip.
+        ({}, OAuth2AuthRequestError),
+    ],
+)
+async def test_permanent_oauth2_token_error_is_not_treated_as_transient(
+    non_retryable_errors: dict[str, str | None], expected_error: type[Exception]
+):
+    # A 4xx from the token endpoint means the OAuth2 config is wrong, so retrying it quietly as a
+    # transient token failure would hide a problem only the customer can fix.
+    error = OAuth2AuthRequestError("HTTP 401 from the OAuth2 token endpoint: unauthorized_client", is_permanent=True)
+    source = mock.MagicMock(spec=SimpleSource)
+    source.get_non_retryable_errors.return_value = non_retryable_errors
+    source.get_retryable_errors.return_value = set()
+
+    logger = mock.MagicMock()
+    logger.awarning = mock.AsyncMock()
+    logger.aexception = mock.AsyncMock()
+    logger.adebug = mock.AsyncMock()
+    logger.ainfo = mock.AsyncMock()
+
+    with (
+        mock.patch.object(module.SourceRegistry, "get_source", return_value=source),
+        mock.patch.object(module, "handle_non_retryable_error", new=mock.AsyncMock()) as handle_mock,
+    ):
+        handle_mock.side_effect = NonRetryableException()
+        with pytest.raises(expected_error) as exc_info:
+            await module._handle_import_error(mock.MagicMock(), logger, error)
+
+    if expected_error is OAuth2AuthRequestError:
+        assert exc_info.value is error
+        handle_mock.assert_not_awaited()
+    else:
+        handle_mock.assert_awaited_once()
 
 
 @parameterized.expand(
