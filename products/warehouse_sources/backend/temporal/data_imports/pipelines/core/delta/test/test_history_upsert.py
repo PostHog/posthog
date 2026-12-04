@@ -229,6 +229,21 @@ class TestHistoryUpsert:
         assert open_at_split and all(count == 1 for count in open_at_split)
 
     @pytest.mark.asyncio
+    async def test_a_split_that_fills_the_disk_is_refused_and_stays_staged(self, tmp_path: Path) -> None:
+        tables = _Tables(tmp_path)
+        await tables.stage(_batch([(key, f"v{key}", _at(1, key)) for key in range(1, 9)]), "run-1", 0)
+
+        with (
+            _row_capped(max_rows=2),
+            patch.object(history_upsert, "_free_bytes", _disk_filled_by_chunk_files(times=None)),
+            pytest.raises(HistoryChunkTooLargeError),
+        ):
+            await tables.finalize()
+
+        assert (await tables.finalize()) is not None
+        assert len(tables.rows()) == 8
+
+    @pytest.mark.asyncio
     async def test_one_key_over_the_source_limit_fails_and_stays_staged(self, tmp_path: Path) -> None:
         tables = _Tables(tmp_path)
         with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError):
