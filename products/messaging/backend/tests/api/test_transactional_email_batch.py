@@ -495,6 +495,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         response = self._batch(form, self._recipients(2))
 
         assert (response.status_code, response.json()["code"]) == (400, "transactional_email_paused")
+        assert f"/project/{self.team.id}/workflows/{hog_flow_id}/workflow" in response.json()["fix"]
         (forward,) = mock_post.call_args_list
         assert forward.args[0].endswith(f"/hog_flows/{hog_flow_id}{BATCH_WIRE[form][0]}")
 
@@ -514,6 +515,29 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
         assert single.json()["code"] == "template_not_transactional"
         assert (response.status_code, response.json()) == (single.status_code, single.json())
+        mock_post.assert_not_called()
+
+    @parameterized.expand(
+        [("no_verified_sender", {}, None), ("from_an_unverified_domain", {"from": "a@example.org"}, "from")]
+    )
+    def test_a_code_batch_its_sender_cannot_send_answers_as_a_single_send_does(
+        self, mock_post, flag, _capture, _name, sender, attr
+    ):
+        if not sender:
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            flag.side_effect = lambda key, *_args, **_kwargs: key != "workflows-sandbox-sender"
+        single = self._single("code", **sender)
+
+        response = self._batch("code", **sender)
+
+        assert (response.status_code, response.json()["code"], response.json()["attr"]) == (
+            400,
+            "sender_not_verified",
+            attr,
+        )
+        assert response.json() == single.json()
+        assert f"/project/{self.team.id}/workflows/channels/email/new" in response.json()["fix"]
         mock_post.assert_not_called()
 
     @parameterized.expand(WHOLE_CALL_REFUSALS)
@@ -536,33 +560,36 @@ class TestTransactionalEmailBatch(APIBaseTest):
             ("rejected", public_code)
         ]
 
-    def test_a_suppressed_or_unreachable_recipient_answers_what_a_single_send_to_it_answers(
-        self, mock_post, _flag, _capture
+    @parameterized.expand(
+        [
+            ("recipient_suppressed", "template"),
+            ("recipient_unreachable", "template"),
+            ("sandbox_recipient_not_member", "code_from_the_test_sender"),
+        ]
+    )
+    def test_a_refused_recipient_answers_what_a_single_send_to_it_answers(
+        self, mock_post, _flag, _capture, code, sent_as
     ):
-        single_answers = {}
-        for code in ("recipient_suppressed", "recipient_unreachable"):
-            mock_post.return_value = _response(422, {"error": code, "invocation_id": self._id("key-0")})
-            single = self._single()
-            single_answers[code] = {
-                "code": single.json()["code"],
-                "status": single.status_code,
-                "detail": single.json()["detail"],
-            }
+        form = "template"
+        if sent_as == "code_from_the_test_sender":
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            form = "code"
+        mock_post.return_value = _response(422, {"error": code})
+        single = self._single(form)
         mock_post.return_value = _batch_answer(
-            _accepted(self._id("key-0")),
-            {"status": 422, "body": {"error": "recipient_suppressed", "invocation_id": self._id("key-1")}},
-            {"status": 422, "body": {"error": "recipient_unreachable", "invocation_id": self._id("key-2")}},
+            {"status": 422, "body": {"invocation_id": self._id("key-0"), "error": code}}
         )
 
-        response = self._batch("template", self._recipients(3))
+        response = self._batch(form, self._recipients(1))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        queued, suppressed, unreachable = response.json()["results"]
-        assert queued == {"message_id": self._id("key-0"), "status": "queued", "replayed": False}
-        assert [suppressed["message_id"], unreachable["message_id"]] == [self._id("key-1"), self._id("key-2")]
-        for result, code in ((suppressed, "recipient_suppressed"), (unreachable, "recipient_unreachable")):
-            assert {name: result["error"][name] for name in ("code", "status", "detail")} == single_answers[code]
-            assert result["error"]["retryable"] is False
+        (refused,) = response.json()["results"]
+        assert refused["message_id"] == self._id("key-0")
+        assert {name: refused["error"][name] for name in ("code", "detail", "why", "fix", "docs_url")} == {
+            name: single.json()[name] for name in ("code", "detail", "why", "fix", "docs_url")
+        }
+        assert (refused["error"]["status"], refused["error"]["retryable"]) == (single.status_code, False)
 
     @parameterized.expand(RECIPIENT_REFUSALS)
     def test_each_recipient_refusal_maps_to_its_public_code_and_keeps_its_message_id(

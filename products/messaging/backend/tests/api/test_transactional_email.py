@@ -835,6 +835,124 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
+            (
+                "suppressed",
+                422,
+                "recipient_suppressed",
+                None,
+                ("/project/{team}/transactional/suppression",),
+                "https://posthog.com/docs/workflows/email/suppression",
+                (),
+            ),
+            (
+                "unreachable",
+                422,
+                "recipient_unreachable",
+                None,
+                (),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                ("an address at another domain",),
+            ),
+            (
+                "workflow_refused_in_the_pipeline",
+                400,
+                "transactional_email_paused",
+                None,
+                ("/project/{team}/workflows/{flow}/workflow",),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                ("starts from the API trigger", "template transactional again"),
+            ),
+            (
+                "workflow_archived",
+                400,
+                "transactional_email_paused",
+                None,
+                ("/project/{team}/workflows/{flow}/workflow",),
+                "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                (),
+            ),
+            (
+                "workflow_deleted",
+                400,
+                "transactional_email_paused",
+                None,
+                (),
+                "https://posthog.com/docs/workflows/transactional/templates#use-an-existing-template",
+                (),
+            ),
+            (
+                "no_verified_sender",
+                400,
+                "sender_not_verified",
+                None,
+                ("/project/{team}/workflows/channels/email/new",),
+                "https://posthog.com/docs/workflows/domain",
+                (),
+            ),
+            (
+                "from_an_unverified_domain",
+                400,
+                "sender_not_verified",
+                "from",
+                ("/project/{team}/workflows/channels/email/new",),
+                "https://posthog.com/docs/workflows/domain",
+                (),
+            ),
+            (
+                "sandbox_recipient_not_member",
+                422,
+                "sandbox_recipient_not_member",
+                None,
+                ("/project/{team}/workflows/channels/email/new", "/project/{team}/settings/organization-members"),
+                "https://posthog.com/docs/workflows/email/test-sender",
+                (),
+            ),
+        ]
+    )
+    def test_a_refusal_says_why_and_where_to_fix_it(
+        self, mock_post, flag, _capture, case, expected_status, expected_code, expected_attr, pages, docs_url, steps
+    ):
+        pipeline_refusals = {
+            "suppressed": (422, "recipient_suppressed"),
+            "unreachable": (422, "recipient_unreachable"),
+            "workflow_refused_in_the_pipeline": (400, "not_sendable"),
+            "sandbox_recipient_not_member": (422, "sandbox_recipient_not_member"),
+        }
+        if case in pipeline_refusals:
+            pipeline_status, pipeline_code = pipeline_refusals[case]
+            mock_post.return_value = MagicMock(status_code=pipeline_status, json=lambda: {"error": pipeline_code})
+        if case == "workflow_archived":
+            archived = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{self.hog_flow_id}", {"status": "archived"}
+            )
+            assert archived.status_code == status.HTTP_200_OK, archived.json()
+        elif case == "workflow_deleted":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
+        elif case == "no_verified_sender":
+            self._without_a_verified_sender(unverified_sender=False)
+            flag.side_effect = lambda key, *args, **kwargs: key != SANDBOX_SENDER_FLAG
+        elif case == "sandbox_recipient_not_member":
+            self._without_a_verified_sender(unverified_sender=False)
+
+        if expected_code in ("sender_not_verified", "sandbox_recipient_not_member"):
+            fields = {"from": "security@example.org"} if expected_attr == "from" else {}
+            response = self._psak_client(["hog_flow:write"]).post(
+                self.send_email_url, self._code_send(**fields), format="json"
+            )
+        else:
+            response = self.client.post(self.url, self.body, format="json")
+
+        body = response.json()
+        assert (response.status_code, body["code"], body["attr"]) == (expected_status, expected_code, expected_attr)
+        assert body["why"]
+        for page in pages:
+            assert f"{settings.SITE_URL}{page.format(team=self.team.id, flow=self.hog_flow_id)}" in body["fix"]
+        for step in steps:
+            assert step in body["fix"]
+        assert body["docs_url"] == docs_url
+
+    @parameterized.expand(
+        [
             ("unknown_template", lambda test: str(uuid4()), status.HTTP_404_NOT_FOUND),
             (
                 "another_projects_template",
