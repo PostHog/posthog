@@ -86,12 +86,11 @@ jobs:
               continue-on-error: true
               with:
                   # `.dockerignore` strips every desktop path from the image build
-                  # context, so changes confined to either desktop app can skip the image build.
+                  # context, so a change under products/desktop cannot alter the image.
                   filters: |
                       image:
                         - '**'
                         - '!products/desktop/**'
-                        - '!products/hogs/desktop/**'
 
     posthog_build:
         name: Build and push PostHog

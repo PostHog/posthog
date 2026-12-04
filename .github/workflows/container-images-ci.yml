@@ -106,7 +106,6 @@ jobs:
                         - products/**/*.tsx
                         - products/**/*.json
                         - '!products/desktop/**'
-                        - '!products/hogs/desktop/**'
                         - common/esbuilder/**
                         - common/hogvm/typescript/**
                         - common/replay-shared/**

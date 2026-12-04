@@ -1,6 +1,6 @@
 # hogs-topic
 
-A topic brings its inbox, task board, facts and rules together. The host supplies IDs and timestamps. Each successful command returns numbered changes. The same envelope can be applied on an offline replica and on the server.
+A topic brings its inbox, task board, facts and rules together. The host supplies IDs and timestamps. Each successful command returns numbered changes.
 
 ```rust
 use chrono::DateTime;

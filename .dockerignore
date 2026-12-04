@@ -93,7 +93,6 @@ products/**/node_modules
 # The `changes` job in container-images-cd.yml mirrors these lines to decide whether a push
 # can change the image, so keep the two in step.
 products/desktop/*
-products/hogs/desktop/*
 products/hogs/domain/target/
 products/hogs/target/
 nodejs/node_modules

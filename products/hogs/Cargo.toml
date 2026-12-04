@@ -6,7 +6,6 @@ members = [
     "packages/hogs-protocol",
     "packages/hogs-views",
     "packages/hogs-script",
-    "packages/hogs-script/hogs-ui",
+    "packages/hogs-design",
 ]
 default-members = ["domain"]
-exclude = ["desktop"]
