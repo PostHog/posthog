@@ -66122,6 +66122,8 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
+      /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+      adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
@@ -101595,6 +101597,7 @@ export namespace Schemas {
     /**
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years
      */
@@ -101604,6 +101607,7 @@ export namespace Schemas {
     export const SessionRecordingRetentionPeriodEnum = {
       '30d': '30d',
       '90d': '90d',
+      '6m': '6m',
       '1y': '1y',
       '5y': '5y',
     } as const;
@@ -102552,10 +102556,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -109695,10 +109700,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -110570,10 +110576,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -128851,6 +128858,24 @@ export namespace Schemas {
       Ready: 'ready',
     } as const;
 
+    /**
+     * * `replay_off` - replay_off
+     * * `page_urls_restricted` - page_urls_restricted
+     * * `rate_limited` - rate_limited
+     * * `no_recording` - no_recording
+     * * `render_failed` - render_failed
+     */
+    export type SnapshotUnavailableReasonEnum = typeof SnapshotUnavailableReasonEnum[keyof typeof SnapshotUnavailableReasonEnum];
+
+
+    export const SnapshotUnavailableReasonEnum = {
+      ReplayOff: 'replay_off',
+      PageUrlsRestricted: 'page_urls_restricted',
+      RateLimited: 'rate_limited',
+      NoRecording: 'no_recording',
+      RenderFailed: 'render_failed',
+    } as const;
+
     export interface SiteStyle {
       /** Hex color of the page surface behind its main content. */
       background_color: string;
@@ -128874,12 +128899,20 @@ export namespace Schemas {
     }
 
     export interface SiteSnapshot {
-      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no recent session recording matches the survey or the user cannot view recordings.
+      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no snapshot can be shown. `unavailable_reason` says why.
        *
        * * `unavailable` - unavailable
        * * `rendering` - rendering
        * * `ready` - ready */
       status: SnapshotStatusEnum;
+      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
+       *
+       * * `replay_off` - replay_off
+       * * `page_urls_restricted` - page_urls_restricted
+       * * `rate_limited` - rate_limited
+       * * `no_recording` - no_recording
+       * * `render_failed` - render_failed */
+      unavailable_reason: SnapshotUnavailableReasonEnum | null;
       /**
          * ID of the exported image. Load it from the exports content endpoint once the status is `ready`.
          * @nullable
@@ -150074,6 +150107,36 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsAiHandoffCountsRetrieveParams = {
+    /**
+     * Filter by assignee. Accepts a single value or a comma-separated list (matches any, max 100 entries). Each entry is `unassigned` (no assignee), `me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, e.g. `assignee=unassigned,user:123`.
+     */
+    assignee?: string;
+    /**
+     * Filter by the channel the ticket originated from.
+     */
+    channel_source?: ConversationsTicketsAiHandoffCountsRetrieveChannelSource;
+    /**
+     * Filter by priority. Accepts a single value or a comma-separated list (e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`.
+     */
+    priority?: string;
+    /**
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly; otherwise matches against the customer's name or email, the email subject, or message content (case-insensitive, partial match).
+     */
+    search?: string;
+    };
+
+    export type ConversationsTicketsAiHandoffCountsRetrieveChannelSource = typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource[keyof typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource];
+
+
+    export const ConversationsTicketsAiHandoffCountsRetrieveChannelSource = {
+      Email: 'email',
+      Github: 'github',
+      Slack: 'slack',
+      Teams: 'teams',
+      Widget: 'widget',
+    } as const;
+
     export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
     /**
      * ID of the integration to search.
@@ -164485,7 +164548,7 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */

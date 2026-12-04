@@ -238,6 +238,7 @@ class BusinessModel(models.TextChoices):
 class SessionRecordingRetentionPeriod(models.TextChoices):
     THIRTY_DAYS = "30d", "30 Days"
     NINETY_DAYS = "90d", "90 Days"
+    SIX_MONTHS = "6m", "6 Months"
     ONE_YEAR = "1y", "1 Year"
     FIVE_YEARS = "5y", "5 Years"
 
