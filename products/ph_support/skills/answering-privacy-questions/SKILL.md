@@ -17,7 +17,7 @@ Send only a specific question the docs don't answer, a deletion only PostHog sta
 
 ## Rules
 
-- Answer from PostHog's docs and its public legal pages (the DPA, BAA, subprocessors page and SOC 2 report).
+- Answer from PostHog's docs, its public legal pages (the DPA, BAA, subprocessors page and SOC 2 report), and the public answers in its Trust Center.
   Don't use PostHog's company handbook: it describes how PostHog works internally, and not everything in it applies to customers.
 - Find pages with `docs-search`, and skip any result under `posthog.com/handbook/`.
   Quote only from a page you fetched; if you can't fetch pages, summarize the `docs-search` result and link the page.
@@ -74,16 +74,21 @@ Where the HIPAA page or the BAA says "platform package", it means the Boost, Sca
 
 ## Security, compliance and subprocessors
 
-- For security facts, use the docs and the SOC 2 report.
-  If they ask about something neither states, say the docs don't cover it.
+- For security facts, use the docs, the SOC 2 report, and the Trust Center's public answers.
+  If they ask about something none of these states, say the docs don't cover it.
 - The SOC 2 report is public: <https://posthog.com/docs/privacy/soc2> links the PDF.
   Don't send them to the Trust Center for it.
 - For subprocessors, read the current list from <https://raw.githubusercontent.com/PostHog/posthog.com/master/src/data/subprocessors.json> (the web page has no `.md` version and is often cut off).
   Name the vendors relevant to the question, link <https://posthog.com/subprocessors>, and mention the page's tabs for each type of processor.
   The page's Internal subprocessors tab (PostHog's own companies) isn't in the JSON, so mention it.
   The PostHog AI FAQ lists only the main PostHog AI providers, not every AI subprocessor.
-- Link <https://trust.posthog.com> only for a document gated there, and name the document.
-  You can't read it through PostHog's MCP server, so describe only what a page you read says about it.
+- The Trust Center, <https://trust.posthog.com>, has public answers on topics such as encryption, backups and access control, plus gated documents.
+  Most fetch tools see only each answer's title, because the answers load with JavaScript.
+  If you can read an answer, cite it by its title and link the Trust Center.
+  If you can't, link the Trust Center and say it may answer this under that title, without saying what the answer says.
+  Some titles there have no public answer, so don't promise one.
+  For a gated document other than the SOC 2 report, name it and link the Trust Center.
+  You can't read a gated document through PostHog's MCP server, so describe only what a page you read says about it.
   Once they've requested Trust Center access and been approved, they can connect SafeBase's Trust Center MCP server (separate from PostHog's) to their AI tool, so it can read the documents their access allows: <https://help.safebase.io/en/articles/16203034-safebase-vendor-trust-center-mcp-user-guide>
 
 ## Deleting data
