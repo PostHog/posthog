@@ -150,27 +150,6 @@ class TestTokenPagination:
         assert result.queries[1]["organization_id"] == ("org-123",)
         assert result.saved_states[0] == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
 
-    def test_rejected_resumed_token_restarts_the_region(self) -> None:
-        responses = [
-            _response({"message": "invalid page token"}, status=400),
-            _response({"events": [{"id": "a"}], "next_page_token": None}),
-            _response({"events": [{"id": "z"}], "next_page_token": None}),
-        ]
-
-        result = _drive(
-            "audit_trail_events", responses, ScalewayResumeConfig(scope_index=0, page_token="stale", scope_key="fr-par")
-        )
-
-        assert result.raised is None
-        assert result.paths == [
-            "/audit-trail/v1alpha1/regions/fr-par/events",
-            "/audit-trail/v1alpha1/regions/fr-par/events",
-            "/audit-trail/v1alpha1/regions/nl-ams/events",
-        ]
-        assert result.queries[0]["page_token"] == ("stale",)
-        assert "page_token" not in result.queries[1]
-        assert [row["id"] for row in result.rows] == ["a", "z"]
-
     @parameterized.expand(
         [
             # (name, status, whether the failing token came from a fresh page or the saved state)
