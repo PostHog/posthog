@@ -1,0 +1,39 @@
+rules:
+    - id: mcp-reads-api-error-fields-not-text
+      message: |
+          The MCP branches on the text of a PostHog API error (its `detail`, or the raw response
+          `body`). The backend can reword that text at any time. The branch then stops firing with no
+          error, and the agent gets the generic message and the wrong fix.
+
+          Read a field the API sends for machines instead: `code`, `type`, or a value in `extra`, such
+          as `extra.reason`. If the error carries none, add one where the backend raises it.
+          drf-exceptions-hog puts an exception's `extra` attribute in the body, and a view that
+          builds its own 404 can set `type`, as `_skill_not_found_response` in
+          `products/skills/backend/api/skill_view_access.py` does.
+
+          A fallback for self-hosted PostHog versions that predate the field can still match the
+          text. Add `// nosemgrep: mcp-reads-api-error-fields-not-text` with that reason.
+      severity: WARNING
+      languages: [typescript]
+      paths:
+          include:
+              - services/mcp/src
+          exclude:
+              - '**/*.test.ts'
+      pattern-either:
+          - patterns:
+                - pattern-either:
+                      - pattern: $ERR.detail.$METHOD(...)
+                      - pattern: $ERR.body.$METHOD(...)
+                - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(includes|startsWith|endsWith|match|matchAll|search|indexOf)$
+          - patterns:
+                - pattern-either:
+                      - pattern: $RE.$METHOD(<... $ERR.detail ...>)
+                      - pattern: $RE.$METHOD(<... $ERR.body ...>)
+                - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(exec|test)$
+      metadata:
+          category: best-practice

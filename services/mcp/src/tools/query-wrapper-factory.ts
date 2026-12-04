@@ -277,6 +277,7 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
                 if (
                     !('eventsLimit' in query) ||
                     !(error instanceof PostHogValidationError) ||
+                    // nosemgrep: mcp-reads-api-error-fields-not-text
                     !error.detail.includes('eventsLimit')
                 ) {
                     throw error

@@ -55,6 +55,9 @@ function onError(_context: Context, params: UpdateParams, error: unknown): never
     if (!(error instanceof PostHogValidationError) || error.method !== 'PATCH' || error.attr !== 'filters') {
         throw error
     }
+    // The path exists only in `detail`: these errors come from inside serializer validation, which
+    // rebuilds them, so the API has no structured field to carry it.
+    // nosemgrep: mcp-reads-api-error-fields-not-text
     const match = PROPERTY_REJECTION.exec(error.detail)
     if (!match) {
         throw error
