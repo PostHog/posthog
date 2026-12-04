@@ -487,7 +487,10 @@ export class InstructionsFormatter {
                         ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
                         RETRIEVING_DATA,
                         SCHEMA_WORKFLOW,
-                        ...(ctx.cliLearnLayout ? [] : [CATALOG_TRUST_DISCOVERY]),
+                        // With no saved metrics, the reference sends SQL work to `learn analytics`, so this guide keeps the catalog trust rules.
+                        ...(ctx.cliLearnLayout && resolveMetricCatalogMode(ctx.metricCatalog) !== 'empty'
+                            ? []
+                            : [CATALOG_TRUST_DISCOVERY]),
                     ],
                     ctx,
                     { compact: false }
@@ -621,6 +624,8 @@ export class InstructionsFormatter {
                 ...this.inboxNudgeSections(ctx, true),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
+                ...(ctx.cliLearnLayout && replayVisionAvailable(ctx) ? [REPLAY_VISION] : []),
+                ...(ctx.cliLearnLayout && endpointsAvailable(ctx) ? [ENDPOINTS_ROUTING] : []),
                 CLI_SCHEMA_DRILLDOWN,
                 CLI_DATA_DISCOVERY,
                 formatPrompt(CLI_EXAMPLES_LEARN, learnExampleVars(ctx.renderUiEnabled, skillsEnabled && !claudeChat)),
