@@ -158,16 +158,16 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert self.status_body(sender, refresh=True)["status"] == "verified"
 
     @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=1, per_hour=1))
-    def test_refreshed_checks_and_verifies_each_have_a_project_budget(self) -> None:
+    def test_refreshes_and_verifies_each_have_a_project_budget(self) -> None:
         TEST_clear_clients()
         sender = self.create_sender(f"hello@{DOMAIN}")
+        assert self.status_body(sender, refresh=True)["status"] == "pending"
+        self.publish(self.records_to_publish(sender), *ALL_KINDS)
 
-        refreshes = [self.get_status(sender, refresh=True).status_code for _ in range(2)]
-        cached = self.get_status(sender, refresh=False)
+        # Over the budget, a refresh answers from the cached status instead of asking SES.
+        assert self.status_body(sender, refresh=True)["status"] == "pending"
         verifies = [self.verify(sender) for _ in range(2)]
 
-        assert refreshes == [status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
-        assert cached.status_code == status.HTTP_200_OK
         assert [response.status_code for response in verifies] == [
             status.HTTP_200_OK,
             status.HTTP_429_TOO_MANY_REQUESTS,

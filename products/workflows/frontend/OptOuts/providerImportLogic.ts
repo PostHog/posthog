@@ -479,7 +479,9 @@ export const providerImportLogic = kea<providerImportLogicType>([
                             senders.slice(start, start + DOMAIN_STATUS_BATCH_SIZE).map(async ({ integrationId }) => {
                                 // A check the person asked for may write: verify asks the provider to look again, and
                                 // records a domain it already verified. A plain status read never does.
-                                if (refresh && !statuses[integrationId]?.verified) {
+                                // A verified domain is settled, so it skips the provider and reads the cached status.
+                                const recheck = refresh && !statuses[integrationId]?.verified
+                                if (recheck) {
                                     try {
                                         await integrationsEmailVerifyCreate(teamId, integrationId)
                                     } catch {
@@ -491,7 +493,7 @@ export const providerImportLogic = kea<providerImportLogicType>([
                                         teamId,
                                         integrationId,
                                         {
-                                            refresh,
+                                            refresh: recheck,
                                         }
                                     )
                                 } catch {

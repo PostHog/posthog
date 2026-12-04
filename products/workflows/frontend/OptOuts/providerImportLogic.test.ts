@@ -483,7 +483,8 @@ describe('providerImportLogic', () => {
         ])
 
         expect(verified).toEqual([1])
-        expect(statusRefreshes.slice(-2)).toEqual(['true', 'true'])
+        // Only the unverified domain asks the provider again.
+        expect(statusRefreshes.slice(-2).sort()).toEqual(['false', 'true'])
     })
 
     it('checks which sending domains fit only while that step is picked and a key is typed', async () => {
