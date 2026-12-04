@@ -1844,7 +1844,7 @@ class TicketViewSet(
             Ticket.objects.filter(team_id=self.team_id),
             resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
         )
-        counts = filter_ai_handoffs(visible).aggregate(
+        counts = filter_ai_handoffs(visible, team=self.team).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
         )
