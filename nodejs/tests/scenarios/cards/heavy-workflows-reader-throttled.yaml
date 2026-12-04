@@ -17,7 +17,7 @@ valves:
     - valve: pg.read_throttle
       target: reader
       dose:
-          bytesPerSecond: 40000
+          bytesPerSecond: 10000
       at: 1m
       for: 5m
 liveness:
