@@ -7,13 +7,29 @@ For those, follow the [implementing MCP tools skill](../../../../.agents/skills/
 To change a generated tool's request or error handling, use `hooks:` in its tools.yaml instead of a hand-written tool with the same name.
 Write a tool by hand only when codegen cannot express it.
 Examples are tools that call several endpoints or reshape the response.
-Existing hand-written tools live in the folders next to this file, for example `featureFlags/`.
 
-## Quick start
+A tool that belongs to one product lives in that product, so its team owns and reviews it.
+Tools that serve every product, such as `projects/` and `organizations/`, live in the folders next to this file.
 
-1. Create the handler.
+## Quick start: a tool in a product
+
+1. Create `products/<name>/mcp/tools/<tool-name>.ts`, named after the tool.
+   Default-export a factory that returns a `ToolBase` (see `types.ts`).
+   Import MCP code through `@/`, as code in `src/` does.
+2. Add the definition to `products/<name>/mcp/tools/definitions.json`, keyed by the tool name.
+3. Run `pnpm --filter=@posthog/mcp run generate-tools`, or `hogli build:openapi`, which runs it.
+   It registers the factory in `generated/product-tools.ts` and copies the definition into `schema/generated-tool-definitions.json`.
+   Commit both.
+4. Add unit tests under `services/mcp/tests/unit/`.
+
+Other files in the folder, such as helpers, are not tools: only names in `definitions.json` are registered.
+The generator fails when a definition has no module, or when another tool already has the name.
+See `products/product_analytics/mcp/tools/` for `explain-chart`.
+
+## Quick start: a tool for every product
+
+1. Create the handler in a folder next to this file.
    Export a factory that returns a `ToolBase` (see `types.ts`).
-   Copy the structure of a nearby hand-written tool.
 2. Register the factory in `TOOL_MAP` in `index.ts`.
 3. Add the definition to `schema/tool-definitions.json`.
 4. Add unit tests under `services/mcp/tests/unit/`.
@@ -23,7 +39,7 @@ Title, description, scopes, and annotations come from the JSON definition.
 
 ### Tool definition
 
-Each entry in `schema/tool-definitions.json` needs a clear description, a feature, the required scopes, and annotations:
+Each entry in `definitions.json` or `schema/tool-definitions.json` needs a clear description, a feature, the required scopes, and annotations:
 
 ```json
 {

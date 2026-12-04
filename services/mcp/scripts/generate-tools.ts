@@ -13,6 +13,7 @@
  * Produces:
  * - src/tools/generated/<category>.ts — handlers composing Orval Zod schemas
  * - src/tools/generated/index.ts — barrel merging all categories
+ * - src/tools/generated/product-tools.ts — handwritten tools found in products/*\/mcp/tools/
  * - schema/generated-tool-definitions.json — tool metadata
  */
 import { spawnSync } from 'node:child_process'
@@ -48,6 +49,7 @@ const PRODUCTS_DIR = path.resolve(REPO_ROOT, 'products')
 const TOOLS_SRC_DIR = path.resolve(MCP_ROOT, 'src/tools')
 const GENERATED_DIR = path.resolve(MCP_ROOT, 'src/tools/generated')
 const DEFINITIONS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/generated-tool-definitions.json')
+const HANDWRITTEN_DEFINITIONS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/tool-definitions.json')
 const CATALOG_TOOLS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/cli-catalog-tools.json')
 const OPENAPI_PATH = path.resolve(REPO_ROOT, 'frontend/tmp/openapi.json')
 const SCHEMA_JSON_PATH = path.resolve(REPO_ROOT, 'frontend/src/queries/schema.json')
@@ -2823,6 +2825,78 @@ ${combinedEntries}
 }
 
 // ------------------------------------------------------------------
+// Handwritten tools in products
+// ------------------------------------------------------------------
+
+interface ProductTool {
+    name: string
+    /** Import specifier through the `products/*` alias, without the extension. */
+    module: string
+    definition: Record<string, unknown>
+}
+
+/**
+ * Finds `products/<name>/mcp/tools/definitions.json`. Each key is a tool name, its value has the shape of an
+ * entry in `schema/tool-definitions.json`, and `<tool-name>.ts` next to it default-exports the tool factory.
+ */
+function discoverProductTools(productsDir: string): ProductTool[] {
+    const tools: ProductTool[] = []
+    for (const product of fs.readdirSync(productsDir, { withFileTypes: true })) {
+        if (!product.isDirectory() || product.name.startsWith('_')) {
+            continue
+        }
+        const toolsDir = path.join(productsDir, product.name, 'mcp', 'tools')
+        const definitionsPath = path.join(toolsDir, 'definitions.json')
+        if (!fs.existsSync(definitionsPath)) {
+            continue
+        }
+        const definitions = JSON.parse(fs.readFileSync(definitionsPath, 'utf-8')) as Record<
+            string,
+            Record<string, unknown>
+        >
+        for (const [name, definition] of Object.entries(definitions)) {
+            if (!fs.existsSync(path.join(toolsDir, `${name}.ts`))) {
+                throw new Error(
+                    `${path.relative(REPO_ROOT, definitionsPath)} defines "${name}", but ${name}.ts is missing next to it`
+                )
+            }
+            tools.push({ name, module: `products/${product.name}/mcp/tools/${name}`, definition })
+        }
+    }
+    return tools.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** Product tools are handwritten tools, so a name another tool already uses is an error rather than an override. */
+function addProductToolDefinitions(
+    definitions: Record<string, unknown>,
+    takenNames: Set<string>,
+    tools: ProductTool[]
+): Record<string, unknown> {
+    const merged = { ...definitions }
+    for (const tool of tools) {
+        if (takenNames.has(tool.name) || tool.name in merged) {
+            throw new Error(`${tool.module}: tool "${tool.name}" is already defined elsewhere`)
+        }
+        merged[tool.name] = tool.definition
+    }
+    return sortKeys(merged)
+}
+
+function generateProductToolsCode(tools: ProductTool[]): string {
+    const imports = tools.map((tool) => `import ${toCamelCase(tool.name)} from '${tool.module}'`).join('\n')
+    const entries = tools.map((tool) => `    '${tool.name}': ${toCamelCase(tool.name)},`).join('\n')
+    return `// AUTO-GENERATED — do not edit
+import type { ToolBase, ZodObjectAny } from '@/tools/types'
+
+${imports}
+
+export const PRODUCT_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
+${entries}
+}
+`
+}
+
+// ------------------------------------------------------------------
 // Main
 // ------------------------------------------------------------------
 
@@ -2978,7 +3052,13 @@ ${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
 
     // Tool definitions JSON (merge OpenAPI-based + query wrapper definitions)
     // Sort keys so output is stable regardless of upstream OpenAPI iteration order.
-    const definitions = sortKeys({ ...generateDefinitionsJson(allCategories), ...queryWrapperDefinitions })
+    const productTools = discoverProductTools(PRODUCTS_DIR)
+    fs.writeFileSync(path.join(GENERATED_DIR, 'product-tools.ts'), generateProductToolsCode(productTools))
+    const definitions = addProductToolDefinitions(
+        { ...generateDefinitionsJson(allCategories), ...queryWrapperDefinitions },
+        new Set(Object.keys(JSON.parse(fs.readFileSync(HANDWRITTEN_DEFINITIONS_JSON_PATH, 'utf-8')))),
+        productTools
+    )
     fs.writeFileSync(DEFINITIONS_JSON_PATH, JSON.stringify(definitions, null, 4) + '\n')
 
     const totalTools = allCategories.reduce((sum, c) => sum + c.enabledTools.length, 0)
@@ -2992,6 +3072,7 @@ ${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
         ...generatedModules.map((m) => path.join(GENERATED_DIR, `${m}.ts`)),
         path.join(GENERATED_DIR, 'index.ts'),
         path.join(GENERATED_DIR, 'hooks.ts'),
+        path.join(GENERATED_DIR, 'product-tools.ts'),
     ]
     const format = spawnSync(path.join(REPO_ROOT, 'bin/hogli'), ['format:js', ...generatedTsFiles], {
         stdio: 'pipe',
@@ -3008,13 +3089,16 @@ ${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
 
 // Export for testing
 export {
+    addProductToolDefinitions,
     buildResponseFilter,
     composeToolSchema,
+    discoverProductTools,
     extractPathParams,
     generateBarrelCode,
     generateCategoryFile,
     generateCustomSchemaToolCode,
     generateDefinitionsJson,
+    generateProductToolsCode,
     generateQueryWrapperDefinitionsJson,
     generateQueryWrapperFile,
     generateToolCode,

@@ -210,6 +210,15 @@ Its own team reviews edits there, and a new file needs no change to core.
 
 The engine, the rule schema, the shared helpers and the core rules stay in `src/hono/guidance/`, and a change there is a core change.
 
+## Handwritten tools in a product
+
+A handwritten tool that belongs to one product lives in `products/<name>/mcp/tools/`, so a change to it needs no MCP review.
+Put the factory in `<tool-name>.ts` as a default export, and its definition in `definitions.json` next to it, in the shape of `schema/tool-definitions.json`.
+`generate-tools` registers each definition with its module and copies the definition into `schema/generated-tool-definitions.json`.
+[The hand-written tools guide](src/tools/README.md) has the steps.
+
+Hooks for a generated tool, input schemas in `src/schema/tool-inputs.ts`, and custom UI app entry points in `src/ui-apps/apps/` still live in this package.
+
 ## Combining query tools
 
 A query wrapper file, such as `products/product_analytics/mcp/query-wrappers.yaml`, can define a tool that runs several query kinds.
