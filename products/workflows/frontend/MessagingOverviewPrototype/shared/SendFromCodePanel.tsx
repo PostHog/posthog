@@ -1,13 +1,13 @@
-// PROTOTYPE (throwaway): how to send the first transactional email from code or from an agent.
+// PROTOTYPE (throwaway): how to send the first email or push from code or from an agent.
 import { useState } from 'react'
 
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 
-import { MCP_PROMPT, NODE_SNIPPET, PYTHON_SNIPPET } from '../prototypeData'
+import { MCP_PROMPT, MCP_PUSH_PROMPT, NODE_SNIPPET, PYTHON_SNIPPET } from '../prototypeData'
 
-type Tab = 'agent' | 'node' | 'python'
+type Tab = 'agent' | 'push' | 'node' | 'python'
 
 export function SendFromCodePanel(): JSX.Element {
     const [tab, setTab] = useState<Tab>('agent')
@@ -18,18 +18,19 @@ export function SendFromCodePanel(): JSX.Element {
                 value={tab}
                 onChange={setTab}
                 options={[
-                    { value: 'agent', label: 'Claude Code / MCP' },
+                    { value: 'agent', label: 'Email via MCP' },
+                    { value: 'push', label: 'Push via MCP' },
                     { value: 'node', label: 'Node' },
                     { value: 'python', label: 'Python' },
                 ]}
             />
-            {tab === 'agent' ? (
+            {tab === 'agent' || tab === 'push' ? (
                 <>
                     <p className="m-0 text-xs text-secondary">
                         Paste this prompt into your coding agent. It uses the PostHog MCP.
                     </p>
                     <CodeSnippet language={Language.Text} wrap thing="prompt">
-                        {MCP_PROMPT}
+                        {tab === 'push' ? MCP_PUSH_PROMPT : MCP_PROMPT}
                     </CodeSnippet>
                 </>
             ) : (

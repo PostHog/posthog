@@ -1,5 +1,5 @@
 // PROTOTYPE (throwaway, branch prototype/messaging-overview only).
-// Round 1: three structurally different layouts of the Messaging overview on /messaging, switchable with
+// Round 2: three layouts of a message-level Messaging overview on /messaging, switchable with
 // `?variant=A|B|C`, each with `?state=data|empty`. All data is invented.
 import { SceneExport } from 'scenes/sceneTypes'
 
@@ -22,7 +22,7 @@ export function MessagingOverviewScene(): JSX.Element {
         <SceneContent className="pb-24">
             <SceneTitleSection
                 name="Messaging"
-                description="Everything you send to people: workflows, broadcasts and transactional emails."
+                description="Every email and push you send, and whether it got people to activate."
                 resourceType={{ type: 'broadcasts' }}
             />
             {variant === 'A' && <VariantA key={state} empty={empty} />}

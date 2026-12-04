@@ -9,9 +9,9 @@ import { IconChevronLeft, IconChevronRight } from '@posthog/icons'
 export const PROTOTYPE_ENABLED = process.env.VITE_PROTOTYPE === '1'
 
 export const VARIANTS = [
-    { key: 'A', name: 'Command center' },
-    { key: 'B', name: 'Split workspace' },
-    { key: 'C', name: 'Activity-first' },
+    { key: 'A', name: 'Impact & Performance Hub' },
+    { key: 'B', name: 'Message Studio' },
+    { key: 'C', name: 'Insights & Pulse First' },
 ] as const
 export type VariantKey = (typeof VARIANTS)[number]['key']
 export type DataState = 'data' | 'empty'
