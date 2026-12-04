@@ -1,7 +1,7 @@
 import api from 'lib/api'
 
 import { deriveVerdict, loadTraceSummaries } from './traceSummaryLoader'
-import { getClusterSummaryCutoff } from './types'
+import { getDailyClusterSummary } from './types'
 
 describe('loadTraceSummaries', () => {
     it.each([
@@ -10,16 +10,27 @@ describe('loadTraceSummaries', () => {
         ['$ai_trace_clusters', undefined, undefined],
     ] as const)('uses the summary window for %s with cutoff %s', async (event, stored, expected) => {
         const dayEnd = '2026-02-02T00:00:00Z'
-        const cutoff = getClusterSummaryCutoff(event, dayEnd, stored)
-        expect(cutoff).toBe(expected)
+        const jobId = '00000000-0000-4000-8000-000000000099'
+        const runId = `1_trace_20260201_000000_${jobId}_scope_daily`
+        const daily = getDailyClusterSummary(runId, event, dayEnd, stored, stored ? '{"trace":"chosen"}' : undefined)
+        expect(daily?.cutoff).toBe(expected)
         const query = jest.spyOn(api, 'queryHogQL').mockResolvedValue({ results: [] })
         try {
-            await loadTraceSummaries(['trace'], {}, '2026-02-01', dayEnd, 'trace', [], cutoff)
-            expect(query.mock.calls[0][0]).toContain(
+            await loadTraceSummaries(['trace'], {}, '2026-02-01', dayEnd, 'trace', [], daily)
+            const sql = query.mock.calls[0][0]
+            expect(sql).toContain(
                 expected
                     ? `timestamp < parseDateTimeBestEffort('${expected}')`
                     : `timestamp <= parseDateTimeBestEffort('${dayEnd}')`
             )
+            if (expected) {
+                expect(sql).toContain(`properties.$ai_clustering_job_id = '${jobId}'`)
+            } else {
+                expect(sql).not.toContain('$ai_clustering_job_id')
+            }
+            if (stored) {
+                expect(sql).toContain("(item_id IN ['trace'] AND properties.$ai_batch_run_id = 'chosen')")
+            }
         } finally {
             query.mockRestore()
         }

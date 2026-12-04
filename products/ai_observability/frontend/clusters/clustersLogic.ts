@@ -43,7 +43,7 @@ import {
     ClusteringRunOption,
     ClusteringTarget,
     TraceSummary,
-    getClusterSummaryCutoff,
+    getDailyClusterSummary,
     getLevelFromRunId,
     getTimestampBoundsFromRunId,
     parseClusterMetrics,
@@ -381,6 +381,7 @@ export const clustersLogic = kea<clustersLogicType>([
             {} as Record<string, TraceSummary>,
             {
                 setTraceSummaries: (state, { summaries }) => ({ ...state, ...summaries }),
+                loadClusteringRunSuccess: () => ({}),
             },
         ],
         traceSummariesLoading: [
@@ -466,6 +467,7 @@ export const clustersLogic = kea<clustersLogicType>([
                         level: run.level || values.clusteringLevel,
                         windowStart: run.windowStart,
                         windowEnd: run.windowEnd,
+                        summaryCutoff: run.dailySummary?.cutoff,
                         propertyFilters: values.propertyFilters || [],
                         filterTestAccounts: values.shouldFilterTestAccounts,
                         scene: AI_OBSERVABILITY_CLUSTERS_SCENE_TAG,
@@ -545,7 +547,8 @@ export const clustersLogic = kea<clustersLogicType>([
                                 properties.$ai_clustering_params as clustering_params,
                                 properties.$ai_clustering_level as clustering_level,
                                 properties.$ai_summary_cutoff as summary_cutoff,
-                                event
+                                event,
+                                properties.$ai_summary_batch_run_ids as summary_batches
                             FROM events
                             WHERE event IN (${eventName}, ${`$ai_${level}_trend_day`})
                                 AND timestamp >= ${dayStart}
@@ -602,10 +605,12 @@ export const clustersLogic = kea<clustersLogicType>([
                         runId: row[0] as string,
                         windowStart: row[1] as string,
                         windowEnd: row[2] as string,
-                        summaryCutoff: getClusterSummaryCutoff(
+                        dailySummary: getDailyClusterSummary(
+                            runId,
                             row[9] as string,
                             row[2] as string,
-                            row[8] as string | undefined
+                            row[8] as string | undefined,
+                            row[10] as string | undefined
                         ),
                         totalItemsAnalyzed: row[3] as number,
                         clusters: clustersData,
@@ -864,7 +869,7 @@ export const clustersLogic = kea<clustersLogicType>([
                     run.windowStart,
                     run.windowEnd,
                     level,
-                    run.summaryCutoff
+                    run.dailySummary?.cutoff
                 )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
@@ -907,7 +912,7 @@ export const clustersLogic = kea<clustersLogicType>([
                     run.windowEnd,
                     level,
                     values.detectorEvaluationIds,
-                    run.summaryCutoff
+                    run.dailySummary
                 )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
@@ -997,9 +1002,11 @@ export const clustersLogic = kea<clustersLogicType>([
                             run.windowEnd,
                             values.clusteringLevel,
                             values.detectorEvaluationIds,
-                            run.summaryCutoff
+                            run.dailySummary
                         )
-                        actions.setTraceSummaries(summaries)
+                        if (values.currentRun?.runId === run.runId) {
+                            actions.setTraceSummaries(summaries)
+                        }
                     } catch (error) {
                         console.error('Failed to load trace summaries:', error)
                     } finally {

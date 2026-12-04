@@ -135,7 +135,6 @@ def checkpoint_labels(snapshot: ClusterTrendDay, labels: dict[int, dict[str, str
         for founder in founders:
             founder.title = by_trend[str(founder.id)]["title"][:300]
         trends.bulk_update(founders, ["title"])
-        pending.pop("batch_run_ids", None)
         pending["labels_ready"] = True
         snapshot.save(update_fields=["groups", "pending_membership"])
         return snapshot

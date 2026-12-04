@@ -33,7 +33,8 @@ import {
     ClusterMetrics,
     ClusteringLevel,
     TraceSummary,
-    getClusterSummaryCutoff,
+    DailyClusterSummary,
+    getDailyClusterSummary,
     getTimestampBoundsFromRunId,
     parseClusterMetrics,
 } from './types'
@@ -56,7 +57,7 @@ export interface ClusterData {
     runTimestamp: string
     windowStart: string
     windowEnd: string
-    summaryCutoff?: string
+    dailySummary?: DailyClusterSummary
     clusteringLevel: ClusteringLevel
 }
 
@@ -310,6 +311,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         level: values.clusteringLevel,
                         windowStart,
                         windowEnd,
+                        summaryCutoff: values.clusterData?.dailySummary?.cutoff,
                         propertyFilters: values.propertyFilters || [],
                         filterTestAccounts: values.shouldFilterTestAccounts,
                         scene: AI_OBSERVABILITY_CLUSTER_SCENE_TAG,
@@ -337,7 +339,8 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                                 timestamp,
                                 properties.$ai_clustering_level as clustering_level,
                                 properties.$ai_summary_cutoff as summary_cutoff,
-                                event
+                                event,
+                                properties.$ai_summary_batch_run_ids as summary_batches
                             FROM events
                             WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters', '$ai_trace_trend_day', '$ai_generation_trend_day')
                                 AND timestamp >= ${dayStart}
@@ -392,7 +395,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         runTimestamp: row[4],
                         windowStart: row[1],
                         windowEnd: row[2],
-                        summaryCutoff: getClusterSummaryCutoff(row[7], row[2], row[6]),
+                        dailySummary: getDailyClusterSummary(props.runId, row[7], row[2], row[6], row[8]),
                         clusteringLevel,
                     }
                 },
@@ -598,7 +601,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         windowEnd,
                         clusteringLevel,
                         values.detectorEvaluationIds,
-                        values.clusterData?.summaryCutoff
+                        values.clusterData?.dailySummary
                     )
                     breakpoint()
                     const summaries = { ...values.traceSummaries, ...loadedSummaries }
@@ -632,7 +635,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         windowStart,
                         windowEnd,
                         clusteringLevel,
-                        values.clusterData?.summaryCutoff
+                        values.clusterData?.dailySummary?.cutoff
                     )
                     breakpoint()
                     actions.setItemMetrics(itemMetrics)
@@ -681,7 +684,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                     windowEnd,
                     clusteringLevel,
                     values.detectorEvaluationIds,
-                    values.clusterData?.summaryCutoff
+                    values.clusterData?.dailySummary
                 )
                 actions.setTraceSummaries(summaries)
             } catch (error) {

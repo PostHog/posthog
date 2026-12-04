@@ -1,7 +1,27 @@
 import api from 'lib/api'
-import { hogql } from 'lib/utils/hogql'
+import { HogQLQueryString, hogql } from 'lib/utils/hogql'
 
-import { ClusteringLevel, TraceSummary } from './types'
+import { ClusteringLevel, DailyClusterSummary, TraceSummary } from './types'
+
+function summaryItemFilter(ids: string[], daily?: DailyClusterSummary): HogQLQueryString {
+    if (!daily) {
+        return hogql`item_id IN ${ids}`
+    }
+    if (!daily.jobId) {
+        return hogql`false`
+    }
+    const byBatch = new Map<string | undefined, string[]>()
+    for (const id of ids) {
+        const batch = daily.batchRunIds.get(id)
+        const members = byBatch.get(batch) ?? []
+        members.push(id)
+        byBatch.set(batch, members)
+    }
+    const batches = Array.from(byBatch, ([batch, members]) =>
+        batch ? hogql`(item_id IN ${members} AND properties.$ai_batch_run_id = ${batch})` : hogql`item_id IN ${members}`
+    )
+    return hogql`properties.$ai_clustering_job_id = ${daily.jobId} AND (${hogql.raw(batches.join(' OR '))})`
+}
 
 /**
  * Load summaries for a list of item IDs (traces or generations) — or, for
@@ -17,9 +37,9 @@ export async function loadTraceSummaries(
     windowEnd: string,
     level: ClusteringLevel,
     detectorEvaluationIds: string[],
-    summaryCutoff?: string
+    daily?: DailyClusterSummary
 ): Promise<Record<string, TraceSummary>> {
-    const missingItemIds = itemIds.filter((id) => !existingSummaries[id])
+    const missingItemIds = itemIds.filter((id) => !Object.hasOwn(existingSummaries, id))
 
     if (missingItemIds.length === 0) {
         return {}
@@ -45,8 +65,8 @@ export async function loadTraceSummaries(
             FROM events
             WHERE event = ${eventName}
                 AND timestamp >= parseDateTimeBestEffort(${windowStart})
-                AND timestamp ${hogql.raw(summaryCutoff ? '<' : '<=')} parseDateTimeBestEffort(${summaryCutoff ?? windowEnd})
-                AND ${hogql.raw(idExpression)} IN ${missingItemIds}
+                AND timestamp ${hogql.raw(daily ? '<' : '<=')} parseDateTimeBestEffort(${daily?.cutoff ?? windowEnd})
+                AND ${hogql.raw(summaryItemFilter(missingItemIds, daily))}
             GROUP BY item_id
             LIMIT ${missingItemIds.length}
         `,

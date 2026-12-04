@@ -63,6 +63,7 @@ def label_daily_clusters(
         analysis_level=level,
         clustering_run_id=run_id,
         clustering_job_id=job_id,
+        daily_run=True,
     )
     return {key: {"title": label.title, "description": label.description} for key, label in result.items()}
 
@@ -81,6 +82,7 @@ def generate_cluster_labels(
     session_id: str = "",
     clustering_run_id: str = "",
     clustering_job_id: str = "",
+    daily_run: bool = False,
 ) -> dict[int, ClusterLabel]:
     """Generate titles and descriptions for all clusters using the labeling agent.
 
@@ -124,6 +126,7 @@ def generate_cluster_labels(
         window_start=window_start,
         window_end=window_end,
         analysis_level=analysis_level,
+        daily_job_id=clustering_job_id if daily_run else None,
     )
 
     # Run the labeling agent

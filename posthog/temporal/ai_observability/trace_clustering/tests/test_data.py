@@ -29,18 +29,36 @@ class TestDailyTrendSample(ClickhouseTestMixin, BaseTest):
         match, other_scope, other_day, late, no_embedding = [str(uuid4()) for _ in range(5)]
         job = str(uuid4())
         is_generation = level == "generation"
+        if not is_generation:
+            match = f"order::{match}"
         for item_id in [match, other_scope, other_day, late, no_embedding]:
             started = start - timedelta(hours=1) if item_id == other_day else start + timedelta(hours=1)
             _create_event(
                 team=self.team,
-                event="$ai_generation" if is_generation else "$ai_trace_summary",
-                event_uuid=item_id,
+                event="$ai_generation" if is_generation else "$ai_span",
+                event_uuid=item_id if is_generation else str(uuid4()),
                 distinct_id="test",
-                timestamp=started if is_generation else end + timedelta(hours=1),
+                timestamp=started,
+                properties={"$ai_trace_id": item_id},
+            )
+        if not is_generation:
+            resumed = start + timedelta(hours=2)
+            _create_event(
+                team=self.team,
+                event="$ai_generation",
+                distinct_id="test",
+                timestamp=resumed,
+                properties={"$ai_trace_id": other_day},
+            )
+            _create_event(
+                team=self.team,
+                event="$ai_trace_summary",
+                distinct_id="test",
+                timestamp=end,
                 properties={
-                    "$ai_trace_id": item_id,
+                    "$ai_trace_id": other_day,
                     "$ai_clustering_job_id": job,
-                    "trace_timestamp": started.isoformat(),
+                    "trace_timestamp": resumed.isoformat(),
                 },
             )
         sync_execute(
@@ -66,9 +84,47 @@ class TestDailyTrendSample(ClickhouseTestMixin, BaseTest):
             ],
             settings={"insert_distributed_sync": 1},
         )
-        sample = fetch_daily_trend_sample(self.team, job, "selected", start, end, cutoff, 1, level)
+        sample = fetch_daily_trend_sample(self.team, job, "selected", start, end, cutoff, 10, level)
         assert [(item.id, item.trace_id, item.batch_run_id) for item in sample] == [(match, match, "batch")]
+        assert datetime.fromisoformat(sample[0].timestamp) == start + timedelta(hours=1)
         assert len(sample[0].embedding) == 3072
+
+    def test_daily_labels_use_the_selected_summary_for_each_member(self) -> None:
+        start = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+        for offset, (item, job, batch, title) in enumerate(
+            [
+                ("paired", "a", "selected", "selected title"),
+                ("paired", "a", "other", "wrong batch"),
+                ("paired", "b", "selected", "wrong job"),
+                ("unpaired", "a", "old", "superseded"),
+                ("unpaired", "a", "new", "latest from this job"),
+                ("unpaired", "b", "new", "another job"),
+            ]
+        ):
+            _create_event(
+                team=self.team,
+                event="$ai_trace_summary",
+                distinct_id="test",
+                timestamp=start + timedelta(minutes=offset),
+                properties={
+                    "$ai_trace_id": item,
+                    "$ai_clustering_job_id": job,
+                    "$ai_batch_run_id": batch,
+                    "$ai_summary_title": title,
+                },
+            )
+        summaries = fetch_item_summaries(
+            self.team,
+            ["paired", "unpaired"],
+            {"paired": "selected"},
+            start,
+            start + timedelta(days=1),
+            daily_job_id="a",
+        )
+        assert {item: summary["title"] for item, summary in summaries.items()} == {
+            "paired": "selected title",
+            "unpaired": "latest from this job",
+        }
 
 
 @pytest.fixture

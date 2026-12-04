@@ -67,7 +67,10 @@ class TestDailyTrendLabels(BaseTest):
         ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
         targets.return_value = {(self.team.id, job.id)}
         day = plan_trend_days("2026-01-15T07:00:00+00:00")[0]
-        items = [TrendItem(id=str(i), trace_id=str(i), embedding=[1, i + 1], timestamp=day.day) for i in range(10)]
+        items = [
+            TrendItem(id=str(i), trace_id=str(i), embedding=[1, i + 1], timestamp=day.day, batch_run_id=f"batch-{i}")
+            for i in range(10)
+        ]
         group = DailyGroup(center=np.array([0.2, 0.8]), members=[item.id for item in items], examples=["1"])
         prepare = Mock(return_value=(items, [group]))
         label = Mock(return_value={0: {"title": "Delivery", "description": "Delivery questions"}})
@@ -76,6 +79,7 @@ class TestDailyTrendLabels(BaseTest):
             process_trend_day(day, prepare, label, deliver)
         process_trend_day(day, prepare, label, deliver)
         assert deliver.call_args_list[0] == deliver.call_args_list[1]
+        assert deliver.call_args.args[-1]["$ai_summary_batch_run_ids"] == {str(i): f"batch-{i}" for i in range(10)}
         assert deliver.call_args.args[-1]["groups"][0]["first_seen"] == day.day
         assert ClusterTrend.objects.for_team(self.team.id).get(job=job).first_seen.isoformat() == day.day
         prepare.assert_called_once()

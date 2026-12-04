@@ -1,4 +1,5 @@
 import { dayjs } from 'lib/dayjs'
+import { tryJsonParse } from 'lib/utils/json'
 
 import type { ClusteringJobApi } from '../generated/api.schemas'
 
@@ -92,7 +93,7 @@ export interface ClusteringRun {
     runId: string // $ai_clustering_run_id
     windowStart: string // $ai_window_start
     windowEnd: string // $ai_window_end
-    summaryCutoff?: string
+    dailySummary?: DailyClusterSummary
     totalItemsAnalyzed: number // Traces or generations depending on level
     clusters: Cluster[]
     timestamp: string // Event timestamp
@@ -100,17 +101,32 @@ export interface ClusteringRun {
     level?: ClusteringLevel // $ai_clustering_level - "trace" or "generation"
 }
 
-export function getClusterSummaryCutoff(
+export interface DailyClusterSummary {
+    cutoff: string
+    jobId: string | null
+    batchRunIds: Map<string, string>
+}
+
+export function getDailyClusterSummary(
+    runId: string,
     event: string | undefined,
     windowEnd: string,
-    storedCutoff?: string
-): string | undefined {
-    return (
-        storedCutoff ||
-        (event === '$ai_trace_trend_day' || event === '$ai_generation_trend_day'
-            ? dayjs.utc(windowEnd).add(6, 'hours').toISOString()
-            : undefined)
-    )
+    storedCutoff?: string,
+    storedBatches?: unknown
+): DailyClusterSummary | undefined {
+    if (!storedCutoff && event !== '$ai_trace_trend_day' && event !== '$ai_generation_trend_day') {
+        return undefined
+    }
+    const batches: unknown = typeof storedBatches === 'string' ? tryJsonParse(storedBatches) : storedBatches
+    return {
+        cutoff: storedCutoff || dayjs.utc(windowEnd).add(6, 'hours').toISOString(),
+        jobId: getJobIdFromRunId(runId),
+        batchRunIds: new Map(
+            batches && typeof batches === 'object'
+                ? Object.entries(batches).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+                : []
+        ),
+    }
 }
 
 // Run option for the dropdown selector

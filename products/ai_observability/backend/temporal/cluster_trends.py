@@ -196,6 +196,7 @@ def process_trend_day(
                         "$ai_window_start": start.isoformat(),
                         "$ai_window_end": end.isoformat(),
                         "$ai_summary_cutoff": summary_cutoff.isoformat(),
+                        "$ai_summary_batch_run_ids": pending.get("batch_run_ids", {}),
                         "$ai_total_items_analyzed": snapshot.sampled,
                         "$ai_clusters": pending["clusters"],
                     }
