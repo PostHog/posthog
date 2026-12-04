@@ -34,7 +34,7 @@ const HedgehogGreek = pngHoggie(greekPng)
 
 const OVERVIEW_OPTION_VALUE = '__workflow_overview__'
 
-export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: string; color: string }> = {
+export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: string; color?: string }> = {
     succeeded: {
         name: 'Success',
         description: 'Total number of events processed successfully',
@@ -55,37 +55,72 @@ export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: 
         description: 'Total number of events that were triggered',
         color: METRIC_COLORS['Triggered'],
     },
+    billable_invocation: {
+        name: 'Billable invocations',
+        description:
+            'Total number of times this step ran and counted toward your usage. Skipped and undelivered sends are not counted.',
+    },
+    early_exit: {
+        name: 'Exited early',
+        description:
+            "Total number of runs that left the workflow at this step because they met the workflow's exit condition",
+    },
+    canceled: {
+        name: 'Canceled',
+        description: 'Total number of runs canceled at this step, for example because the workflow was disabled',
+    },
+    message_frequency_cap_held: {
+        name: 'Held by frequency cap',
+        description:
+            'Total number of messages held because the person already got the most marketing messages the project allows in the cap window. The run waits at this step until a slot opens or the hold ends.',
+    },
+    message_frequency_cap_hold_ended: {
+        name: 'Frequency cap hold ended',
+        description:
+            'Total number of held messages that stopped waiting, because a slot opened or the hold ended. A message whose hold ended without a slot also counts as frequency capped.',
+    },
+    message_frequency_capped: {
+        name: 'Frequency capped',
+        description:
+            'Total number of messages not sent because the person already got the most marketing messages the project allows in the cap window. The workflow moves on to the next step.',
+    },
     email_sandbox_sent: {
-        name: 'Sandbox emails sent',
-        description: 'Emails sent from the sandbox sender',
+        name: 'Test sender emails sent',
+        description: 'Emails sent from the PostHog test sender',
         color: METRIC_COLORS['Sent'],
     },
     email_sandbox_failed: {
-        name: 'Sandbox emails failed',
-        description: 'Sandbox emails that could not be sent',
+        name: 'Test sender emails failed',
+        description: 'Emails from the PostHog test sender that could not be sent',
         color: METRIC_COLORS['Failed'],
     },
     email_sandbox_blocked: {
-        name: 'Sandbox emails blocked',
-        description: 'Sandbox emails a check stopped, such as a recipient who is not a verified member',
+        name: 'Test sender emails blocked',
+        description:
+            'Emails from the PostHog test sender that a check stopped, such as a recipient who is not a verified member',
         color: METRIC_COLORS['Bounce prevented'],
     },
     email_sandbox_delivered: {
-        name: 'Sandbox emails delivered',
-        description: 'Sandbox emails the recipient mail server accepted',
+        name: 'Test sender emails delivered',
+        description: 'Emails from the PostHog test sender that the recipient mail server accepted',
         color: METRIC_COLORS['Delivered'],
     },
     email_sandbox_bounced: {
-        name: 'Sandbox emails bounced',
-        description: 'Sandbox emails that bounced',
+        name: 'Test sender emails bounced',
+        description: 'Emails from the PostHog test sender that bounced',
         color: METRIC_COLORS['Bounced'],
     },
     email_sandbox_complained: {
-        name: 'Sandbox emails marked as spam',
-        description: 'Sandbox emails a recipient marked as spam',
+        name: 'Test sender emails marked as spam',
+        description: 'Emails from the PostHog test sender that a recipient marked as spam',
         color: METRIC_COLORS['Marked as spam'],
     },
 }
+
+// The run outcome chart renames each series to its display name, so it looks descriptions up by that name.
+const WORKFLOW_METRIC_DESCRIPTIONS_BY_NAME = Object.fromEntries(
+    Object.values(WORKFLOW_METRICS_INFO).map(({ name, description }) => [name, description])
+)
 
 export interface WorkflowMetricsProps extends WorkflowLogicProps {
     /**
@@ -93,7 +128,8 @@ export interface WorkflowMetricsProps extends WorkflowLogicProps {
      * The step picker is hidden because it opens the workflow.
      */
     onEmailMetricClick?: (metric: EmailMetricName, range: { dateFrom: string; dateTo: string }) => void
-    onShowInvocations?: (searchParams: Record<string, string>) => void
+    /** Shows email outcomes instead of run counts, since a transactional email is a single send. */
+    transactional?: boolean
 }
 
 function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
@@ -195,13 +231,9 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
         if (!invocationSearchParams) {
             return
         }
-        if (props.onShowInvocations) {
-            props.onShowInvocations(invocationSearchParams)
-        } else {
-            router.actions.push(urls.workflow(props.id, 'invocations'), invocationSearchParams)
-        }
+        router.actions.push(urls.workflow(props.id, 'invocations'), invocationSearchParams)
     }
-    const outsideEditor = !!props.onEmailMetricClick || !!props.onShowInvocations
+    const outsideEditor = !!props.onEmailMetricClick
 
     // Reflect the selected step in the URL (?action=) so it survives refresh/share/back-forward. The
     // actual params.instanceId update is applied by workflowSceneLogic's urlToAction watching this.
@@ -254,6 +286,7 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
                     defaultRange={{ dateFrom: params.dateFrom, dateTo: params.dateTo, interval: params.interval }}
                     onSelectAction={outsideEditor ? undefined : (actionId) => selectMetricsAction(actionId)}
                     onMetricClick={drillIntoEmailMetric}
+                    transactional={props.transactional}
                 />
             ) : selectedAction?.type === 'function_email' ? (
                 <EmailMetricsSummary logicKey={logicKey} onMetricClick={drillIntoEmailMetric} />
@@ -297,7 +330,12 @@ function RunOutcomeMetrics({
                     />
                 ))}
             </div>
-            <AppMetricsTrends appMetricsTrends={appMetricsTrends} loading={loading} seriesColors={METRIC_COLORS} />
+            <AppMetricsTrends
+                appMetricsTrends={appMetricsTrends}
+                loading={loading}
+                seriesColors={METRIC_COLORS}
+                seriesDescriptions={WORKFLOW_METRIC_DESCRIPTIONS_BY_NAME}
+            />
         </>
     )
 }

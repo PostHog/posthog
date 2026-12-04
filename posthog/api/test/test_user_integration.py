@@ -52,6 +52,11 @@ from posthog.models.user_integration import (
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.tasks.backend.facade.access import (
+    DesktopAccessDecision,
+    DesktopAccessResolutionError,
+    PostHogAIAccessDecision,
+)
 
 
 def _authorization(gh_id: int = 99, gh_login: str = "octocat") -> GitHubUserAuthorization:
@@ -376,16 +381,12 @@ class TestUserIntegrationEndpoints(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "app_configured",
-                {"GITHUB_APP_SLUG": "posthog-dev"},
-                "https://github.com/apps/posthog-dev/installations/new",
-            ),
-            ("app_not_configured", {}, None),
+            ("app_configured", "posthog-dev", "https://github.com/apps/posthog-dev/installations/new"),
+            ("app_not_configured", "", None),
         ]
     )
-    def test_github_install_requests_includes_shareable_install_url(self, _name, instance_settings, expected):
-        with patch("posthog.api.github_callback.types.get_instance_settings", return_value=instance_settings):
+    def test_github_install_requests_includes_shareable_install_url(self, _name, app_slug, expected):
+        with self.settings(GITHUB_APP_SLUG=app_slug):
             response = self.client.get("/api/users/@me/integrations/github/install_requests/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -473,11 +474,8 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         mock_uninstall.assert_called_once_with("12345")
 
     @override_settings(GITHUB_APP_CLIENT_ID="client_id")
-    @patch(
-        "posthog.api.github_callback.types.get_instance_settings",
-        return_value={"GITHUB_APP_SLUG": "posthog-dev"},
-    )
-    def test_github_start_returns_install_url_when_no_team_github(self, _mock_settings):
+    @override_settings(GITHUB_APP_SLUG="posthog-dev")
+    def test_github_start_returns_install_url_when_no_team_github(self):
         response = self.client.post("/api/users/@me/integrations/github/start/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
@@ -561,12 +559,9 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         ]
     )
     @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123")
-    @patch(
-        "posthog.api.github_callback.types.get_instance_settings",
-        return_value={"GITHUB_APP_SLUG": "posthog-dev"},
-    )
+    @override_settings(GITHUB_APP_SLUG="posthog-dev")
     def test_github_start_posthog_code_fast_path_with_an_existing_link(
-        self, _name, link_config, expected_flow, expected_url, _mock_settings
+        self, _name, link_config, expected_flow, expected_url
     ):
         integration = Integration.objects.create(
             team=self.team,
@@ -614,12 +609,9 @@ class TestUserIntegrationEndpoints(APIBaseTest):
     )
     @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123")
     @patch("posthog.api.user_integration._has_unlinked_github_installations", return_value=None)
-    @patch(
-        "posthog.api.github_callback.types.get_instance_settings",
-        return_value={"GITHUB_APP_SLUG": "posthog-dev"},
-    )
+    @override_settings(GITHUB_APP_SLUG="posthog-dev")
     def test_github_start_records_the_selected_project_organization(
-        self, expected_flow, connect_from, policy, _mock_settings, _mock_unlinked
+        self, expected_flow, connect_from, policy, _mock_unlinked
     ):
         other_org = Organization.objects.create(name="Synthetic other organization")
         OrganizationMembership.objects.create(organization=other_org, user=self.user)
@@ -670,11 +662,8 @@ class TestUserIntegrationEndpoints(APIBaseTest):
 
     @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123")
     @patch("posthog.api.user_integration._has_unlinked_github_installations", return_value=False)
-    @patch(
-        "posthog.api.github_callback.types.get_instance_settings",
-        return_value={"GITHUB_APP_SLUG": "posthog-dev"},
-    )
-    def test_github_start_rejects_when_all_installations_linked(self, _mock_settings, _mock_unlinked):
+    @override_settings(GITHUB_APP_SLUG="posthog-dev")
+    def test_github_start_rejects_when_all_installations_linked(self, _mock_unlinked):
         UserIntegration.objects.create(
             user=self.user,
             kind="github",
@@ -687,10 +676,7 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertIn("already linked", response.json()["detail"])
 
     def test_github_start_without_app_slug_returns_400(self):
-        with patch(
-            "posthog.api.github_callback.types.get_instance_settings",
-            return_value={"GITHUB_APP_SLUG": ""},
-        ):
+        with self.settings(GITHUB_APP_SLUG=""):
             response = self.client.post("/api/users/@me/integrations/github/start/")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -870,14 +856,11 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         GITHUB_APP_CLIENT_SECRET="client_secret",
         SITE_URL="https://us.posthog.com",
     )
-    @patch(
-        "posthog.api.github_callback.types.get_instance_settings",
-        return_value={"GITHUB_APP_SLUG": "posthog-dev"},
-    )
+    @override_settings(GITHUB_APP_SLUG="posthog-dev")
     @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
     def test_github_link_oauth_discover_redirects_to_app_install_when_no_installations(
-        self, mock_user_from_code, mock_requests_get, _mock_settings
+        self, mock_user_from_code, mock_requests_get
     ):
         mock_user_from_code.return_value = _authorization()
         mock_requests_get.return_value = MagicMock(
@@ -2000,9 +1983,18 @@ class TestUserIntegrationSlackEndpoints(APIBaseTest):
 class TestUserIntegrationCodexEndpoints(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        flag = patch("posthog.api.user_integration_codex.posthoganalytics.feature_enabled", return_value=True)
-        self.flag_enabled = flag.start()
+        flag = patch(
+            "posthog.api.user_integration_codex.get_posthog_ai_access_decision",
+            return_value=PostHogAIAccessDecision.GRANDFATHERED,
+        )
+        self.access_decision = flag.start()
         self.addCleanup(flag.stop)
+        desktop_access = patch(
+            "posthog.api.user_integration_codex.get_desktop_access_decision",
+            return_value=DesktopAccessDecision.SIGNUPS_PAUSED,
+        )
+        self.desktop_access_decision = desktop_access.start()
+        self.addCleanup(desktop_access.stop)
         cache.clear()
 
     def _sandbox_client(self) -> APIClient:
@@ -2115,21 +2107,33 @@ class TestUserIntegrationCodexEndpoints(APIBaseTest):
             UserIntegration.objects.get(user=self.user, kind="codex").sensitive_config["refresh_token"] == "rt_rotated"
         )
 
-    @parameterized.expand([("flag_off", False, None), ("flag_check_failed", None, RuntimeError("down"))])
-    def test_connect_is_unavailable_without_the_flag(self, _name, enabled, error):
-        self.flag_enabled.return_value = enabled
-        self.flag_enabled.side_effect = error
+    @parameterized.expand(
+        [(decision, desktop) for decision in PostHogAIAccessDecision for desktop in [*DesktopAccessDecision, None]]
+    )
+    def test_connect_follows_product_access(
+        self, decision: PostHogAIAccessDecision, desktop: DesktopAccessDecision | None
+    ) -> None:
+        self.access_decision.return_value = decision
+        if desktop is None:
+            self.desktop_access_decision.side_effect = DesktopAccessResolutionError("unavailable")
+        else:
+            self.desktop_access_decision.return_value = desktop
+        allowed = decision.allowed or (desktop is not None and desktop.allowed)
+        expected_status = (
+            status.HTTP_200_OK
+            if allowed
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+            if desktop is None
+            else status.HTTP_404_NOT_FOUND
+        )
 
-        with patch("requests.request") as request:
-            response = self.client.post(
-                "/api/users/@me/integrations/codex/",
-                {"tokens": {"access_token": _codex_access_token(), "refresh_token": "rt_submitted"}},
-                format="json",
-            )
+        response = self._connect()
 
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-        request.assert_not_called()
-        assert not UserIntegration.objects.filter(user=self.user, kind="codex").exists()
+        assert response.status_code == expected_status
+        if expected_status == status.HTTP_503_SERVICE_UNAVAILABLE:
+            assert response.json()["code"] == "desktop_access_unavailable"
+            assert "Try again" in response.json()["detail"]
+        assert UserIntegration.objects.filter(user=self.user, kind="codex").exists() is allowed
 
     def test_connect_is_throttled_per_user(self):
         for _ in range(10):

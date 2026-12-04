@@ -10,17 +10,19 @@ from django.test import override_settings
 from temporalio.client import Client, Schedule, ScheduleActionStartWorkflow
 from temporalio.service import RPCError, RPCStatusCode
 
-from posthog.temporal.ai_observability.evaluation_clustering.constants import SAMPLER_WINDOW_MINUTES
 from posthog.temporal.ai_observability.trace_clustering import constants as trace_clustering_constants
 from posthog.temporal.ai_observability.trace_summarization import constants as trace_summarization_constants
+from posthog.temporal.common.registration import TemporalRegistration
 from posthog.temporal.schedule import (
+    a_init_general_queue_schedules,
     cleanup_non_cloud_ai_observability_schedules,
+    cleanup_replay_count_metrics_schedule,
+    cleanup_retired_evaluation_clustering_schedules,
     create_batch_trace_summarization_schedule,
-    create_evaluation_sampler_schedule,
-    create_replay_count_metrics_schedule,
     create_run_quota_limiting_schedule,
     create_wa_digest_notification_schedule,
     create_wa_weekly_digest_schedule,
+    schedules,
 )
 
 from products.ai_observability.backend.facade.temporal import EVAL_SUGGESTIONS_SCHEDULE_ID
@@ -149,6 +151,53 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("schedule_exists", [False, True])
+async def test_retired_evaluation_clustering_schedules_are_removed(schedule_exists: bool) -> None:
+    client = mock.MagicMock(spec=Client)
+    handle = client.get_schedule_handle.return_value
+    handle.describe = mock.AsyncMock(
+        side_effect=None if schedule_exists else RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+    )
+    handle.delete = mock.AsyncMock()
+
+    assert cleanup_retired_evaluation_clustering_schedules in schedules
+    await cleanup_retired_evaluation_clustering_schedules(client)
+
+    assert {call.args[0] for call in client.get_schedule_handle.call_args_list} == {
+        "llma-evaluation-sampler-schedule",
+        "llma-evaluation-clustering-coordinator-schedule",
+    }
+    assert handle.delete.await_count == 2 * int(schedule_exists)
+    client.create_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retired_workflow_cleanup_skips_runs_that_already_closed() -> None:
+    client = mock.MagicMock(spec=Client)
+    terminated: list[str] = []
+
+    async def list_workflows(query: str):
+        for workflow_id in ["closed-run", "open-run"]:
+            yield mock.MagicMock(id=workflow_id, run_id="run")
+
+    def get_workflow_handle(workflow_id: str, run_id: str):
+        async def terminate(reason: str) -> None:
+            if workflow_id == "closed-run":
+                raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
+            terminated.append(workflow_id)
+
+        return mock.MagicMock(terminate=terminate)
+
+    client.list_workflows.side_effect = list_workflows
+    client.get_workflow_handle.side_effect = get_workflow_handle
+
+    with mock.patch("posthog.temporal.schedule.a_schedule_exists", new=mock.AsyncMock(return_value=False)):
+        await cleanup_replay_count_metrics_schedule(client)
+
+    assert terminated == ["open-run"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "create_schedule,lookback",
     [
@@ -156,8 +205,6 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
             create_batch_trace_summarization_schedule,
             timedelta(minutes=trace_summarization_constants.DEFAULT_WINDOW_MINUTES),
         ),
-        (create_evaluation_sampler_schedule, timedelta(minutes=SAMPLER_WINDOW_MINUTES)),
-        (create_replay_count_metrics_schedule, timedelta(hours=1)),
     ],
 )
 async def test_fixed_window_schedules_preserve_coverage(
@@ -173,3 +220,24 @@ async def test_fixed_window_schedules_preserve_coverage(
     interval = schedule.spec.intervals[0]
     assert interval.every + (schedule.spec.jitter or timedelta(0)) <= lookback
     assert (interval.offset or timedelta(0)) == timedelta(0)
+
+
+@pytest.mark.asyncio
+async def test_declared_schedule_reconcilers_run_with_the_core_ones() -> None:
+    reconciled: list[str] = []
+
+    async def core_reconciler(client: Client) -> None:
+        reconciled.append("core")
+
+    async def declared_reconciler(client: Client) -> None:
+        reconciled.append("declared")
+
+    declared = TemporalRegistration(schedules=(declared_reconciler,))
+    with (
+        mock.patch("posthog.temporal.schedule.async_connect", mock.AsyncMock()),
+        mock.patch("posthog.temporal.schedule.schedules", [core_reconciler]),
+        mock.patch("posthog.temporal.schedule.combined_registration", return_value=declared),
+    ):
+        await a_init_general_queue_schedules()
+
+    assert sorted(reconciled) == ["core", "declared"]

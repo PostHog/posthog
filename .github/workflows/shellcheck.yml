@@ -17,11 +17,14 @@ jobs:
         name: shellcheck
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   # Only these paths exist on disk, so a new step must list the files it reads.
                   sparse-checkout: |
+                      /.depot/
+                      /.github/actions/
                       /.github/scripts/
+                      /tools/hogli-commands/hogli_commands/depot_mirrors.py
                       /.agents/skills/triaging-merge-queue-failures/scripts/
                       /bin/deploy-hobby
                       /rust/bin/
@@ -49,14 +52,18 @@ jobs:
                   .github/scripts/check-windows-paths.test.sh
                   .github/scripts/check-windows-paths.sh
 
-            - name: Check desktop backend coupling and deploy wait scripts
+            - name: Check desktop backend coupling scripts
               run: |
                   shellcheck .github/scripts/desktop/*.sh
                   .github/scripts/desktop/check-pr-backend-coupling.test.sh
-                  # An open PR that has not rebased onto this commit does not carry this test.
-                  if [ -f .github/scripts/desktop/wait-for-backend-deploy.test.sh ]; then
-                      .github/scripts/desktop/wait-for-backend-deploy.test.sh
-                  fi
+
+            - name: Check backend deploy wait scripts
+              run: |
+                  # An open PR that has not rebased onto this commit does not carry these
+                  # scripts, so the step skips rather than failing before its own tests run.
+                  [ -d .github/scripts/deploy ] || exit 0
+                  shellcheck .github/scripts/deploy/*.sh
+                  .github/scripts/deploy/wait-for-backend-deploy.test.sh
 
             - name: Check Rust deploy requirements scripts
               run: |
@@ -104,6 +111,11 @@ jobs:
                   [ -f "$d/mq-queue-state.test.sh" ] || exit 0
                   shellcheck "$d/mq-queue-state.sh" "$d/mq-queue-state.test.sh" "$d/mq-triage-marker.sh"
                   bash "$d/mq-queue-state.test.sh"
+
+            # Runs in this required job, so a PR cannot merge while a Depot action mirror differs
+            # from its canonical action by more than its recorded delta.
+            - name: Check Depot action mirrors
+              run: python3 tools/hogli-commands/hogli_commands/depot_mirrors.py
 
             # Runs here, not in a path-gated ci-* job, so AGENTS/CLAUDE changes
             # anywhere in the repo are validated on every PR.

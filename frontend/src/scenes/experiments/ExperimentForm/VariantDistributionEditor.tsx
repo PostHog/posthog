@@ -11,7 +11,7 @@ import { alphabet } from 'lib/utils/strings'
 
 import type { MultivariateFlagVariant } from '~/types'
 
-import { ensureIsPercent, isEvenlyDistributed, percentageDistribution } from '../utils'
+import { ensureIsPercent, isEvenlyDistributed, percentageDistribution } from 'products/experiments/frontend/utils'
 
 interface TrafficPreviewProps {
     variants: MultivariateFlagVariant[]

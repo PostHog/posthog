@@ -6,14 +6,19 @@ import structlog
 from posthog.github.installations import installation_id
 
 from ...merge_check.sources import LandedChange, merged_pull_request_change
-from ..settings import configured_writer_team_id, source_repositories, writer_settings
+from ..feature_flags import WriterFlagUnreadable
+from ..logic.launch import HEAD_BRANCH_PREFIX
+from ..settings import configured_writer_team_id, docs_source, source_repositories, writer_settings
 from .contracts import DocsCommandRequest
 
 logger = structlog.get_logger(__name__)
 
 
 def writer_team_id() -> int | None:
-    writer = writer_settings()
+    try:
+        writer = writer_settings()
+    except WriterFlagUnreadable:
+        return None
     return writer.team_id if writer else None
 
 
@@ -21,6 +26,45 @@ def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, 
     from ..temporal.client import start_command_check  # noqa: PLC0415 — keeps temporalio off the facade import path
 
     start_command_check(command, team_id=team_id, waiter_id=waiter_id)
+
+
+def record_pull_request_event(payload: Mapping[str, Any]) -> None:
+    from ..temporal.client import (  # noqa: PLC0415 — keeps temporalio off the facade import path
+        enqueue_reruns_stacked_on,
+        signal_pull_request_closed,
+    )
+
+    docs_pull_request_number = closed_docs_pull_request_number(payload)
+    if docs_pull_request_number is None:
+        record_merged_pull_request(payload)
+        return
+    repository = payload["repository"]["full_name"]
+    enqueue_reruns_stacked_on(repository, docs_pull_request_number)
+    if is_writer_pull_request(payload):
+        signal_pull_request_closed(repository, docs_pull_request_number)
+        return
+    record_merged_pull_request(payload)
+
+
+def closed_docs_pull_request_number(payload: Mapping[str, Any]) -> int | None:
+    configured_docs = docs_source()
+    repository = (payload.get("repository") or {}).get("full_name")
+    number = (payload.get("pull_request") or {}).get("number")
+    if configured_docs is None or payload.get("action") != "closed" or not isinstance(number, int):
+        return None
+    if not isinstance(repository, str) or repository.lower() != configured_docs.docs_repository.lower():
+        return None
+    return number
+
+
+def is_writer_pull_request(payload: Mapping[str, Any]) -> bool:
+    head = payload["pull_request"].get("head") or {}
+    head_repository = (head.get("repo") or {}).get("full_name")
+    head_branch = head.get("ref")
+    repository = payload["repository"]["full_name"]
+    if not isinstance(head_repository, str) or head_repository.lower() != repository.lower():
+        return False
+    return isinstance(head_branch, str) and head_branch.startswith(HEAD_BRANCH_PREFIX)
 
 
 def record_merged_pull_request(payload: Mapping[str, Any]) -> None:

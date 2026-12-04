@@ -5,7 +5,7 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 import { Server, createServer } from 'http'
 import { AddressInfo } from 'net'
 import { createSign, generateKeyPairSync } from 'node:crypto'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { register } from 'prom-client'
 import { uncompressSync } from 'snappy'
 import supertest from 'supertest'
@@ -21,6 +21,7 @@ import { flush as flushAnalytics } from '~/common/utils/posthog'
 import { FetchResponse } from '~/common/utils/request'
 import { TeamManager } from '~/common/utils/team-manager'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { compressWithoutEnding } from '~/tests/helpers/compression'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
@@ -198,7 +199,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                 const body = parseJSON((gzipped ? gunzipSync(raw) : raw).toString('utf8'))
                 receivedEvents.push(...(Array.isArray(body.batch) ? body.batch : [body]))
                 res.writeHead(200, { 'Content-Type': 'application/json' })
-                res.end('{"status":"Ok"}')
+                res.end('{"results":{}}')
             })
         })
         await new Promise<void>((resolve) => analyticsReceiver.listen(0, '127.0.0.1', resolve))
@@ -402,6 +403,62 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             }
         )
 
+        const postGzip = (body: Buffer) => {
+            const req = supertest(app)
+                .post('/public/m/ses_sandbox_webhook')
+                .set({ 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip' })
+            req.write(body)
+            return req
+        }
+
+        it.each([
+            ['a malformed gzip notification', () => Buffer.from('this is not compressed data')],
+            [
+                'a gzip notification that fails its check',
+                () => {
+                    const failedCheck = gzipSync(notification(sesRecord(team.id, complaint())))
+                    failedCheck[failedCheck.length - 1] ^= 0xff
+                    return failedCheck
+                },
+            ],
+        ])('answers %s with 400 and records nothing', async (_case, makeBody) => {
+            const rejected = await postGzip(makeBody())
+
+            expect({ status: rejected.status, rows: await suppressionRows() }).toEqual({ status: 400, rows: [] })
+        })
+
+        it('records a gzip notification like a plain one', async () => {
+            expect((await postGzip(gzipSync(notification(sesRecord(team.id, complaint()))))).status).toBe(200)
+            expect(await suppressionRows()).toMatchObject([{ identifier: RECIPIENT, source: 'COMPLAINT' }])
+        })
+
+        it.each([
+            ['a plain notification over the size limit, with its length', 'identity', false],
+            ['a plain notification over the size limit, in chunks', 'identity', true],
+            ['a gzip notification that decodes past the size limit before an invalid end', 'gzip', true],
+            ['a deflate notification that decodes past the size limit before an invalid end', 'deflate', true],
+            ['a br notification that decodes past the size limit before an invalid end', 'br', true],
+        ] as const)('answers %s with 413', async (_case, encoding, chunked) => {
+            const req = supertest(app)
+                .post('/public/m/ses_sandbox_webhook')
+                .set({
+                    'Content-Type': 'text/plain',
+                    ...(encoding === 'identity' ? {} : { 'Content-Encoding': encoding }),
+                })
+            const body =
+                encoding === 'identity'
+                    ? Buffer.alloc(150 * 1024, ' ')
+                    : Buffer.concat([
+                          await compressWithoutEnding(encoding, Buffer.alloc(64 * 1024, ' '), 64),
+                          Buffer.alloc(16, 0xff),
+                      ])
+            if (chunked) {
+                req.write(body)
+            }
+
+            expect((await (chunked ? req : req.send(body.toString()))).status).toBe(413)
+        })
+
         it.each([
             ['confirms', 'https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&Token=t', 200, 1],
             ['refuses', 'https://attacker.example.com/?Action=ConfirmSubscription&Token=t', 403, 0],
@@ -447,6 +504,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             ['a non-numeric team tag', () => sandboxTags(team.id, { ph_sbx_team: [`${team.id}abc`] })],
             ['two team tag values', () => sandboxTags(team.id, { ph_sbx_team: [String(team.id), '43'] })],
             ['a flow tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_flow: ['not-a-uuid'] })],
+            ['an unsaved flow tag on live mail', () => sandboxTags(team.id, { ph_sbx_flow: ['new'] })],
             ['a run tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_run: ['run'] })],
             ['an action tag with a forbidden character', () => sandboxTags(team.id, { ph_sbx_action: ['action.1'] })],
             ['a non-numeric version tag', () => sandboxTags(team.id, { ph_sbx_version: ['v3'] })],
@@ -567,6 +625,29 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             }
         )
 
+        it('counts a delivery that names no recipients without resetting the bounce counter or the global entry', async () => {
+            startApi()
+            await post(notification(sesRecord(team.id, transientBounce())))
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at) VALUES ($1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`,
+                [RECIPIENT],
+                'test-seed-sandbox-global-bounce'
+            )
+            const unlisted = { eventType: 'Delivery', delivery: { timestamp: secondsFromNow(1) } }
+
+            const res = await post(
+                notification(sesRecord(team.id, unlisted, { destination: [`"Recipient" <${RECIPIENT}>`] }))
+            )
+
+            expect(res.status).toBe(200)
+            expect(await suppressionRows()).toMatchObject([{ identifier: RECIPIENT, transient_bounce_count: 1 }])
+            expect(await globalHardBounces()).toEqual([RECIPIENT])
+            await waitForExpect(() => {
+                expect(sandboxMetrics().map((m) => m.metric_name)).toContain('email_sandbox_delivered')
+            })
+        })
+
         it.each([
             ['a "not-spam" complaint', () => complaint('not-spam')],
             ['a bounce naming an address the email was not sent to', () => permanentBounce('other@example.com')],
@@ -597,9 +678,16 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             { label: 'a transient bounce', event: transientBounce, kind: 'bounced', global: [] },
             { label: 'a complaint', event: complaint, kind: 'complained', global: [] },
             { label: 'a delivery', event: delivery, kind: 'delivered', global: [RECIPIENT] },
+            {
+                label: 'a delivery of an unsaved workflow',
+                event: delivery,
+                kind: 'delivered',
+                global: [RECIPIENT],
+                flow: 'new',
+            },
         ])(
             'leaves the suppression list alone after a test send, and reports $label as an event only',
-            async ({ event, kind, global }) => {
+            async ({ event, kind, global, flow = FLOW_ID }) => {
                 if (global.length > 0) {
                     await hub.postgres.query(
                         PostgresUse.COMMON_WRITE,
@@ -608,7 +696,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                         'test-seed-sandbox-global-bounce'
                     )
                 }
-                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'] })
+                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'], ph_sbx_flow: [flow] })
 
                 const res = await post(notification(sesRecord(team.id, event(), { tags })))
 
@@ -619,7 +707,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                     expect(capturedEvents()).toEqual([
                         expect.objectContaining({
                             event: `workflows sandbox email ${kind}`,
-                            properties: expect.objectContaining({ is_test: true }),
+                            properties: expect.objectContaining({ is_test: true, workflow_id: flow }),
                         }),
                     ])
                 })

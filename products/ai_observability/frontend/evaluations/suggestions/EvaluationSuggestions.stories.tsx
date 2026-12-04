@@ -1,7 +1,10 @@
 import type { Decorator, Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
+import { useMountedLogic } from 'kea'
+import { useEffect } from 'react'
 
+import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 import { mswDecorator } from '~/mocks/browser'
 import { AccessControlLevel } from '~/types'
 
@@ -32,6 +35,7 @@ function suggestion(overrides: Partial<EvalSuggestionApi> & Pick<EvalSuggestionA
         created_evaluation: null,
         target_evaluation: null,
         target_evaluation_name: null,
+        fix_problem: null,
         similar_evaluation: null,
         similar_evaluation_name: null,
         dismiss_reason: null,
@@ -44,16 +48,16 @@ const CODE_CHECK = suggestion({
     id: 'suggestion-code',
     kind: 'new_hog',
     template_key: 'unrecovered_errors',
-    headline: 'Unrecovered tool or model failures',
-    outcome: 'Flags traces where a tool or model call fails without a later successful attempt.',
-    reason: 'The agent went on without the result of that call.',
+    headline: 'Tool or model calls that never succeed',
+    outcome: 'Flags traces where a tool or model call fails and no later attempt succeeds.',
+    reason: "The agent carries on without that call's result.",
     observation: '1 of 250 sampled traces flagged',
     observation_scope: 'Sampled from the last 7 days',
     draft: {
         evaluation_type: 'hog',
         target: 'trace',
         description:
-            "A trace fails when the last call to a tool, by span name, or the last model call ended in an error. Approval pauses and cancellations don't count as errors.",
+            "Fails when the last call to a tool, or the last model call, ends in an error. Each tool counts by its span name. Approval pauses and cancellations aren't errors.",
     },
     measured_failure_rate: 1 / 250,
     sample_size: 250,
@@ -104,6 +108,7 @@ const FIX_FILTER = suggestion({
     draft: { conditions: [{ id: 'help-center', rollout_percentage: 100, properties: [] }] },
     target_evaluation: 'evaluation-refunds',
     target_evaluation_name: 'Refund policy check',
+    fix_problem: 'no_runs',
 })
 
 const NO_RECENT_EVENTS = suggestion({
@@ -111,10 +116,11 @@ const NO_RECENT_EVENTS = suggestion({
     kind: 'fix_eval',
     headline: 'No recent events match this eval',
     outcome:
-        "No AI events from the last 7 days match this eval's filters. Review its filters and recent traffic to check whether this is expected.",
+        "No AI events from the last 7 days match this eval's filters. If you still expect traffic, check its filters.",
     reason: 'It has no runs in the last 30 days.',
     target_evaluation: 'evaluation-scout',
     target_evaluation_name: 'Support answers stay grounded',
+    fix_problem: 'no_runs',
 })
 
 const PROMPT_PROBLEM = suggestion({
@@ -150,6 +156,16 @@ const ESTIMATE: EvalSuggestionEstimateApi = {
     estimated_cost_usd: 0.07,
 }
 
+// The drawer sizes itself to the scene, which a component story has no layout to measure.
+const withScene: Decorator = (Story) => {
+    useMountedLogic(panelLayoutLogic)
+    useEffect(() => panelLayoutLogic.actions.setMainContentRect(new DOMRect(0, 0, 1280, 800)), [])
+    return <Story />
+}
+
+const tracesFor = (request: Request): Promise<string[]> =>
+    request.json().then((body: { trace_ids: string[] }) => body.trace_ids)
+
 function withSuggestions(results: EvalSuggestionApi[], pending = false): Decorator[] {
     const list: EvalSuggestionListApi = {
         run: pending
@@ -173,6 +189,29 @@ function withSuggestions(results: EvalSuggestionApi[], pending = false): Decorat
                 ],
                 '/api/projects/:team_id/evaluation_suggestions/:id/accept_estimate/': ESTIMATE,
             },
+            post: {
+                '/api/projects/:team_id/ai_observability/traces/previews/': async ({ request }) => [
+                    200,
+                    {
+                        items: (await tracesFor(request)).map((traceId) => ({
+                            traceId,
+                            input: 'Summarize this pull request for the reviewer.',
+                            output: 'Adds retry handling to the export job. See line_refs for each change.',
+                            inputMissingReason: null,
+                            outputMissingReason: null,
+                        })),
+                    },
+                ],
+                '/api/projects/:team_id/ai_observability/traces/people/': async ({ request }) => [
+                    200,
+                    {
+                        items: (await tracesFor(request)).map((traceId, index) => ({
+                            traceId,
+                            person: { distinctId: `person-${index}`, label: ['Dana', 'Lee', 'Sam'][index % 3] },
+                        })),
+                    },
+                ],
+            },
         }),
     ]
 }
@@ -194,7 +233,7 @@ export const BrokenEval: Story = { decorators: withSuggestions([FIX_FILTER, NO_R
 
 export const PromptProblem: Story = { decorators: withSuggestions([PROMPT_PROBLEM]) }
 
-export const ThreeAcross: Story = {
+export const ThreeSuggestions: Story = {
     decorators: [withWidth(1120), ...withSuggestions([JUDGE, CODE_CHECK, NO_RECENT_EVENTS])],
 }
 
@@ -202,17 +241,25 @@ export const Narrow: Story = {
     decorators: [withWidth(520), ...withSuggestions([JUDGE, CODE_CHECK, NO_RECENT_EVENTS])],
 }
 
-export const Details: Story = {
-    decorators: withSuggestions([
-        {
-            ...JUDGE,
-            similar_evaluation: 'evaluation-line-refs',
-            similar_evaluation_name: 'Summary line references are valid',
-        },
-    ]),
+export const Drawer: Story = {
+    decorators: [
+        withScene,
+        ...withSuggestions([
+            {
+                ...JUDGE,
+                similar_evaluation: 'evaluation-line-refs',
+                similar_evaluation_name: 'Summary line references are valid',
+            },
+        ]),
+    ],
     play: async ({ canvasElement }) => {
-        await userEvent.click(await within(canvasElement).findByText('Details', {}, { timeout: 5000 }))
-        await within(document.body).findByText('Proposed configuration', {}, { timeout: 5000 })
+        await userEvent.click(await within(canvasElement).findByText(JUDGE.headline, {}, { timeout: 5000 }))
+        await within(document.body).findByText('What it checks', {}, { timeout: 5000 })
+        await within(document.body).findAllByText(
+            'Adds retry handling to the export job. See line_refs for each change.',
+            {},
+            { timeout: 5000 }
+        )
     },
 }
 
@@ -231,7 +278,7 @@ export const FixReviewBanner: Story = {
     render: () => (
         <EvaluationFixSuggestionBanner
             suggestionId={FIX_FILTER.id}
-            evaluationId="evaluation-refunds"
+            evaluationLogicProps={{ evaluationId: 'evaluation-refunds' }}
             userAccessLevel={AccessControlLevel.Editor}
             hasUnsavedChanges={false}
         />

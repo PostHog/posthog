@@ -358,9 +358,8 @@ async fn insert_person_with_derived_uuid(
     let insert_sql = format!(
         r#"
         INSERT INTO {}
-            (created_at, properties, properties_last_updated_at, properties_last_operation,
-             team_id, is_identified, uuid, version)
-        VALUES (now(), '{{}}'::jsonb, '{{}}'::jsonb, '{{}}'::jsonb, $1, false, $2, 0)
+            (created_at, properties, team_id, is_identified, uuid, version)
+        VALUES (now(), '{{}}'::jsonb, $1, false, $2, 0)
         RETURNING id
         "#,
         ctx.tables.person
@@ -3682,7 +3681,7 @@ async fn a_move_limited_source_skips_while_the_rest_merge_through_the_rpc() {
     assert!(!big_deleted, "a move-limited source must stay untouched");
     assert!(
         h.warned().is_empty(),
-        "the caller's merge-mode policy decides whether a limit skip is a drop"
+        "the caller warns about a move-limit skip"
     );
 
     h.ctx.cleanup().await.expect("cleanup");

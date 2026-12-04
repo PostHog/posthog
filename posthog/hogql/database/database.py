@@ -10,7 +10,7 @@ import pickletools
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -65,12 +65,12 @@ from posthog.hogql.database.models import (
 )
 from posthog.hogql.database.postgres_table import PostgresTable
 from posthog.hogql.database.postgres_utils import add_postgres_foreign_key_lazy_joins
+from posthog.hogql.database.request_scope import current_shared_databases, shared_database_key
 from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.database.schema.ai_events import AiEventsTable
 from posthog.hogql.database.schema.app_metrics2 import AppMetrics2Table
 from posthog.hogql.database.schema.billing_usage_records import BillingUsageRecordsTable
 from posthog.hogql.database.schema.channel_type import create_initial_channel_type, create_initial_domain_type
-from posthog.hogql.database.schema.cohort_membership import CohortMembershipTable
 from posthog.hogql.database.schema.cohort_people import CohortPeople, RawCohortPeople
 from posthog.hogql.database.schema.document_embeddings import (
     HOGQL_MODEL_TABLES,
@@ -95,7 +95,7 @@ from posthog.hogql.database.schema.experiment_exposures_preaggregated import Exp
 from posthog.hogql.database.schema.experiment_metric_events_preaggregated import (
     ExperimentMetricEventsPreaggregatedTable,
 )
-from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, join_persons_to_flag_evaluations
+from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, follow_persons_on_events_mode
 from posthog.hogql.database.schema.groups import GroupsTable, RawGroupsTable
 from posthog.hogql.database.schema.groups_revenue_analytics import GroupsRevenueAnalyticsTable
 from posthog.hogql.database.schema.heatmaps import HeatmapsTable
@@ -138,6 +138,7 @@ from posthog.hogql.database.schema.preaggregation_results import PreaggregationR
 from posthog.hogql.database.schema.precalculated_events import PrecalculatedEventsTable
 from posthog.hogql.database.schema.precalculated_person_properties import PrecalculatedPersonPropertiesTable
 from posthog.hogql.database.schema.query_log_archive import QueryLogArchiveTable, RawQueryLogArchiveTable
+from posthog.hogql.database.schema.series_values_preaggregated import SeriesValuesPreaggregatedTable
 from posthog.hogql.database.schema.session_replay_events import RawSessionReplayEventsTable, SessionReplayEventsTable
 from posthog.hogql.database.schema.sessions_v1 import RawSessionsTableV1, SessionsTableV1
 from posthog.hogql.database.schema.sessions_v2 import RawSessionsTableV2, SessionsTableV2
@@ -147,8 +148,6 @@ from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeopl
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.database.schema.web_analytics_preaggregated import (
     WebBouncesDimensionalPreAggregatedTable,
-    WebPreAggregatedBouncesTable,
-    WebPreAggregatedStatsTable,
     WebStatsDimensionalPreAggregatedTable,
 )
 from posthog.hogql.database.schema.web_goals_preaggregated import WebGoalsPreaggregatedTable
@@ -353,20 +352,52 @@ def is_reserved_models_name(name: str) -> bool:
     return name == "models" or name.startswith("models.")
 
 
-def models_namespace_chain(saved_query: Any) -> list[str] | None:
-    """The `models.` path an authored saved query also resolves under, or None when it gets only its stored name.
-
-    `origin` is nullable on old rows, so authored means "not machine-made" rather than an exact origin match.
-    """
+def is_authored_model(saved_query: Any) -> bool:
+    # `origin` is nullable on old rows, so authored means "not machine-made" rather than an exact origin match.
     origin = getattr(saved_query, "origin", None)
     if origin in (DataWarehouseSavedQueryOrigin.ENDPOINT, DataWarehouseSavedQueryOrigin.MANAGED_VIEWSET):
-        return None
-    if getattr(saved_query, "managed_viewset_id", None) is not None:
-        return None
+        return False
+    return getattr(saved_query, "managed_viewset_id", None) is None
+
+
+def models_namespace_chain(saved_query: Any) -> list[str] | None:
+    """The `models.` path an authored saved query also resolves under, or None when it gets only its stored name."""
     name: str = saved_query.name
-    if is_reserved_models_name(name) or is_reserved_system_name(name):
+    if not is_authored_model(saved_query) or is_reserved_models_name(name) or is_reserved_system_name(name):
         return None
     return ["models", *name.split(".")]
+
+
+def _without_table(root: TableNode, path: list[str], table: FieldOrTable | None) -> TableNode:
+    """`root` with `table` taken off `path`, copying only the nodes on the path. A table that another
+    source put at the path, or the nodes nested under it, stay."""
+    first, *rest = path
+    child = root.children.get(first)
+    if child is None:
+        return root
+    if rest:
+        updated: TableNode | None = _without_table(child, rest, table)
+    elif child.table is not table:
+        return root
+    else:
+        updated = child.model_copy(update={"table": None}) if child.children else None
+    children = {name: node for name, node in root.children.items() if name != first}
+    if updated is not None:
+        children[first] = updated
+    return root.model_copy(update={"children": children})
+
+
+def _with_table(root: TableNode, path: list[str], table: FieldOrTable | None) -> TableNode:
+    """`root` with `table` at `path`, unless a table already holds the path, as `Database._add_views` merges."""
+    first, *rest = path
+    child = root.children.get(first) or TableNode(name=first)
+    if rest:
+        updated = _with_table(child, rest, table)
+    elif child.table is not None:
+        return root
+    else:
+        updated = child.model_copy(update={"table": table})
+    return root.model_copy(update={"children": {**root.children, first: updated}})
 
 
 def _revenue_trigger_prefixes(handles: list[SourceHandle]) -> set[str]:
@@ -392,8 +423,6 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
     "session_replay_events": TableNode(name="session_replay_events", table=SessionReplayEventsTable()),
     "cohort_people": TableNode(name="cohort_people", table=CohortPeople()),
     "static_cohort_people": TableNode(name="static_cohort_people", table=StaticCohortPeople()),
-    # Kept only so saved queries still resolve; new queries should use `cohort_people`.
-    "cohort_membership": TableNode(name="cohort_membership", table=CohortMembershipTable(), hidden=True),
     "precalculated_events": TableNode(name="precalculated_events", table=PrecalculatedEventsTable()),
     "precalculated_person_properties": TableNode(
         name="precalculated_person_properties", table=PrecalculatedPersonPropertiesTable()
@@ -412,14 +441,9 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
     "logs": TableNode(name="logs", table=LogsTable()),
     "log_attributes": TableNode(name="log_attributes", table=LogAttributesTable()),
     "logs_kafka_metrics": TableNode(name="logs_kafka_metrics", table=LogsKafkaMetricsTable()),
-    # Web analytics pre-aggregated tables (internal use only)
-    "web_pre_aggregated_stats": TableNode(name="web_pre_aggregated_stats", table=WebPreAggregatedStatsTable()),
-    "web_pre_aggregated_bounces": TableNode(name="web_pre_aggregated_bounces", table=WebPreAggregatedBouncesTable()),
-    # Justified exceptions to the "do not add" rule: the dimensional precompute
-    # tables are the v2 tables' read successors and must live in the root namespace
-    # for the same reason v2 does — the web-analytics query builder qualifies columns
-    # as `table.col` (single-identifier), which only resolves at the root. Namespacing
-    # them under `posthog.` would require reworking that shared builder.
+    # Justified exceptions to the "do not add" rule: the dimensional precompute tables must live in the root
+    # namespace because the web-analytics query builder qualifies columns as `table.col` (single-identifier),
+    # which only resolves at the root. Namespacing them under `posthog.` would require reworking that builder.
     "web_stats_dimensional_preaggregated": TableNode(
         name="web_stats_dimensional_preaggregated", table=WebStatsDimensionalPreAggregatedTable()
     ),
@@ -548,6 +572,50 @@ def _cached_organization_flag(flag_key: str, team: Team) -> bool:
             groups={"organization": str(team.organization_id)},
             group_properties={"organization": {"id": str(team.organization_id)}},
             send_feature_flag_events=False,
+        ),
+    )
+
+
+@frozen
+class _FlagCallCatalog:
+    """Where the catalog's queries read `$feature_flag_called`. Every database builder resolves it here, so a query
+    reads flag calls from the same tables whichever builder compiled it."""
+
+    include_flag_evaluations_table: bool
+    read_flag_calls_from_flag_evaluations: bool
+    flag_calls_only_in_flag_evaluations: bool
+    flag_calls_union_enabled: bool
+    flag_calls_union_opted_in: bool
+
+
+def _resolve_flag_call_catalog(team: Team, *, is_direct_query: bool) -> _FlagCallCatalog:
+    # Function-local + facade-only: keeps the products off the django.setup() path.
+    from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
+    from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
+        get_flag_evaluations_read_mode,
+        is_flag_calls_union_disabled,
+        is_flag_evaluations_table_enabled,
+    )
+
+    # A direct-connection catalog has no "posthog" node to hold the table.
+    include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
+    # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
+    # DEBUG for an organization still on EVENTS.
+    read_mode: int = FlagEvaluationsMode.EVENTS
+    if include_flag_evaluations_table:
+        read_mode = get_flag_evaluations_read_mode(team.organization_id)
+    flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
+    return _FlagCallCatalog(
+        include_flag_evaluations_table=include_flag_evaluations_table,
+        read_flag_calls_from_flag_evaluations=read_mode != FlagEvaluationsMode.EVENTS,
+        flag_calls_only_in_flag_evaluations=read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+        flag_calls_union_enabled=flag_calls_union_enabled,
+        # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
+        # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
+        flag_calls_union_opted_in=(
+            flag_calls_union_enabled
+            and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
+            and _cached_organization_flag("hogql-flag-calls-union", team)
         ),
     )
 
@@ -697,6 +765,9 @@ def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
                     "web_goals_preaggregated": TableNode(
                         name="web_goals_preaggregated", table=WebGoalsPreaggregatedTable()
                     ),
+                    "series_values_preaggregated": TableNode(
+                        name="series_values_preaggregated", table=SeriesValuesPreaggregatedTable()
+                    ),
                 },
             ),
             "system": SystemTables(),
@@ -709,6 +780,70 @@ def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
         }
 
     return TableNode(children=children)
+
+
+# Built-in tables that hold a product's own data, by the access-control resource of that product. A
+# member with "none" for the resource can't read these tables, matching the product's own API.
+PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxyType(
+    {
+        "logs": (
+            "logs",
+            "log_attributes",
+            "posthog.logs",
+            "posthog.log_attributes",
+            "posthog.logs_volume_buckets",
+            "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
+        ),
+        "tracing": ("posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"),
+        "metrics": (
+            "posthog.metrics",
+            "posthog.metric_samples",
+            "posthog.metric_names",
+            "posthog.metric_series",
+            "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
+        ),
+    }
+)
+
+# A stored async result carries one of these per product its submitter could read, since the result can hold
+# rows from any of them. Reading it back needs access to every product it names.
+PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+# Stands in for an empty set, so a submitter who could read no product still marks the result as labelled.
+NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
+# A result a shared link computed names that share, so only the same share can read it back.
+SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
+
+
+def readable_product_resources(
+    *, user_id: int | None, team_id: int | None, user_access_control: Optional[UserAccessControl] = None
+) -> frozenset[str]:
+    """The products in PRODUCT_RESOURCE_TABLES whose tables the user may read in the team. A missing user or
+    team reads none. Pass the UserAccessControl a caller already loaded to skip loading the rules again."""
+    if user_id is None or team_id is None:
+        return frozenset()
+
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+
+    resources = list(PRODUCT_RESOURCE_TABLES)
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(type=ResourceType(resource), project_id=team_id),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=user_id),
+                )
+                for resource in resources
+            ]
+        )
+    return frozenset(resource for resource, is_allowed in zip(resources, allowed) if is_allowed)
 
 
 @cache
@@ -825,7 +960,7 @@ def _compute_system_table_access_decision(
     user_access_control = user_access_control or UserAccessControl(user=user, team=team)
 
     org_membership = user_access_control._organization_membership
-    if org_membership and org_membership.level >= OrganizationMembership.Level.ADMIN:
+    if org_membership and org_membership.effective_level >= OrganizationMembership.Level.ADMIN:
         return user_access_control, unentitled
 
     # Resources the user holds object-level grants on despite having no resource-level access. REST
@@ -865,6 +1000,100 @@ def system_table_denials(
     return frozenset(_compute_system_table_access_decision(team, user, user_access_control, unentitled=unentitled)[1])
 
 
+def _is_managed_viewset_enabled(team: Team) -> bool:
+    return _cached_team_flag(
+        "managed-viewsets",
+        team,
+        lambda: feature_enabled_or_false(
+            "managed-viewsets",
+            str(team.uuid),
+            groups={"organization": str(team.organization_id), "project": str(team.id)},
+            group_properties={"organization": {"id": str(team.organization_id)}, "project": {"id": str(team.id)}},
+            send_feature_flag_events=False,
+        ),
+    )
+
+
+@tracer.start_as_current_span("denied_table_names")
+def denied_table_names(
+    team: Team,
+    user: User | SyntheticUser | SharedLinkUser,
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """The names that `Database.create_for` denies this user in the default catalog, as `_denied_tables` holds them.
+
+    Asks the products that own the tables and views which ones this user may not read, so it skips the
+    rest of the build: table definitions, joins, foreign keys and credentials.
+    A direct-connection catalog is out of scope.
+    """
+    # Lazy import keeps the Django ORM off this module's import path.
+    from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
+
+    # A database with no warehouse sources holds only the system and product table denials.
+    database = Database()
+    user_access_control, denied_system_table_names = _compute_system_table_access_decision(
+        team, user, user_access_control
+    )
+    database._apply_system_table_access(user_access_control, denied_system_table_names)
+    denied = set(database._denied_tables)
+    if isinstance(user, SyntheticUser | SharedLinkUser) or not _evaluate_warehouse_access_control_flag(team):
+        return denied
+    if user_access_control is None:
+        raise ValueError("denied_table_names needs a user")
+    return denied | _denied_warehouse_names(team, user_access_control)
+
+
+def _denied_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+    # Lazy imports keep the Django ORM off this module's import path.
+    from products.data_modeling.backend.facade.api import (  # noqa: PLC0415
+        allowed_saved_query_ids,
+        backing_table_ids_by_saved_query,
+        hogql_referenceable_saved_query_ids,
+    )
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.api import (  # noqa: PLC0415
+        all_queryable_table_keys,
+        denied_table_ids,
+        direct_access_table_ids,
+    )
+
+    denied: set[str] = set()
+    views = {
+        view_id: (name, managed_viewset_id is not None, origin)
+        for view_id, name, managed_viewset_id, origin in DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+        .exclude(deleted=True)
+        .values_list("id", "name", "managed_viewset_id", "origin")
+    }
+    denied_view_ids = views.keys() - allowed_saved_query_ids(team.pk, user_access_control)
+    if denied_view_ids:
+        referenceable_ids = hogql_referenceable_saved_query_ids(team.pk)
+        is_managed_viewset_enabled = _is_managed_viewset_enabled(team)
+        for view_id in denied_view_ids:
+            name, is_managed, origin = views[view_id]
+            is_in_catalog = (
+                view_id in referenceable_ids
+                or origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+                # `referenceable_ids` leaves out every managed view. PostHog writes those for ClickHouse.
+                or (is_managed and is_managed_viewset_enabled)
+            )
+            if is_in_catalog and not is_reserved_system_name(name):
+                denied.add(name)
+
+    table_ids = denied_table_ids(team.pk, user_access_control)
+    if table_ids:
+        # A live view owns the access to its backing table, so the catalog does not hold that table.
+        # The backing table that a deleted view leaves behind stays in the catalog.
+        backing_ids = {
+            table_id
+            for table_id, view_id in backing_table_ids_by_saved_query(team.pk, table_ids=table_ids).items()
+            if view_id in views
+        }
+        keys = all_queryable_table_keys(team.pk)
+        for table_id in (table_ids & keys.keys()) - backing_ids - direct_access_table_ids(team.pk):
+            denied.update((keys[table_id].row_name, keys[table_id].queryable_key))
+    return denied
+
+
 class Database(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -876,6 +1105,8 @@ class Database(BaseModel):
     _view_table_names: list[str] = []
     _table_slot_origins: dict[tuple[str, ...], str] = {}
     _denied_tables: set[str] = set()  # Tables user doesn't have permission to access
+    _denied_warehouse_table_ids: set[str] = set()  # Ids of the warehouse tables in _denied_tables
+    _denied_saved_query_ids: set[str] = set()  # Ids of the views in _denied_tables
     # `models.<stored name>` -> stored chain, for authored saved queries. Only the deny check reads it.
     _models_aliases: dict[str, list[str]] = {}
     # `models.<stored name>` -> the model's own view node. Resolution uses this and not the stored chain,
@@ -917,6 +1148,9 @@ class Database(BaseModel):
     _revenue_views_build_lock: Any = None
     # Lowercased first segments of the deferred views' dotted names (e.g. revenue_analytics, stripe).
     _revenue_view_trigger_names: Optional[set[str]] = None
+    # The warehouse access-control flag as this build read it. A caller that keys a shared catalog on its own read
+    # of the flag compares against this, because the flag can read differently from one call to the next.
+    _warehouse_access_control_enforced: Optional[bool] = None
     # ids of the ExpressionField objects saved expressions added at build time. The deferred build
     # lets a foreign key replace only these (see _ensure_foreign_keys_built), never the id/timestamp
     # mappings event modifiers write, which the eager path preserved.
@@ -950,6 +1184,8 @@ class Database(BaseModel):
         self._view_table_names = []
         self._table_slot_origins = {}
         self._denied_tables = set()
+        self._denied_warehouse_table_ids = set()
+        self._denied_saved_query_ids = set()
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -975,6 +1211,8 @@ class Database(BaseModel):
         self._tables_awaiting_first_sync = None
         self._serialization_errors: dict[str, str] = {}  # table_key -> error_message
         self.user_access_control: Optional[UserAccessControl] = None
+        self.authorization_user_id: int | None = None
+        self.authorization_team_id: int | None = None
 
     def get_timezone(self) -> str:
         return self._timezone or "UTC"
@@ -1018,6 +1256,64 @@ class Database(BaseModel):
             return None
         return alias_node
 
+    def shallow_copy(self) -> Database:
+        """A copy that `replace_table` and `move_model` can change without changing this database.
+        Every node and table stays shared until one of them replaces it."""
+        copied = self.model_copy()
+        copied._models_aliases = dict(self._models_aliases)
+        copied._models_alias_nodes = dict(self._models_alias_nodes)
+        return copied
+
+    def replace_table(self, path: list[str], old: FieldOrTable, new: FieldOrTable) -> None:
+        """Puts `new` wherever `old` is: at `path` and in any `models.` alias. Only the nodes on `path` are copied."""
+        if self.tables.has_child(path) and self.tables.get_child(path).table is old:
+            self.tables = _with_table(_without_table(self.tables, path, old), path, new)
+        for alias, node in self._models_alias_nodes.items():
+            if node.table is old:
+                self._models_alias_nodes[alias] = TableNode(name=node.name, table=new)
+
+    def move_model(self, old_name: str, new_name: str, table: FieldOrTable | None) -> None:
+        """Takes the authored model stored as `old_name` off its path and its `models.` alias, and puts `table` at
+        `new_name` with the alias the catalog build gives a model stored there. Only the nodes on the two paths
+        are copied. Raises KeyError when `old_name` is not an authored model."""
+        old_node = self.authored_model_node(old_name)
+        if old_node is None:
+            raise KeyError(old_name)
+        new_chain = new_name.split(".")
+        self.tables = _with_table(_without_table(self.tables, old_name.split("."), old_node.table), new_chain, table)
+        self._models_aliases.pop(f"models.{old_name}", None)
+        self._models_alias_nodes.pop(f"models.{old_name}", None)
+        self._register_models_alias(new_name, TableNode(name=new_chain[-1], table=table))
+
+    def _register_models_alias(
+        self, name: str, node: TableNode | None, stored_names: Collection[str] = frozenset()
+    ) -> None:
+        """Gives the authored model stored as `name` its `models.<name>` alias. A reserved name gets none, and a
+        model stored as `models.x` owns that name over the alias of `x`."""
+        alias_chain = ["models", *name.split(".")]
+        alias = ".".join(alias_chain)
+        if (
+            is_reserved_models_name(name)
+            or is_reserved_system_name(name)
+            or alias in stored_names
+            or self.tables.has_child(alias_chain)
+        ):
+            return
+        self._models_aliases[alias] = name.split(".")
+        if node is not None:
+            self._models_alias_nodes[alias] = node
+
+    def authored_model_node(self, name: str) -> TableNode | None:
+        """The node of the authored model stored as `name`: its `models.` alias, or its stored path when it has none."""
+        alias_node = self._models_alias_nodes.get(f"models.{name}")
+        if alias_node is not None:
+            return alias_node
+        try:
+            node = self.tables.get_child(name.split("."))
+        except ResolutionError:
+            return None
+        return node if isinstance(node.table, SavedQuery) and node.table.name == name else None
+
     def get_table_node(self, table_name: str | list[str]) -> TableNode:
         if isinstance(table_name, str):
             table_name = table_name.split(".")
@@ -1038,6 +1334,11 @@ class Database(BaseModel):
             if alias_node is not None:
                 return alias_node
         return node
+
+    @property
+    def warehouse_access_control_enforced(self) -> Optional[bool]:
+        """Whether this build filtered warehouse tables and views by access control. None before a build."""
+        return self._warehouse_access_control_enforced
 
     def get_table(self, table_name: str | list[str]) -> Table:
         try:
@@ -1263,9 +1564,11 @@ class Database(BaseModel):
 
     # These are the tables exposed via SQL editor autocomplete and data management
     def get_posthog_table_names(self, include_hidden: bool = False) -> list[str]:
+        # Product tables removed for a member without access to the product are no longer root children.
+        root_children = self.tables.children
         if include_hidden:
-            root_keys = set(ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys())
-            posthog_node = self.tables.children.get("posthog")
+            root_keys = {name for name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys() if name in root_children}
+            posthog_node = root_children.get("posthog")
             if posthog_node and posthog_node.children:
                 posthog_only_keys = {f"posthog.{k}" for k in posthog_node.children.keys() if k not in root_keys}
             else:
@@ -1273,13 +1576,8 @@ class Database(BaseModel):
             return sorted(root_keys | posthog_only_keys)
 
         return [
-            "events",
-            "groups",
-            "persons",
-            "sessions",
-            "logs",
-            *self.get_system_table_names(),
-        ]
+            name for name in ("events", "groups", "persons", "sessions", "logs") if name in root_children
+        ] + self.get_system_table_names()
 
     def get_system_table_names(self) -> list[str]:
         system_tables = self.tables.children.get("system")
@@ -1470,6 +1768,8 @@ class Database(BaseModel):
         without querying."""
         if user_access_control is not None:
             self.user_access_control = user_access_control
+            self.authorization_user_id = user_access_control.user.pk
+            self.authorization_team_id = user_access_control.team.pk if user_access_control.team is not None else None
 
         # Record only denials we actually applied, so a database with no "system" node denies nothing.
         removed: set[str] = set()
@@ -1482,6 +1782,31 @@ class Database(BaseModel):
                         removed.add(name)
 
         self._denied_tables = {f"system.{name}" for name in removed}
+        self._apply_product_table_access(user_access_control)
+
+    def _apply_product_table_access(self, user_access_control: Optional[UserAccessControl]) -> None:
+        """Remove a product's tables for a user with no access to that product. Builds without a real
+        user have no UserAccessControl here and keep every table, as internal product queries need them."""
+        if user_access_control is None:
+            return
+
+        team = user_access_control.team
+        readable = readable_product_resources(
+            user_id=getattr(user_access_control.user, "pk", None),
+            team_id=team.id if team is not None else None,
+            user_access_control=user_access_control,
+        )
+
+        for resource, table_names in PRODUCT_RESOURCE_TABLES.items():
+            if resource in readable:
+                continue
+            for table_name in table_names:
+                *parent_path, name = table_name.split(".")
+                parent: TableNode | None = self.tables
+                for part in parent_path:
+                    parent = parent.children.get(part) if parent is not None else None
+                if parent is not None and parent.children.pop(name, None) is not None:
+                    self._denied_tables.add(table_name)
 
     def _is_warehouse_table_denied(self, table: DataWarehouseTable) -> bool:
         """
@@ -1496,6 +1821,7 @@ class Database(BaseModel):
 
         # Add table names to denied tables so the query raises "You don't have access" instead of "Unknown table"
         self._denied_tables.add(table.name)
+        self._denied_warehouse_table_ids.add(str(table.id))
         if table.external_data_source:
             for table_key in _get_warehouse_table_keys(table, direct_query=self._is_direct_query()):
                 self._denied_tables.add(table_key)
@@ -1532,6 +1858,7 @@ class Database(BaseModel):
 
         # Add view names to denied tables so the query raises "You don't have access" instead of "Unknown table"
         self._denied_tables.add(saved_query.name)
+        self._denied_saved_query_ids.add(str(saved_query.id))
         return True
 
     def _is_warehouse_expression_denied(self, expression: Any) -> bool:
@@ -1602,6 +1929,7 @@ class Database(BaseModel):
         ]
         return sorted(selected, key=_serialization_order)
 
+    @tracer.start_as_current_span("serialize_hogql_database")
     def serialize(
         self,
         context: HogQLContext,
@@ -1944,7 +2272,6 @@ class Database(BaseModel):
         return tables
 
     @staticmethod
-    @tracer.start_as_current_span("create_hogql_database")  # Legacy name to keep backwards compatibility
     def create_for(
         team_id: int | None = None,
         *,
@@ -1964,6 +2291,72 @@ class Database(BaseModel):
     ) -> Database:
         """Build a query catalog, or a reduced catalog for schema serialization only.
 
+        Inside a `sharing_databases` scope, calls with the same catalog inputs get one shared Database.
+        Query execution must omit schema_table_names because it can prune unrelated warehouse tables.
+        ``include_flag_evaluations_table`` overrides the organization's flag_evaluations mode, which decides
+        whether ``posthog.flag_evaluations`` is in the catalog. None follows the mode.
+        """
+        build = partial(
+            Database._build_for,
+            team_id,
+            team=team,
+            user=user,
+            user_access_control=user_access_control,
+            modifiers=modifiers,
+            timings=timings,
+            connection_id=connection_id,
+            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            build_postgres_foreign_keys=build_postgres_foreign_keys,
+            use_cached_sources=use_cached_sources,
+            trigger=trigger,
+            allowed_system_tables=allowed_system_tables,
+            schema_table_names=schema_table_names,
+            include_flag_evaluations_table=include_flag_evaluations_table,
+        )
+        shared = current_shared_databases()
+        if shared is None or (team_id is not None and team is not None and team_id != team.pk):
+            # A mismatched pair builds alone so _build_for raises, as it would outside a scope.
+            return build()
+        key = shared_database_key(
+            team=team,
+            user=user,
+            user_access_control=user_access_control,
+            # Read per call, as a fresh build does, so a catalog built before enforcement turned on is not reused.
+            warehouse_access_control_enforced=team is not None and _evaluate_warehouse_access_control_flag(team),
+            modifiers=modifiers,
+            connection_id=connection_id,
+            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            build_postgres_foreign_keys=build_postgres_foreign_keys,
+            use_cached_sources=use_cached_sources,
+            allowed_system_tables=allowed_system_tables,
+            schema_table_names=schema_table_names,
+            include_flag_evaluations_table=include_flag_evaluations_table,
+        )
+        if key is None:
+            return build()
+        return shared.get_or_build(key, build)
+
+    @staticmethod
+    @tracer.start_as_current_span("create_hogql_database")  # Legacy name to keep backwards compatibility
+    def _build_for(
+        team_id: int | None = None,
+        *,
+        team: Optional[Team] = None,
+        user: Optional[User | SyntheticUser | SharedLinkUser] = None,
+        user_access_control: Optional[UserAccessControl] = None,
+        modifiers: HogQLQueryModifiers | None = None,
+        timings: HogQLTimings | None = None,
+        connection_id: str | None = None,
+        bypass_warehouse_access_control: bool = False,
+        build_postgres_foreign_keys: bool = True,
+        use_cached_sources: bool = False,
+        trigger: str = "direct",
+        allowed_system_tables: Collection[str] | None = None,
+        schema_table_names: set[str] | None = None,
+        include_flag_evaluations_table: bool | None = None,
+    ) -> Database:
+        """Build a query catalog. See create_for.
+
         Query execution must omit schema_table_names because it can prune unrelated warehouse tables.
         ``include_flag_evaluations_table`` overrides the organization's flag_evaluations mode, which decides
         whether ``posthog.flag_evaluations`` is in the catalog. None follows the mode.
@@ -1974,6 +2367,7 @@ class Database(BaseModel):
             timings = HogQLTimings()
 
         HOGQL_DATABASE_BUILD_TOTAL.labels(trigger=trigger).inc()
+        trace.get_current_span().set_attribute("trigger", str(trigger))
 
         cache_key = None
         if use_cached_sources and not schema_table_names:
@@ -2089,7 +2483,7 @@ class Database(BaseModel):
         group_types: Sequence[dict[str, Any]] = (),
         mcp_custom_harness_rules: Sequence[CustomHarnessRule] = (),
     ) -> Database:
-        """PostHog's built-in tables only, wired for the team's modifiers, with no Postgres I/O.
+        """PostHog's built-in tables only, wired for the team's modifiers.
 
         For internal queries that touch only built-in tables. It has no warehouse tables, views, or
         joins, no group-type tables, and no per-user access control, so it must never serve
@@ -2097,11 +2491,15 @@ class Database(BaseModel):
         front, so a query that names one fails with TableAccessDeniedError instead of reading rows
         unchecked. create_for runs a dozen Postgres queries and feature-flag checks that such a
         query never uses; on teams with many warehouse tables that costs more than the query.
+        This build reads only the organization's flag_evaluations config, so a query reads
+        `$feature_flag_called` from the same tables as it would on create_for.
         A caller that needs group-type fields or MCP harness labels fetches them and passes them in."""
         if timings is None:
             timings = HogQLTimings()
         with timings.measure("modifiers"):
             modifiers = create_default_modifiers_for_team(team, modifiers)
+        with timings.measure("flag_calls"):
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=False)
         sources = HogQLDatabaseSources(
             team=team,
             user=None,
@@ -2114,13 +2512,11 @@ class Database(BaseModel):
             direct_connection_metadata=None,
             user_access_control=None,
             denied_system_table_names=set(_scoped_system_tables()) | set(_system_table_required_features()),
-            # Resolving the org gate needs a Postgres read. This path exists to avoid that I/O,
-            # so it prunes the table as it prunes the other gated tables.
-            include_flag_evaluations_table=False,
-            read_flag_calls_from_flag_evaluations=False,
-            flag_calls_only_in_flag_evaluations=False,
-            flag_calls_union_enabled=False,
-            flag_calls_union_opted_in=False,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             group_types=list(group_types),
             mcp_custom_harness_rules=tuple(mcp_custom_harness_rules),
             saved_queries=[],
@@ -2195,57 +2591,17 @@ class Database(BaseModel):
         is_direct_query = connection_id is not None
 
         with timings.measure("feature_flags", emit_span=True):
-            is_managed_viewset_enabled = _cached_team_flag(
-                "managed-viewsets",
-                team,
-                lambda: feature_enabled_or_false(
-                    "managed-viewsets",
-                    str(team.uuid),
-                    groups={
-                        "organization": str(team.organization_id),
-                        "project": str(team.id),
-                    },
-                    group_properties={
-                        "organization": {
-                            "id": str(team.organization_id),
-                        },
-                        "project": {
-                            "id": str(team.id),
-                        },
-                    },
-                    send_feature_flag_events=False,
-                ),
-            )
+            is_managed_viewset_enabled = _is_managed_viewset_enabled(team)
 
-            # Function-local + facade-only: keeps the products off the django.setup() path.
-            from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
-            from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
-                get_flag_evaluations_read_mode,
-                is_flag_calls_union_disabled,
-                is_flag_evaluations_table_enabled,
-            )
-
-            # A direct-connection catalog has no "posthog" node to hold the table.
-            include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
-            # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
-            # DEBUG for an organization still on EVENTS.
-            read_mode: int = FlagEvaluationsMode.EVENTS
-            if include_flag_evaluations_table:
-                read_mode = get_flag_evaluations_read_mode(team.organization_id)
-            read_flag_calls_from_flag_evaluations = read_mode != FlagEvaluationsMode.EVENTS
-            flag_calls_only_in_flag_evaluations = read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY
-            flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
-            # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
-            # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
-            flag_calls_union_opted_in = (
-                flag_calls_union_enabled
-                and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
-                and _cached_organization_flag("hogql-flag-calls-union", team)
-            )
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=is_direct_query)
 
         with timings.measure("database", emit_span=True):
             # Function-local: keeps the direct-SQL driver imports off the django.setup() path.
             from posthog.hogql.direct_sql.capability import is_direct_capable  # noqa: PLC0415
+
+            from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
+                source_has_column_restricted_schemas,
+            )
 
             direct_connection_metadata: dict[str, Any] | None = None
             is_managed_warehouse_connection = False
@@ -2275,16 +2631,19 @@ class Database(BaseModel):
                             )
                         is_managed_warehouse_connection = managed_warehouse_sql_mode == ManagedWarehouseSQLMode.BUILT_IN
                     direct_connection_metadata = direct_source.connection_metadata
+                    is_pure_direct = direct_source.access_method == ExternalDataSourceAccessMethod.DIRECT
                     # A capable non-DIRECT (synced) source drives the dual-mode virtual-table path.
-                    if direct_source.access_method != ExternalDataSourceAccessMethod.DIRECT:
+                    if not is_pure_direct:
                         virtual_source = direct_source
+                    # A DIRECT source has full database access by design, unless its column picker hides
+                    # columns: an introspected function such as query_to_xml would read them anyway.
+                    if not is_pure_direct or source_has_column_restricted_schemas(direct_source.id, team.pk):
                         # Dual-mode live queries run under warehouse table-level access control. The
                         # introspected `available_functions` (scalar passthrough, e.g. query_to_xml) and
                         # `available_table_functions` (FROM func() via OpaqueFunctionCallTable) both let a
                         # user execute arbitrary SQL against the upstream DB, bypassing the table selection /
                         # row-filter / column / warehouse-object checks enforced when virtual tables are
-                        # built. Drop both so only built-in safe functions pass through; DIRECT sources
-                        # (full DB access by design) keep introspected passthrough.
+                        # built. Drop both so only built-in safe functions pass through.
                         introspected_function_keys = {"available_functions", "available_table_functions"}
                         if isinstance(direct_connection_metadata, dict) and (
                             introspected_function_keys & direct_connection_metadata.keys()
@@ -2510,11 +2869,11 @@ class Database(BaseModel):
             is_hogql_warehouse_access_control_enabled=is_hogql_warehouse_access_control_enabled,
             is_billing_usage_records_enabled="*" in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS
             or team.organization_id in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS,
-            include_flag_evaluations_table=include_flag_evaluations_table,
-            read_flag_calls_from_flag_evaluations=read_flag_calls_from_flag_evaluations,
-            flag_calls_only_in_flag_evaluations=flag_calls_only_in_flag_evaluations,
-            flag_calls_union_enabled=flag_calls_union_enabled,
-            flag_calls_union_opted_in=flag_calls_union_opted_in,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             # Managed warehouse is a built-in project datastore and has no warehouse-object ACL surface.
             # Principals that skip warehouse access control by design:
             # - synthetic users (project-wide service tokens, bypass object-level RBAC)
@@ -2627,9 +2986,8 @@ class Database(BaseModel):
                         join_table=database.get_table("persons"),
                         resolver=PERSONS,
                     )
-                    if database.has_table(["posthog", "flag_evaluations"]):
-                        join_persons_to_flag_evaluations(database)
 
+                follow_persons_on_events_mode(database, modifiers.personsOnEventsMode)
                 _add_error_tracking_fields(database)
 
         with timings.measure("session_table", emit_span=True):
@@ -2742,9 +3100,8 @@ class Database(BaseModel):
                 with timings.measure(f"saved_query_{saved_query.name}"):
                     if is_reserved_system_name(saved_query.name):
                         continue
-                    models_chain = models_namespace_chain(saved_query)
-                    if models_chain is not None and ".".join(models_chain) not in stored_names:
-                        database._models_aliases[".".join(models_chain)] = saved_query.name.split(".")
+                    if is_authored_model(saved_query):
+                        database._register_models_alias(saved_query.name, None, stored_names)
                     if (
                         sources.is_hogql_warehouse_access_control_enabled
                         and not sources.bypass_warehouse_access_control
@@ -3293,6 +3650,7 @@ class Database(BaseModel):
         if not database._is_direct_query():
             database._first_sync_lookup_team_id = team_id
 
+        database._warehouse_access_control_enforced = sources.is_hogql_warehouse_access_control_enabled
         return database
 
 
@@ -3679,7 +4037,8 @@ def _attach_decrypted_credentials(warehouse_tables: Sequence[DataWarehouseTable]
             for credential in DataWarehouseCredential.objects.filter(team_id=team_id, id__in=credential_ids)
         }
     for table in warehouse_tables:
-        table.credential = credentials_by_id.get(table.credential_id) if table.credential_id is not None else None
+        # `table.credential = None` also clears `credential_id`, which marks the table as needing a key.
+        table._state.fields_cache["credential"] = credentials_by_id.get(table.credential_id)
 
 
 def _get_active_external_data_schemas(warehouse_table: DataWarehouseTable) -> list[ExternalDataSchema]:

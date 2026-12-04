@@ -666,25 +666,25 @@ export interface playerInspectorLogicMeta {
         }
         notebookCommentItems: (
             sessionNotebookComments: any,
-            windowIdForTimestamp: (timestamp: number) => number | undefined, // sessionRecordingDataCoordinatorLogic
+            windowIdForTimestamp: (timestamp: number) => number | undefined,
             windowNumberForID: (windowId: number | undefined) => number | '?' | undefined,
             start: Dayjs | null
         ) => InspectorListItemNotebookComment[]
         commentItems: (
             sessionComments: CommentType[],
-            windowIdForTimestamp: (timestamp: number) => number | undefined, // sessionRecordingDataCoordinatorLogic
+            windowIdForTimestamp: (timestamp: number) => number | undefined,
             windowNumberForID: (windowId: number | undefined) => number | '?' | undefined,
             start: Dayjs | null
         ) => InspectorListItemComment[]
         experimentVariantItems: (
             experimentItems: ExperimentSessionContextItemApi[],
-            windowIdForTimestamp: (timestamp: number) => number | undefined, // sessionRecordingDataCoordinatorLogic
+            windowIdForTimestamp: (timestamp: number) => number | undefined,
             windowNumberForID: (windowId: number | undefined) => number | '?' | undefined,
             start: Dayjs | null
         ) => InspectorListItemExperimentVariant[]
         metricEventItems: (
             experimentItems: ExperimentSessionContextItemApi[],
-            windowIdForTimestamp: (timestamp: number) => number | undefined, // sessionRecordingDataCoordinatorLogic
+            windowIdForTimestamp: (timestamp: number) => number | undefined,
             windowNumberForID: (windowId: number | undefined) => number | '?' | undefined,
             start: Dayjs | null
         ) => InspectorListItemMetricEvent[]
@@ -705,7 +705,7 @@ export interface playerInspectorLogicMeta {
             },
             windowNumberForID: (windowId: number | undefined) => number | '?' | undefined,
             sessionPlayerMetaData: SessionRecordingType | null,
-            segments: import('@common/replay-shared/src').RecordingSegment[],
+            segments: RecordingSegment[],
             runtimeDoctorEvents: InspectorListItemDoctor[],
             experimentVariantItems: InspectorListItemExperimentVariant[],
             metricEventItems: InspectorListItemMetricEvent[]
@@ -994,7 +994,7 @@ export const playerInspectorLogic = kea<playerInspectorLogicType>([
                     let results: MatchedRecordingEvent[] = []
                     let failure: unknown = null
                     try {
-                        // nosemgrep: prefer-codegen-api-namespaced-replay
+                        // nosemgrep: prefer-codegen-api-namespaced-session_replay
                         results = (await api.recordings.getMatchingEvents(toParams(params))).results
                     } catch (error) {
                         // Highlights are optional, so the recording plays on without them.
@@ -1646,6 +1646,7 @@ export const playerInspectorLogic = kea<playerInspectorLogicType>([
                     'events-pageview': [],
                     'events-autocapture': [],
                     'events-exceptions': [],
+                    'events-mcp': [],
                     'console-info': [],
                     'console-warn': [],
                     'console-error': [],

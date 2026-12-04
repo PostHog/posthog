@@ -12,9 +12,7 @@ import { GroupTypeManager } from '~/common/groups/group-type-manager'
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
 import { PostgresGroupRepository } from '~/common/groups/repositories/postgres-group-repository'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
-import { buildGroupRepository, buildPersonRepository, createPersonHogClient } from '~/common/personhog'
-import { PersonRepository } from '~/common/persons/repositories/person-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
+import { buildGroupRepository, createPersonHogClient } from '~/common/personhog'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
 import { parseRawClickHouseEvent } from '~/common/utils/event'
@@ -70,7 +68,6 @@ export const DEFAULT_TEAM: Team = {
     name: '2',
     anonymize_ips: true,
     api_token: 'api_token',
-    secret_api_token: null,
     session_recording_opt_in: true,
     person_processing_opt_out: null,
     heatmaps_opt_in: null,
@@ -78,6 +75,7 @@ export const DEFAULT_TEAM: Team = {
     person_display_name_properties: null,
     minimal_flag_called_events: false,
     flag_evaluations_mode: FlagEvaluationsMode.Events,
+    keep_writing_flag_calls_to_events: false,
     test_account_filters: null,
     cookieless_server_hash_mode: null,
     timezone: 'UTC',
@@ -380,7 +378,6 @@ export interface IngestionTestInfra {
     redisPool: RedisPool
     teamManager: TeamManager
     groupRepository: GroupRepository
-    personRepository: PersonRepository
     cookielessManager: CookielessManager
     pubSub: PubSub
     geoipService: GeoIPService
@@ -404,10 +401,7 @@ export interface TeamIngesterTestConfig {
     pluginServerConfig?: Partial<IngestionTestConfig>
 }
 
-export type BuildIngester<T extends IngesterLike> = (
-    infra: IngestionTestInfra,
-    kafkaProducer: KafkaProducerWrapper
-) => T
+export type BuildIngester<T extends IngesterLike> = (infra: IngestionTestInfra) => T | Promise<T>
 
 /**
  * Builds the ingestion test infrastructure (postgres, redis, repos, managers) directly from
@@ -425,9 +419,6 @@ export async function createIngestionTestInfra(
         ...getDefaultMetricsIngestionConsumerConfig(),
         ...getDefaultSessionRecordingConfig(),
         ...getDefaultSessionRecordingApiConfig(),
-        // The suites here assert the rolled-out behavior.
-        PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST: '*',
-        PERSON_MERGE_LOCKED_OUTCOME_TEAM_ALLOWLIST: '*',
         ...configOverrides,
     }
 
@@ -451,17 +442,6 @@ export async function createIngestionTestInfra(
     const clientLabel = serverConfig.PLUGIN_SERVER_MODE ?? 'unknown'
 
     const postgresGroupRepository = new PostgresGroupRepository(postgres)
-    const postgresPersonRepository = new PostgresPersonRepository(postgres, {
-        calculatePropertiesSize: serverConfig.PERSON_UPDATE_CALCULATE_PROPERTIES_SIZE,
-        personBatchWritePerKeyTeamAllowlist: serverConfig.PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST,
-    })
-    const personRepository = buildPersonRepository(
-        personhogClient,
-        postgresPersonRepository,
-        serverConfig.PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE,
-        serverConfig.PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS,
-        clientLabel
-    )
     const groupRepository = buildGroupRepository(
         personhogClient,
         postgresGroupRepository,
@@ -493,7 +473,6 @@ export async function createIngestionTestInfra(
         redisPool,
         teamManager,
         groupRepository,
-        personRepository,
         cookielessManager,
         pubSub,
         geoipService,
@@ -583,21 +562,22 @@ export function createTestWithTeamIngester<T extends IngesterLike>(
                 throw new Error(`Failed to fetch team ${newTeam.id} from database`)
             }
 
-            const ingester = buildIngester(infra, kafkaProducer)
-            // We don't actually use kafka so we skip instantiation for faster tests
-            ;(ingester as unknown as { kafkaConsumer: unknown }).kafkaConsumer = {
-                connect: jest.fn(),
-                disconnect: jest.fn(),
-                isHealthy: jest.fn(),
-            }
-
-            await ingester.start()
+            let stopIngester: (() => Promise<void>) | undefined
             try {
+                const ingester = await buildIngester(infra)
+                stopIngester = () => ingester.stop()
+                await ingester.start()
                 await testFn({ infra, team: fetchedTeam, kafkaProducer, ingester, token: fetchedTeam.api_token })
             } finally {
-                await ingester.stop()
-                await kafkaProducer.disconnect()
-                await infra.close()
+                try {
+                    await stopIngester?.()
+                } finally {
+                    try {
+                        await kafkaProducer.disconnect()
+                    } finally {
+                        await infra.close()
+                    }
+                }
             }
         })
     }

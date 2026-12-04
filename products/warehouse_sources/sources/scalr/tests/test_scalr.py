@@ -201,28 +201,178 @@ def test_unsupported_incremental_field_fails(config: ScalrSourceConfig, endpoint
     assert result.requests == []
 
 
-def test_plans_come_from_included_runs_on_every_page(config: ScalrSourceConfig) -> None:
-    def runs_page(run_id: str, plan_id: str, next_page: int | None) -> ScriptedResponse:
+@pytest.mark.parametrize(
+    ("endpoint", "include", "resource_type", "many"),
+    [
+        ("plans", "plan", "plans", False),
+        ("cost_estimates", "cost-estimate", "cost-estimates", False),
+        ("policy_checks", "policy-checks", "policy-checks", True),
+    ],
+)
+def test_run_phases_come_from_included_runs_on_every_page(
+    config: ScalrSourceConfig, endpoint: str, include: str, resource_type: str, many: bool
+) -> None:
+    def ref(identifier: str) -> dict[str, str]:
+        return {"id": identifier, "type": resource_type}
+
+    def run(run_id: str, phase_ids: list[str]) -> dict[str, Any]:
+        linked: Any = [ref(i) for i in phase_ids] if many else (ref(phase_ids[0]) if phase_ids else None)
+        return {"id": run_id, "type": "runs", "attributes": {}, "relationships": {include: {"data": linked}}}
+
+    def runs_page(runs: list[dict[str, Any]], phase_ids: list[str], next_page: int | None) -> ScriptedResponse:
         return response(
             {
-                "data": [{"id": run_id, "type": "runs", "attributes": {}}],
+                "data": runs,
                 "included": [
-                    {"id": plan_id, "type": "plans", "attributes": {"resource-additions": 2, "status": "finished"}},
+                    *({"id": i, "type": resource_type, "attributes": {"status": "finished"}} for i in phase_ids),
                     {"id": "ws-1", "type": "workspaces", "attributes": {}},
                 ],
                 "meta": {"pagination": {"next-page": next_page}},
             }
         )
 
+    second_run_phases = ["phase-2", "phase-3"] if many else ["phase-2"]
     result = SourceDriver(ScalrSource(), config).run(
-        "plans",
-        [runs_page("run-1", "plan-1", 2), runs_page("run-2", "plan-2", 3), response({"data": [], "meta": {}})],
+        endpoint,
+        [
+            runs_page([run("run-1", ["phase-1"]), run("run-0", [])], ["phase-1"], 2),
+            runs_page([run("run-2", second_run_phases)], second_run_phases, 3),
+            response({"data": [], "meta": {}}),
+        ],
     )
 
     assert result.raised is None
-    assert [(row["id"], row["resource_additions"]) for row in result.rows] == [("plan-1", 2), ("plan-2", 2)]
+    assert [(row["id"], row["run_id"], row["status"]) for row in result.rows] == [
+        ("phase-1", "run-1", "finished"),
+        *((phase, "run-2", "finished") for phase in second_run_phases),
+    ]
     assert [request.path for request in result.requests] == ["/api/iacp/v3/runs"] * 3
-    assert all(request.param("include") == "plan" for request in result.requests)
+    assert all(request.param("include") == include for request in result.requests)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "resource_type", "path", "sort", "account"),
+    [
+        ("tags", "tags", "/api/iacp/v3/tags", "name", None),
+        ("account_users", "account-users", "/api/iacp/v3/account-users", "created-at", ("acc-example",)),
+        ("resource_usages", "tf-resource-usages", "/api/iacp/v3/reports/resources", "name", None),
+    ],
+)
+def test_list_walks_every_page_with_its_sort_and_account_filter(
+    config: ScalrSourceConfig,
+    endpoint: str,
+    resource_type: str,
+    path: str,
+    sort: str,
+    account: tuple[str, ...] | None,
+) -> None:
+    result = SourceDriver(ScalrSource(), config).run(
+        endpoint, [page(resource_type, "row-1", 2), page(resource_type, "row-2", 3), page(resource_type, None, None)]
+    )
+
+    assert result.raised is None
+    assert [row["id"] for row in result.rows] == ["row-1", "row-2"]
+    assert [request.path for request in result.requests] == [path] * 3
+    assert [request.param("page[number]") for request in result.requests] == ["1", "2", "3"]
+    for request in result.requests:
+        assert request.query["sort"] == (sort,)
+        assert request.query.get("filter[account]") == account
+        assert request.headers["accept"] == "application/vnd.api+json"
+
+
+@pytest.mark.parametrize(
+    ("last_login_at", "expected"),
+    [("2025-01-03T04:05:06Z", datetime(2025, 1, 3, 4, 5, 6, tzinfo=UTC)), (None, None)],
+)
+def test_account_user_last_login_is_a_timestamp(
+    config: ScalrSourceConfig, last_login_at: str | None, expected: datetime | None
+) -> None:
+    body = {
+        "data": [
+            {
+                "id": "au-1",
+                "type": "account-users",
+                "attributes": {"status": "Active", "last-login-at": last_login_at},
+            }
+        ],
+        "meta": {"pagination": {"next-page": None}},
+    }
+
+    result = SourceDriver(ScalrSource(), config).run("account_users", [response(body)])
+
+    assert result.raised is None
+    assert [(row["id"], row["status"], row["last_login_at"]) for row in result.rows] == [("au-1", "Active", expected)]
+
+
+def drift(workspace_id: str | None, last_check_at: str | None = "2025-01-01T00:00:00Z") -> dict[str, Any]:
+    return {
+        "workspace-id": workspace_id,
+        "workspace-name": "example-workspace",
+        "environment-id": "env-1",
+        "environment-name": "production",
+        "drift-report-id": "dr-1",
+        "drifted-resources-count": 2,
+        "status": "awaiting_manual_action",
+        "last-check-at": last_check_at,
+        "next-check-at": "2025-01-02T00:00:00Z",
+    }
+
+
+def test_drifted_workspaces_fan_out_over_environments(config: ScalrSourceConfig) -> None:
+    drift_pages = {
+        "env-1": [
+            response({"data": [drift("ws-1")], "meta": {"pagination": {"next-page": 2}}}),
+            response({"data": [drift("ws-2", None)], "meta": {"pagination": {"next-page": None}}}),
+        ],
+        "env-2": [response({"errors": [{"status": "404"}]}, 404)],
+        "env-3": [response({"data": [], "meta": {"pagination": {"next-page": None}}})],
+    }
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path.endswith("/environments"):
+            return response(
+                {
+                    "data": [{"id": env, "type": "environments", "attributes": {}} for env in drift_pages],
+                    "meta": {"pagination": {"next-page": None}},
+                }
+            )
+        return drift_pages[request.path.split("/")[-2]].pop(0)
+
+    result = SourceDriver(ScalrSource(), config).run("drifted_workspaces", respond)
+
+    assert result.raised is None
+    assert [(row["workspace_id"], row["last_check_at"]) for row in result.rows] == [
+        ("ws-1", datetime(2025, 1, 1, tzinfo=UTC)),
+        ("ws-2", None),
+    ]
+    assert result.rows[0]["drifted_resources_count"] == 2
+    assert result.rows[0]["next_check_at"] == datetime(2025, 1, 2, tzinfo=UTC)
+    assert [(request.path, request.param("page[number]")) for request in result.requests] == [
+        ("/api/iacp/v3/environments", "1"),
+        ("/api/iacp/v3/reports/environments/env-1/drifted-workspaces", "1"),
+        ("/api/iacp/v3/reports/environments/env-1/drifted-workspaces", "2"),
+        ("/api/iacp/v3/reports/environments/env-2/drifted-workspaces", "1"),
+        ("/api/iacp/v3/reports/environments/env-3/drifted-workspaces", "1"),
+    ]
+    assert result.requests[0].param("filter[account]") == "acc-example"
+    assert {request.headers["accept"] for request in result.requests} == {"application/vnd.api+json, application/json"}
+    for request in result.requests[1:]:
+        assert request.param("format") == "json"
+        assert request.param("sort") == "workspace-name"
+        assert "filter[account]" not in request.query
+
+
+@pytest.mark.parametrize("workspace_id", [None, ""])
+def test_drifted_workspace_without_workspace_id_fails(config: ScalrSourceConfig, workspace_id: str | None) -> None:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path.endswith("/environments"):
+            return page("environments", "env-1", None)
+        return response({"data": [drift(workspace_id)], "meta": {"pagination": {"next-page": None}}})
+
+    result = SourceDriver(ScalrSource(), config).run("drifted_workspaces", respond)
+
+    assert isinstance(result.raised, ValueError)
+    assert "without a workspace ID" in str(result.raised)
 
 
 def test_state_versions_fan_out_over_workspaces_without_state_secrets(config: ScalrSourceConfig) -> None:

@@ -9,7 +9,7 @@ import structlog
 
 from posthog.schema import (
     CachedErrorTrackingQueryResponse,
-    ErrorTrackingIssueTagFilter,
+    ErrorTrackingIssueTagsFilter,
     ErrorTrackingQuery,
     ErrorTrackingQueryResponse,
 )
@@ -99,19 +99,28 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
             self.date_from,
             self.date_to,
             include_recent_issue_state=include_recent_issue_state,
-            issue_tag_filter=self._issue_tag_filter,
+            issue_tags_filter=self._issue_tags_filter,
         )
 
     @cached_property
     def _enabled_tag_definitions(self) -> tuple[IssueTagDefinition, ...]:
-        return enabled_issue_tag_definitions(self.team.pk)
+        return enabled_issue_tag_definitions(self.team.pk, self.user)
 
     @cached_property
-    def _issue_tag_filter(self) -> ErrorTrackingIssueTagFilter | None:
-        tag_filter = self.query.issueTag
-        if tag_filter is None or tag_filter.key not in {definition.key for definition in self._enabled_tag_definitions}:
+    def _issue_tags_filter(self) -> ErrorTrackingIssueTagsFilter | None:
+        """The query's tag filter with the deprecated one-tag filter added, and without the keys the user cannot see."""
+        tags = self.query.issueTags or ErrorTrackingIssueTagsFilter()
+        has, has_not = set(tags.has or []), set(tags.hasNot or [])
+        if self.query.issueTag is not None:
+            (has if self.query.issueTag.applied else has_not).add(self.query.issueTag.key)
+        if not has and not has_not:
             return None
-        return tag_filter
+        visible_keys = {definition.key for definition in self._enabled_tag_definitions}
+        has &= visible_keys
+        has_not &= visible_keys
+        if not has and not has_not:
+            return None
+        return ErrorTrackingIssueTagsFilter(has=sorted(has), hasNot=sorted(has_not))
 
     def get_cache_payload(self) -> dict:
         payload = super().get_cache_payload()
@@ -180,7 +189,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
                 RECENT_ISSUE_STATE_OVERLAY_UNAVAILABLE.labels(read="recent_states").inc()
                 return []
 
-    def _calculate(self):
+    def _calculate(self) -> ErrorTrackingQueryResponse:
         recent_issue_states = self.recent_issue_states()
         context = self._hogql_context(recent_issue_states)
         builder = self._make_builder(include_recent_issue_state=bool(recent_issue_states))
@@ -197,7 +206,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
                 context=context,
             )
 
-        columns, results = self._attach_events(query_result.columns or [], query_result.results)
+        columns, results = self._attach_events(query_result.columns or [], query_result.results, context.database)
 
         return ErrorTrackingQueryResponse(
             columns=columns,
@@ -206,6 +215,12 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
             hogql=query_result.hogql,
             modifiers=self.modifiers,
             **self.paginator.response_params(),
+        )
+
+    def _follow_up_context(self, database: Database | None) -> HogQLContext:
+        # The list query built this database already, so the follow-up queries reuse it and do not build another.
+        return HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True, database=database
         )
 
     def _attach_tags(self, results: list[dict], database: Database | None) -> list[dict]:
@@ -221,10 +236,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
                 modifiers=self.modifiers,
                 limit_context=self.limit_context,
                 user=self.user,
-                # The list query built this database already, and building another costs tens of milliseconds.
-                context=HogQLContext(
-                    team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True, database=database
-                ),
+                context=self._follow_up_context(database),
             )
         rows = ((issue_id, key, None) for _latest_value, issue_id, key in response.results)
         tags_by_issue = group_issue_tags(rows, self._enabled_tag_definitions)
@@ -237,7 +249,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
     # the payloads are fetched here with a point lookup over just the selected uuids.
     EVENT_UUID_COLUMNS = {"first_event_uuid": "first_event", "last_event_uuid": "last_event"}
 
-    def _attach_events(self, columns: list[str], results: list) -> tuple[list[str], list]:
+    def _attach_events(self, columns: list[str], results: list, database: Database | None) -> tuple[list[str], list]:
         uuid_indexes = [index for index, column in enumerate(columns) if column in self.EVENT_UUID_COLUMNS]
         if not uuid_indexes:
             return columns, results
@@ -273,6 +285,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
                     modifiers=self.modifiers,
                     limit_context=self.limit_context,
                     user=self.user,
+                    context=self._follow_up_context(database),
                 )
             events = {str(row[0]): row for row in event_result.results}
 

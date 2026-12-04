@@ -12,7 +12,7 @@ import { classifyError } from '../monitoring/hog-invocation-results.service'
 
 const counterEmailStatusRowsProduced = new Counter({
     name: 'cdp_email_status_rows_produced',
-    help: 'Transactional email status rows produced to the email_status Kafka topic, by status and reason. The reason is empty for a status without one, a skip reason or a run error kind for failed, and the bounce type for bounced.',
+    help: 'Transactional email status rows produced to the email_status Kafka topic, by status and reason. The reason is empty for a status without one, a skip reason or a run error kind for failed, the bounce type for bounced, untracked for a sent email with open and click tracking off, and clicks_untracked for one with only click tracking off.',
     labelNames: ['status', 'reason'],
 })
 
@@ -46,9 +46,12 @@ export type EmailStatusReason =
     | 'provider_error'
     // The provider refused the email after it accepted the send, for example because it found a virus.
     | 'provider_rejected'
-    // A send that was skipped. The first four are also the codes the transactional email API
-    // returns when it refuses a send before it queues the run.
-    | EmailSkipReason
+    // A send that was skipped.
+    | RefusedSendReason
+    // A sent email that went out with open and click tracking off, so it never records an open or a click. It and
+    // `clicks_untracked` are the only reasons a `sent` row carries, so a reader must not show them as a failure.
+    | 'untracked'
+    | 'clicks_untracked'
     // A run that was canceled before it finished.
     | 'canceled'
     // A run whose workflow or team no longer exists when it is dequeued.
@@ -65,6 +68,8 @@ export type EmailSkipReason =
     | 'missing_recipient'
     | 'recipient_opted_out'
     | 'frequency_capped'
+
+export type RefusedSendReason = EmailSkipReason | 'transactional_email_paused' | 'sandbox_recipient_not_member'
 
 // The rank is the high part of `version`, so a message's status only moves forward in the
 // ReplacingMergeTree, whatever order the rows arrive in. `failed` ranks below `sent` so that a
@@ -97,6 +102,10 @@ const STATUS_AT_BITS = 48n
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
 
+// The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
+// pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
+const MAX_REFUSED_SENDS_IN_FLIGHT = 5000
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface EmailStatusRow {
@@ -112,6 +121,7 @@ export interface EmailStatusRow {
     function_id: string
     sending_domain: string
     scheduled_at?: string
+    provider_message_id?: string
 }
 
 export interface EmailStatusUpdate {
@@ -130,6 +140,8 @@ export interface EmailStatusUpdate {
     functionId?: string
     sendingDomain?: string
     scheduledAt?: Date
+    // The id SES gave the email. A reply names it in In-Reply-To, which ties the reply to this send.
+    providerMessageId?: string
 }
 
 const isoMicroseconds = (date: Date): string => {
@@ -199,6 +211,7 @@ export const buildEmailStatusRow = (update: EmailStatusUpdate): EmailStatusRow =
         function_id: update.functionId ?? '',
         sending_domain: update.sendingDomain ?? '',
         ...(update.scheduledAt && { scheduled_at: isoMicroseconds(update.scheduledAt) }),
+        ...(update.providerMessageId && { provider_message_id: update.providerMessageId }),
     }
 }
 
@@ -223,20 +236,30 @@ const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
  * a status row that cannot be written is logged and counted, and the send it describes goes on.
  */
 export class EmailStatusService {
-    private queuedRows: EmailStatusRow[] = []
+    private queuedMessages: { rows: EmailStatusRow[]; refusedTeamId?: number }[] = []
+    private refusedSendsInFlight = 0
+    private refusedSendsInFlightByTeam = new Map<number, number>()
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
         private config: { EMAIL_STATUS_ENABLED: boolean },
-        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS
+        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS,
+        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT
     ) {}
 
     queue(update: EmailStatusUpdate): void {
         if (!this.config.EMAIL_STATUS_ENABLED) {
             return
         }
+        const row = this.build(update)
+        if (row) {
+            this.queuedMessages.push({ rows: [row] })
+        }
+    }
+
+    private build(update: EmailStatusUpdate): EmailStatusRow | undefined {
         try {
-            this.queuedRows.push(buildEmailStatusRow(update))
+            return buildEmailStatusRow(update)
         } catch (error) {
             counterEmailStatusWriteFailed.inc({ status: update.status })
             logger.error('⚠️', 'failed to build an email status row', {
@@ -245,6 +268,7 @@ export class EmailStatusService {
                 message_id: update.messageId,
                 status: update.status,
             })
+            return undefined
         }
     }
 
@@ -264,18 +288,47 @@ export class EmailStatusService {
     }
 
     // The send API refuses these sends before it queues a run, so no worker records them. The log lists a send only
-    // when it has a queued row, so the send gets a queued row and then the failed row that says why it did not go out.
+    // when it has a queued row, so the send gets a queued row and a failed row that says why it did not go out. Both
+    // rows go in one Kafka message, which ClickHouse reads as two JSONEachRow rows, so they land together or not at
+    // all and a refused send never shows as queued.
+    // Refusals the log listed before the cap existed are not `capped`, so their rows never wait on another project.
+    // One project gets a tenth of the slots, so a broker stall needs many projects refused in bulk to fill them.
     queueRefusedSend(send: {
         teamId: number
         messageId: string
         recipient: string
         functionId: string
-        reason: EmailSkipReason
+        reason: RefusedSendReason
         messageCreatedAt: Date | undefined
-    }): void {
-        const { reason, ...row } = send
-        this.queue({ ...row, status: 'queued' })
-        this.queue({ ...row, status: 'failed', reason })
+        capped: boolean
+    }): 'queued' | 'dropped' {
+        if (!this.config.EMAIL_STATUS_ENABLED) {
+            return 'queued'
+        }
+        const teamInFlight = this.refusedSendsInFlightByTeam.get(send.teamId) ?? 0
+        if (
+            send.capped &&
+            (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight ||
+                teamInFlight >= Math.max(1, Math.floor(this.maxRefusedSendsInFlight / 10)))
+        ) {
+            counterEmailStatusWriteFailed.inc({ status: 'failed' })
+            counterEmailStatusWriteFailed.inc({ status: 'queued' })
+            return 'dropped'
+        }
+        const { reason, capped, ...fields } = send
+        const update = { ...fields, statusAt: new Date() }
+        const failed = this.build({ ...update, status: 'failed', reason })
+        const queued = failed && this.build({ ...update, status: 'queued' })
+        if (failed && queued) {
+            if (capped) {
+                this.queuedMessages.push({ rows: [failed, queued], refusedTeamId: send.teamId })
+                this.refusedSendsInFlight++
+                this.refusedSendsInFlightByTeam.set(send.teamId, teamInFlight + 1)
+            } else {
+                this.queuedMessages.push({ rows: [failed, queued] })
+            }
+        }
+        return 'queued'
     }
 
     // A run that fails or is canceled before its email step never reaches the email service, so the
@@ -336,34 +389,52 @@ export class EmailStatusService {
     // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
     // its timeout. The status API already documents that a status can arrive a few seconds late.
     async flush(): Promise<void> {
-        if (this.queuedRows.length === 0) {
+        if (this.queuedMessages.length === 0) {
             return
         }
-        const rows = this.queuedRows
-        this.queuedRows = []
-        await Promise.race([this.produce(rows), delay(this.maxFlushWaitMs, undefined, { ref: false })])
+        const messages = this.queuedMessages
+        this.queuedMessages = []
+        await Promise.race([
+            Promise.all(
+                messages.map(async ({ rows, refusedTeamId }) => {
+                    try {
+                        await this.produce(rows)
+                    } finally {
+                        if (refusedTeamId !== undefined) {
+                            this.releaseRefusedSend(refusedTeamId)
+                        }
+                    }
+                })
+            ),
+            delay(this.maxFlushWaitMs, undefined, { ref: false }),
+        ])
+    }
+
+    private releaseRefusedSend(teamId: number): void {
+        this.refusedSendsInFlight--
+        const teamInFlight = (this.refusedSendsInFlightByTeam.get(teamId) ?? 1) - 1
+        if (teamInFlight > 0) {
+            this.refusedSendsInFlightByTeam.set(teamId, teamInFlight)
+        } else {
+            this.refusedSendsInFlightByTeam.delete(teamId)
+        }
     }
 
     private async produce(rows: EmailStatusRow[]): Promise<void> {
-        await Promise.all(
-            rows.map(async (row) => {
-                try {
-                    await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
-                        // Keyed by message so all rows of a message go to the same partition.
-                        key: Buffer.from(row.message_id),
-                        value: Buffer.from(JSON.stringify(row)),
-                    })
-                    counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
-                } catch (error) {
-                    counterEmailStatusWriteFailed.inc({ status: row.status })
-                    logger.error('⚠️', 'failed to produce an email status row', {
-                        error: String(error),
-                        team_id: row.team_id,
-                        message_id: row.message_id,
-                        status: row.status,
-                    })
-                }
+        const [{ message_id }] = rows
+        try {
+            await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
+                // Keyed by message so all rows of a message go to the same partition.
+                key: Buffer.from(message_id),
+                value: Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n')),
             })
-        )
+            for (const row of rows) {
+                counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
+            }
+        } catch {
+            for (const row of rows) {
+                counterEmailStatusWriteFailed.inc({ status: row.status })
+            }
+        }
     }
 }

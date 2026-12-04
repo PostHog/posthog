@@ -13,6 +13,8 @@ Prop-level docs live on each chart's props and config interfaces.
 Derived series: trend lines and moving averages are `overlay: true`, so they are excluded from stacking and from the baseline calculation and a projection cannot drag the axis below zero.
 Confidence bands are not overlays; they represent real uncertainty whose range should still influence the axis.
 Hiding a series through the legend hides everything derived from it.
+Moving averages use a centered window by default. Set `alignment: 'trailing'` to average finite values from the current and preceding points, including partial windows at the start.
+Point labels appear on the source series when a moving average is visible.
 
 ## ScatterChart
 
@@ -20,7 +22,7 @@ Takes `series: ScatterSeries[]`, each `{ key, label, points: { x, y, label?, rad
 
 - `config.xAxis` and `config.yAxis` are symmetric `ScatterAxisConfig`s (`scaleType`, `domain`, `label`, `tickFormatter`, `hide`, `startAtZero`). Both axes float to their data range by default, because forcing either to zero squashes the correlation into a corner.
 - On a log axis, points with a non-positive coordinate are dropped. A pinned `domain` narrows the chart rather than the viewport: points outside it are dropped too, so nothing piles onto the plot edge at a value it does not have.
-- `shape` (`circle | square | triangle | cross`) separates series without relying on color. Markers fill at `config.fillOpacity` (0.7) over an opaque outline so a dense cloud reads as density.
+- `shape` (`circle | square | triangle | cross`) separates series without relying on color. Marker fills multiply the point color's alpha by `config.fillOpacity` (0.7); outlines preserve the color's alpha. Translucent colors dim both parts of the marker.
 - Hit-testing is 2D and edge-based: the tooltip resolves the marker nearest the cursor in both axes (a large marker the cursor sits inside beats a small one whose center is nearer), and empty plot area resolves to nothing rather than to the nearest column.
 - `config.isPointHighlighted` draws selection halos without replacing series or rebuilding geometry. Keep the callback stable until the selection changes.
 - `onPointClick` and the `tooltip` render prop receive the resolved `ScatterPointDatum` (with its series and `meta`), not a data index. `config.tooltip` takes `enabled`, `placement`, `labelFormatter`, `xFormatter`, `yFormatter`. The default tooltip labels its two rows from the axis titles, falling back to the hovered point's series label for y and to `X` for x; a header that would repeat the y row is dropped.
@@ -104,6 +106,20 @@ Whiskers are drawn at `min` and `max`. Set `whiskerMin` and `whiskerMax` on a da
 The tooltip receives a `BoxPlotTooltipContext`; `BoxPlotTooltip` is the default.
 `config.tooltip.valueFormatter` formats each statistic in the default tooltip, so it can match `yTickFormatter`.
 Boxes have a light tint of the series color, a thick median line, and whiskers in the axis color. Set `config.boxCornerRadius: 0` for square corners.
+
+## ViolinPlot
+
+The distribution of the raw observations behind each label: `{ values: number[] }` per label, so the chart derives the shape, the median and the mean itself.
+The outline is a Gaussian kernel density estimate with Silverman's bandwidth, scaled so every violin is as wide as its slot allows, so shapes compare by spread rather than by count.
+Each violin also shows one marker per observation (`config.showPoints: false` hides them), a median tick and a mean marker.
+The outline extends two bandwidths past the extreme values and is clipped at the edge of the plot.
+With `yScaleType: 'log'` the density is estimated on log10 of the values and values that are not positive are left out.
+The estimate uses at most 1,000 values per violin and draws at most 500 markers, thinned evenly, so a large group stays cheap.
+Supports `config.legend` for grouped series. The value axis is always vertical.
+The default tooltip lists the count and the statistics; `config.tooltip.valueFormatter` formats the statistics but not the count. On a log axis the count and statistics cover the positive values only, matching what is drawn.
+The tooltip receives a `ViolinPlotTooltipContext`; `ViolinPlotTooltip` is the default.
+The shape of every violin is computed once per data change, in data values, so a resize, a legend toggle or a hover only converts it to pixels. Do not change a datum's `values` in place; pass a new datum.
+Use `BoxPlot` instead when you only have pre-aggregated percentiles.
 
 ## Heatmap
 
@@ -236,6 +252,7 @@ An axis-less preset over `LineChart` (default, gradient-filled line) or stacked 
 Takes a flat `number[]` plus `color`, or full `series` for multi-series, and `height` and `width` props instead of filling its container.
 The tooltip is off by default; opt in with a `tooltip` render prop.
 Bars use `hitArea: 'band'`.
+Bars stand on a baseline at half the strength of the theme's axis line color, so a zero-value bucket reads as an empty day and sparse data does not look like stray marks.
 `onHoverIndexChange` lets a consumer drive a hover-following headline without subscribing to `useChartHover` itself.
 `minBarSize` is not exposed.
 

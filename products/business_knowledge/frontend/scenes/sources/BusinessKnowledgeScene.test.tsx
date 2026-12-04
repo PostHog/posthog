@@ -100,6 +100,7 @@ describe('BusinessKnowledgeScene', () => {
             setSearchTerm: jest.fn(),
             setSourceTypeFilter: jest.fn(),
             setAddedByFilter: jest.fn(),
+            setLibraryScope: jest.fn(),
             push: jest.fn(),
         })
         ;(useValues as jest.Mock).mockReturnValue({
@@ -113,8 +114,6 @@ describe('BusinessKnowledgeScene', () => {
             addedByFilter: 'all',
             libraries: [],
             libraryScope: 'all',
-            savingLibrary: false,
-            libraryDialog: null,
         })
     })
 
@@ -144,8 +143,6 @@ describe('BusinessKnowledgeScene', () => {
             addedByFilter: 'all',
             libraries: [],
             libraryScope: 'all',
-            savingLibrary: false,
-            libraryDialog: null,
         })
         render(<BusinessKnowledgeScene />)
 
@@ -153,6 +150,17 @@ describe('BusinessKnowledgeScene', () => {
         fireEvent.click(screen.getByText('Learned'))
 
         expect(setAddedByFilter).toHaveBeenCalledWith('learned')
+    })
+
+    it('selects a row from its checkbox without opening the source', () => {
+        const push = jest.fn()
+        ;(useActions as jest.Mock).mockReturnValue({ push, addSourcesToLibrary: jest.fn() })
+        render(<BusinessKnowledgeScene />)
+
+        fireEvent.click(screen.getByLabelText('Select Refund policy'))
+
+        expect(push).not.toHaveBeenCalled()
+        expect(screen.getByText('Add to library')).toBeInTheDocument()
     })
 
     it('links the source name to its detail page and keeps the learned ticket link', () => {

@@ -9,9 +9,11 @@ from posthog.hogql.direct_sql.trino_adapter import (
     DIRECT_TRINO_TIMEOUT_ERROR,
     TrinoAdapter,
     bounded_trino_cursor,
+    ensure_read_only_raw_trino_query,
     ensure_read_only_raw_trino_statement,
 )
 from posthog.hogql.errors import ExposedHogQLError
+from posthog.hogql.query_stats import query_stats_scope
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTarget
 
@@ -32,9 +34,99 @@ def test_raw_trino_queries_reject_non_read_only_sql(sql: str) -> None:
         ensure_read_only_raw_trino_statement(sql)
 
 
-@pytest.mark.parametrize("sql", ["SELECT * FROM events", "WITH recent AS (SELECT 1) SELECT * FROM recent"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH SESSION query_max_scan_physical_bytes='1TB', query_max_run_time='10m' SELECT * FROM some_table",
+        "with session query_max_run_time = '10m' select 1",
+        "With Session query_max_run_time='10m' SELECT 1",
+        "-- note\nWITH SESSION query_max_run_time='10m' SELECT 1",
+        "/* note */ WITH SESSION query_max_run_time='10m' SELECT 1",
+        "/* a */ -- b\n  WITH /* c */ SESSION query_max_run_time='10m' SELECT 1",
+        "WITH\n  SESSION\n  query_max_run_time='10m' SELECT 1",
+        "WITH SESSION some_catalog.some_property=true SELECT 1",
+        "SET SESSION query_max_scan_physical_bytes='1TB'",
+        "USE some_catalog.some_schema",
+    ],
+)
+def test_raw_trino_queries_reject_session_overrides(sql: str) -> None:
+    with pytest.raises(ExposedHogQLError):
+        ensure_read_only_raw_trino_statement(sql)
+
+
+def test_raw_trino_session_override_error_names_the_clause() -> None:
+    with pytest.raises(ExposedHogQLError, match="WITH SESSION"):
+        ensure_read_only_raw_trino_statement("WITH SESSION query_max_run_time='10m' SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM events",
+        "WITH recent AS (SELECT 1) SELECT * FROM recent",
+        "WITH SESSION (a) AS (SELECT 1) SELECT a FROM session",
+        "SELECT session FROM events",
+        "SELECT 'WITH SESSION x = 1'",
+        "SELECT 1 -- WITH SESSION x = 1",
+    ],
+)
 def test_raw_trino_queries_accept_single_select(sql: str) -> None:
     assert ensure_read_only_raw_trino_statement(sql) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM events",
+        "SHOW CATALOGS",
+        "show catalogs like 'post%'",
+        "SHOW SCHEMAS",
+        """SHOW SCHEMAS FROM "posthog" LIKE 'team$_%' ESCAPE '$'""",
+        "SHOW TABLES IN posthog.team_1",
+        "SHOW COLUMNS FROM posthog.team_1.events",
+        "SHOW FUNCTIONS LIKE 'array%'",
+        'DESCRIBE posthog."team_1".events',
+        "DESC events;",
+        "-- plan\nEXPLAIN SELECT * FROM events",
+        "EXPLAIN ANALYZE VERBOSE SELECT 1",
+        "EXPLAIN (TYPE IO, FORMAT JSON) WITH recent AS (SELECT 1) SELECT * FROM recent",
+    ],
+)
+def test_raw_trino_query_guard_accepts_selects_and_catalog_listings(sql: str) -> None:
+    assert ensure_read_only_raw_trino_query(sql) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO events VALUES (1)",
+        "SHOW CATALOGS; DROP TABLE events",
+        "SHOW SESSION",
+        "SHOW CREATE TABLE events",
+        "SHOW GRANTS",
+        "SHOW STATS FOR (SELECT 1)",
+        "SHOW TABLES FROM posthog WHERE 1 = 1",
+        "SHOW COLUMNS",
+        "DESCRIBE OUTPUT prepared",
+        "DESCRIBE events UNION SELECT 1",
+        "EXPLAIN",
+        "EXPLAIN INSERT INTO events SELECT 1",
+        "EXPLAIN ANALYZE DELETE FROM events",
+        "EXPLAIN EXPLAIN SELECT 1",
+        "EXPLAIN SHOW CATALOGS",
+        "EXPLAIN (TYPE IO) CREATE TABLE copy AS SELECT 1",
+        "EXPLAIN (SELECT 1) INSERT INTO events SELECT 1",
+        "EXPLAIN WITH SESSION query_max_run_time='10m' SELECT 1",
+        "EXPLAIN ANALYZE CALL system.runtime.kill_query()",
+        "SET SESSION query_max_run_time='10m'",
+        "USE some_catalog.some_schema",
+        "PREPARE listing FROM SHOW CATALOGS",
+        "EXECUTE listing",
+    ],
+)
+def test_raw_trino_query_guard_rejects_writes_and_session_changes(sql: str) -> None:
+    with pytest.raises(ExposedHogQLError):
+        ensure_read_only_raw_trino_query(sql)
 
 
 @pytest.mark.parametrize(
@@ -82,10 +174,14 @@ def test_execute_returns_rows_and_types(
             "products.warehouse_sources.backend.facade.source_management.connect_trino",
             return_value=connection_context,
         ),
+        query_stats_scope() as stats,
     ):
+        starts: list[bool] = []
+        stats.query_start_listeners.append(lambda: starts.append(True))
         result = adapter.execute(request)
 
     cursor.execute.assert_called_once_with(*expected_execute_args)
+    assert starts == [True]
     cursor.fetchmany.assert_called_once_with(1_000_001)
     assert result.results == [(1, True)]
     assert result.print_columns == ["id", "active"]
@@ -126,7 +222,7 @@ def test_cancellation_during_prepare_prevents_starting_the_main_query() -> None:
     with (
         patch.object(session, "send", side_effect=send),
         patch("posthog.hogql.direct_sql.trino_adapter.is_direct_query_cancellation_requested", side_effect=cancelled),
-        pytest.raises(ExposedHogQLError, match="Trino query was canceled"),
+        pytest.raises(ExposedHogQLError, match="Query canceled"),
     ):
         execute_trino_query(
             TrinoQueryRequest(

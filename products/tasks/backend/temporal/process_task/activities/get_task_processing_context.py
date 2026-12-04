@@ -1,7 +1,8 @@
 import json
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 from django.conf import settings
@@ -18,10 +19,13 @@ from posthog.temporal.common.utils import asyncify, close_db_connections
 
 from products.context_layer.backend.facade import api as context_layer_facade
 from products.tasks.backend.constants import (
+    AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG,
     AGENT_OTEL_TELEMETRY_STATE_KEY,
     AGENT_SERVER_SHADOW_FEATURE_FLAG,
+    BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CODEX_SUBSCRIPTION_EGRESS_DOMAINS,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
@@ -45,12 +49,19 @@ from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
+    TaskRunEnrollmentUnavailableError,
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.api import ensure_task_run_session
 from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy
 from products.tasks.backend.feature_flags import own_subscription_cloud_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
+from products.tasks.backend.logic.services.agent_egress_enrollment import (
+    AgentEgressEnrollmentConfig,
+    AgentEgressScoutCohort,
+)
+from products.tasks.backend.logic.services.agent_egress_git import git_read_repositories, validate_git_read_repositories
+from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import (
     agent_instructions_state_update,
     receives_agent_memory,
@@ -60,13 +71,14 @@ from products.tasks.backend.logic.services.agentsh import (
     _get_debug_only_ports,
     enforced_egress_domains,
 )
+from products.tasks.backend.logic.services.desktop_gateway_token import POSTHOG_CODE_PRODUCT
 from products.tasks.backend.logic.services.gateway_model_pin import model_allowed_by_product_pin
 from products.tasks.backend.logic.services.network_policy import (
     EffectiveNetworkPolicy,
     NetworkPolicyValidationError,
     compile_network_policy,
 )
-from products.tasks.backend.logic.services.sandbox import SandboxTemplate
+from products.tasks.backend.logic.services.sandbox import SandboxTemplate, is_public_sandbox_repo
 from products.tasks.backend.logic.services.sandbox_config import (
     MAX_SANDBOX_CPU_CORES,
     MAX_SANDBOX_MEMORY_GB,
@@ -79,7 +91,8 @@ from products.tasks.backend.redis import run_uses_dedicated_stream
 from products.tasks.backend.temporal.constants import resolve_inactivity_timeout, resolve_max_run_duration
 from products.tasks.backend.temporal.metrics import StepTimer, sandbox_runtime_label
 from products.tasks.backend.temporal.oauth import is_interactive_signals_run
-from products.tasks.backend.temporal.observability import emit_agent_log, log_with_activity_context
+from products.tasks.backend.temporal.observability import emit_agent_log, get_bound_logger, log_with_activity_context
+from products.tasks.backend.temporal.process_task.ai_gateway_token import resolve_sandbox_ai_product
 from products.tasks.backend.temporal.process_task.utils import (
     format_allowed_domains_for_log,
     get_actor_distinct_id,
@@ -98,6 +111,8 @@ class GetTaskProcessingContextInput:
     resumed_sandbox_backend: str | None = None
     stream_generation: str | None = None
     launches_agent: bool = False
+    resume_agent_egress_enrollment: bool = False
+    supports_agent_egress_git_reads: bool = False
 
 
 @dataclass(frozen=False)
@@ -119,6 +134,7 @@ class TaskProcessingContext:
     profile_key: str | None = None
     profile_idle_minutes: int | None = None
     profile_max_wake_minutes: int | None = None
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
     startup_requested_at: str | None = None
     task_runtime: str = Task.Runtime.ACP
     environment: str | None = None
@@ -137,6 +153,7 @@ class TaskProcessingContext:
     modal_domain_allowlist: list[str] | None = None
     agentsh_domain_allowlist: list[str] | None = None
     network_policy_fingerprint: str | None = None
+    shared_infrastructure_egress: bool = True
     json_schema: dict | None = None
     ci_prompt: str | None = None
     # Captured at workflow start so snapshot creation is deterministic across
@@ -157,7 +174,12 @@ class TaskProcessingContext:
     overlap_clone_boot_enabled: bool = False
     # Captured at workflow start so the warmup decision stays stable across retries.
     desktop_workspace_warm_enabled: bool = False
+    baked_repo_clone_enabled: bool = False
     agent_shadow_enabled: bool = False
+    agent_egress_observation_config: str | None = None
+    agent_egress_enrollment_enabled: bool = False
+    agent_egress_maintain_for_run: bool = False
+    agent_egress_git_reads: bool = False
     agent_proxy_keep_stream_open: bool = True  # Temporal payload compatibility
     # Set only when the run resolved to the VM runtime — custom images layer on the VM base.
     custom_image_name: str | None = None
@@ -187,6 +209,7 @@ class TaskProcessingContext:
     dev_stack_preview_enabled: bool = False
     claude_model_access: Literal["posthog-gateway", "own-subscription"] = "posthog-gateway"
     codex_model_access: Literal["posthog-gateway", "own-subscription"] = "posthog-gateway"
+    gateway_ai_product: str | None = None
 
     @property
     def model_access(self) -> ModelAccess:
@@ -281,9 +304,11 @@ class TaskProcessingContext:
         value = (self.state or {}).get("model")
         if not isinstance(value, str):
             return None
-        if self.origin_product == Task.OriginProduct.POSTHOG_AI and not model_allowed_by_product_pin(
-            "posthog_ai", value
-        ):
+        product = self.gateway_ai_product
+        if product is None and self.origin_product == Task.OriginProduct.POSTHOG_AI:
+            product = "posthog_ai"
+        # posthog_code keeps an off-pin model so its refusal can tell the user to pick another.
+        if product and product != POSTHOG_CODE_PRODUCT and not model_allowed_by_product_pin(product, value):
             return None
         return value
 
@@ -336,11 +361,7 @@ class TaskProcessingContext:
         )
 
     def _is_user_origin(self) -> bool:
-        return not self.origin_product or self.origin_product in (
-            Task.OriginProduct.USER_CREATED.value,
-            Task.OriginProduct.IMAGE_BUILDER.value,
-            Task.OriginProduct.SPACE_SETUP.value,
-        )
+        return Task.is_user_origin(self.origin_product)
 
     def max_run_duration(self) -> timedelta | None:
         """Hard wall-clock cap on total run time, or None when the run is exempt.
@@ -441,7 +462,9 @@ RUN_FEATURE_FLAG_KEYS: list[str] = [
     MODAL_VM_SANDBOX_FEATURE_FLAG,
     OVERLAP_CLONE_BOOT_FEATURE_FLAG,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
+    BAKED_REPO_CLONE_FEATURE_FLAG,
     AGENT_SERVER_SHADOW_FEATURE_FLAG,
+    AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG,
     RTK_DISABLED_FEATURE_FLAG,
     HOGLAND_SANDBOX_FEATURE_FLAG,
     HOGLAND_HOTPLUG_GOLDEN_FEATURE_FLAG,
@@ -822,6 +845,21 @@ def _is_desktop_workspace_warm_enabled(
     return enabled
 
 
+def _is_baked_repo_clone_enabled(
+    *,
+    flags: FlagsAndPayloads,
+    run_id: str,
+) -> bool:
+    enabled = _flag_enabled(flags, BAKED_REPO_CLONE_FEATURE_FLAG)
+
+    log_with_activity_context(
+        "baked_repo_clone_flag_checked",
+        run_id=run_id,
+        baked_repo_clone_enabled=enabled,
+    )
+    return enabled
+
+
 def _is_dev_stack_preview_enabled(
     *,
     flags: FlagsAndPayloads,
@@ -895,6 +933,8 @@ def _resolve_sandbox_backend(
     requested_template = (state or {}).get("sandbox_template")
     if requested_template not in (None, SandboxTemplate.DEFAULT_BASE.value):
         return "modal"
+    if (state or {}).get("wizard_config") is not None:
+        return "modal"
     if has_user_custom_image or task_runtime == Task.Runtime.PI:
         return "modal"
 
@@ -922,15 +962,115 @@ def _profile_allowed_domains(network: NetworkPolicy) -> list[str] | None:
     )
 
 
-def _compile_effective_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
+def _compile_effective_network_policy(
+    allowed_domains: list[str], *, shared_infrastructure: bool
+) -> EffectiveNetworkPolicy:
     debug_domains = _get_debug_only_domains() if settings.DEBUG else []
     debug_ports = _get_debug_only_ports() if settings.DEBUG else []
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(),
+        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
         debug_domains=debug_domains,
         debug_ports=debug_ports,
     )
+
+
+def _agent_egress_eligible(context: TaskProcessingContext, *, resumed: bool, handoff: bool = False) -> bool:
+    return (
+        (handoff or (not resumed and not context.is_snapshot_resume))
+        and context.environment == "cloud"
+        and context.sandbox_backend == "modal"
+        and context.use_modal_vm_sandbox
+        and context.allowed_domains is None
+        and context.sandbox_resource_overrides().get("memory_gb", 2) >= 2
+    )
+
+
+def _agent_egress_enrollment_config(
+    context: TaskProcessingContext, *, flags: FlagsAndPayloads, input: GetTaskProcessingContextInput
+) -> AgentEgressEnrollmentConfig | None:
+    resumed = input.resumed_sandbox_id is not None
+    handoff = (
+        resumed
+        and input.resume_agent_egress_enrollment
+        and input.resumed_sandbox_id == (context.state or {}).get("sandbox_id")
+        and (context.state or {}).get("sandbox_backend", "modal") == "modal"
+    )
+    if not _agent_egress_eligible(context, resumed=resumed, handoff=handoff) or not _flag_enabled(
+        flags, AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG
+    ):
+        return None
+    if not settings.AGENT_EGRESS_ENROLLMENT_CONFIG:
+        return None
+    try:
+        config = AgentEgressEnrollmentConfig.load()
+    except ValueError:
+        get_bound_logger(run_id=context.run_id, team_id=context.team_id).warning(
+            "agent_egress_enrollment_disabled", reason="invalid_configuration"
+        )
+        return None
+    if (resumed or context.mode == "interactive") and not config.maintain_for_run:
+        return None
+    if config.route_git_reads and (
+        not input.supports_agent_egress_git_reads
+        or context.origin_product != Task.OriginProduct.SIGNALS_SCOUT
+        or context.profile_key != "signals.scout_full_network"
+        or not _agent_egress_git_enabled(context, config, resumed=resumed)
+        or not AgentEgressScoutCohort.selects(
+            _flag_payload(flags, AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG),
+            team_id=context.team_id,
+            skill_name=(context.state or {}).get("ai_agent_name"),
+            repositories=git_read_repositories(context.state or {}, context.repository),
+        )
+    ):
+        return None
+    return config
+
+
+def _agent_egress_git_enabled(
+    context: TaskProcessingContext, enrollment: AgentEgressEnrollmentConfig | None, *, resumed: bool
+) -> bool:
+    try:
+        repositories = git_read_repositories(context.state or {}, context.repository)
+        checkouts = (context.state or {}).get("repositories", [context.repository] if context.repository else [])
+        checkouts = validate_git_read_repositories(checkouts) if checkouts != [] else ()
+    except ValueError:
+        return False
+    return bool(
+        enrollment is not None
+        and enrollment.route_git_reads
+        and context.github_read_access
+        and {repository.lower() for repository in checkouts} <= {repository.lower() for repository in repositories}
+        and all(not is_public_sandbox_repo(repository) for repository in repositories)
+        and not context.has_gitlab_credentials
+        and context.mode != "interactive"
+        and not context.custom_image_name
+        and not context.is_snapshot_resume
+        and not resumed
+    )
+
+
+def _agent_egress_observation_config(context: TaskProcessingContext, *, resumed: bool) -> str | None:
+    path = settings.AGENT_EGRESS_OBSERVATION_CONFIG
+    if (
+        not path
+        or not settings.DEBUG
+        or settings.SANDBOX_PROVIDER != "MODAL_DOCKER"
+        or context.mode == "interactive"
+        or not _agent_egress_eligible(context, resumed=resumed)
+    ):
+        return None
+    try:
+        config = AgentEgressProbeConfig.load(Path(path))
+    except ValueError:
+        get_bound_logger(run_id=context.run_id, team_id=context.team_id).warning(
+            "agent_egress_observation_disabled",
+            reason="invalid_configuration",
+        )
+        return None
+    if config.team_id != context.team_id or str(config.run_id) != context.run_id:
+        return None
+    return path
 
 
 @activity.defn
@@ -999,6 +1139,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     sandbox_environment_name: str | None = None
     allowed_domains: list[str] | None = None
     environment_custom_image_name: str | None = None
+    has_explicit_custom_image = bool(state.get("custom_image_id"))
 
     if sandbox_environment_id:
         with StepTimer("load_sandbox_environment"):
@@ -1013,8 +1154,26 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            custom_image = sandbox_environment.custom_image
+            network_only = profile is not None and profile.network.picked_environment_network_only
+            if network_only:
+                # Imported here: workflow_tasks reaches this module back through the serializers.
+                from products.tasks.backend.logic.services.workflow_tasks import (
+                    WorkflowTaskSandboxEnvironmentInvalid,
+                    validate_sandbox_environment,
+                )
+
+                # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
+                try:
+                    validate_sandbox_environment(task.team_id, sandbox_environment_id)
+                except WorkflowTaskSandboxEnvironmentInvalid as error:
+                    raise TaskInvalidStateError(
+                        str(error),
+                        {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
+                        cause=error,
+                    )
+            custom_image = None if network_only else sandbox_environment.custom_image
             if custom_image is not None:
+                has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
                     emit_agent_log(
                         run_id,
@@ -1032,6 +1191,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                     )
             if profile is not None and sandbox_environment.internal:
                 allowed_domains = _profile_allowed_domains(profile.network)
+            elif profile is not None and NetworkAccess.FULL not in profile.network.levels:
+                raise TaskInvalidStateError(
+                    f"Task profile {profile.key} does not accept sandbox environment {sandbox_environment_id}",
+                    {"sandbox_environment_id": sandbox_environment_id, "profile": profile.key},
+                    cause=RuntimeError(
+                        f"Task profile {profile.key} limits network access, so its runs cannot use a picked environment"
+                    ),
+                )
             elif sandbox_environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL:
                 allowed_domains = None
             else:
@@ -1117,7 +1284,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     try:
         with StepTimer("agent_instructions"):
             instruction_updates, state_remove_keys = agent_instructions_state_update(
-                task, actor_user, ai_stage=state.get("ai_stage")
+                task, actor_user, ai_stage=state.get("ai_stage"), run_state=state
             )
         state_updates.update(instruction_updates)
     except Exception as e:
@@ -1160,17 +1327,19 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             and context_layer_facade.is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id)
         )
 
-    if codex_model_access == "own-subscription" and allowed_domains is not None:
+    shared_infrastructure_egress = profile is None or profile.network.shared_infrastructure
+    if codex_model_access == "own-subscription" and allowed_domains is not None and shared_infrastructure_egress:
         allowed_domains = [
             *allowed_domains,
             *(domain for domain in CODEX_SUBSCRIPTION_EGRESS_DOMAINS if domain not in allowed_domains),
         ]
-
     effective_network_policy: EffectiveNetworkPolicy | None = None
     if allowed_domains is not None:
         try:
             with StepTimer("network_policy"):
-                effective_network_policy = _compile_effective_network_policy(allowed_domains)
+                effective_network_policy = _compile_effective_network_policy(
+                    allowed_domains, shared_infrastructure=shared_infrastructure_egress
+                )
         except NetworkPolicyValidationError as error:
             log_with_activity_context(
                 "sandbox_network_policy_invalid",
@@ -1257,6 +1426,10 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     )
     log_with_activity_context(
         f"desktop_workspace_warm_enabled: {desktop_workspace_warm_enabled} for this task run", run_id=run_id
+    )
+    baked_repo_clone_enabled = _is_baked_repo_clone_enabled(
+        flags=flags,
+        run_id=run_id,
     )
     agent_shadow_enabled = input.launches_agent and _is_agent_shadow_enabled(flags=flags)
     rtk_enabled = _is_rtk_enabled(
@@ -1351,7 +1524,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         if user_github_integration is not None:
             user_github_integration_id = str(user_github_integration.integration.id)
 
-    return TaskProcessingContext(
+    context = TaskProcessingContext(
         task_id=str(task.id),
         run_id=run_id,
         startup_requested_at=task_run.startup_requested_at,
@@ -1368,6 +1541,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         profile_key=profile.key if profile else None,
         profile_idle_minutes=profile.idle_minutes if profile else None,
         profile_max_wake_minutes=profile.max_wake_minutes if profile else None,
+        resume_snapshot_ttl_days=profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         task_runtime=task.runtime,
         environment=task_run.environment,
         task_created_by_id=task.created_by_id,
@@ -1387,6 +1561,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         agentsh_domain_allowlist=(
             list(effective_network_policy.agentsh_domains) if effective_network_policy is not None else None
         ),
+        shared_infrastructure_egress=shared_infrastructure_egress,
         network_policy_fingerprint=(
             effective_network_policy.fingerprint if effective_network_policy is not None else None
         ),
@@ -1403,6 +1578,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         use_hogland_hotplug_golden=use_hogland_hotplug_golden,
         overlap_clone_boot_enabled=overlap_clone_boot_enabled,
         desktop_workspace_warm_enabled=desktop_workspace_warm_enabled,
+        baked_repo_clone_enabled=baked_repo_clone_enabled,
         agent_shadow_enabled=agent_shadow_enabled,
         custom_image_name=custom_image_name,
         rtk_enabled=rtk_enabled,
@@ -1415,9 +1591,46 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         sandbox_backend=sandbox_backend,
         dev_stack_preview_enabled=dev_stack_preview_enabled,
         pi_acp_conversation_enabled=task.runtime == Task.Runtime.PI and _is_pi_acp_enabled(flags=flags),
+        gateway_ai_product=resolve_sandbox_ai_product(
+            task.origin_product,
+            state.get("ai_stage"),
+            internal=task.internal,
+            billing_product=state.get("billing_product"),
+            profile_billing_product=profile.billing_product if profile else None,
+        ),
         # Memory belongs to the task's creator, so a run another person drives must not read or write it.
         persist_agent_memory_enabled=receives_agent_memory(task)
         and (actor_user is None or actor_user.id == task.created_by_id)
         and not state.get("agent_memory_locked")
         and _flag_enabled(flags, PERSIST_AGENT_MEMORY_FEATURE_FLAG),
     )
+    if input.launches_agent:
+        egress_context = context
+        if vm_sandbox_decision.default_custom_image and not has_explicit_custom_image:
+            egress_context = replace(context, custom_image_name=None)
+        enrollment = _agent_egress_enrollment_config(egress_context, flags=flags, input=input)
+        context.agent_egress_enrollment_enabled = enrollment is not None
+        context.agent_egress_maintain_for_run = enrollment is not None and enrollment.maintain_for_run
+        git_selected = input.supports_agent_egress_git_reads and _agent_egress_git_enabled(
+            egress_context, enrollment, resumed=input.resumed_sandbox_id is not None
+        )
+        if state.get("agent_egress_git_reads") and not git_selected:
+            raise TaskRunEnrollmentUnavailableError(
+                "This run requires Git egress enrollment", {"run_id": context.run_id}
+            )
+        if git_selected:
+            TaskRun.update_state_atomic(context.run_id, updates={"agent_egress_git_reads": True})
+            context.state = {**(context.state or {}), "agent_egress_git_reads": True}
+            context.agent_egress_git_reads = True
+            context.custom_image_name = egress_context.custom_image_name
+            context.dev_stack_preview_enabled = False
+            context.baked_repo_clone_enabled = False
+            context.use_modal_resume_snapshots = False
+            context.sandbox_rotation_enabled = False
+            context.continue_as_new_enabled = False
+        context.agent_egress_observation_config = (
+            settings.AGENT_EGRESS_ENROLLMENT_CONFIG
+            if context.agent_egress_enrollment_enabled
+            else _agent_egress_observation_config(context, resumed=input.resumed_sandbox_id is not None)
+        )
+    return context

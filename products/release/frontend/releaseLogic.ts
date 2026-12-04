@@ -12,6 +12,7 @@ import { projectLogic } from 'scenes/projectLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { TODAY_RECENT_KEY, TodayReleaseRecent } from '~/layout/today/todayRecents'
 import { AccessControlLevel, AccessControlResourceType, type Breadcrumb, type UserType } from '~/types'
 
 import { earlyAccessFeatureList } from 'products/early_access_features/frontend/generated/api'
@@ -30,6 +31,7 @@ import type {
     PatchedUpdateReleaseApi,
     ReleaseDTOApi,
 } from './generated/api.schemas'
+import type { SuggestionKind } from './releaseRelated'
 import {
     CALENDAR_DAYS_AFTER,
     CALENDAR_DAYS_BEFORE,
@@ -52,6 +54,7 @@ interface ReleaseLogicValues {
     currentProjectId: number | null
     featureFlags: FeatureFlagsSet
     releasesEnabled: boolean
+    releasesAreaEnabled: boolean
     user: UserType | null
     releases: ReleaseDTOApi[]
     releasesLoading: boolean
@@ -108,6 +111,7 @@ interface ReleaseLogicValues {
     breadcrumbs: Breadcrumb[]
     filteredRows: ReleaseRow[]
     decisionRows: ReleaseRow[]
+    todayRecent: TodayReleaseRecent | null
 }
 
 interface ReleaseLogicActions {
@@ -168,9 +172,17 @@ interface ReleaseLogicActions {
         successMessage?: string,
         usageEvent?: ReleaseUsageEvent
     ) => { id: string; changes: PatchedUpdateReleaseApi; successMessage?: string; usageEvent?: ReleaseUsageEvent }
-    linkFlag: (id: string, flagId: number) => { id: string; flagId: number }
+    linkFlag: (
+        id: string,
+        flagId: number,
+        accepted?: SuggestionSource
+    ) => { id: string; flagId: number; accepted?: SuggestionSource }
     unlinkFlag: (id: string, flagId: number) => { id: string; flagId: number }
-    linkBroadcast: (id: string, broadcastId: string) => { id: string; broadcastId: string }
+    linkBroadcast: (
+        id: string,
+        broadcastId: string,
+        accepted?: SuggestionSource
+    ) => { id: string; broadcastId: string; accepted?: SuggestionSource }
     autoLinkBroadcasts: (id: string) => { id: string }
     unlinkBroadcast: (id: string, broadcastId: string) => { id: string; broadcastId: string }
     loadBroadcastSends: () => void
@@ -184,14 +196,56 @@ interface ReleaseLogicActions {
     loadLinkSuggestions: (releaseId: string) => string
     loadLinkSuggestionsSuccess: (linkSuggestions: LinkCandidate[]) => { linkSuggestions: LinkCandidate[] }
     loadLinkSuggestionsFailure: (error: string) => { error: string }
-    addLink: (id: string, candidate: LinkCandidate) => { id: string; candidate: LinkCandidate }
+    addLink: (
+        id: string,
+        candidate: LinkCandidate,
+        accepted?: SuggestionSource
+    ) => { id: string; candidate: LinkCandidate; accepted?: SuggestionSource }
 }
 
-type releaseLogicType = MakeLogicType<ReleaseLogicValues, ReleaseLogicActions>
+type releaseLogicType = MakeLogicType<ReleaseLogicValues, ReleaseLogicActions, { id?: string }>
+
+export type SuggestionGroup = 'found' | 'maybe'
+
+export type SuggestionSurface = 'card' | 'combobox'
+
+export interface SuggestionSource {
+    group: SuggestionGroup
+    surface: SuggestionSurface
+}
+
+export function linkedProperties(
+    releaseId: string,
+    kind: SuggestionKind,
+    accepted?: SuggestionSource
+): Record<string, string> {
+    return {
+        release_id: releaseId,
+        kind,
+        ...(accepted ? { group: accepted.group, surface: accepted.surface } : {}),
+    }
+}
 
 export interface ReleaseUsageEvent {
-    event: 'release item linked' | 'release item unlinked' | 'release broadcasts auto linked' | 'release owner changed'
+    event:
+        | 'release item linked'
+        | 'release item unlinked'
+        | 'release broadcasts auto linked'
+        | 'release owner changed'
+        | 'release metric added'
+        | 'release metric goal set'
     properties: Record<string, string | number>
+}
+
+interface ReleasePageOpen {
+    event: 'release view all opened' | 'release calendar opened' | 'release list opened' | 'release page opened'
+    pathname: string
+    area: boolean
+    properties?: Record<string, string>
+}
+
+function pageOpenAllowed(open: ReleasePageOpen, releasesEnabled: boolean, releasesAreaEnabled: boolean): boolean {
+    return open.area ? releasesAreaEnabled : releasesEnabled
 }
 
 function captureUsage(usageEvent: ReleaseUsageEvent | undefined): void {
@@ -337,11 +391,19 @@ export const releaseLogic = kea<releaseLogicType>([
             successMessage,
             usageEvent,
         }),
-        linkFlag: (id: string, flagId: number) => ({ id, flagId }),
+        linkFlag: (id: string, flagId: number, accepted?: SuggestionSource) => ({ id, flagId, accepted }),
         unlinkFlag: (id: string, flagId: number) => ({ id, flagId }),
-        linkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
+        linkBroadcast: (id: string, broadcastId: string, accepted?: SuggestionSource) => ({
+            id,
+            broadcastId,
+            accepted,
+        }),
         autoLinkBroadcasts: (id: string) => ({ id }),
-        addLink: (id: string, candidate: LinkCandidate) => ({ id, candidate }),
+        addLink: (id: string, candidate: LinkCandidate, accepted?: SuggestionSource) => ({
+            id,
+            candidate,
+            accepted,
+        }),
         unlinkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
     }),
     loaders(({ values, actions }) => ({
@@ -366,6 +428,8 @@ export const releaseLogic = kea<releaseLogicType>([
                                   broadcast_ids: changes.broadcast_ids ?? release.broadcast_ids,
                                   survey_ids: changes.survey_ids ?? release.survey_ids,
                                   insight_ids: changes.insight_ids ?? release.insight_ids,
+                                  metric_insight_ids: changes.metric_insight_ids ?? release.metric_insight_ids,
+                                  metric_goals: changes.metric_goals ?? release.metric_goals,
                                   surveys: linked?.surveys ?? release.surveys,
                                   insights: linked?.insights ?? release.insights,
                                   broadcasts:
@@ -690,6 +754,13 @@ export const releaseLogic = kea<releaseLogicType>([
         ],
     }),
     selectors({
+        [TODAY_RECENT_KEY]: [
+            (s) => [s.rows, (_, props: { id?: string }) => props.id],
+            (rows: ReleaseRow[], id: string | undefined): TodayReleaseRecent | null => {
+                const row = rows.find((item) => item.id === id)
+                return row ? { type: 'release', id: row.id, name: row.name, href: urls.release(row.id) } : null
+            },
+        ],
         breadcrumbs: [
             (s) => [s.rows, router.selectors.location],
             (rows: ReleaseRow[], location: { pathname: string }): Breadcrumb[] => {
@@ -709,11 +780,16 @@ export const releaseLogic = kea<releaseLogicType>([
         ],
         releasesEnabled: [
             (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.RELEASE_OBJECTS],
+        ],
+        releasesAreaEnabled: [
+            (s) => [s.featureFlags],
             (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.RELEASES_AREA],
         ],
         canEditReleases: [
-            () => [],
-            (): boolean => userHasAccess(AccessControlResourceType.FeatureFlag, AccessControlLevel.Editor),
+            (s) => [s.releasesEnabled],
+            (releasesEnabled: boolean): boolean =>
+                releasesEnabled && userHasAccess(AccessControlResourceType.FeatureFlag, AccessControlLevel.Editor),
         ],
         partialLoadFailed: [
             (s) => [
@@ -847,12 +923,26 @@ export const releaseLogic = kea<releaseLogicType>([
     }),
     listeners(({ actions, values, cache }) => ({
         setFeatureFlags: () => {
-            if (values.releasesEnabled && !cache.lastReloadAt) {
-                actions.reload()
+            const pending: ReleasePageOpen | undefined = cache.pendingPageOpen
+            if (
+                pending &&
+                pageOpenAllowed(pending, values.releasesEnabled, values.releasesAreaEnabled) &&
+                router.values.location.pathname === pending.pathname
+            ) {
+                cache.pendingPageOpen = undefined
+                posthog.capture(pending.event, pending.properties)
+            }
+            if (
+                values.releasesEnabled !== cache.releasesEnabled ||
+                values.releasesAreaEnabled !== cache.releasesAreaEnabled
+            ) {
+                actions.reload(true)
             }
         },
         reload: ({ force }) => {
-            if (!values.releasesEnabled) {
+            cache.releasesEnabled = values.releasesEnabled
+            cache.releasesAreaEnabled = values.releasesAreaEnabled
+            if (!values.releasesEnabled && !values.releasesAreaEnabled) {
                 return
             }
             const now = Date.now()
@@ -860,7 +950,9 @@ export const releaseLogic = kea<releaseLogicType>([
                 return
             }
             cache.lastReloadAt = now
-            actions.loadReleases()
+            if (values.releasesEnabled) {
+                actions.loadReleases()
+            }
             actions.loadFlagCount()
             actions.loadExperimentCount()
             actions.loadEarlyAccessCount()
@@ -901,6 +993,8 @@ export const releaseLogic = kea<releaseLogicType>([
                                 broadcast_ids: saved.broadcast_ids,
                                 survey_ids: saved.survey_ids,
                                 insight_ids: saved.insight_ids,
+                                metric_insight_ids: [...saved.metric_insight_ids],
+                                metric_goals: [...saved.metric_goals],
                             },
                             broadcasts: [...saved.broadcasts],
                             linked: { surveys: saved.surveys, insights: saved.insights },
@@ -944,14 +1038,14 @@ export const releaseLogic = kea<releaseLogicType>([
             })
             await cache.saving
         },
-        linkFlag: ({ id, flagId }) => {
+        linkFlag: ({ id, flagId, accepted }) => {
             const release = values.releases.find((item) => item.id === id)
             if (release && !release.feature_flag_ids.includes(flagId)) {
                 actions.updateRelease(
                     id,
                     { feature_flag_ids: [...release.feature_flag_ids, flagId] },
                     'Flag linked to the release',
-                    { event: 'release item linked', properties: { release_id: id, kind: 'flag' } }
+                    { event: 'release item linked', properties: linkedProperties(id, 'flag', accepted) }
                 )
             }
         },
@@ -966,14 +1060,14 @@ export const releaseLogic = kea<releaseLogicType>([
                 )
             }
         },
-        linkBroadcast: ({ id, broadcastId }) => {
+        linkBroadcast: ({ id, broadcastId, accepted }) => {
             const release = values.releases.find((item) => item.id === id)
             if (release && !release.broadcast_ids.includes(broadcastId)) {
                 actions.updateRelease(
                     id,
                     { broadcast_ids: [...release.broadcast_ids, broadcastId] },
                     'Broadcast linked to the release',
-                    { event: 'release item linked', properties: { release_id: id, kind: 'broadcast' } }
+                    { event: 'release item linked', properties: linkedProperties(id, 'broadcast', accepted) }
                 )
             }
         },
@@ -1032,11 +1126,11 @@ export const releaseLogic = kea<releaseLogicType>([
                 )
             }
         },
-        addLink: ({ id, candidate }) => {
+        addLink: ({ id, candidate, accepted }) => {
             if (candidate.kind === 'flag') {
-                actions.linkFlag(id, Number(candidate.id))
+                actions.linkFlag(id, Number(candidate.id), accepted)
             } else {
-                actions.linkBroadcast(id, candidate.id)
+                actions.linkBroadcast(id, candidate.id, accepted)
             }
             actions.loadLinkSuggestionsSuccess(values.linkSuggestions.filter((item) => item.key !== candidate.key))
         },
@@ -1045,6 +1139,9 @@ export const releaseLogic = kea<releaseLogicType>([
             actions.loadEarlyAccessFeatures()
         },
         loadReleasesSuccess: () => {
+            if (!values.releasesEnabled) {
+                return
+            }
             actions.loadFlags()
             actions.loadScheduledChanges()
             actions.loadBroadcastSends()
@@ -1057,33 +1154,46 @@ export const releaseLogic = kea<releaseLogicType>([
             actions.loadFlags()
         },
     })),
-    urlToAction(({ actions }) => {
+    urlToAction(({ actions, values, cache }) => {
         const openedPage = (
             payload: { pathname: string; initial?: boolean },
             previousLocation: { pathname: string }
         ): boolean => !!payload.initial || payload.pathname !== previousLocation.pathname
+        const capturePageOpen = (open: ReleasePageOpen): void => {
+            cache.pendingPageOpen = undefined
+            if (pageOpenAllowed(open, values.releasesEnabled, values.releasesAreaEnabled)) {
+                posthog.capture(open.event, open.properties)
+            } else {
+                cache.pendingPageOpen = open
+            }
+        }
         return {
             [urls.releases()]: (_, __, ___, payload, previousLocation) => {
                 if (openedPage(payload, previousLocation)) {
-                    posthog.capture('release view all opened')
+                    capturePageOpen({ event: 'release view all opened', pathname: payload.pathname, area: true })
                     actions.reload()
                 }
             },
             [urls.releaseCalendar()]: (_, __, ___, payload, previousLocation) => {
                 if (openedPage(payload, previousLocation)) {
-                    posthog.capture('release calendar opened')
+                    capturePageOpen({ event: 'release calendar opened', pathname: payload.pathname, area: false })
                 }
                 actions.reload()
             },
             [urls.releaseList()]: (_, __, ___, payload, previousLocation) => {
                 if (openedPage(payload, previousLocation)) {
-                    posthog.capture('release list opened')
+                    capturePageOpen({ event: 'release list opened', pathname: payload.pathname, area: false })
                 }
                 actions.reload()
             },
             [urls.release(':id')]: ({ id }, __, ___, payload, previousLocation) => {
                 if (openedPage(payload, previousLocation)) {
-                    posthog.capture('release page opened', { release_id: id })
+                    capturePageOpen({
+                        event: 'release page opened',
+                        pathname: payload.pathname,
+                        area: false,
+                        properties: { release_id: String(id) },
+                    })
                 }
                 actions.reload()
             },

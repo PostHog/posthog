@@ -3,6 +3,8 @@ from typing import Literal
 
 from semantic_version import Version
 
+from posthog.enums import LabeledStrEnum
+
 FROZEN_POSTHOG_VERSION = Version("1.43.0")  # Frozen at the last self-hosted version, just for backwards compat now
 INTERNAL_BOT_EMAIL_SUFFIX = "@posthogbot.user"
 POSTHOG_INTERNAL_EMAIL_SUFFIX = "@posthog.com"
@@ -12,6 +14,11 @@ POSTHOG_INTERNAL_EMAIL_SUFFIX = "@posthog.com"
 AI_EVENT_NAME_PREFIX = "$ai_"
 
 MCP_EVENT_NAME_PREFIX = "$mcp_"
+
+
+class UserType(LabeledStrEnum):
+    HUMAN = "human", "Human"
+    SERVICE_ACCOUNT = "service_account", "Service account"
 
 
 # N.B. Keep this in sync with frontend enum (types.ts)
@@ -269,6 +276,7 @@ SUBSCRIPTION_SLACK_GALLERY_FEATURE_FLAG_KEY = "subscription-slack-gallery"
 EXPERIMENTS_RATIO_METRIC_EVENTS_PREAGGREGATION_FEATURE_FLAG_KEY = "experiments-ratio-metric-events-preaggregation"
 EXPERIMENTS_CUPED_METRIC_EVENTS_PREAGGREGATION_FEATURE_FLAG_KEY = "experiments-cuped-metric-events-preaggregation"
 EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY = "experiments-precompute-person-resolution"
+EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY = "experiments-metric-events-in-order-dedup"
 GENERATED_DASHBOARD_PREFIX = "Generated Dashboard"
 
 ENRICHED_DASHBOARD_INSIGHT_IDENTIFIER = "Feature Viewed"
@@ -332,6 +340,11 @@ LOGIN_METHODS = [
         "key": "gitlab",
         "display": "GitLab",
         "backends": ["gitlab"],
+    },
+    {
+        "key": "chatgpt",
+        "display": "ChatGPT",
+        "backends": ["chatgpt", "posthog.api.sso.ChatGPTOpenIdConnect"],
     },
     {
         "key": "saml",

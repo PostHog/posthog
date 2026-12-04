@@ -20,6 +20,7 @@ from posthog.models import Organization, Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_notification_lock import LOCKABLE_NOTIFICATION_SETTINGS
 from posthog.models.project import Project
+from posthog.models.user import UserType
 
 tracer = trace.get_tracer(__name__)
 
@@ -72,6 +73,9 @@ class SearchMatchTypeSerializerMixin(serializers.Serializer):
 
 
 class UserBasicSerializer(serializers.ModelSerializer):
+    type = serializers.ChoiceField(
+        choices=UserType.choices, read_only=True, help_text="Whether this user is a human or a service account."
+    )
     hedgehog_config = serializers.SerializerMethodField()
 
     class Meta:
@@ -80,6 +84,7 @@ class UserBasicSerializer(serializers.ModelSerializer):
             "id",
             "uuid",
             "distinct_id",
+            "type",
             "first_name",
             "last_name",
             "email",
@@ -114,12 +119,19 @@ class ProjectBasicSerializer(serializers.ModelSerializer):
     Also used for nested serializers.
     """
 
+    logo_media_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text="ID of the uploaded image shown as this project's logo. Null when the project has no logo.",
+    )
+
     class Meta:
         model = Project
         fields = (
             "id",
             "organization_id",
             "name",
+            "logo_media_id",
         )
         read_only_fields = fields
 
@@ -329,9 +341,9 @@ class OrganizationBasicSerializer(serializers.ModelSerializer):
     @cached_property
     def _membership_levels_by_org(self) -> dict[UUID, int]:
         return dict(
-            OrganizationMembership.objects.filter(user=self.context["request"].user).values_list(
-                "organization_id", "level"
-            )
+            OrganizationMembership.objects.with_effective_level()
+            .filter(user=self.context["request"].user)
+            .values_list("organization_id", "resolved_level")
         )
 
     @tracer.start_as_current_span("organization_basic_serializer.to_representation")

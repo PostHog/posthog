@@ -2,6 +2,7 @@ import asyncio
 import datetime as dt
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING, NoReturn
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, SearchAttributeKey, WorkflowIDReusePolicy
@@ -29,6 +30,9 @@ from products.alerts_platform.backend.temporal.metrics import (
 )
 from products.alerts_platform.backend.temporal.outcomes import alerts_platform_record_outcomes_activity
 
+if TYPE_CHECKING:
+    from posthog.temporal.common.registration import ActivityDefinition
+
 LOGGER = get_write_only_logger(__name__)
 
 with workflow.unsafe.imports_passed_through():
@@ -45,8 +49,9 @@ with workflow.unsafe.imports_passed_through():
     from products.alerts_platform.backend.delivery.handoff import deliver_handoff
     from products.alerts_platform.backend.delivery.routing import deliver_routes
     from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL, ThreadBusy
-    from products.alerts_platform.backend.delivery.transport import RefusedEverywhere
+    from products.alerts_platform.backend.delivery.transport import FailedAtDestinations, RefusedEverywhere
     from products.alerts_platform.backend.facade.contracts import (
+        RECORD_OUTCOMES_ACTIVITY,
         AlertBatchKey,
         AlertDeliveryRequest,
         AlertDemand,
@@ -54,12 +59,16 @@ with workflow.unsafe.imports_passed_through():
         HeldDeliveryAddress,
         OrchestrateInputs,
         OrchestrateResult,
+        SourceBatchEvaluation,
         SourceDispatchInputs,
         SourceDispatchReport,
         SourceEvaluationInputs,
+        SourceKind,
+        SourceOutcomeInputs,
         TickPage,
     )
-    from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES
+    from products.alerts_platform.backend.facade.enums import PlatformAlertKind
+    from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES, outcome_chunks
     from products.alerts_platform.backend.logic import delivery_holds
     from products.alerts_platform.backend.logic.demand import discover_demand
     from products.alerts_platform.backend.logic.inventory import count_inventory
@@ -70,7 +79,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from products.alerts_platform.backend.temporal.postgres import check_postgres_connection
     from products.alerts_platform.backend.temporal.schedule import SCHEDULE_ID
-    from products.alerts_platform.backend.temporal.sources import SOURCE_BINDINGS, discovery_limits
+    from products.alerts_platform.backend.temporal.sources import APPEARANCE_BINDING, SOURCE_BINDINGS, discovery_limits
 
 
 POSTGRES_PROBE_FAILURE = "AlertsPlatformPostgresProbeFailure"
@@ -93,7 +102,7 @@ SOURCE_DISPATCH_HEADROOM = dt.timedelta(seconds=1)
 NOOP_EVALUATION_TIMEOUT = dt.timedelta(seconds=75)
 
 THREAD_BUSY = "AlertsPlatformThreadBusy"
-REFUSED_EVERYWHERE = "AlertsPlatformRefusedEverywhere"
+FAILED_AT_DESTINATIONS = "AlertsPlatformFailedAtDestinations"
 # One attempt can wait up to 3s for a lagging announcement (`read_announcement`) and then spend up to
 # 8s on a webhook's connect and read timeouts (`wire.py`). Below that sum, Temporal times the attempt
 # out while the send still runs, and the retry finds the thread claimed.
@@ -190,6 +199,39 @@ async def alerts_platform_emit_transitions_activity(request: AlertDeliveryReques
     enabled the event was never on, so the run gets the result it always got."""
 
 
+async def _log_refused_everywhere(request: AlertDeliveryRequest, error: RefusedEverywhere) -> None:
+    """Ends the send without raising, because only the destination's owner can fix the refusal.
+
+    A retry is refused the same way. Each send already counts as `misconfigured` and the alert's
+    creator was told, so a failed activity would only fail the workflow and page the platform for
+    a problem it cannot fix.
+    """
+    await LOGGER.ainfo(
+        "alerts_platform_delivery_refused_everywhere",
+        source=request.source.value,
+        configuration_id=request.configuration_id,
+        evaluation_key=request.evaluation_key,
+        error=str(error),
+    )
+
+
+async def _raise_failed_at_destinations(request: AlertDeliveryRequest, error: FailedAtDestinations) -> NoReturn:
+    """Retries the send, typed so the workflow ends without a failure once the retries run out.
+
+    Every failed send was the destination's fault, such as a webhook answering 503, so a retry can
+    pass. When none does, only the destination's owner can fix it, and a failed workflow would page
+    the platform for it. Non-reportable for the same reason.
+    """
+    await LOGGER.ainfo(
+        "alerts_platform_delivery_failed_at_destinations",
+        source=request.source.value,
+        configuration_id=request.configuration_id,
+        evaluation_key=request.evaluation_key,
+        error=str(error),
+    )
+    raise NonReportableApplicationError(str(error), type=FAILED_AT_DESTINATIONS) from error
+
+
 @activity.defn
 async def alerts_platform_deliver_preview_activity(request: AlertDeliveryRequest) -> None:
     """Sends what one evaluation decided, for an alert the platform owns.
@@ -214,9 +256,10 @@ async def alerts_platform_deliver_preview_activity(request: AlertDeliveryRequest
         # non-reportable because a held thread is expected contention. The workflow waits it out.
         raise NonReportableApplicationError(str(error), type=THREAD_BUSY, non_retryable=True) from error
     except RefusedEverywhere as error:
-        # A retry is refused the same way, and the creator was told. Non-reportable because the
-        # fix is the destination owner's, which the deliveries metric counts as `misconfigured`.
-        raise NonReportableApplicationError(str(error), type=REFUSED_EVERYWHERE, non_retryable=True) from error
+        await _log_refused_everywhere(request, error)
+        return
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
     if not outcome.live:
         await LOGGER.ainfo(
             "alerts_platform_delivery_preview",
@@ -253,7 +296,10 @@ async def alerts_platform_deliver_routes_activity(request: AlertDeliveryRequest)
         )
         raise NonReportableApplicationError(str(error), type=THREAD_BUSY, non_retryable=True) from error
     except RefusedEverywhere as error:
-        raise NonReportableApplicationError(str(error), type=REFUSED_EVERYWHERE, non_retryable=True) from error
+        await _log_refused_everywhere(request, error)
+        return
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
     if sent:
         await LOGGER.ainfo(
             "alerts_platform_routed_delivered",
@@ -333,6 +379,10 @@ async def _send_waiting_out_busy_threads(
             )
             return
         except ActivityError as error:
+            # The direct cause only. A timeout that ends the retries wraps the attempt failure before
+            # it, and a timeout is the platform's to fix.
+            if isinstance(error.cause, ApplicationError) and error.cause.type == FAILED_AT_DESTINATIONS:
+                return
             cause = unwrap_temporal_cause(error)
             if cause is None or cause.type != THREAD_BUSY:
                 raise
@@ -351,7 +401,9 @@ async def alerts_platform_deliver_handoff_activity(request: AlertDeliveryRequest
     except ThreadBusy as error:
         raise NonReportableApplicationError(str(error), type=THREAD_BUSY, non_retryable=True) from error
     except RefusedEverywhere as error:
-        raise NonReportableApplicationError(str(error), type=REFUSED_EVERYWHERE, non_retryable=True) from error
+        await _log_refused_everywhere(request, error)
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
 
 
 # A workflow of its own rather than a branch in the delivery workflow's activities: a worker that
@@ -418,6 +470,46 @@ async def start_deliveries(
             raise result
         started += 1
     return started
+
+
+# A source's record of one chunk, which its evaluation workflow waits on before starting deliveries.
+RECORD_START_TO_CLOSE = dt.timedelta(seconds=8)
+RECORD_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=12)
+
+
+async def record_and_start_deliveries(inputs: SourceEvaluationInputs, evaluation: SourceBatchEvaluation) -> int:
+    """Records a source's evaluation in payload-sized chunks, and starts each chunk's deliveries after its record.
+
+    Returns how many deliveries started. A delivery reads the history row the record writes, so it never
+    starts before that record.
+    """
+    started = 0
+    for chunk in outcome_chunks(evaluation.outcomes):
+        await workflow.execute_activity(
+            RECORD_OUTCOMES_ACTIVITY,
+            SourceOutcomeInputs(team_id=inputs.batch_key.team_id, cutoff=inputs.cutoff, outcomes=chunk),
+            start_to_close_timeout=RECORD_START_TO_CLOSE,
+            schedule_to_close_timeout=RECORD_SCHEDULE_TO_CLOSE,
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+        recorded = {str(outcome.configuration_id) for outcome in chunk}
+        started += await start_deliveries(
+            [delivery for delivery in evaluation.deliveries if delivery.configuration_id in recorded]
+        )
+    return started
+
+
+START_OFFSET_PATCH = "alerts-platform-start-offset"
+
+
+async def wait_for_start_offset(inputs: SourceEvaluationInputs) -> None:
+    """Waits out the dispatcher's start offset. A source's evaluation calls this before anything else.
+
+    The patch is asked for only when there is an offset, so a run dispatched before the spread
+    existed carries 0, never records the marker, and replays as it did.
+    """
+    if inputs.start_offset_seconds > 0 and workflow.patched(START_OFFSET_PATCH):
+        await workflow.sleep(inputs.start_offset_seconds)
 
 
 # Holds one sweep releases. A sweep that finds more leaves the rest to the next minute's run.
@@ -556,6 +648,22 @@ class AlertsPlatformEvaluateWorkflow(PostHogWorkflow):
         )
 
 
+CHUNKED_EVALUATION_IDS_PATCH = "alerts-platform-chunked-evaluation-ids"
+
+
+def evaluation_workflow_id_of(source: SourceKind, key: AlertBatchKey) -> str:
+    """Chunk 0 keeps the id an unchunked key always had, so an evaluation dispatched before chunking
+    still blocks its own re-dispatch.
+
+    A worker without chunking can receive a chunked key during a deploy and start the child under
+    the unsuffixed id. The patch keeps that id when such a dispatcher replays here.
+    """
+    base = f"alerts-eval-{source.value}-{key.team_id}-{key.slot}"
+    if key.chunk > 0 and workflow.patched(CHUNKED_EVALUATION_IDS_PATCH):
+        return f"{base}-c{key.chunk}"
+    return base
+
+
 @workflow.defn(name="alerts-platform-source-dispatch")
 class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
     """One run per source per page. Receives all of the source's remaining demand, starts one
@@ -595,8 +703,12 @@ class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
 
     async def _start_evaluation(self, inputs: SourceDispatchInputs, key: AlertBatchKey) -> str | None:
         """The started evaluation's id, or None when that key's evaluation still runs from an earlier tick."""
-        evaluation_workflow_id = f"alerts-eval-{inputs.source.value}-{key.team_id}-{key.slot}"
+        evaluation_workflow_id = evaluation_workflow_id_of(inputs.source, key)
         binding = SOURCE_BINDINGS.get(inputs.source)
+        if key.alert_kind == PlatformAlertKind.APPEARANCE:
+            # Its own id, because a source's threshold batch for the same minute runs beside it.
+            evaluation_workflow_id += f"-{PlatformAlertKind.APPEARANCE.value}"
+            binding = APPEARANCE_BINDING
         try:
             if binding is None:
                 # No adapter yet. The key is not passed to the noop, and the probe path stays as is.
@@ -610,13 +722,16 @@ class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
             else:
+                start_offset = binding.start_offset_seconds(inputs.source, key.team_id, key.chunk)
                 await workflow.start_child_workflow(
                     binding.workflow,
-                    SourceEvaluationInputs(source=inputs.source, cutoff=inputs.cutoff, batch_key=key),
+                    SourceEvaluationInputs(
+                        source=inputs.source, cutoff=inputs.cutoff, batch_key=key, start_offset_seconds=start_offset
+                    ),
                     id=evaluation_workflow_id,
                     task_queue=binding.task_queue,
                     parent_close_policy=workflow.ParentClosePolicy.ABANDON,
-                    execution_timeout=binding.evaluation_timeout,
+                    execution_timeout=binding.evaluation_timeout + dt.timedelta(seconds=start_offset),
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
         except WorkflowAlreadyStartedError:
@@ -806,12 +921,12 @@ SHARED_ORCHESTRATION_WORKFLOWS: list[type[PostHogWorkflow]] = [
     AlertsPlatformSourceDispatchWorkflow,
     AlertsPlatformRecordInventoryWorkflow,
 ]
-SHARED_ORCHESTRATION_ACTIVITIES: list[Callable[..., object]] = [
+SHARED_ORCHESTRATION_ACTIVITIES: list[ActivityDefinition] = [
     alerts_platform_discover_demand_activity,
     alerts_platform_record_inventory_activity,
 ]
 EVALUATION_WORKFLOWS: list[type[PostHogWorkflow]] = [AlertsPlatformEvaluateWorkflow]
-EVALUATION_ACTIVITIES: list[Callable[..., object]] = [
+EVALUATION_ACTIVITIES: list[ActivityDefinition] = [
     alerts_platform_probe_postgres_activity,
     alerts_platform_record_outcomes_activity,
 ]
@@ -821,7 +936,7 @@ DELIVERY_WORKFLOWS: list[type[PostHogWorkflow]] = [
     AlertsPlatformHandOverWorkflow,
     AlertsPlatformReleaseExpiredHoldsWorkflow,
 ]
-DELIVERY_ACTIVITIES: list[Callable[..., object]] = [
+DELIVERY_ACTIVITIES: list[ActivityDefinition] = [
     alerts_platform_deliver_activity,
     alerts_platform_deliver_preview_activity,
     alerts_platform_deliver_routes_activity,

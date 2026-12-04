@@ -7,12 +7,7 @@ import requests
 
 from products.warehouse_sources.sources.brex._config import BrexSourceConfig
 from products.warehouse_sources.sources.brex.brex import BrexResumeConfig, _to_rfc3339, validate_credentials
-from products.warehouse_sources.sources.brex.settings import (
-    BREX_ENDPOINTS,
-    ENDPOINTS,
-    INCREMENTAL_FIELDS,
-    BrexEndpointConfig,
-)
+from products.warehouse_sources.sources.brex.settings import BREX_ENDPOINTS, ENDPOINTS, BrexEndpointConfig
 from products.warehouse_sources.sources.brex.source import BrexSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -63,19 +58,28 @@ class TestGetRows:
         assert result.raised is None
         assert result.requests[0].param("cursor") == "cursor-5"
 
-    def test_incremental_filter_resent_on_every_page(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, param, expected",
+        [
+            ("expenses", "updated_at_start", "2024-01-02T03:04:05Z"),
+            # last_updated_after is a strict "after" filter, so the start moves back one second to
+            # re-read trips that share the watermark timestamp.
+            ("trips", "last_updated_after", "2024-01-02T03:04:04Z"),
+        ],
+    )
+    def test_incremental_filter_resent_on_every_page(self, endpoint: str, param: str, expected: str) -> None:
         result = _driver().run(
-            "expenses",
+            endpoint,
             [
-                ScriptedResponse(json=_page([{"id": "e1"}], "cursor-2")),
-                ScriptedResponse(json=_page([{"id": "e2"}], None)),
+                ScriptedResponse(json=_page([{"id": "r1"}], "cursor-2")),
+                ScriptedResponse(json=_page([{"id": "r2"}], None)),
             ],
             should_use_incremental_field=True,
-            db_incremental_field_last_value=datetime(2024, 1, 2, tzinfo=UTC),
+            db_incremental_field_last_value=datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC),
         )
 
         assert result.raised is None
-        assert result.requests[1].param("updated_at_start") == "2024-01-02T00:00:00Z"
+        assert [request.param(param) for request in result.requests] == [expected, expected]
         assert result.requests[1].param("cursor") == "cursor-2"
 
     def test_429_with_unparseable_retry_after_still_retries(self) -> None:
@@ -171,6 +175,30 @@ class TestGetRowsFieldValuesFanOut:
         assert result.rows == [{"brex_id": "efo_1", "field_id": "ef_1"}]
 
 
+class TestGetRowsTripBookingsFanOut:
+    def test_resume_starts_trip_listing_at_saved_page(self) -> None:
+        result = _driver().run(
+            "trip_bookings",
+            [
+                ScriptedResponse(json=_page([{"id": "trip_3"}], None)),
+                ScriptedResponse(json=_page([{"id": "bk_3", "trip_id": "trip_3"}], None)),
+            ],
+            resume_state=BrexResumeConfig(
+                fanout_state={
+                    "completed": ["/v1/trips/trip_2/bookings"],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"cursor": "trips-page-2"},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "bk_3", "trip_id": "trip_3"}]
+        assert result.requests[0].url.split("?")[0] == "https://api.brex.com/v1/trips"
+        assert result.requests[0].param("cursor") == "trips-page-2"
+
+
 class TestBrexSourceResponse:
     @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
     def test_response_metadata_per_endpoint(self, endpoint: str) -> None:
@@ -201,6 +229,3 @@ class TestBrexSourceResponse:
         # Never an updated_at-style field, which would rewrite partitions on every sync.
         if config.partition_key:
             assert config.partition_key in {"posted_at_date", "created_at"}
-
-    def test_incremental_fields_only_declared_for_filterable_endpoints(self) -> None:
-        assert set(INCREMENTAL_FIELDS.keys()) == {"card_transactions", "cash_transactions", "expenses"}

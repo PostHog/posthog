@@ -1,10 +1,11 @@
 import uuid
 import threading
+import dataclasses
 from collections.abc import Callable, Sequence
 from typing import ClassVar, cast
 
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase
 
@@ -17,14 +18,22 @@ from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from products.error_tracking.backend.logic import team_flags
 from products.error_tracking.backend.logic.issue_tags import registry, runner
 from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG
-from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
+from products.error_tracking.backend.logic.issue_tags.registry import (
+    JEV_STATE_PROPERTIES,
+    IssueTagDefinition,
+    JevTaggerConfig,
+)
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
+from products.error_tracking.backend.logic.issue_tags.taggers import jev
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer, TagContext
 from products.error_tracking.backend.logic.issue_tags.taggers.jev import JevTagger
 from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag
 from products.error_tracking.backend.temporal.lifecycle.event_properties import IssueCreatedEventNotFoundError
-from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import tag_issue_created_activity
+from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import (
+    tag_issue_created_activity,
+    tag_issue_created_merge_target_activity,
+)
 from products.error_tracking.backend.temporal.lifecycle.issue_created.types import (
     ISSUE_TAGS_UNAVAILABLE_ERROR_TYPE,
     IssueCreatedSnapshot,
@@ -115,14 +124,64 @@ class TestJevTagger(SimpleTestCase):
             ("at_no_threshold", 0.2, False),
         ]
     )
-    def test_applies_the_label_only_at_or_above_the_yes_threshold(
+    def test_applies_the_label_at_or_above_the_yes_threshold_and_logs_only_the_number_below_it(
         self, _name: str, probability: float, applied: bool
     ) -> None:
-        with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=probability)})):
-            answers = JevTagger().answer(self._context(), [BLOCKS_CHECKOUT])
+        context = self._context()
+
+        with (
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=probability)})),
+            patch.object(jev, "logger") as logger,
+        ):
+            answers = JevTagger().answer(context, [BLOCKS_CHECKOUT])
 
         label = TagAnswer(value=True, probability=probability, model="jev-model", question_version=2, set_by=None)
         assert answers == ({"blocks_checkout": label} if applied else {})
+        below_threshold = call(
+            "error_tracking_jev_tagger_below_threshold",
+            team_id=1,
+            issue_id=str(context.issue.id),
+            key="blocks_checkout",
+            probability=probability,
+            write_only=True,
+        )
+        assert logger.info.call_args_list == ([] if applied else [below_threshold])
+
+    def test_asks_only_the_first_tags_up_to_the_rule_limit(self) -> None:
+        context = self._context()
+
+        with (
+            patch.object(jev, "MAX_JEV_RULES_PER_TEAM", 1),
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide,
+            patch.object(jev, "logger") as logger,
+        ):
+            answers = JevTagger().answer(context, [BLOCKS_CHECKOUT, RETRIES_ITSELF])
+
+        assert (list(decide.call_args.args[0].questions), list(answers)) == (["blocks_checkout"], ["blocks_checkout"])
+        logger.warning.assert_called_once_with(
+            "error_tracking_jev_tagger_tags_left_out",
+            team_id=1,
+            issue_id=str(context.issue.id),
+            left_out=["retries_itself"],
+        )
+
+    def test_builds_the_request_only_from_the_properties_that_hide_a_jev_tag(self) -> None:
+        properties = {
+            **EVENT_PROPERTIES,
+            "$current_url": "https://shop.example.com/pay",
+            "$lib": "web",
+            "plan": "scale",
+        }
+        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=properties)
+
+        with (
+            patch(DECIDE, return_value=_decision({})),
+            patch.object(jev, "render_stacktrace", wraps=jev.render_stacktrace) as render,
+            patch.object(jev, "build_exception_state", wraps=jev.build_exception_state) as build,
+        ):
+            JevTagger().answer(context, [BLOCKS_CHECKOUT])
+
+        assert set(render.call_args.args[0]) == set(build.call_args.args[1]) == JEV_STATE_PROPERTIES
 
     def test_asks_every_tag_in_one_private_request_and_leaves_out_an_unanswered_tag(self) -> None:
         with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
@@ -137,23 +196,29 @@ class TestJevTagger(SimpleTestCase):
                 type=DecisionQuestionType.NOUL, instructions="Does the application retry the failed call by itself?"
             ),
         }
-        assert (request.state, request.privacy_mode, request.model) == (
-            "TypeError: cart is undefined",
+        assert (request.state, request.privacy_mode, request.model, request.ai_product) == (
+            "TypeError: cart is undefined\nsubmitOrder in src/checkout/cart.ts line 42\nLevel: error",
             True,
             SEVERITY_INFERENCE_MODEL,
+            "error_tracking_issue_tags",
         )
         assert list(answers) == ["blocks_checkout"]
 
+    def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
+        with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
+            assert not JevTagger().applies(team_id=1)
+
     def _context(self) -> TagContext:
-        return TagContext(issue=ErrorTrackingIssue(team_id=1), state="TypeError: cart is undefined")
+        return TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=EVENT_PROPERTIES)
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG))
 class TestRunIssueTaggers(BaseTest):
-    def test_stores_the_jev_answer_to_cause_in_trace(self) -> None:
+    def test_stores_the_jev_answer_to_a_tag(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
 
-        with patch(DECIDE, return_value=_decision({"cause_in_trace": NoulAnswer(probability=0.9)})) as decide:
+        with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
         assert result == (TaggerRun(source=Source.JEV),)
@@ -162,7 +227,7 @@ class TestRunIssueTaggers(BaseTest):
         )
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue)
         assert (tag.key, tag.value, tag.probability, tag.source, tag.model) == (
-            "cause_in_trace",
+            "blocks_checkout",
             True,
             0.9,
             Source.JEV,
@@ -202,22 +267,12 @@ class TestRunIssueTaggers(BaseTest):
     def test_a_failing_tagger_does_not_stop_the_next_one(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         error = RuntimeError("tagger bug")
-        definition = IssueTagDefinition(
-            key="cause_in_trace",
-            label="Cause in trace",
-            description="The stack trace shows where in your code the error starts.",
-            question_version=1,
-            enabled_flag=ISSUE_TAGS_FLAG,
-            taggers=(
-                _NewTaggerConfig(),
-                JevTaggerConfig(instructions="Is the cause in the trace?", yes_at=0.7, no_at=0.3),
-            ),
-        )
+        definition = dataclasses.replace(BLOCKS_CHECKOUT, taggers=(_NewTaggerConfig(), *BLOCKS_CHECKOUT.taggers))
 
         with (
             patch.object(registry, "ISSUE_TAG_DEFINITIONS", (definition,)),
             patch.object(runner, "TAGGERS", (_FailingTagger(error), JevTagger())),
-            patch(DECIDE, return_value=_decision({"cause_in_trace": NoulAnswer(probability=0.9)})),
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})),
         ):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
@@ -232,7 +287,7 @@ class TestRunIssueTaggers(BaseTest):
 
         def merge_then_answer(_: object) -> DecisionResult:
             ErrorTrackingIssue.objects.filter(id=issue.id).delete()
-            return _decision({"cause_in_trace": NoulAnswer(probability=0.9)})
+            return _decision({"blocks_checkout": NoulAnswer(probability=0.9)})
 
         with patch(DECIDE, side_effect=merge_then_answer):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
@@ -240,6 +295,7 @@ class TestRunIssueTaggers(BaseTest):
         assert result == IssueTaggingSkipReason.ISSUE_MISSING
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestTagIssueCreatedActivity(BaseTest):
     @parameterized.expand(
@@ -279,18 +335,35 @@ class TestTagIssueCreatedActivity(BaseTest):
         assert not ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue).exists()
         assert slots.acquire(blocking=False)
 
-    def test_skips_without_reading_the_event_when_every_tag_slot_is_in_use(self) -> None:
+    @parameterized.expand(
+        [
+            ("new_issue", tag_issue_created_activity, "ISSUE_TAG_WORKER_SLOTS", "ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES"),
+            (
+                "merge_target",
+                tag_issue_created_merge_target_activity,
+                "MERGE_TARGET_TAG_WORKER_SLOTS",
+                "ERROR_TRACKING_MERGE_TARGET_TAGGER_OUTCOMES",
+            ),
+        ]
+    )
+    def test_skips_without_reading_the_event_when_every_tag_slot_is_in_use(
+        self,
+        _name: str,
+        tag_activity: Callable[[IssueCreatedWorkflowInputs], None],
+        slots_name: str,
+        outcomes_name: str,
+    ) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         slots = threading.BoundedSemaphore(1)
         slots.acquire()
 
         with (
-            patch(f"{ACTIVITIES}.ISSUE_TAG_WORKER_SLOTS", slots),
+            patch(f"{ACTIVITIES}.{slots_name}", slots),
             patch(f"{ACTIVITIES}.fetch_event_properties") as fetch_event_properties,
             patch(DECIDE) as decide,
-            patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
+            patch(f"{ACTIVITIES}.{outcomes_name}") as outcomes,
         ):
-            tag_issue_created_activity(self._inputs(issue))
+            tag_activity(self._inputs(issue))
 
         outcomes.labels.assert_called_once_with(tagger="none", outcome="worker_busy")
         fetch_event_properties.assert_not_called()

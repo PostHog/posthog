@@ -10,6 +10,7 @@ vi.mock("@posthog/harness/extensions/enrichment", () => ({
 import { Logger } from "../../utils/logger";
 import type { TaskState } from "./conversion/task-state";
 import {
+  createPostToolUseHook,
   createPreToolUseHook,
   createReadEnrichmentHook,
   createReadImageGuardHook,
@@ -18,6 +19,7 @@ import {
   createTaskHook,
   type EnrichedReadCache,
 } from "./hooks";
+import { setMcpToolApprovalStates } from "./mcp/tool-metadata";
 import type {
   PermissionCheckResult,
   SettingsManager,
@@ -353,70 +355,59 @@ function buildSettingsManagerStub(
 describe("createSubagentRewriteHook", () => {
   const logger = new Logger({ debug: false });
 
-  test("inherits the exact parent model when opus means Claude Opus 5", async () => {
-    const hook = createSubagentRewriteHook(logger, () => "claude-opus-5");
+  test.each([[{ subagent_type: "general-purpose" }], [{}]])(
+    "inherits the exact parent model when opus means Claude Opus 5 for %o",
+    async (agentFields) => {
+      const hook = createSubagentRewriteHook(logger, () => "claude-opus-5");
 
-    const result = await hook(
-      buildPreToolUseHookInput("Agent", {
-        subagent_type: "code-reviewer",
-        model: "opus",
-      }),
-      undefined,
-      { signal: new AbortController().signal },
-    );
+      const result = await hook(
+        buildPreToolUseHookInput("Agent", {
+          ...agentFields,
+          description: "Review",
+          prompt: "Review the diff",
+          model: "opus",
+        }),
+        undefined,
+        { signal: new AbortController().signal },
+      );
 
-    expect(result).toMatchObject({
-      continue: true,
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        updatedInput: {
-          subagent_type: "code-reviewer",
-          model: "inherit",
+      expect(result).toStrictEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: {
+            ...agentFields,
+            description: "Review",
+            prompt: "Review the diff",
+          },
         },
-      },
-    });
-  });
+      });
+    },
+  );
 
   test.each([
-    ["claude-opus-4-8", "opus"],
-    ["claude-opus-5", "sonnet"],
-    [undefined, "opus"],
-  ])("leaves parent %s with model %s unchanged", async (parentModel, model) => {
-    const hook = createSubagentRewriteHook(logger, () => parentModel);
+    ["general-purpose", "claude-opus-4-8", "opus"],
+    ["general-purpose", "claude-opus-5", "sonnet"],
+    ["general-purpose", undefined, "opus"],
+    ["code-reviewer", "claude-opus-5", "opus"],
+    ["Explore", "claude-opus-5", "opus"],
+  ])(
+    "leaves %s with parent %s and model %s unchanged",
+    async (subagentType, parentModel, model) => {
+      const hook = createSubagentRewriteHook(logger, () => parentModel);
 
-    const result = await hook(
-      buildPreToolUseHookInput("Agent", {
-        subagent_type: "code-reviewer",
-        model,
-      }),
-      undefined,
-      { signal: new AbortController().signal },
-    );
+      const result = await hook(
+        buildPreToolUseHookInput("Agent", {
+          subagent_type: subagentType,
+          model,
+        }),
+        undefined,
+        { signal: new AbortController().signal },
+      );
 
-    expect(result).toEqual({ continue: true });
-  });
-
-  test("preserves the built-in Explore type when rewriting the model", async () => {
-    const hook = createSubagentRewriteHook(logger, () => "claude-opus-5");
-
-    const result = await hook(
-      buildPreToolUseHookInput("Agent", {
-        subagent_type: "Explore",
-        model: "opus",
-      }),
-      undefined,
-      { signal: new AbortController().signal },
-    );
-
-    expect(result).toMatchObject({
-      hookSpecificOutput: {
-        updatedInput: {
-          subagent_type: "Explore",
-          model: "inherit",
-        },
-      },
-    });
-  });
+      expect(result).toEqual({ continue: true });
+    },
+  );
 });
 
 describe("createPreToolUseHook", () => {
@@ -424,10 +415,57 @@ describe("createPreToolUseHook", () => {
   const posthogExecPermissionRegex =
     /(^|-)(partial-update|update|patch|delete|destroy)(-|$)/i;
 
-  test("defers destructive PostHog exec sub-tool to canUseTool via ask", async () => {
+  test.each(
+    [
+      "mcp__posthog__exec",
+      "mcp__posthog__exec-read",
+      "mcp__posthog__exec-write",
+    ].flatMap((toolName) => [
+      [
+        toolName,
+        "an allow rule",
+        {
+          decision: "allow" as const,
+          rule: toolName,
+          source: "allow" as const,
+        },
+      ],
+      [toolName, "no rule", { decision: "ask" as const }],
+    ]) as [string, string, PermissionCheckResult][],
+  )(
+    "defers destructive %s sub-tool to canUseTool via ask with %s",
+    async (toolName, _rule, permissionCheck) => {
+      const settingsManager = buildSettingsManagerStub(permissionCheck);
+      const hook = createPreToolUseHook(
+        settingsManager,
+        logger,
+        posthogExecPermissionRegex,
+      );
+      const result = await hook(
+        buildPreToolUseHookInput(toolName, {
+          command: 'call dashboard-update {"id": 1, "name": "x"}',
+        }),
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      expect(result).toMatchObject({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "ask",
+        },
+      });
+    },
+  );
+
+  test.each([
+    ["mcp__posthog__exec", "experiment-get"],
+    ["mcp__posthog__exec-read", "dashboard-get"],
+  ])("allows %s %s via settings rule", async (toolName, subTool) => {
     const settingsManager = buildSettingsManagerStub({
       decision: "allow",
-      rule: "mcp__posthog__exec",
+      rule: toolName,
       source: "allow",
     });
     const hook = createPreToolUseHook(
@@ -436,36 +474,8 @@ describe("createPreToolUseHook", () => {
       posthogExecPermissionRegex,
     );
     const result = await hook(
-      buildPreToolUseHookInput("mcp__posthog__exec", {
-        command: 'call dashboard-update {"id": 1, "name": "x"}',
-      }),
-      undefined,
-      { signal: new AbortController().signal },
-    );
-
-    expect(result).toMatchObject({
-      continue: true,
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "ask",
-      },
-    });
-  });
-
-  test("allows non-destructive PostHog exec sub-tool via settings rule", async () => {
-    const settingsManager = buildSettingsManagerStub({
-      decision: "allow",
-      rule: "mcp__posthog__exec",
-      source: "allow",
-    });
-    const hook = createPreToolUseHook(
-      settingsManager,
-      logger,
-      posthogExecPermissionRegex,
-    );
-    const result = await hook(
-      buildPreToolUseHookInput("mcp__posthog__exec", {
-        command: 'call experiment-get {"id": 1}',
+      buildPreToolUseHookInput(toolName, {
+        command: `call ${subTool} {"id": 1}`,
       }),
       undefined,
       { signal: new AbortController().signal },
@@ -476,9 +486,32 @@ describe("createPreToolUseHook", () => {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "allow",
-        permissionDecisionReason:
-          "Allowed by settings rule: mcp__posthog__exec",
+        permissionDecisionReason: `Allowed by settings rule: ${toolName}`,
       },
+    });
+  });
+
+  test("asks for exec-write through an exec ask rule", async () => {
+    const settingsManager = buildSettingsManagerStub({
+      decision: "ask",
+      rule: "mcp__posthog__exec",
+      source: "ask",
+    });
+    const hook = createPreToolUseHook(
+      settingsManager,
+      logger,
+      posthogExecPermissionRegex,
+    );
+    const result = await hook(
+      buildPreToolUseHookInput("mcp__posthog__exec-write", {
+        command: "call experiment-create {}",
+      }),
+      undefined,
+      { signal: new AbortController().signal },
+    );
+
+    expect(result).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "ask" },
     });
   });
 
@@ -526,6 +559,62 @@ describe("createPreToolUseHook", () => {
     expect(result).toMatchObject({
       hookSpecificOutput: { permissionDecision: "ask" },
     });
+  });
+
+  test.each([
+    { approvalState: "needs_approval", rule: "allow", decision: "ask" },
+    { approvalState: "approved", rule: "allow", decision: "allow" },
+    { approvalState: "needs_approval", rule: "deny", decision: "deny" },
+  ] as const)(
+    "returns $decision for an MCP tool in $approvalState under a $rule rule",
+    async ({ approvalState, rule, decision }) => {
+      const toolName = `mcp__metrics__${approvalState}_${rule}_tool`;
+      setMcpToolApprovalStates({ [toolName]: approvalState });
+      const hook = createPreToolUseHook(
+        buildSettingsManagerStub({
+          decision: rule,
+          rule: toolName,
+          source: rule,
+        }),
+        logger,
+      );
+      const result = await hook(
+        buildPreToolUseHookInput(toolName, {}),
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      expect(result).toMatchObject({
+        hookSpecificOutput: { permissionDecision: decision },
+      });
+    },
+  );
+});
+
+describe("createPostToolUseHook", () => {
+  test.each([
+    "mcp__posthog__exec",
+    "mcp__posthog__exec-read",
+    "mcp__posthog__exec-write",
+  ])("reports the sub-tool a %s call used", async (toolName) => {
+    const onPostHogResourceUsed = vi.fn();
+    const hook = createPostToolUseHook({ onPostHogResourceUsed });
+    const command = 'call dashboard-get {"id": 1}';
+
+    await hook(
+      {
+        ...buildPreToolUseHookInput(toolName, { command }),
+        hook_event_name: "PostToolUse",
+        tool_response: {},
+      } as HookInput,
+      undefined,
+      { signal: new AbortController().signal },
+    );
+
+    expect(onPostHogResourceUsed).toHaveBeenCalledWith(
+      "dashboard-get",
+      command,
+    );
   });
 });
 

@@ -10,7 +10,11 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 
 import { CdpOutputs } from '../cdp-services'
-import { CDP_INTAKE_DLQ_OUTPUT, CDP_INTAKE_TRANSACTIONAL_EMAIL_OUTPUT, EMAIL_STATUS_OUTPUT } from '../outputs/outputs'
+import {
+    CDP_INTAKE_DLQ_OUTPUT,
+    CDP_INTAKE_MSK_TRANSACTIONAL_EMAIL_OUTPUT,
+    EMAIL_STATUS_OUTPUT,
+} from '../outputs/outputs'
 import { CyclotronV2Manager } from '../services/cyclotron-v2/manager'
 import { CdpDeadLetterService } from '../services/dead-letter/cdp-dead-letter.service'
 import { createInvocationSanitizer } from '../services/job-queue/shared'
@@ -19,7 +23,7 @@ import {
     HogInvocationResultsService,
     HogInvocationResultsServiceOutput,
 } from '../services/monitoring/hog-invocation-results.service'
-import { CyclotronJobInvocation } from '../types'
+import { CYCLOTRON_QUEUE_ROLES, CyclotronJobInvocation } from '../types'
 import { EncryptedFields } from '../utils/encryption-utils'
 import { IntakeBatchServices, SHADOW_COPY_MAX_AGE_MS, insertIntakeBatch } from './intake-batch'
 import { IntakeOutput, IntakeProducer } from './intake-producer'
@@ -29,6 +33,7 @@ import { keyedRunId } from './run-intake'
 const DB_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
 const FLOW_ID = '0193a7b2-0000-7000-8000-000000000001'
 const ENCRYPTION_SALT_KEYS = '00beef0000beef0000beef0000beef00'
+const CDP_SEALED_STATE_KEYS = '00feed0000feed0000feed0000feed00'
 const OPTIONS = { kind: 'transactional-email', claimRetry: { initialDelayMs: 0, maxElapsedMs: 0 } } as const
 
 type Recorded = { output: string; message: IngestionOutputMessage }
@@ -89,6 +94,7 @@ describe('insertIntakeBatch', () => {
         overrides: {
             id?: string
             fingerprint?: string
+            alsoMatches?: string[]
             reply?: Record<string, unknown>
             to?: string
             shadow?: boolean
@@ -110,6 +116,7 @@ describe('insertIntakeBatch', () => {
         const encoded = encodeIntakeMessage({
             kind: 'transactional-email',
             fingerprint: overrides.fingerprint ?? 'fingerprint-a',
+            alsoMatches: overrides.alsoMatches,
             reply: overrides.reply,
             shadow: overrides.shadow,
             job: {
@@ -130,7 +137,12 @@ describe('insertIntakeBatch', () => {
 
     beforeAll(() => {
         pool = new Pool({ connectionString: DB_URL })
-        manager = new CyclotronV2Manager({ pool: { dbUrl: DB_URL }, depthLimit: 1_000_000, depthCheckIntervalMs: 0 })
+        manager = new CyclotronV2Manager({
+            pool: { dbUrl: DB_URL },
+            depthLimit: 1_000_000,
+            depthCheckIntervalMs: 0,
+            ...CYCLOTRON_QUEUE_ROLES,
+        })
     })
 
     afterAll(async () => {
@@ -162,7 +174,7 @@ describe('insertIntakeBatch', () => {
                 { HOG_INVOCATION_RESULTS_ENABLED: true }
             ),
             emailStatus: new EmailStatusService(outputs, { EMAIL_STATUS_ENABLED: true }),
-            stateOpener: new EncryptedFields(ENCRYPTION_SALT_KEYS),
+            stateOpener: new EncryptedFields(CDP_SEALED_STATE_KEYS),
         }
     })
 
@@ -197,13 +209,13 @@ describe('insertIntakeBatch', () => {
         const code = 'fake-login-code-482913'
         const sealing = createInvocationSanitizer({
             CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
-            CDP_SEAL_TRANSACTIONAL_EMAIL_STATE: true,
+            CDP_SEALED_STATE_KEYS,
             ENCRYPTION_SALT_KEYS,
         })
         let produced: Buffer | undefined
         const topic = new IngestionOutputs({
-            [CDP_INTAKE_TRANSACTIONAL_EMAIL_OUTPUT]: {
-                ...recorder(CDP_INTAKE_TRANSACTIONAL_EMAIL_OUTPUT),
+            [CDP_INTAKE_MSK_TRANSACTIONAL_EMAIL_OUTPUT]: {
+                ...recorder(CDP_INTAKE_MSK_TRANSACTIONAL_EMAIL_OUTPUT),
                 produce: (message) => {
                     produced = message.value as Buffer
                     return Promise.resolve()
@@ -227,10 +239,11 @@ describe('insertIntakeBatch', () => {
             },
         } as CyclotronJobInvocation
 
-        await new IntakeProducer(topic as IngestionOutputs<IntakeOutput>, undefined, sealing.seal).produce(
-            { kind: 'transactional-email', invocation: run, fingerprint: 'fingerprint-a' },
-            'async'
-        )
+        await new IntakeProducer(topic as IngestionOutputs<IntakeOutput>, undefined, sealing.seal).produce({
+            kind: 'transactional-email',
+            invocation: run,
+            fingerprint: 'fingerprint-a',
+        })
         await insertIntakeBatch([kafkaMessage(produced!)], services, OPTIONS)
 
         expect(produced!.toString()).not.toContain(code)
@@ -321,6 +334,32 @@ describe('insertIntakeBatch', () => {
         const [job] = await storedJobs([id])
         expect(job.state.state.event.properties.to).toBe('ada@example.com')
         expect(recorded).toEqual([])
+    })
+
+    it('replays a retry that its sender fingerprinted after a key rotation promoted a new key', async () => {
+        const claims = async (outcome: string): Promise<number> =>
+            (await register.getSingleMetric('cdp_intake_claims_total')!.get()).values.find(
+                (v) => v.labels.kind === 'transactional-email' && v.labels.outcome === outcome
+            )?.value ?? 0
+        const [oldKey, newKey] = ['o'.repeat(32), 'n'.repeat(32)]
+        const fingerprints = (ring: string): string[] => new EncryptedFields(ring).signatures('purpose', 'request')
+        const promoted = fingerprints(`${newKey},${oldKey}`)
+        const id = new UUIDT().toString()
+        const before = { replayed: await claims('replayed'), mismatch: await claims('mismatch') }
+
+        await insertIntakeBatch(
+            [send({ id, fingerprint: fingerprints(`${oldKey},${newKey}`)[0] }).message],
+            services,
+            OPTIONS
+        )
+        await insertIntakeBatch(
+            [send({ id, fingerprint: promoted[0], alsoMatches: promoted }).message],
+            services,
+            OPTIONS
+        )
+
+        expect((await claims('replayed')) - before.replayed).toBe(1)
+        expect((await claims('mismatch')) - before.mismatch).toBe(0)
     })
 
     it('retries a claim that hits a Postgres error, then queues the run', async () => {

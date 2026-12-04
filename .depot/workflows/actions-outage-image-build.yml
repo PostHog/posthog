@@ -25,20 +25,20 @@ jobs:
 
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Set up Depot CLI
-              uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Configure AWS credentials
-              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
               with:
                   role-to-assume: ${{ vars.DEPOT_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
                   aws-region: us-east-1
 
             - name: Login to Amazon ECR
               id: aws-ecr
-              uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
             # The Dockerfile pulls node, python and debian from Docker Hub. Depot forwards the
             # credentials from this sandbox to the remote builder, so logging in here keeps those
@@ -48,50 +48,24 @@ jobs:
             - name: Login to Docker Hub
               if: ${{ vars.DOCKERHUB_USER != '' && secrets.DOCKERHUB_TOKEN != '' }}
               continue-on-error: true
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-            # Same step as in container-images-cd.yml, so an image built during an outage links
-            # backend exceptions to its release like a normal build does. Never blocks the build:
-            # without the secret the action passes with an empty id, and continue-on-error plus the
-            # timeout cover a failed or hung call. An empty id is fine: the SDK treats a blank value
-            # as unset.
-            - name: Resolve error tracking release
-              id: release
-              continue-on-error: true
-              timeout-minutes: 5
-              uses: PostHog/resolve-release@52d3bea6f86a713545874057b7d4bfebb6b5f367 # v1.0.0
-              with:
-                  api-key: ${{ secrets.POSTHOG_UPLOAD_SOURCEMAPS_CLI_API_KEY }}
-                  project-id: '2'
-                  release-name: posthog
-                  release-version: ${{ github.sha }}
-
             - name: Build and push
               id: build
-              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
               with:
                   context: .
                   tags: ${{ steps.aws-ecr.outputs.registry }}/posthog-cloud-prs:${{ github.sha }}
                   platforms: linux/amd64,linux/arm64
-                  # The GITHUB_* args become the git metadata on the error tracking release the
-                  # sourcemap upload stage resolves, and creates when the release step above could
-                  # not. That stage builds in a container with no .git directory, so the workflow
-                  # has to hand them in (see Dockerfile).
+                  # Outage builds upload no sourcemaps and resolve no error tracking release: PostHog
+                  # can trust only pushed Depot CI runs, and this one is dispatched. The image keeps
+                  # its .map files, and an empty release id is fine (the SDK treats it as unset).
                   build-args: |
                       COMMIT_HASH=${{ github.sha }}
-                      POSTHOG_RELEASE_ID=${{ steps.release.outputs.release-id }}
-                      GITHUB_ACTIONS=true
-                      GITHUB_SHA=${{ github.sha }}
-                      GITHUB_REF_NAME=${{ github.ref_name }}
-                      GITHUB_REPOSITORY=${{ github.repository }}
-                      GITHUB_SERVER_URL=${{ github.server_url }}
                   push: true
-                  # Without the upload the Dockerfile keeps the .map files in the image.
-                  secrets: |
-                      posthog_upload_sourcemaps_cli_api_key=${{ secrets.POSTHOG_UPLOAD_SOURCEMAPS_CLI_API_KEY }}
 
             # This branch never ran CI, so a fatal import must fail here rather than
             # crash-loop in production. Web alone is not enough: temporal and celery

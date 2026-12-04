@@ -1,6 +1,6 @@
 import { emptyResultRule, hasArg } from '../empty-result-rule'
 import type { GuidanceCall } from '../engine'
-import type { GuidanceRule } from '../rule-schema'
+import type { GuidanceRule, TextGuidanceRule } from '../rule-schema'
 
 const SESSION_RECORDINGS_LIST_TOOL = 'query-session-recordings-list'
 
@@ -34,7 +34,7 @@ function replayRule(rule: {
     recordingEnabled: boolean
     matches?: (call: GuidanceCall) => boolean
     requiresTool?: string[]
-    text: GuidanceRule['text']
+    text: TextGuidanceRule['text']
 }): GuidanceRule {
     return emptyResultRule({
         id: rule.id,
@@ -55,16 +55,6 @@ const rules: GuidanceRule[] = [
             'Session recording is turned off for this project, so PostHog records no new sessions.',
             'Recordings made before it was turned off stay available until they expire.',
             'Do not turn it on unless the user asks for that.',
-        ].join(' '),
-    }),
-    replayRule({
-        id: 'replay-empty-to-session-range',
-        recordingEnabled: true,
-        matches: (call) => lookupIn(call) === 'session_ids' && !hasArg(call, 'date_from'),
-        text: [
-            'This call passed `session_ids` without `date_from`, so it searched only the last 3 days.',
-            'The date range also applies to a lookup by session ID.',
-            'This result does not show whether older sessions have a recording.',
         ].join(' '),
     }),
     replayRule({

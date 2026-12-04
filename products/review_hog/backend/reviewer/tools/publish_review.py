@@ -9,7 +9,11 @@ from django.db import transaction
 from posthog.egress.github.transport import GitHubRateLimitError
 
 from products.review_hog.backend.models import ReviewReport
-from products.review_hog.backend.reviewer.artefact_content import ReviewIssueFinding, ValidationVerdict
+from products.review_hog.backend.reviewer.artefact_content import (
+    PRSnapshotArtefact,
+    ReviewIssueFinding,
+    ValidationVerdict,
+)
 from products.review_hog.backend.reviewer.constants import (
     LEGACY_FLASH_MODE_MESSAGE_PREFIX,
     REVIEW_MODE_FLASH,
@@ -81,6 +85,13 @@ def _mark_report_idle(team_id: int, report_id: str) -> None:
     ReviewReport.objects.for_team(team_id).filter(id=report_id).update(status=ReviewReport.Status.IDLE)
 
 
+def _findings_footer(snapshot: PRSnapshotArtefact | None, *, draft_notice: str, ready_notice: str) -> str:
+    """The note for the PR's draft state. An unknown state gets neither note, because each one promises something."""
+    if snapshot is None:
+        return ""
+    return draft_notice if snapshot.pr_metadata.draft else ready_notice
+
+
 def publish_persisted_review(
     *,
     team_id: int,
@@ -97,7 +108,7 @@ def publish_persisted_review(
     capped_lens_parts: int | None = None,
     footer: str = "",
     draft_notice: str = "",
-    first_review_note: str = "",
+    ready_notice: str = "",
     comment_commands_on: bool = False,
     answers_request: bool = False,
 ) -> PublishOutcome:
@@ -114,8 +125,8 @@ def publish_persisted_review(
     threshold happened to be in force at the last publish. Reads the DB, so callers run it off the
     event loop.
 
-    `draft_notice` closes a review with findings when the turn's snapshot shows the PR as a draft.
-    `first_review_note` closes the first review that posts findings on the pull request (see `publish_review`).
+    `draft_notice` closes a review with findings when the turn's snapshot shows the PR as a draft, and
+    `ready_notice` closes one otherwise.
     `comment_commands_on` picks the trigger the finding budget note points to.
     `answers_request` is set when a person asked for this turn (see `publish_review`).
     """
@@ -149,8 +160,7 @@ def publish_persisted_review(
         review_mode=review_mode,
         capped_lens_parts=capped_lens_parts,
         footer=footer,
-        findings_footer=draft_notice if snapshot is not None and snapshot.pr_metadata.draft else "",
-        first_review_note=first_review_note,
+        findings_footer=_findings_footer(snapshot, draft_notice=draft_notice, ready_notice=ready_notice),
         answers_request=answers_request,
         budget_note=budget_note(over_budget, comment_commands_on) if over_budget else "",
         round_note=round_note(review_round) if review_round.asks_for_a_rethink else "",
@@ -257,7 +267,6 @@ def publish_review(
     capped_lens_parts: int | None = None,
     footer: str = "",
     findings_footer: str = "",
-    first_review_note: str = "",
     budget_note: str = "",
     round_note: str = "",
     answers_request: bool = False,
@@ -278,9 +287,6 @@ def publish_review(
     review then carries the large pull request note, and a clean Standard turn posts a short review with it.
 
     `findings_footer` follows `footer` only on a review that posts findings, never on the clean-turn note.
-
-    `first_review_note` follows them only on the first review that posts findings on the pull request. It tells
-    people new to PostHog Review where the review is in PostHog and how to ask for a Deep review.
 
     `budget_note` says the finding budget left findings out. An automatic turn that keeps nothing stays silent: once
     the budget is spent an automatic review only looks for must-fix findings.
@@ -346,8 +352,6 @@ def publish_review(
     remove_own_pr_reactions(repository, pr_number, "+1", token=token, installation_id=installation_id)
     if findings_footer:
         footer_block = f"{footer_block}{findings_footer}\n\n"
-    if first_review_note and report.published_head_sha is None:
-        footer_block = f"{footer_block}{first_review_note}\n\n"
     footer_block = f"{budget_block}{footer_block}"
     body = f"{report.report_markdown}\n\n{note_block}{footer_block}{marker}"
 

@@ -1,16 +1,13 @@
 import type { CommonConfig } from '~/common/config'
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
-import { PersonRepository } from '~/common/persons/repositories/person-repository'
 import { logger } from '~/common/utils/logger'
 
 import { PersonHogClient, parseRolloutTeamIds } from './client'
 import { PersonHogGroupRepository } from './personhog-group-repository'
-import { PersonHogPersonRepository } from './personhog-person-repository'
 
 export { PersonHogClient } from './client'
 export type { PersonHogClientConfig } from './client'
 export { PersonHogGroupRepository } from './personhog-group-repository'
-export { PersonHogPersonRepository } from './personhog-person-repository'
 
 /** PersonHog gRPC client config */
 export type PersonHogConfig = Pick<
@@ -18,15 +15,16 @@ export type PersonHogConfig = Pick<
     | 'PERSONHOG_ENABLED'
     | 'PERSONHOG_ADDR'
     | 'PERSONHOG_IDENTITY_ADDR'
-    | 'PERSONS_STORE_MODE'
     | 'PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE'
     | 'PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS'
-    | 'PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE'
-    | 'PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS'
     | 'PERSONHOG_TLS'
     | 'PERSONHOG_TIMEOUT_MS'
     | 'PERSONHOG_IDENTITY_TIMEOUT_MS'
     | 'PERSONHOG_MERGE_TIMEOUT_MS'
+    | 'PERSONHOG_BATCH_CREATE_ENABLED'
+    | 'PERSONHOG_BATCH_CREATE_WINDOW_MS'
+    | 'PERSONHOG_BATCH_CREATE_MAX_SIZE'
+    | 'PERSONHOG_BATCH_CREATE_MAX_BYTES'
     | 'PERSONHOG_READ_MAX_BYTES'
     | 'PERSONHOG_WRITE_MAX_BYTES'
     | 'PERSONHOG_PING_INTERVAL_MS'
@@ -92,29 +90,4 @@ export function buildGroupRepository(
         )
     }
     return postgresGroupRepository
-}
-
-export function buildPersonRepository(
-    grpcClient: PersonHogClient | null,
-    postgresPersonRepository: PersonRepository,
-    rolloutPercentage: number,
-    rolloutTeamIdsRaw: string,
-    clientLabel: string
-): PersonRepository {
-    const rolloutTeamIds = parseRolloutTeamIds(rolloutTeamIdsRaw)
-    if (grpcClient && (rolloutPercentage > 0 || rolloutTeamIds.size > 0)) {
-        logger.info(
-            '🔌',
-            `PersonHog gRPC (persons) rollout at ${rolloutPercentage}%` +
-                (rolloutTeamIds.size > 0 ? `, team IDs: [${[...rolloutTeamIds].join(', ')}]` : '')
-        )
-        return new PersonHogPersonRepository(
-            postgresPersonRepository,
-            grpcClient,
-            rolloutPercentage,
-            rolloutTeamIds,
-            clientLabel
-        )
-    }
-    return postgresPersonRepository
 }

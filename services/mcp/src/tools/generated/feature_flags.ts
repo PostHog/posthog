@@ -10,12 +10,12 @@ import {
     validateDistinctIdPersonIdExclusive,
 } from '@/schema/tool-inputs'
 import { castStringToInt, normalizeParamAliases } from '@/tools/cast-helpers'
-import hooks_createFeatureFlag from '@/tools/featureFlags/conditionIdHooks'
 import hooks_deleteFeatureFlag from '@/tools/featureFlags/conditionIdHooks'
 import hooks_featureFlagGetDefinition from '@/tools/featureFlags/conditionIdHooks'
 import hooks_featureFlagRollOutToEveryone from '@/tools/featureFlags/conditionIdHooks'
 import hooks_featureFlagSetReleaseConditionRollout from '@/tools/featureFlags/conditionIdHooks'
 import hooks_featureFlagsMyFlagsRetrieve from '@/tools/featureFlags/conditionIdHooks'
+import hooks_createFeatureFlag from '@/tools/featureFlags/createFeatureFlagHooks'
 import hooks_updateFeatureFlag from '@/tools/featureFlags/updateFeatureFlagHooks'
 import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
 import { withPostHogUrl, pickResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
@@ -24,6 +24,9 @@ import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 const CreateFeatureFlagSchema = () => {
     const FeatureFlagsCreateBody = orvalSchemas.FeatureFlagsCreateBody()
     return FeatureFlagsCreateBody.omit({ archived: true }).extend({
+        filters: FeatureFlagsCreateBody.shape['filters'].describe(
+            "Feature flag targeting configuration. If a save is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow `cohorts-set-realtime`."
+        ),
         is_remote_configuration: FeatureFlagsCreateBody.shape['is_remote_configuration'].describe(
             'Whether this flag delivers a payload instead of gating a feature (Remote Config mode). When true, set the delivered payload through the `filters` param under `filters.payloads.true` as a JSON-encoded string. There is no dedicated payload parameter.'
         ),
@@ -171,6 +174,35 @@ const featureFlagArchive = (): ToolBase<
             'version',
         ]) as typeof result
         return await withPostHogUrl(context, filtered, `/feature-flags/${filtered.id}`)
+    },
+})
+
+const FeatureFlagDeleteInProjectsSchema = () => {
+    const OrgFeatureFlagsDeleteInProjectsBody = orvalSchemas.OrgFeatureFlagsDeleteInProjectsBody()
+    return OrgFeatureFlagsDeleteInProjectsBody
+}
+
+const featureFlagDeleteInProjects = (): ToolBase<
+    ReturnType<typeof FeatureFlagDeleteInProjectsSchema>,
+    Schemas.DeleteFlagInProjectsResponse
+> => ({
+    name: 'feature-flag-delete-in-projects',
+    schema: FeatureFlagDeleteInProjectsSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagDeleteInProjectsSchema>>) => {
+        const orgId = await context.stateManager.getOrgID()
+        const body: Record<string, unknown> = {}
+        if (params.feature_flag_key !== undefined) {
+            body['feature_flag_key'] = params.feature_flag_key
+        }
+        if (params.project_ids !== undefined) {
+            body['project_ids'] = params.project_ids
+        }
+        const result = await context.api.request<Schemas.DeleteFlagInProjectsResponse>({
+            method: 'POST',
+            path: `/api/organizations/${encodeURIComponent(String(orgId))}/feature_flags/delete_in_projects/`,
+            body,
+        })
+        return result
     },
 })
 
@@ -1283,6 +1315,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'create-feature-flag': createFeatureFlag,
     'delete-feature-flag': deleteFeatureFlag,
     'feature-flag-archive': featureFlagArchive,
+    'feature-flag-delete-in-projects': featureFlagDeleteInProjects,
     'feature-flag-disable': featureFlagDisable,
     'feature-flag-enable': featureFlagEnable,
     'feature-flag-get-all': featureFlagGetAll,

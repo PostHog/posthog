@@ -1,4 +1,5 @@
 from collections.abc import Callable, Container
+from functools import partial
 from uuid import UUID
 
 from django.db import transaction
@@ -12,11 +13,16 @@ from posthog.settings import SITE_URL
 from posthog.usage_ingestion.client import UsageRecord, report_usage
 
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.error_kinds import INELIGIBLE_KINDS, ErrorKind, FailureKind, parse_error_reason
+from products.replay_vision.backend.models.replay_observation import (
+    GROUP_KEY_MAX_LENGTH,
+    ObservationStatus,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionKind
 from products.replay_vision.backend.temporal.metrics import (
     record_credits_consumed,
     record_failure_kind,
@@ -34,18 +40,13 @@ from products.replay_vision.backend.temporal.vision_alerts.match_hook import rec
 
 logger = structlog.get_logger(__name__)
 
-# Pre-built so the kind label can be enum-validated without recomputing per call.
-_FAILURE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in FailureKind)
-_INELIGIBLE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in IneligibleSessionKind)
+_FAILURE_KINDS: frozenset[ErrorKind] = frozenset(FailureKind)
 
 
-def _kind_from_error_reason(error_reason: str, valid_kinds: Container[str]) -> str:
-    """Parse the leading `kind:` and validate against the enum; unknown or unparseable → `"unknown"`."""
-    idx = error_reason.find(":")
-    if idx <= 0:
-        return "unknown"
-    kind = error_reason[:idx]
-    return kind if kind in valid_kinds else "unknown"
+def _kind_from_error_reason(error_reason: str, valid_kinds: Container[ErrorKind]) -> str:
+    """The kind as a metric label, or `"unknown"` when it is missing or not valid for this status."""
+    kind = parse_error_reason(error_reason).kind
+    return kind.value if kind is not None and kind in valid_kinds else "unknown"
 
 
 # One event per terminal status, so a scan that produced nothing is countable next to
@@ -105,12 +106,6 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
     )
 
 
-@activity.defn
-@track_activity()
-def mark_observation_running_activity(inputs: MarkObservationRunningInputs) -> None:
-    return mark_observation_running(inputs)
-
-
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
     """Flip pending → running. Idempotent: an at-least-once retry against the now-RUNNING row is a no-op."""
     ReplayObservation.objects.filter(
@@ -128,7 +123,7 @@ def mark_observation_terminal(
     status: ObservationStatus,
     error_reason: str,
     scanner_type: str,
-    valid_kinds: Container[str],
+    valid_kinds: Container[ErrorKind],
     count_kind: Callable[[str], None],
 ) -> bool:
     """Flip pending/running → `status` and record metrics/logs; idempotent no-op against already-terminal rows."""
@@ -170,7 +165,7 @@ def mark_observation_failed_activity(inputs: MarkObservationFailedInputs) -> Non
         status=ObservationStatus.FAILED,
         error_reason=inputs.error_reason,
         scanner_type=inputs.scanner_type,
-        valid_kinds=_FAILURE_KIND_VALUES,
+        valid_kinds=_FAILURE_KINDS,
         count_kind=lambda kind: record_failure_kind(kind, inputs.scanner_type),
     )
 
@@ -184,15 +179,22 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
         status=ObservationStatus.INELIGIBLE,
         error_reason=inputs.error_reason,
         scanner_type=inputs.scanner_type,
-        valid_kinds=_INELIGIBLE_KIND_VALUES,
+        valid_kinds=INELIGIBLE_KINDS,
         count_kind=lambda kind: record_ineligible_kind(kind),
     )
 
 
-@activity.defn
-@track_activity()
-def mark_observation_succeeded_activity(inputs: MarkObservationSucceededInputs) -> None:
-    return mark_observation_succeeded(inputs)
+def _fits_group_key(variant: str | None) -> str | None:
+    """The label, or None when it cannot be stored.
+
+    Variant keys live in a flag's JSONB filters, so nothing bounds their length, while `group_key`
+    is a varchar. An oversized one would raise inside the transaction below and roll back the
+    result and its usage receipt, failing a scan that otherwise succeeded. The result still carries
+    the full key, so the readout reads it through the fallback instead.
+    """
+    if variant is None:
+        return None
+    return variant if len(variant) <= GROUP_KEY_MAX_LENGTH else None
 
 
 def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
@@ -205,9 +207,16 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
+            # Written in the same update as the result it labels, so the indexed column and the
+            # frozen result can never disagree about which group a session fell in.
+            group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
-            return  # No state transition — retry against an already-terminal row.
+            # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
+            receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()
+            if receipt is not None:
+                transaction.on_commit(partial(_report_credits, receipt))
+            return
         # Write the usage receipt in the same transaction as the transition so a crash can't undercount.
         obs = ReplayObservation.objects.values(
             "team_id",
@@ -216,12 +225,13 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             "scanner_id",
             "triggered_by",
             "created_at",
+            "recording_subject_email",
             "scanner_snapshot__model",
             "scanner_snapshot__scanner_version",
         ).get(pk=inputs.observation_id)
         model = obs["scanner_snapshot__model"] or ""
         credits = observation_credits_for_model(model)
-        _, receipt_created = ReplayObservationUsage.objects.get_or_create(
+        receipt, receipt_created = ReplayObservationUsage.objects.get_or_create(
             observation_id=inputs.observation_id,
             defaults={
                 "organization_id": obs["team__organization_id"],
@@ -248,6 +258,10 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
         observation_id=str(inputs.observation_id),
         scanner_type=inputs.scanner_type,
     )
+    model_output = inputs.scanner_result.model_output
+    verdict_properties = (
+        {"scanner_output_verdict": model_output.verdict} if isinstance(model_output, MonitorOutput) else {}
+    )
     # Internal cross-customer telemetry: one event per succeeded scan, for adoption/volume dashboards.
     # Gated on the transition above so an at-least-once retry can't double-count a scan.
     posthoganalytics.capture(
@@ -267,6 +281,8 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             "scanner_version": obs["scanner_snapshot__scanner_version"],
             "team_id": obs["team_id"],
             "organization_id": str(obs["team__organization_id"]),
+            "has_subject_email": bool(obs["recording_subject_email"]),
+            **verdict_properties,
         },
         # Mirrors posthog.event_usage.groups() without fetching the Team row.
         groups={
@@ -275,18 +291,24 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             "project": str(obs["team__uuid"]),
         },
     )
-    # Last, and off the receipt rather than the receipt being new: the transition above already
-    # committed the credits, and `record_id` deduplicates a resend, so a retry that gets this far
-    # again costs nothing. Everything that has to happen for a scan happens before this line.
+    # Last, and off the receipt rather than the receipt being new, so everything a scan needs happens before it.
+    _report_credits(receipt)
+
+
+def _report_credits(receipt: ReplayObservationUsage) -> None:
+    if receipt.team_id is None or receipt.credits is None:
+        return
+    # Every field of the record, the timestamp too, comes from the receipt, so a resend collapses onto the first send.
     report_usage(
         [
             UsageRecord(
-                record_id=str(inputs.observation_id),
+                record_id=str(receipt.observation_id),
                 producer_id="replay-vision",
-                team_id=obs["team_id"],
+                team_id=receipt.team_id,
                 usage_key="replay_vision_credits",
                 unit="credits",
-                quantity=credits,
+                quantity=receipt.credits,
+                timestamp_ms=int(receipt.created_at.timestamp() * 1000),
             )
         ],
         site="replay_vision",

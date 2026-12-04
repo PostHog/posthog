@@ -812,6 +812,47 @@ def test_validate_dict():
     assert len(errors) == 0
 
 
+@pytest.mark.parametrize(
+    "config_dict,expected_errors",
+    [
+        ({"a": None}, ["Required field 'a' is missing"]),
+        ({"a": "test", "b": None}, []),
+        ({"a": "test", "c": None}, []),
+        ({"a": "test", "d": None}, []),
+    ],
+    ids=["required_str_null", "required_optional_null", "defaulted_null", "nested_config_null"],
+)
+def test_validate_dict_null_values(config_dict, expected_errors):
+    @config.config
+    class Nested:
+        x: str = "x"
+
+    @config.config
+    class TestConfig(config.Config):
+        a: str
+        b: str | None
+        c: str = "default"
+        d: Nested = config.value(default_factory=Nested)
+
+    config_dict = {"b": "test", **config_dict}
+
+    is_valid, errors = TestConfig.validate_dict(config_dict)
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+
+
+def test_postgres_source_rejects_null_host_before_credential_check():
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+
+    is_valid, errors = PostgresSource().validate_config(
+        {"host": None, "port": 5432, "database": "db", "user": "reader", "password": "secret", "schema": "public"}
+    )
+
+    assert not is_valid
+    assert "Required field 'host' is missing" in errors
+
+
 def test_validate_dict_alias():
     @config.config
     class TestConfig(config.Config):
@@ -905,6 +946,54 @@ def test_validate_dict_with_nested_dict():
 
     assert is_valid is False
     assert len(errors) == 1
+
+
+@config.config(prefix="group")
+class _SwitchGroupConfig(config.Config):
+    client_id: str
+    retries: int = config.value(converter=config.str_to_int, default=3)
+    enabled: bool = config.value(converter=config.str_to_bool, default=False)
+
+
+@config.config
+class _SourceWithSwitchGroupConfig(config.Config):
+    account_id: str
+    group: _SwitchGroupConfig | None = None
+
+
+_MISSING_CLIENT_ID = ["Required field 'client_id' is missing"]
+_INVALID_RETRIES = ["Field 'retries' has an invalid value"]
+
+
+@pytest.mark.parametrize(
+    "group_inputs, expected_errors",
+    [
+        ({"group": {"enabled": False}}, []),
+        ({"group": {"enabled": "false"}}, []),
+        ({"group": {"enabled": "False"}}, []),
+        ({"group": {"enabled": "no"}}, []),
+        ({"group": False}, []),
+        ({"group": "false"}, []),
+        ({"group": {"enabled": False, "client_id": ""}}, []),
+        ({"group": {"enabled": False, "retries": "abc"}}, _INVALID_RETRIES),
+        ({"group": False, "group_retries": "abc"}, _INVALID_RETRIES),
+        ({"group": {"enabled": True, "client_id": "abc"}}, []),
+        ({"group": {"enabled": True}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "true"}}, _MISSING_CLIENT_ID),
+        ({"group": {}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "on"}}, _MISSING_CLIENT_ID),
+        ({"group": "on"}, _MISSING_CLIENT_ID),
+    ],
+)
+def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group_inputs, expected_errors):
+    inputs = {"account_id": "1", **group_inputs}
+
+    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict(inputs)
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+    if not expected_errors:
+        assert _SourceWithSwitchGroupConfig.from_dict(inputs).account_id == "1"
 
 
 def test_to_config_absent_nested_config_keeps_its_default():

@@ -19,15 +19,20 @@ exception is ``soft_delete_tables``: consumers may not iterate the model to call
 """
 
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from django.db.models import OuterRef, Prefetch, Q, QuerySet, Subquery
+from django.db import transaction
+from django.db.models import Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.utils import timezone
 
 from posthog.uuidt import UUIDT
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Parent, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 # Source-agnostic storage contract for user-uploaded files — shared with the upload endpoint.
 from products.warehouse_sources.backend.file_uploads import (
@@ -74,10 +79,16 @@ from products.warehouse_sources.backend.models.util import (
     validate_source_prefix,
     validate_warehouse_table_url_pattern,
 )
-from products.warehouse_sources.backend.source_status import effective_source_status
+from products.warehouse_sources.backend.source_status import effective_source_status, latest_source_error
+from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import query_folder_staged_at
 from products.warehouse_sources.backend.types import ExternalDataSourceType, WarehouseColumnAnnotationDescriptionSource
 from products.warehouse_sources.backend.view_consumers import saved_queries_feeding_consumers
-from products.warehouse_sources.backend.webhook_registration import schema_needs_webhook, sources_missing_webhook
+from products.warehouse_sources.backend.webhook_registration import (
+    route_table_on_enabled_webhook,
+    schema_needs_webhook,
+    sources_missing_webhook,
+    webhook_issues,
+)
 
 from . import contracts
 
@@ -89,6 +100,7 @@ __all__ = [
     "get_source",
     "list_sources",
     "list_source_health",
+    "redact_source_error_messages",
     "list_revenue_sources",
     "list_revenue_source_settings",
     "get_schema",
@@ -103,8 +115,10 @@ __all__ = [
     "direct_access_table_ids",
     "team_has_had_direct_query_source",
     "discard_backing_table",
+    "publish_backing_table",
     "record_table_row_count",
     "allowed_table_ids",
+    "allowed_table_ids_for",
     "live_table_exists",
     "table_level_descriptions",
     "write_table_level_description",
@@ -124,8 +138,11 @@ __all__ = [
     "saved_queries_feeding_consumers",
     "schema_needs_webhook",
     "sources_missing_webhook",
+    "webhook_issues",
+    "route_table_on_enabled_webhook",
     # framework-free helper transforms
     "effective_source_status",
+    "latest_source_error",
     "clickhouse_columns_to_dwh_columns",
     "motherduck_columns_to_dwh_columns",
     "trino_columns_to_dwh_columns",
@@ -303,47 +320,88 @@ def list_sources(
     return [_to_source(s) for s in qs]
 
 
+UNMASKABLE_SOURCE_ERROR = "Sync failed. The error is hidden because the source's credentials could not be read."
+
+
 def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]:
     """Live sources with their effective status, newest completed run and newest schema error.
 
-    The status rolls up the source's active schemas the same way the source list does.
+    The status and error roll up the source's enabled schemas the same way the source list does.
+    Only enabled schemas are read, so a source that discovered many tables and enabled a few costs
+    no more than its enabled ones.
 
-    One correlated probe per source for each of the two lookups, so the cost tracks the number
-    of sources rather than the length of the team's job history.
+    One correlated probe per source for each of the lookups, so the cost tracks the number of
+    sources rather than the length of the team's job history.
     """
-    # Newest schema-level error across the source's non-deleted schemas. Ordered by most
-    # recently updated so a consumer sees the freshest failure.
+    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
+        redact_error_message,
+        source_secret_values_by_source,
+    )
+
+    live_schemas = _ExternalDataSchema.objects.filter(source_id=OuterRef("pk"), deleted=False)
     latest_error = Subquery(
-        _ExternalDataSchema.objects.filter(source_id=OuterRef("pk"), deleted=False, latest_error__isnull=False)
-        .order_by("-updated_at")
+        live_schemas.filter(should_sync=True, latest_error__isnull=False)
+        .exclude(latest_error="")
+        .order_by(F("updated_at").desc(nulls_last=True))
         .values("latest_error")[:1]
     )
     rows = (
         _ExternalDataSource.objects.filter(team_id=team_id, deleted=False)
         .annotate(
             last_run_at=latest_completed_job_subquery(team_id, "created_at"),
+            has_schemas=Exists(live_schemas),
             latest_error=latest_error,
         )
         .order_by("source_type", "id")
-        .values("id", "source_type", "status", "prefix", "created_at", "last_run_at", "latest_error")
+        .values("id", "source_type", "status", "prefix", "created_at", "last_run_at", "has_schemas", "latest_error")
     )
-    active_schemas_by_source: defaultdict[UUID, list[_ExternalDataSchema]] = defaultdict(list)
-    for schema in (
-        _ExternalDataSchema.objects.filter(team_id=team_id, deleted=False, source__deleted=False)
-        .filter(Q(should_sync=True) | Q(latest_error__isnull=False))
-        .only("source_id", "status", "should_sync")
-    ):
-        active_schemas_by_source[schema.source_id].append(schema)
+    syncing_by_source: defaultdict[UUID, list[_ExternalDataSchema]] = defaultdict(list)
+    for schema in _ExternalDataSchema.objects.filter(
+        team_id=team_id, deleted=False, should_sync=True, source__deleted=False
+    ).only("source_id", "status", "should_sync"):
+        syncing_by_source[schema.source_id].append(schema)
+    source_rows = list(rows)
+    failing_source_ids = {row["id"] for row in source_rows if row["latest_error"]}
+    secrets = source_secret_values_by_source(
+        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
+    )
     return [
         contracts.ExternalDataSourceHealth(
             source_type=row["source_type"],
-            status=effective_source_status(active_schemas_by_source[row["id"]], fallback=row["status"]),
+            status=effective_source_status(
+                syncing_by_source[row["id"]], has_schemas=row["has_schemas"], fallback=row["status"]
+            ),
             prefix=row["prefix"],
             created_at=row["created_at"],
             last_run_at=row["last_run_at"],
-            latest_error=row["latest_error"],
+            latest_error=(
+                redact_error_message(row["latest_error"], secrets[row["id"]])
+                if row["id"] in secrets
+                else row["latest_error"] and UNMASKABLE_SOURCE_ERROR
+            ),
         )
-        for row in rows
+        for row in source_rows
+    ]
+
+
+def redact_source_error_messages(team_id: int, messages: Sequence[tuple[UUID, str | None]]) -> list[str | None]:
+    """Mask credentials in error messages, each paired with the id of the source that raised it.
+
+    The result keeps the input order. A message of a source whose credentials cannot be read is replaced
+    whole, since it cannot be masked. The stored secrets of each source load once for all of its messages.
+    """
+    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
+        redact_error_message,
+        source_secret_values_by_source,
+    )
+
+    source_ids = {source_id for source_id, message in messages if message}
+    secrets = source_secret_values_by_source(_ExternalDataSource.objects.filter(team_id=team_id, id__in=source_ids))
+    return [
+        redact_error_message(message, secrets[source_id])
+        if source_id in secrets
+        else message and UNMASKABLE_SOURCE_ERROR
+        for source_id, message in messages
     ]
 
 
@@ -600,6 +658,40 @@ def allowed_table_ids(
             lambda: _resolve_allowed_table_ids(team_id, user_access_control, required_level, None),
         )
     return _resolve_allowed_table_ids(team_id, user_access_control, required_level, ids)
+
+
+def allowed_table_ids_for(
+    team_id: int, subject: Subject | None, *, action: Action = Action.VIEW, ids: Collection[UUID] | None = None
+) -> frozenset[UUID]:
+    """The queryable tables ``subject`` may take ``action`` on, checked through the authorization SDK.
+
+    ``ids`` narrows the tables checked. ``None`` checks every table; an empty collection checks none.
+    """
+    if ids is not None and not ids:
+        return frozenset()
+    candidates = _DataWarehouseTable.raw_objects.queryable().filter(team_id=team_id)
+    if ids is not None:
+        candidates = candidates.filter(id__in=ids)
+    rows = list(candidates.values_list("id", "created_by_id", "external_data_source_id"))
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.WAREHOUSE_TABLE,
+                    id=str(table_id),
+                    project_id=team_id,
+                    created_by_id=created_by_id,
+                    parent=Parent(
+                        type=ResourceType.EXTERNAL_DATA_SOURCE, id=str(source_id) if source_id is not None else None
+                    ),
+                ),
+                action=action,
+                subject=subject,
+            )
+            for table_id, created_by_id, source_id in rows
+        ]
+    )
+    return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)
 
 
 def _resolve_allowed_table_ids(
@@ -903,6 +995,54 @@ def record_table_row_count(team_id: int, table_id: UUID, row_count: int) -> None
     """Set a table's row count, unless the table was deleted in the meantime."""
     _DataWarehouseTable.objects.filter(team_id=team_id, id=table_id).exclude(deleted=True).update(
         row_count=row_count, updated_at=timezone.now()
+    )
+
+
+_PUBLISHED_BACKING_TABLE_FIELDS = [
+    "format",
+    "url_pattern",
+    "queryable_folder",
+    "created_via",
+    "columns",
+    "column_order",
+    "row_count",
+    "size_in_s3_mib",
+    "updated_at",
+]
+
+
+def _a_later_folder_is_published(published_folder: str | None, staged_folder: str) -> bool:
+    published_at = query_folder_staged_at(published_folder)
+    staged_at = query_folder_staged_at(staged_folder)
+    return published_at is not None and staged_at is not None and published_at > staged_at
+
+
+def publish_backing_table(
+    team_id: int, table_id: UUID, snapshot: contracts.BackingTableSnapshot
+) -> contracts.BackingTablePublish | None:
+    """Write a materialization's snapshot to its backing table, unless a later-staged folder is already there."""
+    with transaction.atomic():
+        table = _DataWarehouseTable.raw_objects.select_for_update().get(team_id=team_id, id=table_id)
+        if _a_later_folder_is_published(table.queryable_folder, snapshot.queryable_folder):
+            return None
+
+        replaced_size_in_s3_mib = table.size_in_s3_mib
+        replaced_columns = (table.columns, table.column_order)
+        table.format = snapshot.format
+        table.url_pattern = snapshot.url_pattern
+        table.queryable_folder = snapshot.queryable_folder
+        # Backing tables created before created_via existed have no value. Without the marker, the
+        # save below rejects a backing table for a model in the models namespace.
+        if table.created_via is None:
+            table.created_via = _DataWarehouseTable.CreatedVia.MATERIALIZED_VIEW
+        table.set_columns(snapshot.columns)
+        table.row_count = snapshot.row_count
+        table.size_in_s3_mib = snapshot.size_in_s3_mib
+        table.save(update_fields=_PUBLISHED_BACKING_TABLE_FIELDS, internally_computed_url_pattern=True)
+
+    return contracts.BackingTablePublish(
+        replaced_size_in_s3_mib=replaced_size_in_s3_mib,
+        columns_changed=(table.columns, table.column_order) != replaced_columns,
     )
 
 

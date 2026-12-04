@@ -25,21 +25,22 @@ notification_channel_per_team = {
     JobOwners.TEAM_LOGS.value: "#alerts-logs-prod",
     JobOwners.TEAM_POSTHOG_AI.value: "#alerts-max-ai",
     JobOwners.TEAM_QUERY_PERFORMANCE.value: "#alerts-query-performance",
+    JobOwners.TEAM_REPLAY.value: "#alerts-replay",
     JobOwners.TEAM_SECURITY.value: "#alerts-security",
     JobOwners.TEAM_SELF_DRIVING.value: "#alerts-self-driving",
     JobOwners.TEAM_WAREHOUSE_SOURCES.value: "#alerts-warehouse-sources",
-    JobOwners.TEAM_WEB_ANALYTICS.value: "#alerts-web-analytics",
+    JobOwners.TEAM_ANALYTICS.value: "#alerts-web-analytics",
+    # Dagster stores the owner tag on each run when the run starts. Runs that started before the
+    # web analytics team became team-analytics still carry the old value, and their failures must
+    # reach the same channel.
+    "team-web-analytics": "#alerts-web-analytics",
 }
 
 JOB_ALERT_RUNBOOK_URLS = {
     "export_query_log_archive_to_s3": "https://wiki.posthog.com/services/clickhouse/runbooks/query-log-archive-export",
 }
 
-CONSECUTIVE_FAILURE_THRESHOLDS = {
-    "web_pre_aggregate_current_day_hourly_job": 3,
-    "web_pre_aggregate_job": 3,
-    "web_pre_aggregate_daily_job": 3,
-}
+CONSECUTIVE_FAILURE_THRESHOLDS: dict[str, int] = {}
 
 # Slack rejects the entire message with `invalid_blocks` if any section's text exceeds 3000 chars,
 # so keep each field comfortably under that limit (leaving headroom for surrounding markdown/fences).
@@ -72,6 +73,10 @@ SLACK_BLOCK_REJECTION_ERRORS = frozenset(
     {"invalid_blocks", "invalid_blocks_format", "blocks_too_long", "msg_too_long", "metadata_too_large"}
 )
 
+# Slack refused the channel itself, usually because the alerts bot was never invited. The message did
+# not post, so resending it to the default channel can't duplicate it.
+SLACK_UNREACHABLE_CHANNEL_ERRORS = frozenset({"not_in_channel", "channel_not_found", "is_archived"})
+
 
 def send_slack_alert(context, client, channel: str, blocks: list, fallback_text: str) -> bool:
     """Post an alert, falling back to a plain-text message if the rich blocks are rejected.
@@ -87,6 +92,17 @@ def send_slack_alert(context, client, channel: str, blocks: list, fallback_text:
         return True
     except SlackApiError as e:
         error_code = e.response.get("error") if e.response is not None else None
+        default_channel = settings.DAGSTER_DEFAULT_SLACK_ALERTS_CHANNEL
+        if error_code in SLACK_UNREACHABLE_CHANNEL_ERRORS and channel != default_channel:
+            context.log.warning(f"Slack refused {channel} ({error_code}), sending to {default_channel}")
+            note = f"Could not post to {channel} ({error_code}). Invite the Dagster alerts bot there."
+            return send_slack_alert(
+                context,
+                client,
+                default_channel,
+                [{"type": "context", "elements": [{"type": "mrkdwn", "text": note}]}, *blocks],
+                f"{note} {fallback_text}",
+            )
         if error_code not in SLACK_BLOCK_REJECTION_ERRORS:
             # The message may have posted (rate limit, transient read error, ...) — don't duplicate it.
             context.log.exception(f"Failed to send Slack notification to {channel}: {str(e)}")
@@ -110,7 +126,7 @@ def send_slack_alert(context, client, channel: str, blocks: list, fallback_text:
 # run tags carry no owner, so ownership has to come from the failed step names instead. First
 # matching prefix wins; assets whose names don't start with one of these fall back to the run tag.
 ASSET_NAME_PREFIX_OWNERS: tuple[tuple[str, JobOwners], ...] = (
-    ("web_", JobOwners.TEAM_WEB_ANALYTICS),
+    ("web_", JobOwners.TEAM_ANALYTICS),
     ("inbox_report_", JobOwners.TEAM_SELF_DRIVING),
     ("inbox_signal_", JobOwners.TEAM_SELF_DRIVING),
     ("inbox_ranking_", JobOwners.TEAM_SELF_DRIVING),
@@ -126,7 +142,7 @@ def get_job_owner_for_alert(failed_run: dagster.DagsterRun, error_message: str) 
 
     # Special handling for manually launched asset jobs
     if job_name == "__ASSET_JOB":
-        # Pattern: "Steps failed: ['web_pre_aggregated_bounces', 'web_pre_aggregated_stats']"
+        # Pattern: "Steps failed: ['first_asset', 'second_asset']"
         step_pattern = r"Steps failed:.*?\[([^\]]+)\]"
         match = re.search(step_pattern, error_message)
 

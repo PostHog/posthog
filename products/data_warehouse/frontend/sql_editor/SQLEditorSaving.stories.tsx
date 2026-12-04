@@ -6,11 +6,15 @@ import { App } from 'scenes/App'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 import { urls } from 'scenes/urls'
 
-import { DataVisualizationNode } from '~/queries/schema/schema-general'
+import { expect, fn, userEvent } from 'storybook/test'
 
-import { expect, userEvent } from 'storybook/test'
-
-import { Story, DISCARD_VIEW, DISCARD_INSIGHT, sqlEditorStoryMeta } from './__mocks__/SQLEditorStoryFixtures'
+import {
+    Story,
+    DISCARD_VIEW,
+    DISCARD_INSIGHT,
+    SAMPLE_SQL,
+    sqlEditorStoryMeta,
+} from './__mocks__/SQLEditorStoryFixtures'
 
 const meta: Meta = { ...sqlEditorStoryMeta, component: App, title: 'Scenes-App/Data Warehouse/SQL Editor' }
 export default meta
@@ -54,7 +58,7 @@ const openEditedInsightSaveMenu = async (canvasElement: HTMLElement, menuText = 
 export const SaveAsFlowQuill: Story = {
     beforeEach: pinEditorViewport,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER, FEATURE_FLAGS.TODAY_RAIL_NAV],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         msw: {
             mocks: {
                 get: {
@@ -64,8 +68,15 @@ export const SaveAsFlowQuill: Story = {
             },
         },
     },
-    play: async ({ canvasElement }) => openSaveMenu(canvasElement),
+    play: async ({ canvasElement }) => {
+        await waitFor(() => expect(sqlEditorLogic({ tabId: 'default' }).values.queryInput).toBe(SAMPLE_SQL), {
+            timeout: 30000,
+        })
+        await openSaveMenu(canvasElement)
+    },
 }
+
+const saveInsight = fn((patch: Partial<typeof DISCARD_INSIGHT>) => ({ ...DISCARD_INSIGHT, ...patch }))
 
 const discardMocks = {
     get: {
@@ -83,12 +94,13 @@ const discardMocks = {
         ],
         '/api/:scope/:team_id/insights/:id/': async ({ request }: { request: Request }) => [
             200,
-            { ...DISCARD_INSIGHT, ...(await request.json()) },
+            saveInsight(await request.json()),
         ],
     },
 }
 
 const exerciseSaveConfirmation = async (canvasElement: HTMLElement, kind: 'view' | 'insight'): Promise<void> => {
+    saveInsight.mockClear()
     await waitForEditor(canvasElement)
     const canvas = within(canvasElement)
     const body = within(canvasElement.ownerDocument.body)
@@ -123,8 +135,18 @@ const exerciseSaveConfirmation = async (canvasElement: HTMLElement, kind: 'view'
     )
     await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Discard changes' }))
-    await waitFor(() => expect(canvas.queryByText('Edited')).not.toBeInTheDocument())
-    await expect(update()).toHaveAttribute('aria-disabled', 'true')
+    await waitFor(() =>
+        expect(logic.values.suggestionPayload).toMatchObject({
+            originalValue: 'SELECT 1',
+            suggestedValue: 'SELECT 3',
+            acceptText: 'Discard changes',
+        })
+    )
+    await userEvent.click(canvas.getAllByRole('button', { name: 'Discard changes' }).at(-1)!)
+    await waitFor(async () => {
+        await expect(canvas.queryByText('Edited')).not.toBeInTheDocument()
+        await expect(update()).toHaveAttribute('aria-disabled', 'true')
+    })
     if (kind === 'view') {
         logic.actions.setSourceQuery({
             ...logic.values.sourceQuery,
@@ -141,13 +163,12 @@ const exerciseSaveConfirmation = async (canvasElement: HTMLElement, kind: 'view'
     await waitFor(() =>
         expect(body.queryByRole('dialog', { name: 'Save query without running' })).not.toBeInTheDocument()
     )
-    await waitFor(() =>
-        expect(
-            kind === 'view'
-                ? logic.values.editingView?.query?.query
-                : (logic.values.editingInsight?.query as DataVisualizationNode)?.source.query
-        ).toBe('SELECT 3')
-    )
+    if (kind === 'insight') {
+        await waitFor(() => expect(saveInsight.mock.lastCall?.[0].query?.source.query).toBe('SELECT 3'))
+        await waitFor(() => expect(canvas.queryByRole('button', { name: updateName })).not.toBeInTheDocument())
+        return
+    }
+    await waitFor(() => expect(logic.values.editingView?.query?.query).toBe('SELECT 3'))
     expect(logic.values.suggestionPayload).toBeNull()
     expect(canvas.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
 }
@@ -189,7 +210,6 @@ export const InsightSaveConfirmationQuill: Story = {
 export const NewQuerySaveDiff: Story = {
     parameters: {
         pageUrl: urls.sqlEditor({ query: 'SELECT 2' }),
-        featureFlags: [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER],
         testOptions: { snapshotBrowsers: [] },
     },
     play: async ({ canvasElement }) => {
@@ -213,7 +233,6 @@ export const NewQuerySaveDiff: Story = {
 
 export const EditedInsight: Story = {
     parameters: {
-        featureFlags: [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER],
         pageUrl: `${urls.sqlEditor({ insightShortId: DISCARD_INSIGHT.short_id })}#q=SELECT%202`,
         msw: { mocks: discardMocks },
     },
@@ -251,7 +270,6 @@ export const EditedInsight: Story = {
 export const EditedInsightSaveAsFlow: Story = {
     beforeEach: pinEditorViewport,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER],
         pageUrl: `${urls.sqlEditor({ insightShortId: DISCARD_INSIGHT.short_id })}#q=SELECT%202`,
         msw: { mocks: discardMocks },
     },
@@ -261,46 +279,9 @@ export const EditedInsightSaveAsFlow: Story = {
 export const EditedInsightSaveAsFlowQuill: Story = {
     beforeEach: pinEditorViewport,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER, FEATURE_FLAGS.TODAY_RAIL_NAV],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         pageUrl: `${urls.sqlEditor({ insightShortId: DISCARD_INSIGHT.short_id })}#q=SELECT%202`,
         msw: { mocks: discardMocks },
     },
     play: async ({ canvasElement }) => openEditedInsightSaveMenu(canvasElement),
-}
-
-export const EditedInsightLegacySaveMenu: Story = {
-    beforeEach: pinEditorViewport,
-    parameters: {
-        featureFlags: { [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER]: false },
-        pageUrl: `${urls.sqlEditor({ insightShortId: DISCARD_INSIGHT.short_id })}#q=SELECT%202`,
-        msw: { mocks: discardMocks },
-    },
-    play: async ({ canvasElement }) => {
-        await openEditedInsightSaveMenu(canvasElement, 'Save as new insight...')
-        const menu = within(canvasElement.ownerDocument.body)
-        await expect(await menu.findByRole('menuitem', { name: 'Save as new insight...' })).toHaveAttribute(
-            'aria-disabled',
-            'false'
-        )
-        await expect(menu.getByRole('menuitem', { name: 'Save as new view...' })).toHaveAttribute(
-            'aria-disabled',
-            'false'
-        )
-        await expect(menu.getByRole('menuitem', { name: 'Save as endpoint...' })).toHaveAttribute(
-            'aria-disabled',
-            'false'
-        )
-        await expect(menu.queryByText('Save query as')).not.toBeInTheDocument()
-    },
-}
-
-export const EditedInsightLegacySaveMenuQuill: Story = {
-    ...EditedInsightLegacySaveMenu,
-    parameters: {
-        ...EditedInsightLegacySaveMenu.parameters,
-        featureFlags: {
-            [FEATURE_FLAGS.SQL_EDITOR_SAVE_AS_CHOOSER]: false,
-            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
-        },
-    },
 }

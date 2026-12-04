@@ -37,9 +37,10 @@ tools:
             want to run an experiment, and if so create the experiment with `experiment-create`, which will manage its
             own flag. Release conditions, rollout percentages, multivariate variants, and payloads all go in the
             structured `filters` param (`filters.groups` for release conditions, `filters.multivariate.variants` for
-            variants, `filters.payloads` for JSON-encoded payloads). Use `update-feature-flag` to change an existing
-            flag. Check the key first: `feature-flag-get-definition-by-key` when you already have the exact key it will
-            use, `feature-flag-get-all` when you only know part of the key or the name.
+            variants, `filters.payloads` for JSON-encoded payloads). To name a release condition, set its `description`.
+            Use `update-feature-flag` to change an existing flag. Check the key first:
+            `feature-flag-get-definition-by-key` when you already have the exact key it will use, `feature-flag-get-all`
+            when you only know part of the key or the name.
         include_params:
             - key
             - name
@@ -52,6 +53,10 @@ tools:
             - evaluation_runtime
             - bucketing_identifier
         param_overrides:
+            filters:
+                description:
+                    Feature flag targeting configuration. If a save is refused because a cohort has an event-based condition,
+                    has realtime off or isn't ready, follow `cohorts-set-realtime`.
             is_remote_configuration:
                 description:
                     Whether this flag delivers a payload instead of gating a feature (Remote Config mode). When true, set the
@@ -70,7 +75,7 @@ tools:
                 description:
                     Identifier used to bucket users into rollout percentages and variants — `distinct_id` (user ID, the
                     default) or `device_id`. Using `device_id` is incompatible with `ensure_experience_continuity=true`.
-        hooks: featureFlags/conditionIdHooks
+        hooks: featureFlags/createFeatureFlagHooks
     delete-feature-flag:
         operation: feature_flags_partial_update
         enabled: true
@@ -162,6 +167,29 @@ tools:
                 - archived
                 - status
                 - version
+    feature-flag-delete-in-projects:
+        operation: org_feature_flags_delete_in_projects
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        title: Delete feature flag in projects
+        description: >
+            Soft-delete the feature flag with a given key in several projects of the current organization, up to 50 at a
+            time. Use it when the user wants a flag gone from more than one project. For a single project, use
+            `delete-feature-flag`. Take the project IDs from `projects-get`, and confirm the list of projects with the
+            user before deleting.
+
+
+            Each project is checked and deleted on its own, so the response lists the projects where the flag was
+            deleted and the projects where it was not, each with the reason. A flag is not deleted when the project does
+            not exist or has no flag with that key, when the user cannot edit the flag there, or when the delete is
+            blocked, for example by an early access feature, a running experiment, flags that depend on it, a survey, or
+            a product tour. Name every project that failed and its reason to the user. To undo a delete, call
+            `switch-project` to each project and then `feature-flag-restore`, because that tool works only in the active
+            project. A flag whose `filters.version` is 2 cannot be restored yet, so tell the user before deleting one.
+        feature_flag: feature-flag-delete-in-projects
     feature-flag-disable:
         operation: feature_flags_disable_create
         enabled: true
@@ -926,6 +954,8 @@ tools:
         enabled: true
         scopes:
             - feature_flag:read
+            - person:read
+            - group:read
         annotations:
             readOnly: true
             destructive: false
@@ -1056,9 +1086,11 @@ tools:
             condition. A `condition_id` belongs to the flag you read it from, so leave it off a condition copied from a
             different flag. Once any condition has a `condition_id`, a condition without one is treated as new. This
             tool uses the ID to restore each condition's property types and targeting, so a reorder, deletion, or edit
-            keeps every condition on the persons or group type it targeted. If a `condition_id` matches no condition on
-            the flag, the flag may have changed after your read, and the update is refused. Read the flag again and
-            rebuild the update. When the flag targets groups, keep `type: "group"`, `group_type_index`, and
+            keeps every condition on the persons or group type it targeted. A condition with a `condition_id` and no
+            `description` keeps its stored name. When you reorder conditions, send each `description` too. Send
+            `description` to rename it, and null or an empty string to remove the name. If a `condition_id` matches no
+            condition on the flag, the flag may have changed after your read, and the update is refused. Read the flag
+            again and rebuild the update. When the flag targets groups, keep `type: "group"`, `group_type_index`, and
             `filters.aggregation_group_type_index` in what you send; if you omit them this tool restores them from the
             existing flag so group targeting is not silently converted to person targeting. When the flag's conditions
             don't all target the same thing (some target persons and others a group type, or they target different group

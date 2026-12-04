@@ -3,8 +3,9 @@
 The definition is executed through the same engine as insights and the SQL editor, so results are
 identical. Bare series nodes (EventsNode, ActionsNode, DataWarehouseNode) aren't runnable on their
 own, so they execute as a single-series trends query; the envelope keeps the stored kind. Date
-params map into the prepared query's dateRange for insight/node kinds and are rejected on HogQLQuery
-kinds, whose window is fixed in the SQL. The deep link encodes the prepared query — overrides
+params map into the prepared query's dateRange for insight/node kinds, and into filters.dateRange for
+a HogQLQuery whose {filters} applies the date range. Any other HogQLQuery fixes its window in the SQL,
+so it rejects them. The deep link encodes the prepared query — overrides
 included — so opening it reproduces exactly what ran.
 """
 
@@ -17,6 +18,7 @@ from urllib.parse import quote
 
 from django.utils import timezone
 
+from opentelemetry import trace
 from pydantic import BaseModel
 from rest_framework.exceptions import Throttled, ValidationError
 
@@ -40,14 +42,17 @@ from posthog.models import Team, User
 from posthog.utils import absolute_uri
 
 from ..facade.enums import HOGQL_DEFINITION_KIND, MARKDOWN_DEFINITION_KIND, NODE_DEFINITION_KINDS
-from ..metrics import metric_run_outcome, metric_run_outcome_for
+from ..metrics import definition_kind_label, metric_run_outcome, metric_run_outcome_for
 from ..models import Metric
 from .analytics import METRIC_RUN_EVENT, METRIC_RUN_FAILED_EVENT, capture_metric_event
 from .drift import compute_drift
 from .exceptions import MetricHasNoDefinition
+from .validation import uses_date_filters
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
+
+tracer = trace.get_tracer(__name__)
 
 _LAST_RUN_THROTTLE = timedelta(minutes=30)
 
@@ -77,12 +82,19 @@ def run_metric(
     query_id: Optional[str] = None,
     request: "Request | None" = None,
 ) -> dict:
-    with metric_run_outcome(metric.definition_kind) as run:
+    with (
+        tracer.start_as_current_span(
+            "data_catalog.metric_run",
+            attributes={"team_id": team.pk, "definition_kind": definition_kind_label(metric.definition_kind)},
+        ),
+        metric_run_outcome(metric.definition_kind) as run,
+    ):
         if not metric.definition:
             run.record("rejected")
             raise MetricHasNoDefinition()
 
-        is_drifted = compute_drift([metric])[metric.id]
+        with tracer.start_as_current_span("data_catalog.metric_run.compute_drift"):
+            is_drifted = compute_drift([metric])[metric.id]
 
         def capture_run(event: str, **extra: object) -> None:
             capture_metric_event(
@@ -97,9 +109,10 @@ def run_metric(
             return _markdown_envelope(metric, is_drifted)
 
         try:
-            query = prepare_execution_query(
-                metric.definition, date_from=date_from, date_to=date_to, interval=interval, offset=offset
-            )
+            with tracer.start_as_current_span("data_catalog.metric_run.prepare_query"):
+                query = prepare_execution_query(
+                    metric.definition, date_from=date_from, date_to=date_to, interval=interval, offset=offset
+                )
         except ValidationError:
             run.record("rejected")
             raise
@@ -109,7 +122,10 @@ def run_metric(
         )
         started_at = time.monotonic()
         try:
-            with tags_context(product=Product.DATA_CATALOG, feature=Feature.QUERY):
+            with (
+                tags_context(product=Product.DATA_CATALOG, feature=Feature.QUERY),
+                tracer.start_as_current_span("data_catalog.metric_run.execute_query"),
+            ):
                 raw = process_query_dict(
                     team,
                     query,
@@ -205,13 +221,8 @@ def _apply_date_params(query: dict, date_from: Optional[str], date_to: Optional[
     if date_from is None and date_to is None and interval is None:
         return
     if query.get("kind") == HOGQL_DEFINITION_KIND:
-        field = "date_from" if date_from is not None else ("date_to" if date_to is not None else "interval")
-        raise ValidationError(
-            {
-                field: "This metric's dates are fixed in its SQL and cannot be overridden at run time. "
-                "Report the definition's own window, or ask for a parameterized metric."
-            }
-        )
+        _apply_hogql_date_params(query, date_from, date_to, interval)
+        return
     date_range = dict(query.get("dateRange") or {})
     if date_from is not None:
         date_range["date_from"] = date_from
@@ -221,6 +232,36 @@ def _apply_date_params(query: dict, date_from: Optional[str], date_to: Optional[
         query["dateRange"] = date_range
     if interval is not None:
         query["interval"] = interval
+
+
+def _apply_hogql_date_params(
+    query: dict, date_from: Optional[str], date_to: Optional[str], interval: Optional[str]
+) -> None:
+    if interval is not None:
+        raise ValidationError(
+            {"interval": "A SQL metric's interval cannot be overridden at run time. Run it without 'interval'."}
+        )
+    if not uses_date_filters(query):
+        field = "date_from" if date_from is not None else "date_to"
+        raise ValidationError(
+            {
+                field: "This metric's dates are fixed in its SQL and cannot be overridden at run time. Report the "
+                "definition's own window, or ask for a metric whose {filters} applies the date range."
+            }
+        )
+    filters = query.get("filters") or {}
+    if date_from is not None:
+        # A new start replaces the stored range, as a dashboard date filter does on a SQL insight. A
+        # stored end date kept beside a new start date could make an empty window.
+        date_range = {"date_from": date_from}
+    else:
+        # An end date alone keeps the stored start, as the other metric kinds do. Without a start,
+        # the run reads all time up to the new end.
+        date_range = dict(filters.get("dateRange") or {})
+    if date_to is not None:
+        date_range["date_to"] = date_to
+    # The stored properties and the test-account setting stay, so the override changes only the window.
+    query["filters"] = {**filters, "dateRange": date_range}
 
 
 def _envelope(metric: Metric, payload: dict, team: Team, prepared_query: dict, is_drifted: bool) -> dict:

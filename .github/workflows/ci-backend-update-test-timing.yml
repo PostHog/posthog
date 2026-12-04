@@ -34,12 +34,12 @@ jobs:
         steps:
             - name: Get app token
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # For PRs: checkout PR head; for schedule/dispatch: checkout branch by name (not SHA)
                   ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
@@ -51,7 +51,7 @@ jobs:
               with:
                   enable-cache: false
 
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Find Backend CI run to use
               id: find-backend-run
@@ -81,9 +81,10 @@ jobs:
                   N="${BACKEND_RUNS_TO_AVERAGE:-5}"
                   [[ "$N" =~ ^[1-9][0-9]*$ ]] || N=5
 
-                  # Newest first: successful hourly runs on Depot CI that uploaded a full set of
-                  # timing artifacts (>=38), up to N.
-                  run_ids=$(python3 .github/scripts/depot_backend_runs.py find --trigger schedule \
+                  # Newest first: successful full-matrix scheduled runs on Depot CI that uploaded a
+                  # full set of timing artifacts (>=38), up to N. The core-only hourly runs carry no
+                  # Temporal or Products timing, which the steps below need from the primary.
+                  run_ids=$(python3 .github/scripts/depot_backend_runs.py find --trigger schedule --matrix full \
                       --prefix timing_data- --min-artifacts 38 --limit "$N" | cut -d' ' -f1)
 
                   primary=$(echo "$run_ids" | head -1)
@@ -145,7 +146,7 @@ jobs:
               # needs a stand-in or every product loses its durations. The last
               # cached map is that stand-in. .test_durations is untracked, so a miss
               # leaves no file and the fallback below publishes no product entries.
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               continue-on-error: true
               with:
                   path: .test_durations
@@ -400,7 +401,7 @@ jobs:
               # ci-dagster restore it by the posthog-test-durations- prefix). Scheduled/dispatch
               # runs are on master, so the cache is readable from every branch. Saved every run;
               # a same-day key is an immutable no-op.
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               continue-on-error: true
               with:
                   path: .test_durations
@@ -414,7 +415,7 @@ jobs:
               # across every backend + dagster shard. Same per-day key shape as the union; a
               # miss makes file-mode fall back to scoping the union (still correct, just the
               # pre-fix balance). continue-on-error so a cache hiccup never fails the merge.
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               continue-on-error: true
               with:
                   path: |
@@ -449,7 +450,7 @@ jobs:
             # root leaves the full checkout of the recorded commit below with an incomplete tree.
             # That checkout also clears the workspace, and an older commit does not have the
             # script, so the next step copies it out.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   path: depot-reader
                   sparse-checkout: .github/scripts/depot_backend_runs.py
@@ -458,7 +459,7 @@ jobs:
             - name: Keep the Depot run reader
               run: cp depot-reader/.github/scripts/depot_backend_runs.py "$RUNNER_TEMP/depot_backend_runs.py"
 
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Find the newest scheduled Backend CI run with recordings
               id: find-run
@@ -481,7 +482,7 @@ jobs:
 
             - name: Check whether that run's manifest is cached
               id: cached
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: events-schema-prune.json
                   key: posthog-events-schema-prune-${{ steps.find-run.outputs.run_id }}
@@ -491,7 +492,7 @@ jobs:
             # changed since then runs in full until a newer recording replaces the manifest.
             - name: Check out the recorded commit
               if: steps.cached.outputs.cache-hit != 'true'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ steps.find-run.outputs.revision }}
 
@@ -519,7 +520,7 @@ jobs:
               # ci-backend's turbo-discover restores the newest entry by the
               # posthog-events-schema-prune- prefix and pins it for every shard of the run.
               if: steps.cached.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: events-schema-prune.json
                   key: posthog-events-schema-prune-${{ steps.find-run.outputs.run_id }}

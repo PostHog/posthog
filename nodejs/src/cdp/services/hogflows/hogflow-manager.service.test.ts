@@ -71,6 +71,48 @@ describe('HogFlowManager', () => {
         await closeHub(hub)
     })
 
+    function recordRowsFromPostgres(): Record<string, unknown>[] {
+        const rows: Record<string, unknown>[] = []
+        const query = hub.postgres.query.bind(hub.postgres)
+        jest.spyOn(hub.postgres, 'query').mockImplementation(async (...args) => {
+            const result = await query(...args)
+            rows.push(...result.rows)
+            return result
+        })
+        return rows
+    }
+
+    const flowRows = (rows: Record<string, unknown>[], id: string): Record<string, unknown>[] =>
+        rows.filter((row) => row.id === id && 'actions' in row)
+
+    const hasPayload = (row: Record<string, unknown>): boolean =>
+        Object.entries(row).some(
+            ([column, value]) => !['id', 'row_version', 'unchanged'].includes(column) && value !== null
+        )
+
+    // Polls on performance.now(), because these tests freeze Date.now()
+    async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+        const deadline = performance.now() + 5_000
+        while (!(await condition())) {
+            if (performance.now() > deadline) {
+                throw new Error('Condition not met in time')
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+    }
+
+    async function publishReload(teamId: number, hogFlowIds: string[]): Promise<void> {
+        const heard = new Promise<void>((resolve) =>
+            hub.pubSub.on<{ teamId: number; hogFlowIds: string[] }>('reload-hog-flows', (message) => {
+                if (message.teamId === teamId && hogFlowIds.every((id) => message.hogFlowIds.includes(id))) {
+                    resolve()
+                }
+            })
+        )
+        await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId, hogFlowIds }))
+        await heard
+    }
+
     it('returns the hog flow', async () => {
         let items = await manager.getHogFlowsForTeam(teamId1)
         expect(items.map((item) => item.team_id)).toEqual([teamId1, teamId1])
@@ -78,7 +120,7 @@ describe('HogFlowManager', () => {
         expect(
             // The manager's queries are unordered, so sort before snapshotting.
             forSnapshot(
-                [...items].sort((a, b) => a.name.localeCompare(b.name)),
+                structuredClone(items).sort((a, b) => a.name.localeCompare(b.name)),
                 {
                     overrides: {
                         team_id: 'TEAM_ID',
@@ -96,8 +138,9 @@ describe('HogFlowManager', () => {
             'testKey'
         )
 
-        // This is normally dispatched by django
-        manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
+        const rows = recordRowsFromPostgres()
+
+        await publishReload(teamId1, [hogFlows[0].id, hogFlows[1].id])
 
         items = await manager.getHogFlowsForTeam(teamId1)
 
@@ -105,20 +148,28 @@ describe('HogFlowManager', () => {
             id: hogFlows[0].id,
             name: 'Test Hog Flow team 1 updated',
         })
+        expect(flowRows(rows, hogFlows[1].id).map(hasPayload)).toEqual([true])
     })
 
     describe('cache staleness bounds', () => {
         // Own timeout: the polling window below plus DB round-trips can exceed the suite's 2s default
         it('picks up an edit without a reload notification once the background refresh age passes', async () => {
             const baseNow = Date.now()
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET action_redirects = '{"removed-action": "exit"}', encrypted_inputs = $2 WHERE id = $1`,
+                [hogFlows[1].id, hub.encryptedFields.encrypt(JSON.stringify({}))],
+                'testKey'
+            )
             try {
                 let items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
+                const rows = recordRowsFromPostgres()
 
                 // Edit WITHOUT dispatching the reload notification - the missed-publish case
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
-                    `UPDATE posthog_hogflow SET name='Renamed without notification', updated_at = NOW() WHERE id = $1`,
+                    `UPDATE posthog_hogflow SET name='Renamed without notification' WHERE id = $1`,
                     [hogFlows[0].id],
                     'testKey'
                 )
@@ -136,12 +187,38 @@ describe('HogFlowManager', () => {
                 // The background refresh lands and the edit becomes visible - self-healed with no
                 // markForRefresh. Guards against reverting to the LazyLoader defaults (5 min
                 // blocking-only refresh), which would leave this stale until well past 60s.
-                await waitForExpect(async () => {
-                    const refreshed = await manager.getHogFlowsForTeam(teamId1)
-                    expect(refreshed.find((item) => item.id === hogFlows[0].id)?.name).toBe(
+                await until(
+                    async () =>
+                        (await manager.getHogFlowsForTeam(teamId1)).find((item) => item.id === hogFlows[0].id)?.name ===
                         'Renamed without notification'
-                    )
-                }, 1500)
+                )
+
+                await until(() => flowRows(rows, hogFlows[1].id).length > 0)
+                expect((await manager.getHogFlowsForTeam(teamId1)).map((item) => item.name).sort()).toEqual([
+                    'Renamed without notification',
+                    'Test Hog Flow team 1 - other',
+                ])
+                expect(flowRows(rows, hogFlows[0].id).map(hasPayload)).toEqual([true])
+                expect(flowRows(rows, hogFlows[1].id).map(hasPayload)).toEqual([false])
+            } finally {
+                jest.spyOn(Date, 'now').mockReturnValue(baseNow)
+            }
+        }, 10000)
+
+        it('reads a hot flow in full again once its last full read is ten minutes old', async () => {
+            const baseNow = Date.now()
+            const id = hogFlows[0].id
+            try {
+                const rows = recordRowsFromPostgres()
+                await manager.getHogFlows([id])
+                // A 55 s step passes the background refresh age with its jitter and stays under the hard cap
+                for (let step = 1; step <= 11; step++) {
+                    jest.spyOn(Date, 'now').mockReturnValue(baseNow + step * 55_000)
+                    const answered = flowRows(rows, id).length
+                    await manager.getHogFlows([id])
+                    await until(() => flowRows(rows, id).length > answered)
+                }
+                expect(flowRows(rows, id).map(hasPayload)).toEqual([true, ...Array(10).fill(false), true])
             } finally {
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow)
             }
@@ -314,6 +391,93 @@ describe('HogFlowManager', () => {
             expect(result[teamId2]).toContain(hogFlows[2].id)
         })
 
+        it('loads only the flows whose trigger type the caller asks for', async () => {
+            const internalEventFlow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withStatus('active')
+                    .withSimpleWorkflow({
+                        trigger: {
+                            type: 'internal-event',
+                            filters: { source: 'internal-events', events: [{ id: '$error_tracking_issue_created' }] },
+                        },
+                    })
+                    .build()
+            )
+
+            const ids = await manager.getHogFlowIdsForTeams([teamId1, teamId2], ['internal-event'])
+            expect(ids).toEqual({ [teamId1]: [internalEventFlow.id], [teamId2]: [] })
+
+            const flows = await manager.getHogFlowsForTeam(teamId1, ['internal-event'])
+            expect(flows.map((flow) => flow.id)).toEqual([internalEventFlow.id])
+
+            expect(await manager.getHogFlowIdsForTeams([teamId1])).toEqual({
+                [teamId1]: expect.arrayContaining([hogFlows[0].id, hogFlows[1].id, internalEventFlow.id]),
+            })
+        })
+
+        it('lists only the flows with a wait step or a conversion goal, and follows edits on reload', async () => {
+            const waitStep = {
+                type: 'wait_until_condition' as const,
+                config: { condition: { filters: null }, max_wait_duration: '5m' },
+            }
+            const withWait = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withWorkflow({
+                        actions: { trigger: { type: 'trigger', config: { type: 'batch' } }, wait: waitStep },
+                        edges: [],
+                    } as any)
+                    .build()
+            )
+            const insertWithConversion = async (conversion: object): Promise<HogFlow> =>
+                await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withConversion(conversion as HogFlow['conversion'])
+                        .build()
+                )
+            const propertyGoal = await insertWithConversion({ filters: [{ key: 'plan' }], bytecode: [] })
+            const eventGoal = await insertWithConversion({ events: [{ filters: {} }], bytecode: [] })
+            await insertWithConversion({ filters: [], events: [], bytecode: [] })
+
+            expect(await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1, teamId2])).toEqual({
+                [teamId1]: expect.arrayContaining([withWait.id, propertyGoal.id, eventGoal.id]),
+                [teamId2]: [],
+            })
+            expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toHaveLength(3)
+            const flows = await manager.getHogFlowsWithWaitOrConversionForTeams([teamId1])
+            expect(flows[teamId1].map((flow) => flow.id).sort()).toEqual(
+                [withWait.id, propertyGoal.id, eventGoal.id].sort()
+            )
+
+            const edited = {
+                ...hogFlows[0].actions[0],
+                id: 'wait',
+                type: 'wait_until_condition',
+                config: waitStep.config,
+            }
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = actions || $2::jsonb WHERE id = $1`,
+                [hogFlows[0].id, JSON.stringify([edited])],
+                'testKey'
+            )
+            await hub.pubSub.publish(
+                'reload-hog-flows',
+                JSON.stringify({ teamId: teamId1, hogFlowIds: [hogFlows[0].id] })
+            )
+
+            await waitForExpect(async () =>
+                expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toContain(
+                    hogFlows[0].id
+                )
+            )
+        })
+
         it('returns empty arrays for teams with no matching functions', async () => {
             const nonExistentTeamId = teamId2 + 1
             const result = await manager.getHogFlowIdsForTeams([nonExistentTeamId])
@@ -348,6 +512,93 @@ describe('HogFlowManager', () => {
             expect(result[teamId1]).toHaveLength(1)
             expect(result[teamId1]).not.toContain(hogFlows[0].id)
         })
+    })
+
+    describe('email design', () => {
+        const emailValue = {
+            to: { email: '{{ person.properties.email }}' },
+            subject: 'Hi',
+            html: '<p>Hi</p>',
+            text: 'Hi',
+        }
+        const design = { body: { rows: [{ cells: [1] }] } }
+
+        it.each([true, false])(
+            'with loadWithoutEmailDesign=%s, reads email steps with or without their design and leaves other inputs alone',
+            async (loadWithoutEmailDesign) => {
+                manager = new HogFlowManagerService(
+                    hub.postgres,
+                    hub.pubSub,
+                    hub.encryptedFields,
+                    loadWithoutEmailDesign
+                )
+                const flow = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withStatus('active')
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                                webhook: {
+                                    type: 'function',
+                                    config: {
+                                        template_id: 'template-webhook',
+                                        inputs: { body: { value: { design: 'customer value' } } },
+                                    },
+                                },
+                                email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue, design } } },
+                                    },
+                                },
+                                text_email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: ['not an object'] } },
+                                    },
+                                },
+                                sandbox: {
+                                    type: 'email_sandbox',
+                                    config: { inputs: { email: { value: { ...emailValue, design } } } },
+                                },
+                                exit: { type: 'exit', config: {} },
+                            },
+                            edges: [],
+                        } as any)
+                        .build()
+                )
+                const inputsOf = (loaded: HogFlow | null): unknown[] =>
+                    loaded!.actions.map((action) => (action.config as { inputs?: unknown }).inputs)
+                const emailInputs = {
+                    email: { value: loadWithoutEmailDesign ? emailValue : { ...emailValue, design } },
+                }
+                const expected = [
+                    undefined,
+                    { body: { value: { design: 'customer value' } } },
+                    emailInputs,
+                    { email: { value: ['not an object'] } },
+                    emailInputs,
+                    undefined,
+                ]
+
+                expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
+
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `UPDATE posthog_hogflow SET name = 'Renamed' WHERE id = $1`,
+                    [flow.id],
+                    'testKey'
+                )
+                await publishReload(teamId1, [flow.id])
+                const reloaded = await manager.getHogFlow(flow.id)
+                expect(reloaded?.name).toBe('Renamed')
+                expect(inputsOf(reloaded)).toEqual(expected)
+            }
+        )
     })
 
     describe('encrypted inputs', () => {

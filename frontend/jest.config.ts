@@ -86,9 +86,13 @@ function rootDirectories(): string[] {
     return [
         '<rootDir>/src',
         '<rootDir>/bin',
+        '<rootDir>/plugins',
         '<rootDir>/../products',
+        '<rootDir>/../packages/quill/packages/blocks/src',
         '<rootDir>/../packages/quill/packages/charts/src',
         '<rootDir>/../packages/quill/packages/components/src',
+        '<rootDir>/../packages/quill/packages/primitives/src',
+        '<rootDir>/../packages/quill/packages/quill/src',
         '<rootDir>/../packages/quill/packages/tokens/src',
         '<rootDir>/../packages/llm-normalizer/src',
         '<rootDir>/../common/esbuilder',
@@ -115,7 +119,7 @@ const config: Config = {
 
     moduleNameMapper: {
         '^kea$': '<rootDir>/src/test/keaTestModule.js',
-        '^.+\\.(css|less|scss|svg|png)$': '<rootDir>/src/test/mocks/styleMock.js',
+        '^.+\\.(css|less|scss|svg|png|mp3)$': '<rootDir>/src/test/mocks/styleMock.js',
         // @posthog/brand PNG subpaths resolve to .mjs modules that build a URL via
         // `new URL("./x.png", import.meta.url)` — import.meta is unavailable under Sucrase/CJS,
         // so mock them to the styleMock string instead of executing them.

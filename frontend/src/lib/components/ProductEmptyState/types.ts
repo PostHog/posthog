@@ -123,6 +123,7 @@ export interface ProductEmptyStateConfig {
      */
     hedgehogPlacement?: 'above' | 'beside'
     text: ProductEmptyStateTextByMode
+    WaitingForData?: ComponentType<{ onDocs: () => void }>
     /**
      * Install-command CTA. Omit for creation-first products (use `primaryAction`) or self-hosted-only flows.
      * One wizard covers every mode; pass a `ProductEmptyStateWizardByMode` map to show it in some only.
@@ -141,7 +142,7 @@ export interface ProductEmptyStateConfig {
      * Takes precedence over `primaryAction`. With `wizard` also set, the terminal card
      * stays the hero and this renders under the "or" divider.
      */
-    PrimaryAction?: ComponentType
+    PrimaryAction?: ComponentType<{ mode: ProductEmptyStateMode; preview: boolean }>
     /** Product-specific installation options below the primary setup action. */
     SetupActions?: ComponentType<{ mode: ProductEmptyStateMode; preview: boolean }>
     FooterActions?: ComponentType<{ children: ReactNode }>

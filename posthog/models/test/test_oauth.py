@@ -1,33 +1,55 @@
+import uuid
+import threading
+from collections.abc import Callable
 from datetime import timedelta
 
 import time_machine
+from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.db import DatabaseError, connection, transaction
+from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import Organization, User
+from posthog.accessible_teams import AccessibleTeams
+from posthog.models import Organization, PersonalAPIKey, User
 from posthog.models.oauth import (
     UNNORMALIZABLE_CIMD_URL,
     OAuthAccessToken,
     OAuthApplication,
     OAuthGrant,
     OAuthRefreshToken,
+    has_live_claude_chat_connector_oauth_access,
+    lock_oauth_connection,
+    login_with_live_oauth_connection,
     normalize_cimd_url,
+    oauth_connection_family,
     revoke_application_sessions,
     revoke_oauth_session,
     revoke_oauth_token_session,
 )
 from posthog.models.oauth_provisioning import UNLIMITED_OVERRIDE, ProvisioningConfig
+from posthog.personal_api_key_minting import mint_personal_api_key
+from posthog.session.backend import SessionStore
+from posthog.test.waiting import wait_until
 
 
 class TestOAuthModels(TestCase):
     def setUp(self):
         self.organization = Organization.objects.create(name="Test Org")
         self.user = User.objects.create(email="test@example.com")
+
+    def _mint_key(self, owner: User, provisioned_by: OAuthApplication | None = None) -> PersonalAPIKey:
+        return mint_personal_api_key(
+            owner,
+            label="Partner key",
+            scopes=["query:read"],
+            teams=AccessibleTeams.all_for(owner),
+            provisioned_by=provisioned_by,
+        ).key
 
     def _make_app(self, name: str, client_id: str, **overrides) -> OAuthApplication:
         return OAuthApplication.objects.create(
@@ -41,6 +63,33 @@ class TestOAuthModels(TestCase):
             algorithm="RS256",
             **overrides,
         )
+
+    @parameterized.expand(
+        [
+            ("claude_app", "https://claude.ai/oauth/mcp-oauth-client-metadata", False, True),
+            (
+                "claude_app_confidential",
+                "https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client",
+                False,
+                True,
+            ),
+            ("chatgpt_app_shared_with_codex", "https://chatgpt.com/oauth/kxnWncnkxM6t/client.json", False, False),
+            ("claude_code", "https://claude.ai/oauth/claude-code-client-metadata", False, False),
+            ("revoked_claude_app", "https://claude.ai/oauth/mcp-oauth-client-metadata", True, False),
+        ]
+    )
+    def test_has_live_claude_chat_connector_oauth_access(
+        self, name: str, client_id: str, revoked: bool, expected: bool
+    ):
+        app = self._make_app(f"Connector {name}", client_id)
+        OAuthRefreshToken.objects.create(
+            application=app,
+            user=self.user,
+            token=f"connector_refresh_{name}",
+            revoked=timezone.now() if revoked else None,
+        )
+
+        self.assertEqual(has_live_claude_chat_connector_oauth_access(self.user), expected)
 
     def test_oauth_application_scopes_defaults_to_empty_list(self):
         app = self._make_app("Scopes Default", "scopes_default_client")
@@ -507,12 +556,18 @@ class TestOAuthModels(TestCase):
             code_challenge_method="S256",
             expires=timezone.now() + timedelta(minutes=5),
         )
+        provisioned_key = self._mint_key(self.user, provisioned_by=app)
+        own_key = self._mint_key(self.user)
+        other_user_provisioned_key = self._mint_key(User.objects.create(email="other@example.com"), provisioned_by=app)
 
         revoke_oauth_session(access_token=access_token)
 
         self.assertEqual(OAuthAccessToken.objects.filter(user=self.user, application=app).count(), 0)
         self.assertEqual(OAuthGrant.objects.filter(user=self.user, application=app).count(), 0)
         self.assertFalse(OAuthRefreshToken.objects.filter(pk=refresh_token.pk).exists())
+        self.assertFalse(PersonalAPIKey.objects.filter(id=provisioned_key.id).exists())
+        self.assertTrue(PersonalAPIKey.objects.filter(id=own_key.id).exists())
+        self.assertTrue(PersonalAPIKey.objects.filter(id=other_user_provisioned_key.id).exists())
 
     def test_revoke_oauth_session_with_null_user_still_revokes_specific_token(self):
         app = OAuthApplication.objects.create(
@@ -646,6 +701,8 @@ class TestOAuthModels(TestCase):
         survivor = OAuthAccessToken.objects.create(
             application=other_app, user=self.user, token="at_survivor", expires=timezone.now() + timedelta(minutes=5)
         )
+        provisioned_key_ids = [self._mint_key(owner, provisioned_by=app).id for owner in (self.user, other_user)]
+        surviving_key_ids = [self._mint_key(self.user).id, self._mint_key(self.user, provisioned_by=other_app).id]
 
         revoke_application_sessions(app)
 
@@ -653,6 +710,8 @@ class TestOAuthModels(TestCase):
         self.assertEqual(OAuthGrant.objects.filter(application=app).count(), 0)
         self.assertEqual(OAuthRefreshToken.objects.filter(application=app, revoked__isnull=True).count(), 0)
         self.assertTrue(OAuthAccessToken.objects.filter(id=survivor.id).exists())
+        self.assertFalse(PersonalAPIKey.objects.filter(id__in=provisioned_key_ids).exists())
+        self.assertEqual(PersonalAPIKey.objects.filter(id__in=surviving_key_ids).count(), len(surviving_key_ids))
 
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
     def test_revoke_application_sessions_stamps_sessions_revoked_at(self):
@@ -665,6 +724,83 @@ class TestOAuthModels(TestCase):
         other_app.refresh_from_db()
         self.assertEqual(app.sessions_revoked_at, timezone.now())
         self.assertIsNone(other_app.sessions_revoked_at)
+
+    @parameterized.expand(
+        [
+            ("partner_switched_off", True, {"is_provisioning_partner": False}, None, True),
+            (
+                "partner_switched_off_with_update_fields",
+                True,
+                {"is_provisioning_partner": False},
+                ["is_provisioning_partner", "_provisioning_config"],
+                True,
+            ),
+            ("partner_switched_on", False, {"is_provisioning_partner": True}, None, False),
+            ("partner_renamed", True, {"name": "Renamed Partner"}, None, False),
+            ("non_partner_renamed", False, {"name": "Renamed App"}, None, False),
+            (
+                "flag_cleared_but_not_saved",
+                True,
+                {"is_provisioning_partner": False, "name": "Renamed"},
+                ["name"],
+                False,
+            ),
+        ]
+    )
+    def test_switching_a_partner_off_revokes_its_sessions(
+        self,
+        _name: str,
+        was_partner: bool,
+        changes: dict,
+        update_fields: list[str] | None,
+        expects_revoke: bool,
+    ) -> None:
+        app = self._make_app("Partner", "partner_client_id", is_provisioning_partner=was_partner)
+        access_token = OAuthAccessToken.objects.create(
+            application=app, user=self.user, token="partner_access", expires=timezone.now() + timedelta(minutes=5)
+        )
+        refresh_token = OAuthRefreshToken.objects.create(
+            application=app, user=self.user, token="partner_refresh", access_token=access_token
+        )
+
+        for field, value in changes.items():
+            setattr(app, field, value)
+        app.save(update_fields=update_fields)
+
+        refresh_token.refresh_from_db()
+        app.refresh_from_db()
+        self.assertEqual(OAuthAccessToken.objects.filter(pk=access_token.pk).exists(), not expects_revoke)
+        self.assertEqual(refresh_token.revoked is not None, expects_revoke)
+        self.assertEqual(app.sessions_revoked_at is not None, expects_revoke)
+
+    def test_a_stale_full_save_revokes_a_partner_switched_on_since_it_loaded(self) -> None:
+        app = self._make_app("Partner", "partner_client_id", is_provisioning_partner=False)
+        refresh_token = OAuthRefreshToken.objects.create(application=app, user=self.user, token="partner_refresh")
+        OAuthApplication.objects.filter(pk=app.pk).update(is_provisioning_partner=True)
+
+        app.name = "Renamed Partner"
+        app.save()
+
+        app.refresh_from_db()
+        refresh_token.refresh_from_db()
+        self.assertFalse(app.is_provisioning_partner)
+        self.assertIsNotNone(refresh_token.revoked)
+
+    def test_a_failed_revoke_keeps_the_partner_switched_on(self) -> None:
+        app = self._make_app("Partner", "partner_client_id", is_provisioning_partner=True)
+        refresh_token = OAuthRefreshToken.objects.create(application=app, user=self.user, token="partner_refresh")
+
+        app.is_provisioning_partner = False
+        with (
+            patch("posthog.models.oauth.revoke_application_sessions", side_effect=DatabaseError("statement timeout")),
+            self.assertRaises(DatabaseError),
+        ):
+            app.save(update_fields=["is_provisioning_partner"])
+
+        app.refresh_from_db()
+        refresh_token.refresh_from_db()
+        self.assertTrue(app.is_provisioning_partner)
+        self.assertIsNone(refresh_token.revoked)
 
 
 class TestCarriesProvisioningConfig(SimpleTestCase):
@@ -757,3 +893,123 @@ class TestNormalizeCimdUrl(SimpleTestCase):
     )
     def test_unparseable_url_returns_sentinel_instead_of_raising(self, _name, raw):
         self.assertEqual(normalize_cimd_url(raw), UNNORMALIZABLE_CIMD_URL)
+
+
+class TestOAuthConnectionLocks(TransactionTestCase):
+    def setUp(self) -> None:
+        self.organization = Organization.objects.create(name="Lock Org")
+        self.user = User.objects.create(email="locks@example.com")
+        self.app = OAuthApplication.objects.create(
+            name="Lock app",
+            client_id="lock_app",
+            client_secret="lock_app_secret",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            organization=self.organization,
+            algorithm="RS256",
+        )
+        self.access_token = OAuthAccessToken.objects.create(
+            application=self.app,
+            user=self.user,
+            token="pha_lock_test",
+            expires=timezone.now() + timedelta(hours=1),
+            scope="query:read",
+        )
+        self.refresh_token = OAuthRefreshToken.objects.create(
+            application=self.app,
+            user=self.user,
+            token="phr_lock_test",
+            access_token=self.access_token,
+            token_family=uuid.uuid4(),
+        )
+
+    def _race(
+        self, before: Callable[[], object], after: Callable[[object], None], contender: Callable[[], object]
+    ) -> object:
+        """Runs `contender` while another connection sits between `before` and `after` in one open transaction."""
+        held, release = threading.Event(), threading.Event()
+        contender_pid: list[int] = []
+        results: list[object] = []
+        errors: dict[str, BaseException] = {}
+
+        def hold() -> None:
+            try:
+                with transaction.atomic():
+                    state = before()
+                    held.set()
+                    release.wait(timeout=10)
+                    after(state)
+            except Exception as error:
+                errors["holder"] = error
+            finally:
+                held.set()
+                connection.close()
+
+        def contend() -> None:
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    contender_pid.append(cursor.fetchone()[0])
+                results.append(contender())
+            except Exception as error:
+                errors["contender"] = error
+            finally:
+                connection.close()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(timeout=10)
+        racer = threading.Thread(target=contend)
+        racer.start()
+        wait_until(lambda: not racer.is_alive() or self._waits_on_a_lock(contender_pid))
+        release.set()
+        holder.join(timeout=10)
+        racer.join(timeout=10)
+        for side, error in errors.items():
+            raise AssertionError(f"the {side} thread failed") from error
+        return results[0]
+
+    def _waits_on_a_lock(self, pids: list[int]) -> bool:
+        if not pids:
+            return False
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid = %s AND NOT granted)", [pids[0]])
+            return bool(cursor.fetchone()[0])
+
+    def test_deep_link_login_waits_for_an_app_wide_revoke(self) -> None:
+        request = RequestFactory().get("/")
+        request.session = SessionStore()
+
+        logged_in = self._race(
+            before=lambda: revoke_application_sessions(self.app),
+            after=lambda _state: None,
+            contender=lambda: login_with_live_oauth_connection(
+                request, self.user, self.app.id, self.refresh_token.token_family
+            ),
+        )
+
+        assert logged_in is False
+
+    def test_family_for_a_link_waits_for_a_refresh_in_flight(self) -> None:
+        OAuthRefreshToken.objects.filter(pk=self.refresh_token.pk).update(token_family=None)
+
+        def read_the_token_to_rotate() -> OAuthRefreshToken:
+            lock_oauth_connection(user_id=self.user.id, application_id=self.app.id)
+            return OAuthRefreshToken.objects.get(pk=self.refresh_token.pk)
+
+        def rotate(old: object) -> None:
+            assert isinstance(old, OAuthRefreshToken)
+            OAuthRefreshToken.objects.filter(pk=old.pk).update(revoked=timezone.now(), access_token=None)
+            OAuthAccessToken.objects.filter(pk=self.access_token.pk).delete()
+            OAuthRefreshToken.objects.create(
+                application=self.app, user=self.user, token="phr_rotated", token_family=old.token_family
+            )
+
+        family = self._race(
+            before=read_the_token_to_rotate,
+            after=rotate,
+            contender=lambda: oauth_connection_family(self.access_token),
+        )
+
+        assert family is None or OAuthRefreshToken.objects.filter(token_family=family, revoked__isnull=True).exists()

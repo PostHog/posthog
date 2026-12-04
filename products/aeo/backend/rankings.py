@@ -6,40 +6,53 @@ most, minus the review sites, forums and social networks that answers cite for e
 
 from __future__ import annotations
 
-import re
+import uuid
 import datetime as dt
 from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from django.db import connection
 from django.db.models import Count, Q, QuerySet
-from django.utils import timezone
 
 import tldextract
 
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
-from products.aeo.backend.brand import brand_names, brand_regex
+from products.aeo.backend import run_stats
+from products.aeo.backend.brand import brand_names
 from products.aeo.backend.facade.contracts import (
     MAX_RANKED_COMPETITORS,
     MAX_RANKED_DOMAINS,
     MAX_RANKED_PAGES,
     BrandKind,
+    BrandNotFoundError,
     BrandStatus,
     CheckMode,
     PromptSetRankings,
+    PromptSetTopicBrandPrompts,
     RankedBrand,
     RankedBrandDay,
     RankedDomain,
     RankedPage,
+    RankedTopicBrand,
+    TopicBrandPrompt,
 )
-from products.aeo.backend.models import AEOBrand, AEOCitationCheck
-from products.aeo.backend.scope import SCOPE_SQL, CheckScope, scope_filter, scope_sql_params
+from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
+from products.aeo.backend.page_urls import page_url_sql
+from products.aeo.backend.scope import (
+    NAMED_SCOPE_SQL,
+    SCOPE_SQL,
+    CheckScope,
+    named_scope_sql_params,
+    scope_filter,
+    scope_sql_params,
+)
+from products.aeo.backend.sentiment import SENTIMENT_LABELS
+from products.aeo.backend.window import CheckWindow
 
 # Registrable names of sites answers cite whatever the brand, so they are never a competitor.
 NON_BRAND_NAMES = frozenset(
@@ -49,80 +62,143 @@ NON_BRAND_NAMES = frozenset(
 
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 
-# One row per brand and day: answered checks that day, and how many of them named the brand. An
-# answer names a brand when its text has the brand's name as a word, or it cites a host on the brand's
-# registrable domain; for the project's own brand any cited answer also counts, as in the mention rate.
+# One row per ranked brand and day: answered checks that day, and how many of them named or cited the brand,
+# from the stored brand rows. A ranked brand stands for one or more catalog brands: the project's own brands
+# rank together as the target. Both tables are narrowed by team and time, so the answer text and the wide
+# check rows are never loaded.
 _BRAND_DAYS_SQL = f"""
-    SELECT brand.domain, (check_row.created_at AT TIME ZONE %s)::date AS day, count(*),
-        count(*) FILTER (
-            WHERE check_row.answer_text ~* brand.pattern
-                OR (brand.is_target AND check_row.cited)
-                OR (
-                    jsonb_typeof(check_row.top_cited_domains) = 'array'
-                    AND EXISTS (
-                        SELECT 1 FROM jsonb_array_elements_text(check_row.top_cited_domains) AS host
-                        WHERE host = brand.domain OR right(host, length(brand.domain) + 1) = '.' || brand.domain
-                    )
-                )
-        )
-    FROM posthog_aeo_citation_check AS check_row
-    CROSS JOIN unnest(%s::text[], %s::text[], %s::bool[]) AS brand(domain, pattern, is_target)
-    WHERE check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s AND check_row.check_failed = false
-        AND check_row.mode = 'web_search'
-        AND {SCOPE_SQL}
-    GROUP BY brand.domain, day
+    WITH answered AS MATERIALIZED (
+        SELECT check_row.id, check_row.cited, (check_row.created_at AT TIME ZONE %(timezone)s)::date AS day
+        FROM posthog_aeo_citation_check AS check_row
+        WHERE check_row.team_id = %(team_id)s AND check_row.created_at >= %(since)s
+            AND check_row.created_at < %(until)s AND check_row.check_failed = false
+            AND check_row.mode = 'web_search'
+            AND {NAMED_SCOPE_SQL}
+    ),
+    days AS (
+        SELECT day, count(*) AS answers FROM answered GROUP BY day
+    ),
+    mentioning AS (
+        SELECT mention.domain, answered.day, count(DISTINCT answered.id) AS answers
+        FROM (
+            SELECT ranked.domain, check_brand.citation_check_id AS id
+            FROM posthog_aeo_check_brand AS check_brand
+            JOIN unnest(%(brand_ids)s::uuid[], %(brand_domains)s::text[]) AS ranked(brand_id, domain)
+                ON ranked.brand_id = check_brand.brand_id
+            WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
+                AND check_brand.created_at < %(until)s AND (check_brand.mentioned OR check_brand.cited)
+            UNION ALL
+            -- The check keeps only its first cited hosts, but its cited flag saw them all, so it also
+            -- counts the target for a citation past the stored hosts.
+            SELECT %(target_domain)s::text, answered.id FROM answered
+            WHERE answered.cited AND %(target_domain)s::text IS NOT NULL
+        ) AS mention
+        JOIN answered ON answered.id = mention.id
+        GROUP BY mention.domain, answered.day
+    )
+    SELECT ranked.domain, days.day, days.answers, coalesce(mentioning.answers, 0)
+    FROM days
+    CROSS JOIN unnest(%(domains)s::text[]) AS ranked(domain)
+    LEFT JOIN mentioning ON mentioning.domain = ranked.domain AND mentioning.day = days.day
 """
 
-# A JSON field that is not a list reads as an empty one, so one malformed row can't fail the query.
-_CITED_HOSTS_SQL = f"""
-    SELECT DISTINCT lower(host)
-    FROM posthog_aeo_citation_check AS check_row,
-        jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(check_row.top_cited_domains) = 'array' THEN check_row.top_cited_domains ELSE '[]'::jsonb END
-        ) AS host
-    WHERE check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s AND check_row.check_failed = false
-        AND check_row.mode = 'web_search'
+# One row per topic and prompt with its answered checks, and one per topic, prompt and ranked brand with the answers
+# that named or cited the brand and the brand's mention order in them. A brand's place in an answer counts only the
+# ranked brands its text names, by first mention, so 1 means it was named before every other ranked brand. Topics
+# that differ only in letter case are one topic, labeled by the spelling that sorts first by code point.
+_TOPIC_BRANDS_SQL = f"""
+    WITH answered AS MATERIALIZED (
+        SELECT check_row.id, check_row.prompt_id, check_row.prompt_topic, check_row.cited
+        FROM posthog_aeo_citation_check AS check_row
+        WHERE check_row.team_id = %(team_id)s AND check_row.created_at >= %(since)s
+            AND check_row.created_at < %(until)s AND check_row.check_failed = false
+            AND check_row.mode = 'web_search'
+            AND {NAMED_SCOPE_SQL}
+    ),
+    visible AS (
+        SELECT mention.domain, mention.id, min(mention.first_position) AS first_position
+        FROM (
+            SELECT ranked.domain, check_brand.citation_check_id AS id, check_brand.first_position
+            FROM posthog_aeo_check_brand AS check_brand
+            JOIN unnest(%(brand_ids)s::uuid[], %(brand_domains)s::text[]) AS ranked(brand_id, domain)
+                ON ranked.brand_id = check_brand.brand_id
+            WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
+                AND check_brand.created_at < %(until)s AND (check_brand.mentioned OR check_brand.cited)
+            UNION ALL
+            -- As in the brand days: the check's cited flag saw citations past its stored hosts.
+            SELECT %(target_domain)s::text, answered.id, NULL FROM answered
+            WHERE answered.cited AND %(target_domain)s::text IS NOT NULL
+        ) AS mention
+        JOIN answered ON answered.id = mention.id
+        GROUP BY mention.domain, mention.id
+    ),
+    placed AS (
+        SELECT domain, id,
+            CASE WHEN first_position IS NOT NULL
+                THEN rank() OVER (PARTITION BY id, first_position IS NULL ORDER BY first_position)
+            END AS place
+        FROM visible
+    )
+    SELECT lower(answered.prompt_topic), min(answered.prompt_topic COLLATE "C"), answered.prompt_id,
+        placed.domain, GROUPING(placed.domain) = 1, count(DISTINCT answered.id),
+        coalesce(sum(placed.place), 0), count(placed.place)
+    FROM answered
+    LEFT JOIN placed ON placed.id = answered.id
+    GROUP BY GROUPING SETS (
+        (lower(answered.prompt_topic), answered.prompt_id),
+        (lower(answered.prompt_topic), answered.prompt_id, placed.domain)
+    )
+"""
+
+# The cited URL rows of the answered checks in a window and scope. Both tables are narrowed by team and
+# time, so each side is read from its own window index and the wide check rows are never loaded.
+_CITED_FROM_SQL = f"""
+    FROM posthog_aeo_check_citation AS citation
+    JOIN posthog_aeo_citation_check AS check_row ON check_row.id = citation.citation_check_id
+    WHERE citation.team_id = %s AND citation.created_at >= %s AND citation.created_at < %s
+        AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s
+        AND check_row.check_failed = false AND check_row.mode = 'web_search'
         AND {SCOPE_SQL}
 """
-# The host to registrable domain mapping arrives as two parallel arrays.
+# Each answer has one row flagged as its first citation of a domain or a URL, so counting flagged rows
+# counts answers without sorting the rows. A row written before the flags existed has none until the
+# facts backfill sets them, so those rows are counted by distinct check in a second branch, which is
+# empty once the backfill ran.
 _DOMAIN_ANSWERS_SQL = f"""
-    SELECT mapping.domain, count(DISTINCT check_row.id)
-    FROM unnest(%s::text[], %s::text[]) AS mapping(host, domain),
-        posthog_aeo_citation_check AS check_row,
-        jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(check_row.top_cited_domains) = 'array' THEN check_row.top_cited_domains ELSE '[]'::jsonb END
-        ) AS cited_host
-    WHERE lower(cited_host) = mapping.host
-        AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s AND check_row.check_failed = false
-        AND check_row.mode = 'web_search'
-        AND {SCOPE_SQL}
-    GROUP BY mapping.domain
+    SELECT domain, sum(answers)::bigint FROM (
+        SELECT citation.domain, count(*) AS answers
+        {_CITED_FROM_SQL}
+            AND citation.first_of_domain
+        GROUP BY citation.domain
+        UNION ALL
+        SELECT citation.domain, count(DISTINCT citation.citation_check_id)
+        {_CITED_FROM_SQL}
+            AND citation.first_of_domain IS NULL AND citation.domain <> ''
+        GROUP BY citation.domain
+    ) AS cited
+    GROUP BY domain
 """
-# URLs per host never overlap, so a domain's distinct URLs are the sum over its hosts.
 _DOMAIN_URLS_SQL = f"""
-    SELECT mapping.domain, count(DISTINCT url)
-    FROM unnest(%s::text[], %s::text[]) AS mapping(host, domain),
-        posthog_aeo_citation_check AS check_row,
-        jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(check_row.cited_urls) = 'array' THEN check_row.cited_urls ELSE '[]'::jsonb END
-        ) AS url
-    WHERE lower(substring(url from '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/?#]*@)?([^/:?#]+)')) = mapping.host
-        AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s AND check_row.check_failed = false
-        AND check_row.mode = 'web_search'
-        AND {SCOPE_SQL}
-    GROUP BY mapping.domain
+    SELECT citation.domain, count(DISTINCT {page_url_sql("citation.url")})
+    {_CITED_FROM_SQL}
+        AND citation.domain = ANY(%s) AND citation.url <> ''
+    GROUP BY citation.domain
 """
+# A URL without a host has no domain to rank under, and a host cited after the stored URLs has no URL.
 _PAGES_SQL = f"""
-    SELECT url, count(DISTINCT check_row.id)
-    FROM posthog_aeo_citation_check AS check_row,
-        jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(check_row.cited_urls) = 'array' THEN check_row.cited_urls ELSE '[]'::jsonb END
-        ) AS url
-    WHERE url <> '' AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s AND check_row.check_failed = false
-        AND check_row.mode = 'web_search'
-        AND {SCOPE_SQL}
-    GROUP BY url
-    ORDER BY count(DISTINCT check_row.id) DESC, url
+    SELECT page, domain, sum(answers)::bigint AS answers FROM (
+        SELECT {page_url_sql("citation.url")} AS page, citation.domain, count(*) AS answers
+        {_CITED_FROM_SQL}
+            AND citation.first_of_url AND citation.domain <> ''
+        GROUP BY 1, citation.domain
+        UNION ALL
+        SELECT {page_url_sql("citation.url")} AS page, citation.domain, count(DISTINCT citation.citation_check_id)
+        {_CITED_FROM_SQL}
+            AND citation.first_of_url IS NULL AND citation.domain <> '' AND citation.url <> ''
+        GROUP BY 1, citation.domain
+    ) AS cited
+    GROUP BY page, domain
+    ORDER BY answers DESC, page
     LIMIT %s
 """
 
@@ -134,58 +210,77 @@ def registrable_domain(host: str) -> str:
 
 
 def get_rankings(
-    team_id: int, *, target_domains: list[str], timezone_name: str, days: int, scope: CheckScope
+    team_id: int, *, target_domains: list[str], timezone_name: str, window: CheckWindow, scope: CheckScope
 ) -> PromptSetRankings:
-    tz = ZoneInfo(timezone_name)
-    window_to = timezone.now().astimezone(tz).date()
-    window_from = window_to - dt.timedelta(days=days - 1)
-    window_start = dt.datetime.combine(window_from, dt.time.min, tzinfo=tz)
-    previous_start = window_start - dt.timedelta(days=days)
-
-    # Every read stops at the same instant, so a check written mid-request can't make the counts disagree.
-    until = timezone.now()
+    window_from, window_to = window.window_from, window.window_to
+    window_start, previous_start, until = window.start, window.previous_start, window.until
     answered = AEOCitationCheck.objects.for_team(team_id).filter(
-        scope_filter(scope, target_domains),
+        scope_filter(scope),
         created_at__gte=window_start,
         created_at__lt=until,
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    answers = answered.count()
+    # The run stats have no prompt, so a read of the current prompts only counts the checks.
+    use_stats = not scope.current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
+    answers = (
+        sum(
+            row["checks"] - row["failed"]
+            for row in run_stats.check_slices(team_id, scope=scope, since=window_from, until=window_to)
+        )
+        if use_stats
+        else answered.count()
+    )
 
     # A target like docs.example.com stands for the whole example.com brand.
     targets = {registrable_domain(domain.lower()) for domain in target_domains}
-    scope_params = scope_sql_params(scope, target_domains)
+    scope_params = scope_sql_params(scope)
     citations = _Citations(
         resolve_effective_team_id(team_id), since=window_start, until=until, scope_params=scope_params
     )
     ranked_domains = citations.ranked_domains()
-    # Competitors a person confirmed in the brand catalog win; until there are any, derive them from citations.
-    # Our own domains always rank as the target, even when someone labeled one a competitor.
+    # Competitors a person confirmed in the brand catalog win, then the ones setup suggested; until there are any,
+    # derive them from citations. Our own domains always rank as the target, even when someone labeled one a competitor.
     confirmed = {
-        domain: aliases for domain, aliases in _confirmed_competitors(team_id).items() if domain not in targets
+        domain: name
+        for domain, name in _catalog_competitors(team_id, BrandStatus.CONFIRMED).items()
+        if domain not in targets
     }
-    competitors = list(confirmed) or _competitors(
-        ranked_domains, targets, brand_names(target_domains), catalog_excluded=_catalog_exclusions(team_id)
+    named = confirmed or {
+        domain: name
+        for domain, name in _catalog_competitors(team_id, BrandStatus.SUGGESTED).items()
+        if domain not in targets
+    }
+    catalog_ids = _catalog_brand_ids(team_id)
+    # Each competitor ranks by its catalog brand, so a domain the catalog does not have yet waits for the sync.
+    competitors = list(named) or _competitors(
+        [(domain, count) for domain, count in ranked_domains if domain in catalog_ids],
+        targets,
+        brand_names(target_domains),
+        catalog_excluded=_catalog_exclusions(team_id),
     )
-    names = {domain: confirmed[domain][0] if domain in confirmed else _brand_name(domain) for domain in competitors}
+    names = {domain: named[domain] if domain in named else _brand_name(domain) for domain in competitors}
     top_domains = ranked_domains[:MAX_RANKED_DOMAINS]
     domain_urls = citations.urls_per_domain([domain for domain, _ in top_domains])
     target_domain = registrable_domain(target_domains[0].lower()) if target_domains else None
-    brands = ([(target_domain, brand_regex(target_domains), True)] if target_domain else []) + [
-        (domain, word_pattern(confirmed[domain] if domain in confirmed else (_brand_name(domain),)), False)
-        for domain in competitors
+    # Every own brand ranks as the one target, whatever domain it is on.
+    own_ids = tuple(catalog_ids[domain] for domain in target_domains if domain in catalog_ids)
+    brands = ([(target_domain, own_ids, True)] if target_domain else []) + [
+        (domain, (catalog_ids[domain],), False) for domain in competitors if domain in catalog_ids
     ]
-    brand_days = _brand_days(
+    brand_days = (_brand_days_from_run_stats if use_stats else _brand_days)(
         team_id,
-        brands=[brand for brand in brands if brand[1]],
+        brands=brands,
         timezone_name=timezone_name,
         since=previous_start,
         until=until,
         window_from=window_from,
-        scope_params=scope_params,
+        scope=scope,
     )
     positive_share = _positive_share(answered) if target_domain else None
+    brand_positive_shares = _brand_positive_shares(
+        team_id, answered, [ids[0] for _, ids, is_target in brands if not is_target]
+    )
 
     ranked_brands = sorted(
         (
@@ -193,18 +288,23 @@ def get_rankings(
                 domain=domain,
                 name=", ".join(brand_names(target_domains)) if is_target else names[domain],
                 is_target=is_target,
+                brand_id=str(ids[0]) if ids else None,
                 answers_mentioning=brand_days.current[domain][1],
                 visibility=_share(*brand_days.current[domain]),
-                previous_visibility=_share(*brand_days.previous[domain]),
-                positive_share=positive_share if is_target else None,
+                previous_visibility=comparable_previous_share(brand_days.current[domain], brand_days.previous[domain]),
+                positive_share=positive_share if is_target else brand_positive_shares.get(ids[0]),
             )
-            for domain, _, is_target in brands
+            for domain, ids, is_target in brands
         ),
         key=lambda brand: (-(brand.visibility or 0), brand.domain),
     )
+    topic_brands = _topic_brands(
+        _topic_prompt_brands(team_id, brands=brands, since=window_start, until=until, scope=scope),
+        [domain for domain, _, _ in brands],
+    )
     return PromptSetRankings(
         competitors_confirmed=bool(confirmed),
-        days=days,
+        days=window.days,
         window_from=window_from,
         window_to=window_to,
         branded=scope.segment,
@@ -220,7 +320,8 @@ def get_rankings(
                 share_of_answers=count / answers if answers else 0.0,
                 urls=domain_urls.get(domain, 0),
                 is_target=domain in targets,
-                is_competitor=domain in competitors,
+                # Only a competitor in the catalog is labeled one. Brands the fallback ranks are only mentioned.
+                is_competitor=domain in named,
             )
             for domain, count in top_domains
         ),
@@ -233,6 +334,171 @@ def get_rankings(
             )
             for page in citations.top_pages()
         ),
+        topic_brands=topic_brands,
+    )
+
+
+def get_topic_brand_prompts(
+    team_id: int,
+    *,
+    rankings: PromptSetRankings,
+    target_domains: list[str],
+    domain: str,
+    window: CheckWindow,
+    scope: CheckScope,
+) -> PromptSetTopicBrandPrompts:
+    """The prompts of `scope.topic` with the project's visibility and mention order next to one brand of
+    `rankings`, so a place counts the same brands ahead as the rankings' topic matrix. Raises
+    BrandNotFoundError when `domain` is not one of the ranked brands."""
+    ranked = next((brand for brand in rankings.brands if brand.domain == domain), None)
+    if ranked is None or scope.topic is None:
+        raise BrandNotFoundError(domain)
+    catalog_ids = _catalog_brand_ids(team_id)
+    own_ids = tuple(catalog_ids[own] for own in target_domains if own in catalog_ids)
+    brands = [
+        (brand.domain, own_ids if brand.is_target else (catalog_ids[brand.domain],), brand.is_target)
+        for brand in rankings.brands
+        if brand.is_target or brand.domain in catalog_ids
+    ]
+    target_domain = next((brand.domain for brand in rankings.brands if brand.is_target), None)
+    rows = _topic_prompt_brands(team_id, brands=brands, since=window.start, until=window.until, scope=scope)
+    answers: dict[str, int] = {}
+    counts: defaultdict[tuple[str, str], _PlaceCounts] = defaultdict(_PlaceCounts)
+    for row in rows:
+        if row.domain is None:
+            answers[row.prompt_id] = answers.get(row.prompt_id, 0) + row.answers
+        else:
+            counts[(row.prompt_id, row.domain)].add(row)
+    texts = dict(AEOPrompt.objects.for_team(team_id).filter(id__in=list(answers)).values_list("id", "prompt"))
+
+    def prompt(prompt_id: str) -> TopicBrandPrompt:
+        target = counts[(prompt_id, target_domain)] if target_domain else _PlaceCounts()
+        brand = counts[(prompt_id, domain)]
+        total = answers[prompt_id]
+        return TopicBrandPrompt(
+            prompt_id=prompt_id,
+            prompt=texts.get(uuid.UUID(prompt_id), ""),
+            answers=total,
+            target_answers_mentioning=target.mentioning,
+            target_visibility=_share(total, target.mentioning),
+            target_average_place=target.average(),
+            brand_answers_mentioning=brand.mentioning,
+            brand_visibility=_share(total, brand.mentioning),
+            brand_average_place=brand.average(),
+        )
+
+    prompts = sorted(
+        (prompt(prompt_id) for prompt_id in answers),
+        key=lambda row: (-(row.brand_visibility or 0), -(row.target_visibility or 0), row.prompt, row.prompt_id),
+    )
+    return PromptSetTopicBrandPrompts(
+        days=window.days,
+        window_from=window.window_from,
+        window_to=window.window_to,
+        branded=scope.segment,
+        engine=scope.engine,
+        topic=scope.topic,
+        domain=domain,
+        name=ranked.name,
+        is_target=ranked.is_target,
+        prompts=tuple(prompts),
+    )
+
+
+@frozen
+class _TopicPromptBrand:
+    """Counts for one topic and prompt: every answer when `domain` is None, else the answers naming or citing it."""
+
+    topic_key: str
+    label: str
+    prompt_id: str
+    domain: str | None
+    answers: int
+    place_sum: int
+    answers_placed: int
+
+
+class _PlaceCounts:
+    def __init__(self) -> None:
+        self.mentioning = 0
+        self.place_sum = 0
+        self.placed = 0
+
+    def add(self, row: _TopicPromptBrand) -> None:
+        self.mentioning += row.answers
+        self.place_sum += row.place_sum
+        self.placed += row.answers_placed
+
+    def average(self) -> float | None:
+        return self.place_sum / self.placed if self.placed else None
+
+
+def _topic_prompt_brands(
+    team_id: int,
+    *,
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
+    since: dt.datetime,
+    until: dt.datetime,
+    scope: CheckScope,
+) -> list[_TopicPromptBrand]:
+    if not brands:
+        return []
+    pairs = [(brand_id, domain) for domain, brand_ids, _ in brands for brand_id in brand_ids]
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _TOPIC_BRANDS_SQL,
+            {
+                "team_id": resolve_effective_team_id(team_id),
+                "since": since,
+                "until": until,
+                "brand_ids": [brand_id for brand_id, _ in pairs],
+                "brand_domains": [domain for _, domain in pairs],
+                "target_domain": next((domain for domain, _, is_target in brands if is_target), None),
+                **named_scope_sql_params(scope),
+            },
+        )
+        rows = cursor.fetchall()
+    return [
+        _TopicPromptBrand(
+            topic_key=topic_key,
+            label=label,
+            prompt_id=str(prompt_id),
+            domain=None if all_answers else domain,
+            answers=answers,
+            place_sum=int(place_sum),
+            answers_placed=placed,
+        )
+        for topic_key, label, prompt_id, domain, all_answers, answers, place_sum, placed in rows
+        # The brand grouping also has a row for the answers that named no ranked brand.
+        if all_answers or domain is not None
+    ]
+
+
+def _topic_brands(rows: list[_TopicPromptBrand], domains: list[str]) -> tuple[RankedTopicBrand, ...]:
+    """Every topic with a cell for every ranked brand, so a brand an answer never names reads as 0%."""
+    answers: dict[str, int] = defaultdict(int)
+    labels: dict[str, str] = {}
+    counts: defaultdict[tuple[str, str], _PlaceCounts] = defaultdict(_PlaceCounts)
+    for row in rows:
+        labels[row.topic_key] = min(labels.get(row.topic_key, row.label), row.label)
+        if row.domain is None:
+            answers[row.topic_key] += row.answers
+        else:
+            counts[(row.topic_key, row.domain)].add(row)
+    # Prompts without a topic go last, because their row is the rest and not a topic to compare.
+    topic_keys = sorted(answers, key=lambda key: (key == "", key))
+    return tuple(
+        RankedTopicBrand(
+            topic=labels[key],
+            domain=domain,
+            answers=answers[key],
+            answers_mentioning=counts[(key, domain)].mentioning,
+            visibility=_share(answers[key], counts[(key, domain)].mentioning),
+            answers_placed=counts[(key, domain)].placed,
+            average_place=counts[(key, domain)].average(),
+        )
+        for key in topic_keys
+        for domain in domains
     )
 
 
@@ -254,71 +520,45 @@ class _BrandDays:
 
 class _Citations:
     """Cited registrable domains and pages across the answered checks in a window, counted in Postgres
-    once per answer. Python only maps the distinct cited hosts to registrable domains, which needs the
-    public suffix list."""
+    once per answer from the stored cited URL rows and their first-citation flags."""
 
-    def __init__(self, team_id: int, *, since: dt.datetime, until: dt.datetime, scope_params: list[str | None]) -> None:
-        self._params: list[Any] = [team_id, since, until, *scope_params]
-        with connection.cursor() as cursor:
-            cursor.execute(_CITED_HOSTS_SQL, self._params)
-            hosts = [host for (host,) in cursor.fetchall() if host]
-        self._host_domains = {host: registrable_domain(host) for host in hosts}
+    def __init__(
+        self, team_id: int, *, since: dt.datetime, until: dt.datetime, scope_params: list[str | bool | None]
+    ) -> None:
+        self._params: list[Any] = [team_id, since, until, team_id, since, until, *scope_params]
 
     def ranked_domains(self) -> list[tuple[str, int]]:
         """Every cited registrable domain with the answers that cited it, most cited first."""
-        if not self._host_domains:
-            return []
         with connection.cursor() as cursor:
-            cursor.execute(_DOMAIN_ANSWERS_SQL, [*self._mapping(self._host_domains), *self._params])
-            return _ranked(dict(cursor.fetchall()), len(self._host_domains))
+            cursor.execute(_DOMAIN_ANSWERS_SQL, [*self._params, *self._params])
+            counts = dict(cursor.fetchall())
+        return _ranked(counts, len(counts))
 
     def urls_per_domain(self, domains: list[str]) -> dict[str, int]:
-        mapping = {host: domain for host, domain in self._host_domains.items() if domain in set(domains)}
-        if not mapping:
+        if not domains:
             return {}
         with connection.cursor() as cursor:
-            cursor.execute(_DOMAIN_URLS_SQL, [*self._mapping(mapping), *self._params])
+            cursor.execute(_DOMAIN_URLS_SQL, [*self._params, domains])
             return dict(cursor.fetchall())
 
     def top_pages(self) -> list[_CitedPage]:
-        """The most cited pages. URLs that don't parse are skipped, so the query reads a few extra rows
-        to fill the list."""
         with connection.cursor() as cursor:
-            cursor.execute(_PAGES_SQL, [*self._params, MAX_RANKED_PAGES * 2])
-            rows = cursor.fetchall()
-        pages: list[_CitedPage] = []
-        for url, count in rows:
-            try:
-                host = (urlparse(url).hostname or "").lower()
-            except ValueError:
-                continue
-            if host and len(pages) < MAX_RANKED_PAGES:
-                pages.append(_CitedPage(url=url, domain=registrable_domain(host), answers=count))
-        return pages
-
-    @staticmethod
-    def _mapping(host_domains: dict[str, str]) -> list[list[str]]:
-        return [list(host_domains.keys()), list(host_domains.values())]
+            cursor.execute(_PAGES_SQL, [*self._params, *self._params, MAX_RANKED_PAGES])
+            return [_CitedPage(url=url, domain=domain, answers=count) for url, domain, count in cursor.fetchall()]
 
 
-def _confirmed_competitors(team_id: int) -> dict[str, tuple[str, ...]]:
-    """Confirmed competitors from the brand catalog, by domain, each with its name first and then its aliases."""
+def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
     rows = (
         AEOBrand.objects.for_team(team_id)
-        .filter(kind=BrandKind.COMPETITOR.value, status=BrandStatus.CONFIRMED.value)
+        .filter(kind=BrandKind.COMPETITOR.value, status=status.value)
         .order_by("domain")
-        .values_list("domain", "name", "aliases")[:MAX_RANKED_COMPETITORS]
+        .values_list("domain", "name")[:MAX_RANKED_COMPETITORS]
     )
-    return {
-        domain: (name, *(alias for alias in (aliases or []) if isinstance(alias, str) and alias.strip()))
-        for domain, name, aliases in rows
-    }
+    return dict(rows)
 
 
-def word_pattern(names: tuple[str, ...]) -> str:
-    """Postgres regex (for `~*`) matching any of the names as whole words. The boundaries are any non-word
-    character or the text's ends, so a name that ends in punctuation (`Yahoo!`) still matches."""
-    return r"(^|\W)(" + "|".join(re.escape(name.strip().lower()) for name in names if name.strip()) + r")(\W|$)"
+def _catalog_brand_ids(team_id: int) -> dict[str, uuid.UUID]:
+    return dict(AEOBrand.objects.for_team(team_id).values_list("domain", "id"))
 
 
 def _catalog_exclusions(team_id: int) -> set[str]:
@@ -351,34 +591,41 @@ def _competitors(
 def _brand_days(
     team_id: int,
     *,
-    brands: list[tuple[str, str | None, bool]],
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
     timezone_name: str,
     since: dt.datetime,
     until: dt.datetime,
     window_from: dt.date,
-    scope_params: list[str | None],
+    scope: CheckScope,
 ) -> _BrandDays:
     current: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     previous: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     if not brands:
         return _BrandDays(current=current, previous=previous, daily=())
-    # The ORM reads above map a child environment to its parent; raw SQL has to do the same.
-    effective_team_id = resolve_effective_team_id(team_id)
+    pairs = [(brand_id, domain) for domain, brand_ids, _ in brands for brand_id in brand_ids]
     with connection.cursor() as cursor:
         cursor.execute(
             _BRAND_DAYS_SQL,
-            [
-                timezone_name,
-                [domain for domain, _, _ in brands],
-                [pattern for _, pattern, _ in brands],
-                [is_target for _, _, is_target in brands],
-                effective_team_id,
-                since,
-                until,
-                *scope_params,
-            ],
+            {
+                "timezone": timezone_name,
+                # The ORM reads above map a child environment to its parent; raw SQL has to do the same.
+                "team_id": resolve_effective_team_id(team_id),
+                "since": since,
+                "until": until,
+                "brand_ids": [brand_id for brand_id, _ in pairs],
+                "brand_domains": [domain for _, domain in pairs],
+                "domains": [domain for domain, _, _ in brands],
+                "target_domain": next((domain for domain, _, is_target in brands if is_target), None),
+                **named_scope_sql_params(scope),
+            },
         )
         rows = cursor.fetchall()
+    return _tally_brand_days(rows, window_from)
+
+
+def _tally_brand_days(rows: list[tuple[str, dt.date, int, int]], window_from: dt.date) -> _BrandDays:
+    current: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
+    previous: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     daily: list[RankedBrandDay] = []
     for domain, day, answers, mentioning in rows:
         totals = current if day >= window_from else previous
@@ -393,6 +640,41 @@ def _brand_days(
     )
 
 
+def _brand_days_from_run_stats(
+    team_id: int,
+    *,
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
+    timezone_name: str,
+    since: dt.datetime,
+    until: dt.datetime,
+    window_from: dt.date,
+    scope: CheckScope,
+) -> _BrandDays:
+    """`_brand_days` summed from the run stats. Only a competitor's own rows count for it, and the target
+    counts the stats' `own_mentioned`, which holds every own brand and the citations of the own domains."""
+    if not brands:
+        return _BrandDays(current=defaultdict(lambda: [0, 0]), previous=defaultdict(lambda: [0, 0]), daily=())
+    tz = ZoneInfo(timezone_name)
+    since_day = since.astimezone(tz).date()
+    until_day = (until - dt.timedelta(microseconds=1)).astimezone(tz).date()
+    answers: defaultdict[dt.date, int] = defaultdict(int)
+    target: defaultdict[dt.date, int] = defaultdict(int)
+    for row in run_stats.check_slices(team_id, scope=scope, since=since_day, until=until_day):
+        answers[row["day"]] += row["checks"] - row["failed"]
+        target[row["day"]] += row["own_mentioned"]
+    competitors = {brand_ids[0]: domain for domain, brand_ids, is_target in brands if not is_target}
+    mentioning = run_stats.brand_days(
+        team_id, brand_ids=list(competitors), scope=scope, since=since_day, until=until_day
+    )
+    rows = [
+        (domain, day, day_answers, target[day] if is_target else mentioning.get((brand_ids[0], day), 0))
+        for day, day_answers in answers.items()
+        if day_answers
+        for domain, brand_ids, is_target in brands
+    ]
+    return _tally_brand_days(rows, window_from)
+
+
 def _positive_share(answered: QuerySet[AEOCitationCheck]) -> float | None:
     counts = answered.aggregate(
         scored=Count("id", filter=Q(brand_sentiment__isnull=False)),
@@ -401,12 +683,41 @@ def _positive_share(answered: QuerySet[AEOCitationCheck]) -> float | None:
     return counts["positive"] / counts["scored"] if counts["scored"] else None
 
 
+def _brand_positive_shares(
+    team_id: int, answered: QuerySet[AEOCitationCheck], brand_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, float]:
+    """Per competitor, the share of the answers naming it whose sentences about it were scored positive.
+    A brand with no scored answer is left out, so it reads as not scored rather than as 0%."""
+    if not brand_ids:
+        return {}
+    rows = (
+        AEOCheckBrand.objects.for_team(team_id)
+        .filter(brand_id__in=brand_ids, citation_check_id__in=answered.values("id"), sentiment__in=SENTIMENT_LABELS)
+        .values("brand_id")
+        .annotate(scored=Count("id"), positive=Count("id", filter=Q(sentiment="positive")))
+    )
+    return {row["brand_id"]: row["positive"] / row["scored"] for row in rows}
+
+
 def _brand_name(domain: str) -> str:
     return (_DOMAIN_PARTS(domain).domain or domain).lower()
 
 
 def _share(answers: int, mentioning: int) -> float | None:
     return mentioning / answers if answers else None
+
+
+# Tracking that started inside the window before leaves that window with a handful of answers, and a share of a
+# handful swings far enough to show a large change that is not real.
+MIN_PREVIOUS_ANSWERS_RATIO = 0.25
+
+
+def comparable_previous_share(current: list[int], previous: list[int]) -> float | None:
+    """The share in the window before, or None when that window has too few answers to compare with this one."""
+    current_answers, previous_answers = current[0], previous[0]
+    if previous_answers < current_answers * MIN_PREVIOUS_ANSWERS_RATIO:
+        return None
+    return _share(*previous)
 
 
 def _ranked(counter: Mapping[str, int], limit: int) -> list[tuple[str, int]]:

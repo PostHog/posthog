@@ -65,9 +65,11 @@ export interface ApprovalFlow<Pending extends PendingApproval, Value> extends Ap
     reuse?: (existing: Pending) => boolean
     // Rechecks a reused item someone may have resolved in the browser. Undefined starts a new one.
     refresh?: (existing: Pending) => Promise<Pending | undefined>
-    // Who approves when the person at the terminal can't, so hog hands over the link instead of waiting.
-    // Admins set their own names, so `names` never go into the instructions an agent follows.
-    approver?: (pending: Pending) => { who: string; names: string[] } | undefined
+    // Who approves, for a request only some people can approve. When the person who ran hog can't, hog
+    // hands over the link instead of waiting. Admins set their own names, so `names` never go into the
+    // instructions an agent follows.
+    // Undefined when nobody has to approve it anymore.
+    approver?: (pending: Pending) => Approver | undefined
     // `timeoutMs` is how long the poll request may take before the request expires.
     poll: (pending: Pending, timeoutMs: number) => Promise<PollOutcome<Value>>
     // Set for a login, where the person may have no PostHog account yet, so the link explains signing up.
@@ -83,6 +85,14 @@ export type ApprovalWait<Pending extends PendingApproval, Value> = Pick<
     'command' | 'resume' | 'pendingName' | 'noun' | 'pending' | 'poll' | 'maxWaitMs' | 'checkResumable' | 'restart'
 >
 
+export interface Approver {
+    // Who can approve, like "an organization admin".
+    who: string
+    names: string[]
+    // The person who ran hog is one of them.
+    isUser: boolean
+}
+
 export type ApprovalResult<Value> =
     | {
           status: 'pending'
@@ -93,6 +103,8 @@ export type ApprovalResult<Value> =
           next: string
           approver?: string
           approverNames?: string[]
+          // Set for a request only some people can approve: whether the user is one of them.
+          canApprove?: boolean
       }
     | { status: 'approved'; value: Value }
 
@@ -103,7 +115,7 @@ export const SIGN_UP_NOTE =
     "If you don't have a PostHog account yet, sign up on that page and confirm your email first. PostHog then asks you to approve the code. Once you approve it, come back to the terminal."
 
 const MAX_RETRIES = 3
-const REQUEST_TIMEOUT_MS = 30_000
+export const POLL_TIMEOUT_MS = 30_000
 // RFC 8628 asks clients to poll this much slower after each `slow_down`.
 const SLOW_DOWN_SECONDS = 5
 // Reusing a request this close to expiry would hand the person a link that dies while they open it.
@@ -200,7 +212,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
     let intervalSeconds = pending.intervalSeconds
     const giveUpAt = flow.maxWaitMs === undefined ? Infinity : runtime.now() + flow.maxWaitMs
     while (runtime.now() < pending.expiresAt) {
-        if (runtime.now() >= giveUpAt) {
+        if (runtime.now() + intervalSeconds * 1000 > giveUpAt) {
             throw new HogError(
                 `${errorCode(flow.noun)}_still_pending`,
                 `The ${flow.noun} is still waiting for approval.`,
@@ -215,7 +227,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
         }
         let outcome: PollOutcome<Value>
         try {
-            outcome = await flow.poll(pending, Math.min(REQUEST_TIMEOUT_MS, remaining))
+            outcome = await flow.poll(pending, Math.min(POLL_TIMEOUT_MS, remaining))
         } catch (error) {
             if (!(error instanceof HogError)) {
                 throw error
@@ -260,7 +272,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
     }
     // PostHog keeps an approval given before the deadline.
     try {
-        const last = await flow.poll(pending, REQUEST_TIMEOUT_MS)
+        const last = await flow.poll(pending, POLL_TIMEOUT_MS)
         if (last.state === 'approved') {
             return last.value
         }
@@ -297,19 +309,22 @@ export function pendingResult<Pending extends PendingApproval>(
 ): Extract<ApprovalResult<never>, { status: 'pending' }> {
     const code = pending.userCode ?? null
     const approver = flow.approver?.(pending)
-    const approve = approver
-        ? `send ${pending.url} to ${approver.who} to approve`
+    const other = approver && !approver.isUser ? approver : undefined
+    const approve = other
+        ? `send ${pending.url} to ${other.who} to approve`
         : code
           ? `open ${pending.url} and approve the code ${code}`
           : `open ${pending.url} and approve it`
+    const self = approver?.isUser ? ` They are ${approver.who}, so they can approve it themselves.` : ''
     return {
         status: 'pending',
         url: pending.url,
         code,
         expiresAt: new Date(pending.expiresAt).toISOString(),
-        instructions: `Ask the user to ${approve}.${flow.signUp ? ` ${SIGN_UP_INSTRUCTIONS}` : ''} Then run \`${flow.resume}\`. It returns once they approve. If it times out, run it again.`,
+        instructions: `Ask the user to ${approve}.${self}${flow.signUp ? ` ${SIGN_UP_INSTRUCTIONS}` : ''} Then run \`${flow.resume}\`. It returns once they approve. If it times out, run it again.`,
         next: flow.resume,
-        ...(approver ? { approver: approver.who, approverNames: approver.names } : {}),
+        ...(approver ? { canApprove: approver.isUser } : {}),
+        ...(other ? { approver: other.who, approverNames: other.names } : {}),
     }
 }
 
@@ -351,7 +366,7 @@ export async function runApproval<Pending extends PendingApproval, Value>(
     const { runtime } = ctx
     const prompts = ctx.prompts
     const pending = await startPending(runtime, flow)
-    if (!prompts || flow.approver?.(pending) !== undefined) {
+    if (!prompts || flow.approver?.(pending)?.isUser === false) {
         return pendingResult(flow, pending)
     }
     const code = pending.userCode ? `\n\nCode: ${escapeControls(pending.userCode)}` : ''
@@ -360,7 +375,7 @@ export async function runApproval<Pending extends PendingApproval, Value>(
     // Over SSH, a browser would open on the remote machine, where nobody sees it.
     const overSsh = runtime.env.SSH_CONNECTION !== undefined || runtime.env.SSH_TTY !== undefined
     const opened = !overSsh && (await runtime.openUrl(pending.url))
-    const spinner = prompts.spinner(
+    const spinner = await prompts.spinner(
         opened ? 'Waiting for you to approve in the browser' : 'Open the link above to approve. Waiting'
     )
     return { status: 'approved', value: await withSpinner(spinner, flow.noun, waitFor(runtime, flow, pending)) }
@@ -380,7 +395,7 @@ export async function resumeApproval<Pending extends PendingApproval, Value>(
         )
     }
     flow.checkResumable?.(pending)
-    const spinner = ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
+    const spinner = await ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
     return { pending, value: await withSpinner(spinner, flow.noun, waitFor(ctx.runtime, flow, pending)) }
 }
 
@@ -396,7 +411,9 @@ export function printPending(
         ? `Only ${escapeControls(result.approver)}${result.approverNames?.length ? ` (${escapeControls(result.approverNames.join(', '))})` : ''} can approve it. Send them this link:`
         : result.code
           ? `Open this link to approve, and check that it shows the code ${out.style(escapeControls(result.code), 'bold')}:`
-          : 'Open this link to approve:'
+          : result.canApprove
+            ? 'You can approve it yourself. Open this link:'
+            : 'Open this link to approve:'
 
     out.report({
         status: 'partial',

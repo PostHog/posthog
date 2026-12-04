@@ -403,6 +403,14 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # server-side `idle_in_transaction_session_timeout` (already matched by type above) — same
     # transient class, just culled by the pooler instead of the server. A fresh reconnect recovers.
     "idle transaction timeout",
+    # PgBouncer's own `client_idle_timeout` setting: it disconnects a client that is not inside a
+    # transaction and has gone longer than the configured limit without a statement in flight —
+    # exactly what the offset-chunking fallback's autocommit connection does between pages while
+    # the destination's slow delta-merge runs between yields. Same bare, SQLSTATE-less error-packet
+    # shape as `query_wait_timeout` and `idle transaction timeout` above, so psycopg surfaces it as
+    # ProtocolViolation rather than OperationalError; same transient class, so a fresh reconnect
+    # recovers.
+    "client_idle_timeout",
     # psycopg's own message when `PQconnectStart` reports the connection BAD before the handshake
     # ever begins and libpq has no server-reported error text to attach (see
     # `psycopg.generators._connect` / `psycopg.pq.misc._clean_error_message`). Unlike every other
@@ -440,6 +448,13 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # `get_non_retryable_errors`. A fresh connect after backoff succeeds once Neon finishes assigning
     # a primary. Match the stable phrase and exclude the volatile branch id.
     "no primary available for branch",
+    # PlanetScale Postgres (psdb.cloud) refuses a connect with "FATAL:  no running members
+    # available for branch <branch-id>" when the branch currently has no Postgres member
+    # running to serve it — the same failover/scaling-window shape as Neon's "no primary
+    # available for branch" above, worded by a different provider. A fresh connect after
+    # backoff succeeds once the provider brings a member back up. Match the stable phrase
+    # and exclude the volatile branch id.
+    "no running members available for branch",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -500,21 +515,25 @@ _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
 # <n>"). Supavisor also has an instance-wide sibling: when the pooler's total client-facing
 # connection count (across every tenant it serves, not just this one) hits its own configured cap,
 # it refuses new connects with "FATAL:  (EMAXCONN) max client connections reached, limit: <n>" — the
-# same transient capacity class, since a slot frees the moment any tenant's connection closes. All of
-# these are transient capacity conditions on the customer's database or pooler — a slot frees the
-# moment another connection closes (or a session ends) — so a fresh connect after a short backoff
-# usually succeeds. Retried in-process on the read/sync connect path (see
+# same transient capacity class, since a slot frees the moment any tenant's connection closes.
+# PgBouncer-style poolers (Supavisor included — it mimics PgBouncer's wire errors in places) report
+# the same instance-wide cap with a different literal: "FATAL:  no more connections allowed
+# (max_client_conn)". All of these are transient capacity conditions on the customer's database or
+# pooler — a slot frees the moment another connection closes (or a session ends) — so a fresh connect
+# after a short backoff usually succeeds. Retried in-process on the read/sync connect path (see
 # `_is_dropped_or_connect_timeout` / `_connect_with_dropped_retry`); kept retryable and intentionally
 # NOT added to `get_non_retryable_errors` (see source.py). The Supavisor matches are on the stable
 # "max clients reached in session mode" / "max client connections reached" phrases, excluding the
 # volatile pool_size/limit numbers and the "(EMAXCONNSESSION)" / "(EMAXCONN)" codes (mirrors the
-# `PostgresErrors` validation mapping in source.py).
+# `PostgresErrors` validation mapping in source.py). The PgBouncer-style match is the whole stable
+# phrase, which carries no volatile part.
 _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "sorry, too many clients already",
     "remaining connection slots are reserved",
     "too many connections for role",
     "max clients reached in session mode",
     "max client connections reached",
+    "no more connections allowed (max_client_conn)",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
@@ -1535,6 +1554,20 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_failed_transaction_error(error: BaseException) -> bool:
+    """True when `error` says the current transaction is already aborted and needs a rollback.
+
+    Real Postgres raises `InFailedSqlTransaction` (SQLSTATE 25P02) for this. A Postgres-wire-
+    compatible engine can surface the same downstream-aborted-transaction symptom through a
+    generic error class instead — observed as `InternalError` with "TransactionContext Error:
+    Current transaction is aborted (please ROLLBACK)" — so match on message too, mirroring
+    `_is_pooler_login_cooldown_error`.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "transaction is aborted" in str(error).lower()
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1640,7 +1673,7 @@ def _rls_active_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
@@ -1706,7 +1739,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)
@@ -3008,6 +3041,13 @@ def _has_duplicate_primary_keys(
         # negative and double the error-tracking noise. Propagate so it surfaces once, through
         # the same non-retryable classification (where the message names an access denial) as the
         # extraction failure; a transient custom raise stays retryable either way.
+        raise
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # SQLSTATE 42P01 / 42703: the table or the assumed `id` column is gone. This is common with a
+        # postgres_fdw foreign table whose remote table or view changed, because the foreign table
+        # definition still lists the old columns. The read that follows selects the same table and
+        # columns, so it fails on the same error, which `get_non_retryable_errors` classifies through
+        # its "does not exist" key. Swallowing it here would only add error-tracking noise.
         raise
     except psycopg.OperationalError:
         # A connection-level failure here (e.g. a foreign-data-wrapper server refusing a new

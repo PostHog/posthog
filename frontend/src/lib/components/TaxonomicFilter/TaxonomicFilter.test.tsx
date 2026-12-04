@@ -1783,6 +1783,9 @@ describe('TaxonomicFilter', () => {
             await waitFor(() => {
                 expect(screen.getByTestId('prop-filter-actions-0').closest('.hidden')).toBeNull()
             })
+            await waitFor(() => {
+                expect(screen.queryByTestId('taxonomic-category-dropdown-item-events')).not.toBeInTheDocument()
+            })
         })
 
         it('does not switch categories when Tab moves focus from the search input', async () => {
@@ -1977,6 +1980,26 @@ describe('TaxonomicFilter', () => {
         await waitFor(() => expect(requests.length).toBeGreaterThan(0))
         expect(requests[0].get('metricName')).toBe('http_requests')
         expect(requests[0].get('dateFrom')).toBe('2026-01-01T00:00:00Z')
+    })
+
+    it('asks the metrics attribute endpoint to match values too', async () => {
+        const requests: URLSearchParams[] = []
+        const captureRequest = (info: MockResolverInfo): [number, unknown] => {
+            requests.push(new URL(info.request.url).searchParams)
+            return [200, { results: [], count: 0 }]
+        }
+        useMocks({
+            get: {
+                '/api/projects/:team/metrics/attributes': captureRequest,
+                '/api/environments/:team/metrics/attributes': captureRequest,
+            },
+        })
+
+        renderFilter({ taxonomicGroupTypes: [TaxonomicFilterGroupType.MetricAttributes], searchQuery: 'checkout' })
+
+        await waitFor(() => expect(requests.length).toBeGreaterThan(0))
+        expect(requests[0].get('search')).toBe('checkout')
+        expect(requests[0].get('search_values')).toBe('true')
     })
 
     it.each([

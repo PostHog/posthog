@@ -1,3 +1,4 @@
+import './popup-sibling.css'
 import './select.css'
 
 import { Select as SelectPrimitive } from '@base-ui/react/select'
@@ -7,6 +8,7 @@ import * as React from 'react'
 import { Button } from './button'
 import { cn } from './lib/utils'
 import { MenuLabel } from './menu-label'
+import { hasTooltipContent, withTooltip } from './with-tooltip'
 
 const Select = SelectPrimitive.Root
 
@@ -47,8 +49,13 @@ const SelectTrigger = React.forwardRef<
     React.ComponentRef<typeof SelectPrimitive.Trigger>,
     SelectPrimitive.Trigger.Props & {
         size?: 'sm' | 'default'
+        /**
+         * Disables the trigger and says why in its tooltip. The trigger stays hoverable and focusable.
+         * A `render` that replaces the default Button takes its own `disabledReason` instead.
+         */
+        disabledReason?: React.ReactNode
     }
->(function SelectTrigger({ className, size = 'default', children, ...props }, ref) {
+>(function SelectTrigger({ className, size = 'default', disabledReason, children, ...props }, ref) {
     return (
         <SelectPrimitive.Trigger
             ref={ref}
@@ -58,7 +65,9 @@ const SelectTrigger = React.forwardRef<
                 'quill-select__trigger group/select-trigger flex items-center justify-between gap-3 whitespace-nowrap outline-none',
                 className
             )}
-            render={<Button variant="outline" size={size} left />}
+            // The Button disables itself for the reason. Disabling the trigger instead would take it out
+            // of the tab order, and the reason would only open on hover.
+            render={<Button variant="outline" size={size} left disabledReason={disabledReason} />}
             {...props}
         >
             {children}
@@ -71,8 +80,9 @@ const SelectContent = React.forwardRef<
     React.ComponentRef<typeof SelectPrimitive.Popup>,
     SelectPrimitive.Popup.Props & {
         /**
-         * Rendered in the positioner as the popup's sibling, escaping the popup's overflow and scroll
-         * mask. Use position: absolute — in-flow content here resizes the box the positioner measures.
+         * Rendered in the positioner beside the popup, escaping the popup's overflow and scroll mask. Its wrapper
+         * covers the popup's box, so position it absolute against that box. It fades in after the popup opens and
+         * hides when it closes.
          */
         popupSibling?: React.ReactNode
     } & Pick<
@@ -107,7 +117,6 @@ const SelectContent = React.forwardRef<
                 alignItemWithTrigger={alignItemWithTrigger}
                 className="isolate"
             >
-                {popupSibling}
                 <SelectPrimitive.Popup
                     ref={ref}
                     data-slot="select-content"
@@ -121,6 +130,11 @@ const SelectContent = React.forwardRef<
                     </SelectPrimitive.List>
                     <SelectScrollDownButton />
                 </SelectPrimitive.Popup>
+                {popupSibling && (
+                    <div data-slot="select-popup-sibling" className="quill-popup-sibling">
+                        {popupSibling}
+                    </div>
+                )}
             </SelectPrimitive.Positioner>
         </SelectPrimitive.Portal>
     )
@@ -141,30 +155,39 @@ const SelectGroupLabel = React.forwardRef<
     )
 })
 
-const SelectItem = React.forwardRef<React.ComponentRef<typeof SelectPrimitive.Item>, SelectPrimitive.Item.Props>(
-    function SelectItem({ className, children, ...props }, ref) {
-        return (
-            <SelectPrimitive.Item
-                ref={ref}
-                data-slot="select-item"
-                className={cn(
-                    'quill-select__item group/select-item flex w-full cursor-default items-center gap-2 select-none',
-                    className
-                )}
-                {...props}
-            >
-                <SelectPrimitive.ItemText className="flex flex-1 shrink-0 gap-2 whitespace-nowrap">
-                    {children}
-                </SelectPrimitive.ItemText>
-                <SelectPrimitive.ItemIndicator
-                    render={<span className="pointer-events-none absolute end-2 flex items-center justify-center" />}
-                >
-                    <CheckIcon className="quill-select__indicator-icon pointer-events-none size-3.5" />
-                </SelectPrimitive.ItemIndicator>
-            </SelectPrimitive.Item>
-        )
+const SelectItem = React.forwardRef<
+    React.ComponentRef<typeof SelectPrimitive.Item>,
+    SelectPrimitive.Item.Props & {
+        /** Disables the item and says why in a tooltip beside it. */
+        disabledReason?: React.ReactNode
     }
-)
+>(function SelectItem({ className, children, disabled, disabledReason, ...props }, ref) {
+    const hasReason = hasTooltipContent(disabledReason)
+    const item = (
+        <SelectPrimitive.Item
+            ref={ref}
+            data-slot="select-item"
+            disabled={disabled || hasReason}
+            className={cn(
+                'quill-select__item group/select-item flex w-full cursor-default items-center gap-2 select-none',
+                className
+            )}
+            {...props}
+        >
+            <SelectPrimitive.ItemText className="flex flex-1 shrink-0 gap-2 whitespace-nowrap">
+                {children}
+            </SelectPrimitive.ItemText>
+            <SelectPrimitive.ItemIndicator
+                render={<span className="pointer-events-none absolute end-2 flex items-center justify-center" />}
+            >
+                <CheckIcon className="quill-select__indicator-icon pointer-events-none size-3.5" />
+            </SelectPrimitive.ItemIndicator>
+        </SelectPrimitive.Item>
+    )
+    // A disabled item ignores the pointer, so the tooltip listens on a wrapper and opens beside the row. Rows without a
+    // reason skip the wrapper, so a long list does not mount one per row.
+    return hasReason ? withTooltip(item, disabledReason, { target: 'block', side: 'inline-end' }) : item
+})
 
 const SelectSeparator = React.forwardRef<
     React.ComponentRef<typeof SelectPrimitive.Separator>,
