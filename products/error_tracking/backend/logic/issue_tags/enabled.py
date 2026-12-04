@@ -15,12 +15,13 @@ from products.access_control.backend.facade.api import (
 )
 from products.access_control.backend.facade.contracts import RestrictedPropertyNames, UserNotOrganizationMemberError
 from products.error_tracking.backend.logic.issue_tags import registry
-from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
+from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.gate import issue_tags_enabled
 from products.error_tracking.backend.logic.issue_tags.registry import (
     JEV_RULE_NO_AT,
     JEV_RULE_YES_AT,
     JEV_STATE_PROPERTIES,
+    MAX_JEV_RULES_PER_TEAM,
     IssueTagDefinition,
     JevTaggerConfig,
     RuleTaggerConfig,
@@ -60,6 +61,25 @@ def issue_tag_definitions_for_enabled_team(team_id: int) -> tuple[IssueTagDefini
     return _enabled_code_definitions(team_id) + tuple(
         _rule_definition(rule, taggers=_rule_taggers(rule)) for rule in rules
     )
+
+
+def enabled_jev_tag_definitions(team_id: int) -> tuple[IssueTagDefinition, ...]:
+    """The tags that the Jev tagger asks about for the team, in the order and up to the number that it asks.
+
+    Empty while issue tags or Jev tags are off for the team. The flag checks come before the rules query, so such a
+    team reads no rules. The query reads the decision model rules only, for a caller that runs no property rule.
+    The caller checks AI data processing approval.
+    """
+    if not issue_tags_enabled(team_id) or not team_flag_enabled(JEV_ISSUE_TAGS_FLAG, team_id):
+        return ()
+    rules = _ordered(_active_rules(team_id).filter(kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL))
+    code_definitions = tuple(
+        definition
+        for definition in _enabled_code_definitions(team_id)
+        if any(isinstance(config, JevTaggerConfig) for config in definition.taggers)
+    )
+    definitions = code_definitions + tuple(_rule_definition(rule, taggers=_rule_taggers(rule)) for rule in rules)
+    return definitions[:MAX_JEV_RULES_PER_TEAM]
 
 
 def lock_active_rule_definition(team_id: int, rule_id: UUID) -> IssueTagDefinition | None:

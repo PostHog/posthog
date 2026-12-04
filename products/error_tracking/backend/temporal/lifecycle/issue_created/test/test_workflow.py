@@ -3,8 +3,10 @@ import uuid
 import asyncio
 import dataclasses
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -20,7 +22,12 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.helpers.tiktoken_encoding import LLM_TOKEN_COUNT_PROXY_MODEL, get_tiktoken_encoding_for_model
 
-from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
+from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswer, JevTagAnswers
+from products.error_tracking.backend.logic.severity_inference import (
+    SEVERITY_INFERENCE_MODEL,
+    ask_severity,
+    build_exception_state,
+)
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.types import (
     AutoMergeReopenedTarget,
     FingerprintEmbeddingMergeResult,
@@ -61,9 +68,11 @@ from products.ml_inference.backend.facade.contracts import (
     ChoiceAnswer,
     DecisionGatewayError,
     DecisionGatewayUnreachableError,
+    DecisionQuestion,
     DecisionResult,
     DecisionsDisabledError,
 )
+from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 
 def _inputs(fingerprint: str) -> IssueCreatedWorkflowInputs:
@@ -106,6 +115,51 @@ def _embedding_preparation(inputs: IssueCreatedWorkflowInputs) -> IssueEmbedding
 @activity.defn(name="persist_issue_created_embedding_activity")
 async def _persist_embedding(_: GeneratedIssueEmbedding) -> None:
     return None
+
+
+TAG_ANSWERS = JevTagAnswers(
+    model="jev-model", answers=(JevTagAnswer(key="rule_a", question_version=1, probability=0.9),)
+)
+
+
+@activity.defn(name="dispatch_issue_created_alert_activity")
+async def _dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="emit_issue_created_internal_event_activity")
+async def _emit_event(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="emit_issue_created_signal_activity")
+async def _emit_signal(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="generate_issue_created_summary_activity")
+async def _generate_summary(_: IssueCreatedWorkflowInputs) -> str:
+    return "generated"
+
+
+@activity.defn(name="tag_issue_created_activity")
+async def _tag_issue(_: IssueCreatedWorkflowInputs) -> None:
+    return None
+
+
+@activity.defn(name="record_lifecycle_change_activity")
+async def _record_change(_: LifecycleChangeInputs) -> None:
+    return None
+
+
+_NO_OP_ACTIVITIES: list[Callable[..., Any]] = [
+    _dispatch_alert,
+    _emit_event,
+    _emit_signal,
+    _generate_summary,
+    _tag_issue,
+    _record_change,
+]
 
 
 def test_parse_inputs_accepts_cymbal_issue_created_notification() -> None:
@@ -156,6 +210,19 @@ def test_decode_token_prefix_does_not_emit_replacement_characters() -> None:
 )
 def test_severity_state(properties: dict[str, object], expected: str) -> None:
     assert build_exception_state("TypeError: boom\n", properties) == expected
+
+
+@patch("products.error_tracking.backend.logic.severity_inference.ml_inference.decide_when_available")
+def test_an_extra_question_cannot_replace_the_severity_question(decide: MagicMock) -> None:
+    extra = DecisionQuestion(type=DecisionQuestionType.NOUL, instructions="Did a network request time out?")
+
+    ask_severity(1, "TypeError: boom", extra_questions={"severity": extra, "rule_a": extra})
+
+    questions = decide.call_args.args[0].questions
+    assert [(question_id, question.type) for question_id, question in questions.items()] == [
+        ("severity", DecisionQuestionType.CHOICE),
+        ("rule_a", DecisionQuestionType.NOUL),
+    ]
 
 
 def test_stacktrace_rendering_matches_cymbal_embedding_content() -> None:
@@ -437,6 +504,7 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     signal_attempts: dict[str, int] = {}
     inferred_issue_ids: list[str] = []
     tagged_severities: dict[str, str | None] = {}
+    tagged_answers: dict[str, JevTagAnswers | None] = {}
     tagged_after_alert: set[str] = set()
     summary_issue_ids: list[str] = []
     alerted: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
@@ -490,11 +558,13 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             return IssueSeverityInferenceResult(
                 resolved=True, stored_severity="low", skipped_reason=SeverityInferenceSkipReason.SEVERITY_CHANGED
             )
-        return IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
+        stored_severity = {"severity-unmoved": inputs.issue.severity}.get(inputs.fingerprint, "critical")
+        return IssueSeverityInferenceResult(resolved=True, stored_severity=stored_severity, jev_tag_answers=TAG_ANSWERS)
 
     @activity.defn(name="tag_issue_created_activity")
     async def tag_issue(inputs: IssueCreatedWorkflowInputs) -> None:
         tagged_severities[inputs.issue_id] = inputs.issue.severity
+        tagged_answers[inputs.issue_id] = inputs.jev_tag_answers
         await asyncio.wait_for(alerted[inputs.issue_id].wait(), timeout=10)
         tagged_after_alert.add(inputs.issue_id)
         if inputs.fingerprint == "tags-fail":
@@ -587,11 +657,15 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             severity_changed_inputs = dataclasses.replace(
                 _inputs("severity-changed"), severity_source=SeveritySource.HEURISTIC
             )
+            severity_unmoved_inputs = dataclasses.replace(
+                _inputs("severity-unmoved"), severity_source=SeveritySource.HEURISTIC
+            )
             for severity_inputs in (
                 heuristic_inputs,
                 rule_inputs,
                 inference_unavailable_inputs,
                 severity_changed_inputs,
+                severity_unmoved_inputs,
             ):
                 await environment.client.execute_workflow(
                     ErrorTrackingIssueCreatedWorkflow.run,
@@ -656,6 +730,7 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
         rule_inputs.issue_id,
         inference_unavailable_inputs.issue_id,
         severity_changed_inputs.issue_id,
+        severity_unmoved_inputs.issue_id,
     ]
     notified_issue_ids = [
         *severity_issue_ids,
@@ -677,11 +752,20 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
         heuristic_inputs.issue_id,
         inference_unavailable_inputs.issue_id,
         severity_changed_inputs.issue_id,
+        severity_unmoved_inputs.issue_id,
     ]
     assert event_severities[heuristic_inputs.issue_id] == "critical"
     assert event_severities[rule_inputs.issue_id] == "high"
     assert event_severities[inference_unavailable_inputs.issue_id] == "high"
     assert event_severities[severity_changed_inputs.issue_id] == "low"
+    assert event_severities[severity_unmoved_inputs.issue_id] == "high"
+    # The tag step gets the tag answers that the severity step returned, whether or not the severity moved.
+    # It gets none when the severity step did not run, failed, or returned none.
+    assert tagged_answers == {
+        **dict.fromkeys(notified_issue_ids),
+        heuristic_inputs.issue_id: TAG_ANSWERS,
+        severity_unmoved_inputs.issue_id: TAG_ANSWERS,
+    }
     # Tags run after severity and the alert does not wait for them. A failed tag run still notifies. A merged
     # exception skips the tag step and runs the rules on its target issue, and the reopened alert does not wait for them.
     assert list(tagged_severities) == notified_issue_ids
@@ -764,32 +848,8 @@ async def test_replays_a_history_recorded_before_a_patched_activity(
     async def merge(inputs: FingerprintEmbeddingResultInputs) -> FingerprintEmbeddingMergeResult:
         return FingerprintEmbeddingMergeResult(merged_count=int(inputs.fingerprint == "merged"))
 
-    @activity.defn(name="dispatch_issue_created_alert_activity")
-    async def dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_internal_event_activity")
-    async def emit_event(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="emit_issue_created_signal_activity")
-    async def emit_signal(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="generate_issue_created_summary_activity")
-    async def generate_summary(_: IssueCreatedWorkflowInputs) -> str:
-        return "generated"
-
-    @activity.defn(name="tag_issue_created_activity")
-    async def tag_issue(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
     @activity.defn(name="tag_issue_created_merge_target_activity")
     async def tag_merge_target(_: IssueCreatedWorkflowInputs) -> None:
-        return None
-
-    @activity.defn(name="record_lifecycle_change_activity")
-    async def record_change(_: LifecycleChangeInputs) -> None:
         return None
 
     original_patched = issue_created_workflow.workflow.patched
@@ -807,13 +867,8 @@ async def test_replays_a_history_recorded_before_a_patched_activity(
                 generate,
                 _persist_embedding,
                 merge,
-                dispatch_alert,
-                emit_event,
-                emit_signal,
-                generate_summary,
-                tag_issue,
                 tag_merge_target,
-                record_change,
+                *_NO_OP_ACTIVITIES,
             ],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
@@ -838,3 +893,61 @@ async def test_replays_a_history_recorded_before_a_patched_activity(
     await Replayer(
         workflows=[ErrorTrackingIssueCreatedWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
     ).replay_workflow(history)
+
+
+@pytest.mark.asyncio
+async def test_replays_a_history_whose_severity_result_predates_tag_answers() -> None:
+    @activity.defn(name="generate_issue_created_embedding_activity")
+    async def generate(_: IssueCreatedWorkflowInputs) -> IssueEmbeddingPreparationResult:
+        return IssueEmbeddingPreparationResult(team_exists=True)
+
+    @activity.defn(name="infer_issue_created_severity_activity")
+    async def infer_severity(_: IssueCreatedWorkflowInputs) -> IssueSeverityInferenceResult:
+        return IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
+
+    task_queue = str(uuid.uuid4())
+    async with await WorkflowEnvironment.start_time_skipping() as environment:
+        async with Worker(
+            environment.client,
+            task_queue=task_queue,
+            workflows=[ErrorTrackingIssueCreatedWorkflow],
+            activities=[
+                generate,
+                infer_severity,
+                *_NO_OP_ACTIVITIES,
+            ],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            handle = await environment.client.start_workflow(
+                ErrorTrackingIssueCreatedWorkflow.run,
+                dataclasses.replace(_inputs("unmerged"), severity_source=SeveritySource.HEURISTIC),
+                id=str(uuid.uuid4()),
+                task_queue=task_queue,
+                execution_timeout=timedelta(minutes=1),
+            )
+            assert await handle.result() == IssueCreatedWorkflowResult(notified=True)
+            history = await handle.fetch_history()
+
+    severity_scheduled = {
+        event.event_id
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+        and event.activity_task_scheduled_event_attributes.activity_type.name == "infer_issue_created_severity_activity"
+    }
+    (severity_result,) = [
+        event.activity_task_completed_event_attributes.result.payloads[0]
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED
+        and event.activity_task_completed_event_attributes.scheduled_event_id in severity_scheduled
+    ]
+    recorded = json.loads(severity_result.data)
+    replayer = Replayer(workflows=[ErrorTrackingIssueCreatedWorkflow], workflow_runner=UnsandboxedWorkflowRunner())
+    for result_in_history in (
+        # Written by an activity from before the result had tag answers.
+        {key: value for key, value in recorded.items() if key != "jev_tag_answers"},
+        # Written by an activity that has them, into a history that workflow code from before them recorded.
+        # That code ignored the answers, so this history holds the commands it emitted.
+        {**recorded, "jev_tag_answers": dataclasses.asdict(TAG_ANSWERS)},
+    ):
+        severity_result.data = json.dumps(result_in_history).encode()
+        await replayer.replay_workflow(history)

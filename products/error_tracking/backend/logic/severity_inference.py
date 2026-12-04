@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -12,13 +13,21 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssue, sync_issues_to_clickhouse
 from products.ml_inference.backend.facade import api as ml_inference
-from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionQuestion, DecisionRequest
+from products.ml_inference.backend.facade.contracts import (
+    ChoiceAnswer,
+    DecisionQuestion,
+    DecisionRequest,
+    DecisionResult,
+)
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 logger = structlog.get_logger(__name__)
 
 SEVERITY_INFERENCE_FLAG = "error-tracking-severity-inference"
 SEVERITY_INFERENCE_MODEL = "posthog/hogference/jevk5-fp8-0.2"
+# The Jev tagger renders the stack trace of its own request with this budget too. A tag gets its answer from the
+# severity request or from the tagger's request, so both must read the same text.
+SEVERITY_INFERENCE_MAX_TOKENS = 2000
 
 _SEVERITY_QUESTION_ID = "severity"
 _SEVERITY_QUESTION = DecisionQuestion(
@@ -86,17 +95,36 @@ def page_without_query(current_url: object) -> str | None:
     return f"{authority}{parsed.path}"
 
 
-def infer_severity(team_id: int, state: str) -> ChoiceAnswer | None:
-    """Ask the decision model for a severity. Raises the ml_inference gateway errors unchanged."""
-    result = ml_inference.decide_when_available(
+def ask_severity(
+    team_id: int,
+    state: str,
+    *,
+    extra_questions: Mapping[str, DecisionQuestion] | None = None,
+    timeout_seconds: float | None = None,
+) -> DecisionResult:
+    """Ask the decision model for a severity. Raises the ml_inference gateway errors unchanged.
+
+    `extra_questions` are other questions about the same state. The model answers them in the same request. An
+    extra question with the id of the severity question is left out. Without `timeout_seconds` the request has the
+    decision client's own time limit.
+    """
+    questions = {_SEVERITY_QUESTION_ID: _SEVERITY_QUESTION}
+    for question_id, question in (extra_questions or {}).items():
+        questions.setdefault(question_id, question)
+    return ml_inference.decide_when_available(
         DecisionRequest(
             team_id=team_id,
             state=state,
-            questions={_SEVERITY_QUESTION_ID: _SEVERITY_QUESTION},
+            questions=questions,
             model=SEVERITY_INFERENCE_MODEL,
             privacy_mode=True,
-        )
+        ),
+        timeout_seconds=timeout_seconds,
     )
+
+
+def read_severity(team_id: int, result: DecisionResult) -> ChoiceAnswer | None:
+    """The severity in the result of `ask_severity`, or None when its answer names no severity."""
     answer = result.answers.get(_SEVERITY_QUESTION_ID)
     if not isinstance(answer, ChoiceAnswer) or answer.choice not in ErrorTrackingIssue.Severity.values:
         logger.warning("error_tracking_severity_inference_unexpected_answer", team_id=team_id, answer=repr(answer))
