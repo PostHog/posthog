@@ -319,7 +319,6 @@ function LiveBody({
         )
         const stats = (
             <LiveStats
-                wide={wide}
                 online={feed.status === 'live'}
                 usersOnline={feed.usersOnline}
                 uniqueVisitors={activity?.uniqueVisitors ?? null}

@@ -26,7 +26,6 @@ interface LiveStatsProps {
     onAbout: (text: string) => void
     audience?: 'web' | 'mobile' | 'mixed'
     metrics?: Stat[]
-    wide?: boolean
     online?: boolean
 }
 
@@ -37,7 +36,6 @@ export function LiveStats({
     onAbout,
     audience = 'web',
     metrics,
-    wide = false,
     online = false,
 }: LiveStatsProps): ReactElement {
     const colors = useColors()
@@ -88,7 +86,6 @@ export function LiveStats({
                         ) : (
                             <View style={styles.countRow}>
                                 <AnimatedCount
-                                    wide={wide}
                                     online={stat.key === 'users-online'}
                                     value={stat.value}
                                     label={stat.label}
@@ -110,13 +107,11 @@ function AnimatedCount({
     value,
     label,
     online,
-    wide,
     testID,
 }: {
     value: number | null
     label: string
     online: boolean
-    wide: boolean
     testID: string
 }): ReactElement {
     const colors = useColors()
@@ -158,12 +153,7 @@ function AnimatedCount({
     }, [value, reduced])
     return (
         <Text
-            style={[
-                styles.value,
-                changing && { color: colors.blue },
-                online && styles.onlineValue,
-                online && wide && styles.largeValue,
-            ]}
+            style={[styles.value, changing && { color: colors.blue }, online && styles.onlineValue]}
             numberOfLines={1}
             adjustsFontSizeToFit
             accessibilityLabel={`${label}: ${value === null ? 'not loaded' : groupThousands(value)}`}
@@ -179,7 +169,6 @@ const useStyles = createStyles(({ colors }) => ({
     dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
     onlineDot: { backgroundColor: colors.diffGreen },
     onlineValue: { color: colors.diffGreen },
-    largeValue: { fontSize: 48, lineHeight: 54 },
     countRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
