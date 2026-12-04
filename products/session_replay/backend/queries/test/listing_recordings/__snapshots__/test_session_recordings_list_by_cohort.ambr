@@ -1,26 +1,6 @@
 # serializer version: 1
 # name: TestSessionRecordingsListByCohort.test_cohort_filter_with_or_operand
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_cohort_filter_with_or_operand.1
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_cohort_filter_with_or_operand.2
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -86,7 +66,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_cohort_filter_with_or_operand.3
+# name: TestSessionRecordingsListByCohort.test_cohort_filter_with_or_operand.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -146,16 +126,6 @@
 # ---
 # name: TestSessionRecordingsListByCohort.test_filter_with_cohort_properties
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_properties.1
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -214,7 +184,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_properties.2
+# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_properties.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -270,16 +240,6 @@
 # ---
 # name: TestSessionRecordingsListByCohort.test_filter_with_cohort_when_distinct_id_has_multiple_person_ids
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_when_distinct_id_has_multiple_person_ids.1
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -332,7 +292,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_when_distinct_id_has_multiple_person_ids.2
+# name: TestSessionRecordingsListByCohort.test_filter_with_cohort_when_distinct_id_has_multiple_person_ids.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -393,16 +353,6 @@
   '''
 # ---
 # name: TestSessionRecordingsListByCohort.test_filter_with_events_and_cohorts
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_events_and_cohorts.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -468,7 +418,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_events_and_cohorts.2
+# name: TestSessionRecordingsListByCohort.test_filter_with_events_and_cohorts.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -546,16 +496,6 @@
 # ---
 # name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.1
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.2
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -614,7 +554,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.3
+# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -668,7 +608,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.4
+# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.3
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -728,7 +668,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.5
+# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.4
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -764,6 +704,64 @@
                                                                                                                                                                                                                                         FROM cohortpeople
                                                                                                                                                                                                                                         WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0))) AS cohort_0 ON equals(cohort_0.person_id, pdi.person_id)
                                                                                                                                                                                                                                      WHERE notEquals(ifNull(cohort_0.matched, 0), 1))))
+  GROUP BY s.session_id
+  HAVING and(greaterOrEquals(expiry_time, toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC')), equals(max(s.is_deleted), 0))
+  ORDER BY start_time DESC,
+           s.session_id DESC
+  LIMIT 51 SETTINGS readonly=2,
+                    max_execution_time=60,
+                    allow_experimental_object_type=1,
+                    max_ast_elements=4000000,
+                    max_expanded_ast_elements=4000000,
+                    max_bytes_before_external_group_by=0,
+                    transform_null_in=1,
+                    optimize_min_equality_disjunction_chain_length=4294967295,
+                    optimize_rewrite_aggregate_function_with_if=0,
+                    optimize_min_inequality_conjunction_chain_length=4294967295,
+                    allow_experimental_join_condition=1,
+                    use_hive_partitioning=0
+  '''
+# ---
+# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.5
+  '''
+  SELECT s.session_id AS session_id,
+         any(s.team_id) AS `any(s.team_id)`,
+         any(s.distinct_id) AS `any(s.distinct_id)`,
+         min(toTimeZone(s.min_first_timestamp, 'UTC')) AS start_time,
+         max(toTimeZone(s.max_last_timestamp, 'UTC')) AS end_time,
+         dateDiff('SECOND', start_time, end_time) AS duration,
+         argMinMerge(s.first_url) AS first_url,
+         sum(s.click_count) AS click_count,
+         sum(s.keypress_count) AS keypress_count,
+         sum(s.mouse_activity_count) AS mouse_activity_count,
+         divide(sum(s.active_milliseconds), 1000) AS active_seconds,
+         greatest(minus(duration, active_seconds), 0) AS inactive_seconds,
+         sum(s.console_log_count) AS console_log_count,
+         sum(s.console_warn_count) AS console_warn_count,
+         sum(s.console_error_count) AS console_error_count,
+         max(s.retention_period_days) AS retention_period_days,
+         plus(dateTrunc('DAY', start_time), toIntervalDay(coalesce(retention_period_days, 30))) AS expiry_time,
+         dateDiff('DAY', toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC'), expiry_time) AS recording_ttl,
+         greaterOrEquals(max(toTimeZone(s._timestamp, 'UTC')), toDateTime64('2021-08-21 19:55:00.000000', 6, 'UTC')) AS ongoing,
+         round(least(greatest(multiply(divide(plus(plus(plus(divide(sum(s.active_milliseconds), 1000), sum(s.click_count)), sum(s.keypress_count)), sum(s.console_error_count)), plus(plus(plus(plus(sum(s.mouse_activity_count), dateDiff('SECOND', start_time, end_time)), sum(s.console_error_count)), sum(s.console_log_count)), sum(s.console_warn_count))), 100), 0), 100), 2) AS activity_score
+  FROM session_replay_events AS s
+  WHERE and(equals(s.team_id, 99999), greaterOrEquals(s.min_first_timestamp, toDateTime64('2021-08-18 00:00:00.000000', 6, 'UTC')), lessOrEquals(s.min_first_timestamp, toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC')), in(s.distinct_id,
+                                                                                                                                                                                                                                    (SELECT pdi.distinct_id AS distinct_id
+                                                                                                                                                                                                                                     FROM
+                                                                                                                                                                                                                                       (SELECT person_distinct_id2.distinct_id AS distinct_id, argMax(person_distinct_id2.person_id, person_distinct_id2.version) AS person_id, argMax(person_distinct_id2.is_deleted, person_distinct_id2.version) AS is_deleted
+                                                                                                                                                                                                                                        FROM person_distinct_id2
+                                                                                                                                                                                                                                        WHERE and(equals(person_distinct_id2.team_id, 99999), equals(person_distinct_id2.team_id, 99999))
+                                                                                                                                                                                                                                        GROUP BY person_distinct_id2.distinct_id
+                                                                                                                                                                                                                                        HAVING equals(is_deleted, 0)) AS pdi
+                                                                                                                                                                                                                                     LEFT JOIN
+                                                                                                                                                                                                                                       (SELECT cohortpeople.person_id AS person_id, 1 AS matched
+                                                                                                                                                                                                                                        FROM cohortpeople
+                                                                                                                                                                                                                                        WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0))) AS cohort_0 ON equals(cohort_0.person_id, pdi.person_id)
+                                                                                                                                                                                                                                     LEFT JOIN
+                                                                                                                                                                                                                                       (SELECT DISTINCT person_static_cohort.person_id AS person_id, 1 AS matched
+                                                                                                                                                                                                                                        FROM person_static_cohort
+                                                                                                                                                                                                                                        WHERE and(equals(person_static_cohort.team_id, 99999), equals(person_static_cohort.cohort_id, 99999))) AS cohort_1 ON equals(cohort_1.person_id, pdi.person_id)
+                                                                                                                                                                                                                                     WHERE and(notEquals(ifNull(cohort_0.matched, 0), 1), notEquals(ifNull(cohort_1.matched, 0), 1)))))
   GROUP BY s.session_id
   HAVING and(greaterOrEquals(expiry_time, toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC')), equals(max(s.is_deleted), 0))
   ORDER BY start_time DESC,
@@ -840,75 +838,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_filter_with_static_and_dynamic_cohort_properties.7
-  '''
-  SELECT s.session_id AS session_id,
-         any(s.team_id) AS `any(s.team_id)`,
-         any(s.distinct_id) AS `any(s.distinct_id)`,
-         min(toTimeZone(s.min_first_timestamp, 'UTC')) AS start_time,
-         max(toTimeZone(s.max_last_timestamp, 'UTC')) AS end_time,
-         dateDiff('SECOND', start_time, end_time) AS duration,
-         argMinMerge(s.first_url) AS first_url,
-         sum(s.click_count) AS click_count,
-         sum(s.keypress_count) AS keypress_count,
-         sum(s.mouse_activity_count) AS mouse_activity_count,
-         divide(sum(s.active_milliseconds), 1000) AS active_seconds,
-         greatest(minus(duration, active_seconds), 0) AS inactive_seconds,
-         sum(s.console_log_count) AS console_log_count,
-         sum(s.console_warn_count) AS console_warn_count,
-         sum(s.console_error_count) AS console_error_count,
-         max(s.retention_period_days) AS retention_period_days,
-         plus(dateTrunc('DAY', start_time), toIntervalDay(coalesce(retention_period_days, 30))) AS expiry_time,
-         dateDiff('DAY', toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC'), expiry_time) AS recording_ttl,
-         greaterOrEquals(max(toTimeZone(s._timestamp, 'UTC')), toDateTime64('2021-08-21 19:55:00.000000', 6, 'UTC')) AS ongoing,
-         round(least(greatest(multiply(divide(plus(plus(plus(divide(sum(s.active_milliseconds), 1000), sum(s.click_count)), sum(s.keypress_count)), sum(s.console_error_count)), plus(plus(plus(plus(sum(s.mouse_activity_count), dateDiff('SECOND', start_time, end_time)), sum(s.console_error_count)), sum(s.console_log_count)), sum(s.console_warn_count))), 100), 0), 100), 2) AS activity_score
-  FROM session_replay_events AS s
-  WHERE and(equals(s.team_id, 99999), greaterOrEquals(s.min_first_timestamp, toDateTime64('2021-08-18 00:00:00.000000', 6, 'UTC')), lessOrEquals(s.min_first_timestamp, toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC')), in(s.distinct_id,
-                                                                                                                                                                                                                                    (SELECT pdi.distinct_id AS distinct_id
-                                                                                                                                                                                                                                     FROM
-                                                                                                                                                                                                                                       (SELECT person_distinct_id2.distinct_id AS distinct_id, argMax(person_distinct_id2.person_id, person_distinct_id2.version) AS person_id, argMax(person_distinct_id2.is_deleted, person_distinct_id2.version) AS is_deleted
-                                                                                                                                                                                                                                        FROM person_distinct_id2
-                                                                                                                                                                                                                                        WHERE and(equals(person_distinct_id2.team_id, 99999), equals(person_distinct_id2.team_id, 99999))
-                                                                                                                                                                                                                                        GROUP BY person_distinct_id2.distinct_id
-                                                                                                                                                                                                                                        HAVING equals(is_deleted, 0)) AS pdi
-                                                                                                                                                                                                                                     LEFT JOIN
-                                                                                                                                                                                                                                       (SELECT cohortpeople.person_id AS person_id, 1 AS matched
-                                                                                                                                                                                                                                        FROM cohortpeople
-                                                                                                                                                                                                                                        WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0))) AS cohort_0 ON equals(cohort_0.person_id, pdi.person_id)
-                                                                                                                                                                                                                                     LEFT JOIN
-                                                                                                                                                                                                                                       (SELECT DISTINCT person_static_cohort.person_id AS person_id, 1 AS matched
-                                                                                                                                                                                                                                        FROM person_static_cohort
-                                                                                                                                                                                                                                        WHERE and(equals(person_static_cohort.team_id, 99999), equals(person_static_cohort.cohort_id, 99999))) AS cohort_1 ON equals(cohort_1.person_id, pdi.person_id)
-                                                                                                                                                                                                                                     WHERE and(notEquals(ifNull(cohort_0.matched, 0), 1), notEquals(ifNull(cohort_1.matched, 0), 1)))))
-  GROUP BY s.session_id
-  HAVING and(greaterOrEquals(expiry_time, toDateTime64('2021-08-21 20:00:00.000000', 6, 'UTC')), equals(max(s.is_deleted), 0))
-  ORDER BY start_time DESC,
-           s.session_id DESC
-  LIMIT 51 SETTINGS readonly=2,
-                    max_execution_time=60,
-                    allow_experimental_object_type=1,
-                    max_ast_elements=4000000,
-                    max_expanded_ast_elements=4000000,
-                    max_bytes_before_external_group_by=0,
-                    transform_null_in=1,
-                    optimize_min_equality_disjunction_chain_length=4294967295,
-                    optimize_rewrite_aggregate_function_with_if=0,
-                    optimize_min_inequality_conjunction_chain_length=4294967295,
-                    allow_experimental_join_condition=1,
-                    use_hive_partitioning=0
-  '''
-# ---
 # name: TestSessionRecordingsListByCohort.test_internal_account_filter_with_cohort_properties
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_internal_account_filter_with_cohort_properties.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -963,26 +893,6 @@
   '''
 # ---
 # name: TestSessionRecordingsListByCohort.test_multiple_not_in_cohorts
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_multiple_not_in_cohorts.1
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_multiple_not_in_cohorts.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -1041,16 +951,6 @@
   '''
 # ---
 # name: TestSessionRecordingsListByCohort.test_not_in_cohort_combined_with_other_filters
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_combined_with_other_filters.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -1111,16 +1011,6 @@
   '''
 # ---
 # name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_anonymous_users_in_poe_mode
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_anonymous_users_in_poe_mode.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -1187,16 +1077,6 @@
 # ---
 # name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_empty_cohort
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_empty_cohort.1
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -1249,7 +1129,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_empty_cohort.2
+# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_empty_cohort.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -1311,16 +1191,6 @@
 # ---
 # name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_many_users_outside_cohort
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_many_users_outside_cohort.1
-  '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
          any(s.distinct_id) AS `any(s.distinct_id)`,
@@ -1373,7 +1243,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_many_users_outside_cohort.2
+# name: TestSessionRecordingsListByCohort.test_not_in_cohort_with_many_users_outside_cohort.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
