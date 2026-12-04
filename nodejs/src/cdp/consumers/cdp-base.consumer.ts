@@ -3,6 +3,7 @@ import { RedisV2 } from '~/common/redis/redis-v2'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { GeoIPService } from '~/common/utils/geoip'
 import { logger } from '~/common/utils/logger'
+import { failureToThrow } from '~/common/utils/settle-all'
 
 import type { CommonConfig } from '../../common/config'
 import { HealthCheckResult, PluginServerService, Team, TeamId } from '../../types'
@@ -202,7 +203,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
             settled.flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : []))
         )
         const failures = settled.flatMap((build) => (build.status === 'rejected' ? [build.reason] : []))
-        throw failures[0]
+        throw failureToThrow(failures)
     }
 
     /** The team, or null when it has no hog function of these types and no hog flow. */

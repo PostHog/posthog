@@ -1,4 +1,5 @@
 import { QuotaLimiting } from '../../common/services/quota-limiting.service'
+import { DependencyUnavailableError } from '../../common/utils/db/error'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
 import { HogFunctionInvocationPipeline } from './hog-function-invocation-pipeline.service'
@@ -207,6 +208,22 @@ describe('HogFunctionInvocationPipeline', () => {
 
         await expect(build).rejects.toThrow('Postgres is down')
         expect(recorded).toEqual([failure])
+    })
+
+    it('rejects with a bug rather than with a dependency error that settles later', async () => {
+        jest.mocked(buildHogFunctionInvocations)
+            .mockImplementationOnce(async () => {
+                await new Promise((resolve) => setImmediate(resolve))
+                throw new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+            })
+            .mockRejectedValueOnce(new Error('builder walked off a cliff'))
+
+        await expect(
+            pipeline.buildInvocations([makeGlobals(), makeGlobals()], {
+                hogTypes: ['destination'],
+                filterFn: () => true,
+            })
+        ).rejects.toThrow('builder walked off a cliff')
     })
 
     it('drops invocations in disabled watcher state', async () => {

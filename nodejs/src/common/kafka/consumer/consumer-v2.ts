@@ -459,6 +459,9 @@ export class KafkaConsumerV2 {
         // Errors other than a held dependency error crash the process, so a logic bug surfaces
         // instead of dropping the batch. The restart reads the unstored offsets again.
         let result: EachBatchResult
+        // A fresh tracker per batch, so a read that a failed batch left pending cannot keep the
+        // next batch's stall in the dependency grace.
+        this.dependencyWaits = new DependencyWaits()
         try {
             result = this.config.holdOnDependencyError
                 ? await this.dependencyWaits.run(() => eachBatch(messages))

@@ -291,12 +291,16 @@ export class LazyLoader<T> {
                 }
 
                 if (backgroundRefreshAfter && Date.now() > backgroundRefreshAfter) {
-                    void this.load([key]).catch((err) => {
-                        logger.warn(`[LazyLoader:${this.options.name}] Background refresh failed`, {
-                            key,
-                            error: String(err),
+                    // Joining a pending reload on every hit of a hot key would pile up handlers on a
+                    // reload that hangs, so a hit only starts a refresh when none is pending.
+                    if (this.pendingLoads[key] === undefined) {
+                        void this.load([key]).catch((err) => {
+                            logger.warn(`[LazyLoader:${this.options.name}] Background refresh failed`, {
+                                key,
+                                error: String(err),
+                            })
                         })
-                    })
+                    }
                     lazyLoaderCacheHits.labels({ name: this.options.name, hit: 'hit_background' }).inc()
                     continue
                 }

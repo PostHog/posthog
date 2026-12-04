@@ -7,6 +7,7 @@ import {
 } from '@opentelemetry/sdk-trace-node'
 
 import { LazyLoader } from './lazy-loader'
+import { logger } from './logger'
 import { delay } from './utils'
 
 const outage = () => Object.assign(new Error('query_wait_timeout'), { isRetriable: true })
@@ -418,6 +419,25 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
             })
 
+            it('starts no background refresh while the reload it served around is still pending', async () => {
+                let failReload: (error: Error) => void = () => {}
+                loader.mockImplementationOnce(() => new Promise((_resolve, reject) => (failReload = reject)))
+                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
+                const warn = jest.spyOn(logger, 'warn')
+
+                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 6 + 11_000)
+                for (let hit = 0; hit < 3; hit++) {
+                    await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
+                }
+                failReload(outage())
+                await jest.advanceTimersByTimeAsync(0)
+
+                const backgroundFailures = warn.mock.calls.filter(([message]) =>
+                    String(message).includes('Background refresh failed')
+                )
+                expect(backgroundFailures).toHaveLength(0)
+            })
+
             it('retries in the background and serves the new value once the reload succeeds', async () => {
                 loader.mockRejectedValueOnce(outage())
                 await settle(lazyLoader.get('key1'))
@@ -686,10 +706,10 @@ describe('LazyLoader', () => {
             loadSpy.mockClear()
             loader.mockClear()
 
-            // Check in flight cache
+            // A hit while the refresh is in flight starts no second refresh
             const result3 = await lazyLoader.get('key1')
             expect(result3).toBe('value1')
-            expect(loadSpy).toHaveBeenCalledTimes(1)
+            expect(loadSpy).toHaveBeenCalledTimes(0)
             expect(loader).toHaveBeenCalledTimes(0)
             loadSpy.mockClear()
             loader.mockClear()
