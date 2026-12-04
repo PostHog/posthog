@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import time_machine
-from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
@@ -38,11 +38,13 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
     SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_READ_MAX_SECONDS,
     SeriesValuesShadowRequest,
+    SeriesValuesShadowThreshold,
 )
 from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesBlocker,
     SeriesValuesBuildError,
     SeriesValuesUnavailable,
@@ -268,7 +270,12 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert jobs_after_build > 0
         assert self._jobs() == jobs_after_build
         assert (cold_properties["outcome"], cold_properties["freshly_built"]) == ("match", True)
-        assert cold_properties["decision_changed"] is (None if detector else False)
+        assert (cold_properties["decision_changed"], warm_properties["decision_changed"]) == (
+            (None, None) if detector else (None, False)
+        )
+        assert (cold_properties["as_served_buckets"], warm_properties["as_served_buckets"]) == (
+            (None, None) if detector else (0, warm_properties["buckets_compared"])
+        )
         assert (warm_properties["outcome"], warm_properties["freshly_built"]) == ("match", False)
         assert cold_properties["buckets_compared"] > 0
         assert cold_properties["live_duration_ms"] == warm_properties["live_duration_ms"] == _LIVE_DURATION_MS
@@ -319,11 +326,12 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         ):
             _, properties = self._shadowed_check(alert)
 
-        assert (properties["outcome"], properties["decision_changed"], properties["live_breached"]) == (
-            "mismatch",
-            None,
-            None,
-        )
+        assert (
+            properties["outcome"],
+            properties["decision_changed"],
+            properties["live_breached"],
+            properties["decision_error"],
+        ) == ("mismatch", None, None, "RuntimeError")
         assert captured.call_count == 1
 
     @parameterized.expand(
@@ -404,7 +412,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert runs == [0]
 
     @parameterized.expand(
-        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
+        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "compared_series_values")]
     )
     def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self, _name: str, step: str) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
@@ -437,7 +445,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         [
             ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, 159, "not_ready"),
             ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, 202, "capacity"),
-            ("read_refused_for_load", f"{_SHADOW}.precomputed_series_values", 202, "capacity"),
+            ("read_refused_for_load", f"{_SHADOW}.compared_series_values", 202, "capacity"),
         ]
     )
     def test_a_shadow_query_out_of_time_or_refused_for_load_is_unavailable_and_not_captured(
@@ -575,7 +583,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         with (
             self._enrolled(),
             patch(f"{_SHADOW}.attempt_outlasts", side_effect=lambda seconds: not stopped),
-            patch(f"{_SHADOW}.precomputed_series_values", side_effect=cancelled),
+            patch(f"{_SHADOW}.compared_series_values", side_effect=cancelled),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
             self.assertRaises(type(cancellation)) if attempt_stops else nullcontext(),
         ):
@@ -683,6 +691,101 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             self.assertRaises(CancelledError),
         ):
             _platform_check(alert)
+
+
+_EARLIER, _LATER = datetime(2024, 1, 13), datetime(2024, 1, 14)
+_STORED = {_EARLIER: 8.0, _LATER: 20.0}
+_RISE_OVER_15 = {"type": "absolute", "bounds": {"upper": 15}}
+
+
+def _stored(
+    as_served: SeriesValuesAsServed | None, values: dict[datetime, float] | None = None
+) -> PrecomputedSeriesValues:
+    return PrecomputedSeriesValues(values=values or _STORED, as_served=as_served)
+
+
+class TestAsServedDecision(BaseTest):
+    @parameterized.expand(
+        [
+            (
+                "stored_start_and_events_end",
+                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}))),
+                (True, False, None, 1),
+            ),
+            (
+                "every_bucket_stored",
+                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER, _LATER}))),
+                (False, False, None, 2),
+            ),
+            (
+                "bucket_read_partly_from_stored_values",
+                _stored(SeriesValuesAsServed(settled_hours=6, split_bucket=_EARLIER)),
+                (True, False, None, 1),
+            ),
+            (
+                "stored_values_equal_events_where_served",
+                _stored(
+                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
+                    {_EARLIER: 18.0, _LATER: 20.0},
+                ),
+                (False, None, None, 1),
+            ),
+            ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, None, 0)),
+            ("no_serving_asked_about", _stored(None), (None, None, None, None)),
+            (
+                "settings_the_check_fails_on",
+                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}))),
+                (None, None, "AlertExtractionError", 1),
+                {"type": "percentage", "bounds": {"upper": 0.5}},
+                "absolute_value",
+            ),
+            (
+                "stored_values_unavailable",
+                SeriesValuesUnavailable(reason=SeriesValuesBlocker.NOT_READY),
+                (None, None, None, None),
+            ),
+        ]
+    )
+    def test_a_decision_is_replayed_on_what_a_served_check_would_have_read(
+        self,
+        _name: str,
+        precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable,
+        recorded: tuple[bool | None, bool | None, str | None, int | None],
+        threshold: dict[str, Any] = _RISE_OVER_15,
+        condition: str = "relative_increase",
+    ) -> None:
+        request = SeriesValuesShadowRequest(
+            alert_id="alert",
+            calculation_interval="daily",
+            created_by_id=None,
+            alert_kind="threshold",
+            query={**_trends_query("day"), "dateRange": {"date_from": "-7d", "excludeIncompletePeriods": True}},
+            filters_override=None,
+            live_days=("2024-01-13", "2024-01-14"),
+            live_values=(18.0, 30.0),
+            live_cached=False,
+            live_duration_ms=_LIVE_DURATION_MS,
+            threshold=SeriesValuesShadowThreshold(
+                config={"type": "TrendsAlertConfig", "series_index": 0},
+                condition={"type": condition},
+                configuration=threshold,
+                evaluation_delay_intervals=0,
+            ),
+        )
+
+        with (
+            patch(f"{_SHADOW}.compared_series_values", return_value=precomputed),
+            patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
+        ):
+            compare_after_check(self.team, request, nullcontext)
+
+        [properties] = _shadow_events(capture)
+        assert (
+            properties["decision_changed"],
+            properties["live_breached"],
+            properties["decision_error"],
+            properties["as_served_buckets"],
+        ) == recorded
 
 
 class TestComparePrecomputedValues(SimpleTestCase):

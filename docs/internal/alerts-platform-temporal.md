@@ -656,9 +656,17 @@ A check that was not served although serving is on records the reason in `not_se
 A check answered from the serving cache records the outcome of the check that filled the cache.
 When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
-When a comparison of a threshold alert finds a difference, it also runs the alert's own decision on the stored values.
-It records `decision_changed`, and `live_breached` for the decision the check made.
-The stored values stand in for every bucket they cover, as if `settled_hours` were 0, so this is the worst case for serving.
+A comparison of a threshold alert also records whether serving would have changed the check's decision.
+It first works out which buckets a served check would have read from stored values, by the rule above: the days from the start of the range that were stored and settled before the comparison built anything.
+`settled_hours` comes from the `series-values-serve` payload when that flag is on for the project, and is 6 otherwise.
+It then runs the alert's own decision on the stored values for those buckets and the check's values from events for the rest.
+`decision_changed` says whether that decision differs from the one the check made, and `live_breached` is the decision the check made.
+`as_served_buckets` counts the buckets a served check would have read from stored values, and `as_served_settled_hours` is the `settled_hours` used.
+A day bucket in a project that is not on UTC can be read partly from stored values and partly from events.
+The comparison tries that bucket both ways, and `decision_changed` is true when either one changes the decision.
+`decision_changed` is empty when a served check would have read no stored bucket, when the comparison has no stored values, and when the decision cannot be run again.
+`decision_error` names the failure in the last case.
+A query with modifiers is never served, so its comparison records no decision.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.

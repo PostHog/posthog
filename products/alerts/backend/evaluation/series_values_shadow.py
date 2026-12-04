@@ -39,13 +39,14 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
 from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesOutcome,
     SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
     calculate_with_series_values,
-    precomputed_series_values,
+    compared_series_values,
     series_values_shadow_enabled,
 )
 
@@ -73,6 +74,9 @@ class ShadowComparison:
     features: tuple[str, ...] = ()
     decision_changed: bool | None = None
     live_breached: bool | None = None
+    decision_error: str | None = None
+    as_served_buckets: int | None = None
+    as_served_settled_hours: float | None = None
 
 
 def effective_trends_runner(
@@ -281,17 +285,15 @@ def _compare_in(
     try:
         # The build and the read are ClickHouse queries, so they count against the caller's query cap.
         with query_slot():
-            precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
+            precomputed = compared_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
     comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
     if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
         return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
-    if request.alert_kind != "threshold" or not isinstance(precomputed, PrecomputedSeriesValues):
-        return comparison
-    if comparison.outcome in ("match", "partial"):
-        return replace(comparison, decision_changed=False)
-    if comparison.outcome != "mismatch":
+    if comparison.outcome not in ("match", "mismatch", "partial") or not isinstance(
+        precomputed, PrecomputedSeriesValues
+    ):
         return comparison
     return _with_decision(team, request, precomputed, comparison)
 
@@ -301,8 +303,19 @@ def _with_decision(
 ) -> ShadowComparison:
     from products.alerts.backend.evaluation.trends import TrendsThresholdSettings, threshold_breached  # noqa: PLC0415
 
-    if request.threshold is None:
+    as_served = precomputed.as_served
+    if request.threshold is None or as_served is None:
         return comparison
+    comparison = replace(
+        comparison,
+        as_served_settled_hours=as_served.settled_hours,
+        as_served_buckets=len(as_served.stored_buckets) + (as_served.split_bucket is not None),
+    )
+    if not comparison.as_served_buckets:
+        return comparison
+    candidates = _as_served_candidates(request, precomputed.values, as_served)
+    if not candidates:
+        return replace(comparison, decision_changed=False)
     settings = TrendsThresholdSettings(
         alert_id=request.alert_id,
         config=request.threshold.config,
@@ -312,21 +325,40 @@ def _with_decision(
         base_currency=team.base_currency,
         timezone=team.timezone,
     )
-    stored_values = tuple(
-        precomputed.values.get(datetime.fromisoformat(day), value)
-        for day, value in zip(request.live_days, request.live_values)
-    )
+
+    def breached(values: tuple[float, ...]) -> bool:
+        return threshold_breached(settings, request.query, _as_result(request.live_days, values))
+
     try:
-        live_breached = threshold_breached(settings, request.query, _as_result(request.live_days, request.live_values))
-        stored_breached = threshold_breached(settings, request.query, _as_result(request.live_days, stored_values))
+        live_breached = breached(tuple(request.live_values))
+        decision_changed = any(breached(values) != live_breached for values in candidates)
     except _CANCELLATION:
         raise
-    except (AlertExtractionError, DelayedEvaluationUnavailable):
-        return comparison
+    except (AlertExtractionError, DelayedEvaluationUnavailable) as err:
+        return replace(comparison, decision_error=type(err).__name__)
     except Exception as err:
         _capture(err, team.pk, request.alert_id)
-        return comparison
-    return replace(comparison, decision_changed=live_breached != stored_breached, live_breached=live_breached)
+        return replace(comparison, decision_error=type(err).__name__)
+    return replace(comparison, decision_changed=decision_changed, live_breached=live_breached)
+
+
+def _as_served_candidates(
+    request: SeriesValuesShadowRequest, stored: dict[datetime, float], as_served: SeriesValuesAsServed
+) -> list[tuple[float, ...]]:
+    buckets = [datetime.fromisoformat(day) for day in request.live_days]
+    split_from_events = tuple(
+        stored.get(bucket, live) if bucket in as_served.stored_buckets else live
+        for bucket, live in zip(buckets, request.live_values)
+    )
+    split_from_stored = tuple(
+        stored.get(bucket, value) if bucket == as_served.split_bucket else value
+        for bucket, value in zip(buckets, split_from_events)
+    )
+    return [
+        values
+        for values in dict.fromkeys((split_from_events, split_from_stored))
+        if values != tuple(request.live_values)
+    ]
 
 
 def _as_result(days: tuple[str, ...], values: tuple[float, ...]) -> InsightResult:
@@ -455,6 +487,9 @@ def _record(
                 "partly_served": partly_served,
                 "decision_changed": comparison.decision_changed,
                 "live_breached": comparison.live_breached,
+                "decision_error": comparison.decision_error,
+                "as_served_buckets": comparison.as_served_buckets,
+                "as_served_settled_hours": comparison.as_served_settled_hours,
             },
             groups=groups(team.organization, team),
         )
