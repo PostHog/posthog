@@ -35,13 +35,13 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.session_replay.backend.api.session_recording_playlist_api import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
-    PLAYLIST_COUNT_REDIS_PREFIX,
     PLAYLIST_LIST_MAX_LIMIT,
     _attach_empty_recordings_counts,
     _empty_saved_filters_counts,
     count_collection_recordings,
     precompute_recordings_counts,
 )
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (

@@ -1835,11 +1835,9 @@ core-internals	products.revenue_analytics.backend.views.test.data.structure.STRI
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_INVOICE_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_SUBSCRIPTION_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.security.backend.presentation.hub_api.urlpatterns	posthog.urls	import	1
-core-internals	products.session_replay.backend.api.session_recording_api.SessionRecordingSerializer	posthog.api.sharing	import	1
 core-internals	products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet	posthog.api.rest_router	import	1
 core-internals	products.session_replay.backend.api.session_recording_external_reference_api.SessionRecordingExternalReferenceViewSet	posthog.api.rest_router	import	1
 core-internals	products.session_replay.backend.api.session_recording_playlist_api.SessionRecordingPlaylistViewSet	posthog.api.rest_router	import	1
-core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_object_media_preview	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.hogql.database.schema.test.test_system_tables	import	1
@@ -5277,8 +5275,6 @@ model-crossings	products.product_analytics.backend.models.insight.Insight	produc
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.temporal.snapshot_activities	instance-many(only)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.surveys.backend.api.survey	instance-single	1
 model-crossings	products.product_tours.backend.models.ProductTour	posthog.management.commands.generate_random_product_tours	write(create)	1
-model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	other(Attribute:get_or_build)	1
-model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	write(get_or_create)	1
 model-crossings	products.signals.backend.models.SignalReport	products.tasks.backend.facade.api	instance-many(all)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.fingerprint	instance-many(filter)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	instance-many(exclude)	1

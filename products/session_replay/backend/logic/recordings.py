@@ -2,9 +2,12 @@
 
 from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
+from typing import Literal
 
 from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
+
+from pydantic import JsonValue
 
 from posthog.schema import RecordingsQuery
 
@@ -14,8 +17,8 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.session_replay.backend.facade.contracts import RecordingBlock, SavedFilterViews
 from products.session_replay.backend.models.session_recording import SessionRecording
@@ -171,3 +174,40 @@ def saved_filter_view_counts(
         )
         for row in rows
     ]
+
+
+def ensure_recording(team_id: int, session_id: str) -> None:
+    """Persist the recording's row if it has none yet; sharing and exports link to it by session id."""
+    SessionRecording.objects.get_or_create(session_id=session_id, team_id=team_id)
+
+
+def recording_access_satisfied(
+    team_id: int, session_id: str, subject: Subject | None, required_level: Literal["viewer", "editor"]
+) -> bool:
+    """Whether the subject has the access level on the recording, or on recordings in the project when it has no row."""
+    recording = SessionRecording.objects.filter(team_id=team_id, session_id=session_id).first()
+    resource = (
+        resource_for_object(recording)
+        if recording is not None
+        else Resource(type=ResourceType.SESSION_RECORDING, project_id=team_id)
+    )
+    action = Action.EDIT if required_level == "editor" else Action.VIEW
+    return authorization.check(resource=resource, action=action, subject=subject)
+
+
+def shared_recording_data(
+    team_id: int, session_id: str, *, serializer_context: Mapping[str, object], create_missing: bool
+) -> dict[str, JsonValue] | None:
+    """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
+    from products.session_replay.backend.api.session_recording_api import (  # noqa: PLC0415 -- the API module is heavy to import
+        SessionRecordingSerializer,
+    )
+
+    if create_missing:
+        recording, _ = SessionRecording.objects.get_or_create(session_id=session_id, team_id=team_id)
+    else:
+        found = SessionRecording.objects.filter(team_id=team_id, session_id=session_id).first()
+        if found is None:
+            return None
+        recording = found
+    return SessionRecordingSerializer(recording, context=dict(serializer_context)).data
