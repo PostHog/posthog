@@ -65,6 +65,8 @@ from products.feature_flags.backend.flag_windows.window_data import (
     ActorHours,
     WindowData,
     advance_with_data,
+    kind_order,
+    no_hours,
     read_window_data,
     start_of_day,
     start_of_hour,
@@ -320,7 +322,7 @@ class BacktestData:
         for actor in self.actors:
             if actor.group_type_index == group_type_index:
                 return actor
-        return ActorHours(group_type_index=group_type_index, hours={}, baseline={}, days=frozenset())
+        return no_hours(group_type_index)
 
 
 _DATA_ADAPTER = TypeAdapter(BacktestData)
@@ -360,7 +362,7 @@ class _DataReader:
         self.skipped = set(earlier.skipped)
         self.kinds = sorted(
             {window.edit.group_type_index for window in windows} | {actor.group_type_index for actor in earlier.actors},
-            key=_kind_order,
+            key=kind_order,
         )
         self.hours = {kind: dict(earlier.actor(kind).hours) for kind in self.kinds}
         self.baseline = {kind: dict(earlier.actor(kind).baseline) for kind in self.kinds}
@@ -491,11 +493,7 @@ def _missing_days(
             day = first + offset * DAY
             if day not in days[kind]:
                 missing.setdefault(day, set()).add(kind)
-    return {day: sorted(kinds, key=_kind_order) for day, kinds in missing.items()}
-
-
-def _kind_order(kind: int | None) -> int:
-    return -1 if kind is None else kind
+    return {day: sorted(kinds, key=kind_order) for day, kinds in missing.items()}
 
 
 @frozen

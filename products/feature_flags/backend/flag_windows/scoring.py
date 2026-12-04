@@ -62,6 +62,8 @@ from products.feature_flags.backend.flag_windows.window_data import (
     ActorHours,
     WindowData,
     advance_with_data,
+    kind_order,
+    no_hours,
     read_window_data,
     start_of_day,
     start_of_hour,
@@ -249,13 +251,13 @@ def _read_error_hours(
     """The errors of each kind of actor of `edits` by hour, with the days that `stored` lacks read from ClickHouse, and
     the kinds whose read failed."""
     kinds = {edit.group_type_index for edit in edits} | set(stored)
-    known = {kind: stored.get(kind) or _no_hours(kind) for kind in kinds}
+    known = {kind: stored.get(kind) or no_hours(kind) for kind in kinds}
     hours = {kind: dict(actor.hours) for kind, actor in known.items()}
     baseline = {kind: dict(actor.baseline) for kind, actor in known.items()}
     days = {kind: set(actor.days) for kind, actor in known.items()}
     failed: set[int | None] = set()
     for day, day_kinds in sorted(_missing_days(edits, known, until).items()):
-        ordered = sorted(day_kinds - failed, key=_kind_order)
+        ordered = sorted(day_kinds - failed, key=kind_order)
         if not ordered:
             continue
         if monotonic() >= deadline:
@@ -275,14 +277,6 @@ def _read_error_hours(
         for kind in kinds
     }
     return actors, failed
-
-
-def _no_hours(kind: int | None) -> ActorHours:
-    return ActorHours(group_type_index=kind, hours={}, baseline={}, days=frozenset())
-
-
-def _kind_order(kind: int | None) -> int:
-    return -1 if kind is None else kind
 
 
 def _missing_days(

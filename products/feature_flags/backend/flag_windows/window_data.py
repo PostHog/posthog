@@ -51,6 +51,14 @@ class ActorHours:
     days: frozenset[datetime]
 
 
+def no_hours(group_type_index: int | None) -> ActorHours:
+    return ActorHours(group_type_index=group_type_index, hours={}, baseline={}, days=frozenset())
+
+
+def kind_order(group_type_index: int | None) -> int:
+    return -1 if group_type_index is None else group_type_index
+
+
 def start_of_hour(moment: datetime) -> datetime:
     return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
