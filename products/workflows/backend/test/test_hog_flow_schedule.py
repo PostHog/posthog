@@ -21,6 +21,7 @@ import responses
 from parameterized import parameterized
 from rest_framework import status
 from urllib3 import HTTPConnectionPool
+from urllib3.connection import HTTPConnection
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from posthog.constants import AvailableFeature
@@ -855,7 +856,11 @@ class TestProcessDueScheduleTriggers(APIBaseTest):
             (
                 "connection_refused",
                 requests.ConnectionError(
-                    MaxRetryError(CDP_POOL, FakeCdpScheduledRuns.URL, NewConnectionError(None, "Connection refused"))
+                    MaxRetryError(
+                        CDP_POOL,
+                        FakeCdpScheduledRuns.URL,
+                        NewConnectionError(HTTPConnection("localhost"), "Connection refused"),
+                    )
                 ),
                 True,
             ),

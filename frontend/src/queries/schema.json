@@ -41090,7 +41090,8 @@
                 "keyword_gap",
                 "spend_without_conversions",
                 "striking_distance",
-                "keyword_tracking"
+                "keyword_tracking",
+                "conversion_mismatch"
             ],
             "type": "string"
         },
@@ -41314,6 +41315,10 @@
         "MarketingAnalyticsRecommendationsSource": {
             "additionalProperties": false,
             "properties": {
+                "adGroupTable": {
+                    "description": "Google Ads ad group table, used to tell which ad groups are paused or removed.",
+                    "type": "string"
+                },
                 "adTable": {
                     "description": "Google Ads ad table, used to read the ad copy and landing pages of each ad group.",
                     "type": "string"

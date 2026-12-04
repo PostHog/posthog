@@ -25,7 +25,7 @@ jobs:
             - name: Get app token
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_FOSS_SYNC_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_FOSS_SYNC_PRIVATE_KEY }}
@@ -37,7 +37,7 @@ jobs:
             # the app token we push with (posthog is public, so lazy blob fetches still work).
             - name: Checkout posthog
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -71,7 +71,7 @@ jobs:
             - name: Commit "Sync and remove all non-FOSS parts"
               id: foss-commit
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: planetscale/ghcommit-action@v0.2.20
+              uses: planetscale/ghcommit-action@v0.2.22
               with:
                   commit_message: 'Sync and remove all non-FOSS parts'
                   repo: PostHog/posthog-foss

@@ -135,7 +135,7 @@ jobs:
             release-now: ${{ steps.check.outputs.release-now }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: false
@@ -198,7 +198,7 @@ jobs:
             # The whole tree, so the check below can tell when the release build's sparse checkout misses a
             # compiled file, and the history back to the last release.
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0
@@ -410,7 +410,7 @@ jobs:
             slack_ts: ${{ steps.notify.outputs.ts }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0
@@ -502,7 +502,7 @@ jobs:
 
             - name: Send Slack notification
               id: notify
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               continue-on-error: true
               with:
                   method: chat.postMessage
@@ -537,7 +537,7 @@ jobs:
             release-pr: ${{ steps.release-pr.outputs.url }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: master
                   fetch-depth: 0
@@ -648,7 +648,7 @@ jobs:
             # release waits for approval.
             - name: Get the hog releaser token
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_HOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_HOG_RELEASER_PRIVATE_KEY }}
@@ -788,7 +788,7 @@ jobs:
             - name: Commit release changes to release branch
               id: commit-release
               if: steps.check-changes.outputs.committed == 'true'
-              uses: planetscale/ghcommit-action@25309d8005ac7c3bcd61d3fe19b69e0fe47dbdde # v0.2.20
+              uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
               with:
                   # The release job reads the run from the message, to check its approvers against what
                   # merges while the release pull request waits.
@@ -878,7 +878,7 @@ jobs:
             - name: Get release approval token
               id: release-approval-token
               if: steps.release-pr.outputs.url != ''
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
@@ -912,7 +912,7 @@ jobs:
             - name: Send failure event to PostHog
               if: ${{ failure() }}
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: '${{ secrets.POSTHOG_PROJECT_API_KEY }}'
                   event: 'posthog-sdk-github-release-workflow-failure'
@@ -1009,7 +1009,7 @@ jobs:
         steps:
             # The release commit's parent, to compare what landed with it.
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0
@@ -1159,7 +1159,7 @@ jobs:
             # The workspace packages pnpm installs for hog, and the product files build:mcp bundles or
             # copies in (services/mcp/scripts/copy-instructions.ts). A missing one fails the build. The tests
             # also read cli/Cargo.lock, to check that hog-worker pins the crates posthog-cli builds with.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.release.outputs.release-commit }}
                   persist-credentials: false
@@ -1274,7 +1274,7 @@ jobs:
             pull-requests: read
         steps:
             - name: Checkout repository
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.release.outputs.release-commit }}
                   fetch-depth: 0
@@ -1343,7 +1343,7 @@ jobs:
         env:
             VERSION: ${{ needs.release.outputs.version }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.release.outputs.release-commit }}
                   persist-credentials: false
@@ -1419,7 +1419,7 @@ jobs:
                   fi
 
             - name: Configure AWS credentials for the release bucket
-              uses: aws-actions/configure-aws-credentials@254c19bd240aabef8777f48595e9d2d7b972184b # v6.2.1
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_HOG_RELEASES_ROLE_ARN }}
                   # The bucket and its distribution live in the prod-us account, us-east-1.
@@ -1427,7 +1427,7 @@ jobs:
                   mask-aws-account-id: true
                   unset-current-credentials: true
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.release.outputs.release-commit }}
                   persist-credentials: false
@@ -1656,7 +1656,7 @@ jobs:
             DISTRIBUTION_ID: ${{ vars.AWS_CLI_RELEASES_CLOUDFRONT_ID }}
             AWS_REGION: us-east-1
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.release.outputs.release-commit }}
                   persist-credentials: false
@@ -1679,7 +1679,7 @@ jobs:
             # Credentials as step outputs rather than job env, so setup-node and npm never see them.
             - name: Configure AWS credentials for the release bucket
               id: aws
-              uses: aws-actions/configure-aws-credentials@254c19bd240aabef8777f48595e9d2d7b972184b # v6.2.1
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
               with:
                   role-to-assume: ${{ vars.AWS_HOG_RELEASES_ROLE_ARN }}
                   aws-region: us-east-1
@@ -1774,7 +1774,7 @@ jobs:
                       echo "prerelease=$prerelease"
                   } >> "$GITHUB_OUTPUT"
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   registry-url: 'https://registry.npmjs.org'
@@ -1887,7 +1887,7 @@ jobs:
             # workflows permission, and master often changes workflows while a release signs and publishes.
             - name: Get the hog releaser token for the release tag
               id: release-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_HOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_HOG_RELEASER_PRIVATE_KEY }}
@@ -1959,7 +1959,7 @@ jobs:
             - name: Get the hog releaser token for the Homebrew tap
               id: tap-token
               if: steps.latest.outputs.latest == 'true'
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_HOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_HOG_RELEASER_PRIVATE_KEY }}
@@ -2050,7 +2050,7 @@ jobs:
 
             - name: Send failure event to PostHog
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: '${{ secrets.POSTHOG_PROJECT_API_KEY }}'
                   event: 'posthog-sdk-github-release-workflow-failure'

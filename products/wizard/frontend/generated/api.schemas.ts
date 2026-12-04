@@ -838,7 +838,113 @@ export interface WizardRunPullRequestArtifactApi {
     readonly closed_at: string | null
 }
 
-export type WizardRunArtifactApi = WizardRunGitDiffArtifactApi | WizardRunPullRequestArtifactApi
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `notebook` - Notebook
+ */
+export type WizardRunNotebookArtifactApiArtifactType =
+    (typeof WizardRunNotebookArtifactApiArtifactType)[keyof typeof WizardRunNotebookArtifactApiArtifactType]
+
+export const WizardRunNotebookArtifactApiArtifactType = {
+    Notebook: 'notebook',
+} as const
+
+export interface WizardRunNotebookArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook */
+    readonly artifact_type: WizardRunNotebookArtifactApiArtifactType
+    /** Short ID of the notebook the run created. */
+    readonly short_id: string
+    /** IDs of the dashboards the run created in the project. */
+    readonly dashboard_ids: readonly number[]
+    /** IDs of the insights the run created in the project. */
+    readonly insight_ids: readonly number[]
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `spend_projection` - Spend projection
+ */
+export type WizardRunSpendProjectionArtifactApiArtifactType =
+    (typeof WizardRunSpendProjectionArtifactApiArtifactType)[keyof typeof WizardRunSpendProjectionArtifactApiArtifactType]
+
+export const WizardRunSpendProjectionArtifactApiArtifactType = {
+    SpendProjection: 'spend_projection',
+} as const
+
+export interface WizardSpendRangeApi {
+    /** Lower end of the range. */
+    readonly low: number
+    /** Upper end of the range. */
+    readonly high: number
+}
+
+export interface WizardSpendProjectionItemApi {
+    /** Stable ID of the recommendation within the run. */
+    readonly id: string
+    /** What to change, in one line. */
+    readonly title: string
+    /** Billed product or add-on the change reduces. */
+    readonly billing_type: string
+    /** Billable unit of the volume, such as events. */
+    readonly unit: string
+    /** Measured monthly volume before the change. */
+    readonly volume_before: number
+    /** Expected monthly volume after the change. */
+    readonly volume_after: WizardSpendRangeApi
+    /** Monthly saving in USD, priced from the organization's billing tiers. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** The measurement the saving is based on. */
+    readonly evidence: string
+    /** What the customer gives up with the change. */
+    readonly tradeoff: string
+    /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+    readonly effort: string
+    /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+    readonly fixed_in: string
+}
+
+export interface WizardRunSpendProjectionArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection */
+    readonly artifact_type: WizardRunSpendProjectionArtifactApiArtifactType
+    /** Currency of every amount. Always USD. */
+    readonly currency: string
+    /** Projected monthly bill of the organization before the changes. */
+    readonly baseline_monthly: number
+    /** Projected monthly saving if every recommendation ships. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** Recommendations ordered by saving, largest first. */
+    readonly items: readonly WizardSpendProjectionItemApi[]
+    /** Time when the savings were priced. */
+    readonly priced_at: string
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+export type WizardRunArtifactApi =
+    | WizardRunGitDiffArtifactApi
+    | WizardRunPullRequestArtifactApi
+    | WizardRunNotebookArtifactApi
+    | WizardRunSpendProjectionArtifactApi
 
 export interface PaginatedWizardRunArtifactListApi {
     count: number
@@ -1197,6 +1303,26 @@ export type WizardRunPullRequestArtifactArtifactTypeEnumApi =
 
 export const WizardRunPullRequestArtifactArtifactTypeEnumApi = {
     PullRequest: 'pull_request',
+} as const
+
+/**
+ * * `notebook` - Notebook
+ */
+export type WizardNotebookArtifactTypeEnumApi =
+    (typeof WizardNotebookArtifactTypeEnumApi)[keyof typeof WizardNotebookArtifactTypeEnumApi]
+
+export const WizardNotebookArtifactTypeEnumApi = {
+    Notebook: 'notebook',
+} as const
+
+/**
+ * * `spend_projection` - Spend projection
+ */
+export type WizardSpendProjectionArtifactTypeEnumApi =
+    (typeof WizardSpendProjectionArtifactTypeEnumApi)[keyof typeof WizardSpendProjectionArtifactTypeEnumApi]
+
+export const WizardSpendProjectionArtifactTypeEnumApi = {
+    SpendProjection: 'spend_projection',
 } as const
 
 export type WizardDiscoveryDetectedSourcesRetrieveParams = {

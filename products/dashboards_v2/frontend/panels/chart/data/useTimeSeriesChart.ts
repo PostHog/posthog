@@ -10,6 +10,7 @@ import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
 import { useAppearance } from '../../core/appearance'
 import { PanelHostContext } from '../../core/panelHostContext'
+import { ChartPreviewContext, usePreviewFrames } from '../chartPreviewContext'
 import { type TimeSeriesData, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
@@ -91,19 +92,23 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
     zoomClassName: string
 } {
     const theme = useResolvedChartTheme()
-    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const host = useContext(PanelHostContext)
+    const timezone = host.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const syncTooltips = !!host.syncTooltips
     // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
     const ownSlots = useRef(new Map<string, number>())
     const slots = useAppearance().slots ?? ownSlots.current
-    const data = useMemo(() => timeSeriesFromFrames(frames, theme.colors, slots), [frames, theme.colors, slots])
+    const drawn = usePreviewFrames(frames)
+    const data = useMemo(() => timeSeriesFromFrames(drawn, theme.colors, slots), [drawn, theme.colors, slots])
+    const isPreview = useContext(ChartPreviewContext)
     const baseConfig = useMemo(
         (): BaseConfig => ({
             xAxis: { allDays: data.labels, timezone },
             yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: data.series.length > 1, position: 'bottom' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
+            legend: { show: !isPreview && data.series.length > 1, position: 'bottom' },
+            tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
         }),
-        [data, timezone]
+        [data, timezone, isPreview, syncTooltips]
     )
     const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
     return {

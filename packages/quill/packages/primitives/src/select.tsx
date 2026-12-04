@@ -1,3 +1,4 @@
+import './popup-sibling.css'
 import './select.css'
 
 import { Select as SelectPrimitive } from '@base-ui/react/select'
@@ -79,8 +80,9 @@ const SelectContent = React.forwardRef<
     React.ComponentRef<typeof SelectPrimitive.Popup>,
     SelectPrimitive.Popup.Props & {
         /**
-         * Rendered in the positioner as the popup's sibling, escaping the popup's overflow and scroll
-         * mask. Use position: absolute — in-flow content here resizes the box the positioner measures.
+         * Rendered in the positioner beside the popup, escaping the popup's overflow and scroll mask. Its wrapper
+         * covers the popup's box, so position it absolute against that box. It fades in after the popup opens and
+         * hides when it closes.
          */
         popupSibling?: React.ReactNode
     } & Pick<
@@ -115,7 +117,6 @@ const SelectContent = React.forwardRef<
                 alignItemWithTrigger={alignItemWithTrigger}
                 className="isolate"
             >
-                {popupSibling}
                 <SelectPrimitive.Popup
                     ref={ref}
                     data-slot="select-content"
@@ -129,6 +130,11 @@ const SelectContent = React.forwardRef<
                     </SelectPrimitive.List>
                     <SelectScrollDownButton />
                 </SelectPrimitive.Popup>
+                {popupSibling && (
+                    <div data-slot="select-popup-sibling" className="quill-popup-sibling">
+                        {popupSibling}
+                    </div>
+                )}
             </SelectPrimitive.Positioner>
         </SelectPrimitive.Portal>
     )

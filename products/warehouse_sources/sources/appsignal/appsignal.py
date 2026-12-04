@@ -1693,6 +1693,40 @@ def _get_kubernetes_pod_rows(
     )
 
 
+def _get_kubernetes_pod_overview_rows(
+    session: requests.Session,
+    api_token: str,
+    app_id: str,
+    config: AppsignalEndpointConfig,
+    resumable_source_manager: ResumableSourceManager[AppsignalResumeConfig],
+    logger: FilteringBoundLogger,
+    should_use_incremental_field: bool = False,
+    db_incremental_field_last_value: Any = None,
+) -> Iterator[list[dict[str, Any]]]:
+    def build_rows(window: TimeWindow, bucket: str) -> list[dict[str, Any]]:
+        return _fetch_kubernetes_snapshots(
+            session,
+            api_token,
+            app_id,
+            "/kubernetes/pods/overview",
+            ("pod_namespace", "pod_name"),
+            window,
+            bucket,
+            logger,
+        )
+
+    yield from _walk_aggregate_windows(
+        config,
+        resumable_source_manager,
+        logger,
+        AGGREGATE_BUCKET_SECONDS,
+        AGGREGATE_INITIAL_LOOKBACK_SECONDS,
+        should_use_incremental_field,
+        db_incremental_field_last_value,
+        build_rows,
+    )
+
+
 _WALKERS = {
     "apps": _get_app_rows,
     "check_in_triggers": _get_check_in_trigger_rows,
@@ -1700,6 +1734,7 @@ _WALKERS = {
     "error_traces": _get_error_trace_rows,
     "kubernetes_nodes": _get_kubernetes_node_rows,
     "kubernetes_pods": _get_kubernetes_pod_rows,
+    "kubernetes_pod_overviews": _get_kubernetes_pod_overview_rows,
     "log_lines": _get_log_line_rows,
     "metric_names": _get_metric_name_rows,
     "metric_timeseries": _get_metric_timeseries_rows,

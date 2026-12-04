@@ -20,7 +20,7 @@ const meta: Meta<typeof DataCatalogScene> = {
     parameters: {
         pageUrl: DATA_QUALITY_URL,
         mockDate: '2026-09-15',
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         msw: { mocks: catalogStoryMocks() },
         testOptions: { snapshotBrowsers: [] },
     },
