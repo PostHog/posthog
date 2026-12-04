@@ -711,9 +711,10 @@ def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set
 def _as_served(
     runner: TrendsQueryRunner, as_served_until: list[datetime | None], settled_hours: float
 ) -> SeriesValuesAsServed:
-    until = as_served_until[0] if as_served_until else None
-    if until is None:
+    stored_until = [until for until in as_served_until if until is not None]
+    if not stored_until or len(stored_until) < len(as_served_until):
         return SeriesValuesAsServed(settled_hours=settled_hours)
+    until = min(stored_until)
     buckets = _buckets(runner)
     return SeriesValuesAsServed(
         settled_hours=settled_hours,
