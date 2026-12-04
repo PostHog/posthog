@@ -31,7 +31,7 @@ export function TodayWrappedPlayer({
     const compiled = useMemo(() => compileScript(script), [script])
     const timeline = useMemo(() => buildTimeline(compiled.reel), [compiled])
     const canvasRef = useRef<HTMLCanvasElement>(null)
-    const barRef = useRef<HTMLDivElement>(null)
+    const barRef = useRef<HTMLInputElement>(null)
     const playerRef = useRef<Player | null>(null)
     const voiceRef = useRef<WrappedVoiceover | null>(null)
     const callbacks = useRef({ onProgress, onCompleted })
@@ -73,7 +73,7 @@ export function TodayWrappedPlayer({
             const progress = state.durationMs ? state.timeMs / state.durationMs : 0
             callbacks.current.onProgress(progress)
             if (barRef.current) {
-                barRef.current.style.width = `${progress * 100}%`
+                barRef.current.value = String(progress)
             }
             if (state.ended && !completed) {
                 completed = true
@@ -106,9 +106,18 @@ export function TodayWrappedPlayer({
     return (
         <div className="TodayWrappedPlayer" data-attr="today-wrapped-player">
             <canvas ref={canvasRef} className="TodayWrappedPlayer__canvas" aria-label={`Your ${script.year} Wrapped`} />
-            <div className="TodayWrappedPlayer__track" aria-hidden="true">
-                <div ref={barRef} className="TodayWrappedPlayer__bar" />
-            </div>
+            <input
+                ref={barRef}
+                type="range"
+                className="TodayWrappedPlayer__scrubber"
+                aria-label="Position"
+                min={0}
+                max={1}
+                step="any"
+                defaultValue={0}
+                onChange={(event) => playerRef.current?.seek(Number(event.target.value) * timeline.durationMs)}
+                data-attr="today-wrapped-scrubber"
+            />
             <div className="flex items-center justify-center gap-1">
                 <Button
                     variant="outline"

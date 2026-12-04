@@ -1,11 +1,10 @@
-import { EASINGS } from '../easing'
 import type { Camera, PathCommand, Reel, ReelScene, Shapes } from '../types'
 import { closingPose, ENTER_BEFORE_MS, EXIT_AFTER_MS, isPlayable, scenePose } from './content'
 import { BLEED, circle, GROUND_Y, HEIGHT, path, PROFILE_POINTS, rect, seeded, STEP_MS, WIDTH } from './kit'
 import { lookFor, mixLook, openingLook, type Look } from './looks'
 import { narratorPose } from './narrator'
 import { sampleTracks, type Track } from './sampler'
-import { cameraX, locate, planScript, type Cue, type Place, type Plan } from './timing'
+import { cameraX, glide, locate, planScript, type Cue, type Place, type Plan } from './timing'
 import type { Script } from './types'
 
 export interface CompiledScript {
@@ -30,13 +29,14 @@ function landCommands(left: number, heights: number[]): PathCommand[] {
     return commands
 }
 
-/** A toothed edge along the whole strip of world. It holds still, so it scrolls past as the narrator walks. */
+/** Tufts along the whole strip of world. They hold still, so they scroll past as the narrator walks. */
 function grassCommands(worldWidth: number): PathCommand[] {
-    const commands: PathCommand[] = [['M', -BLEED * 2, GROUND_Y + 4]]
-    for (let x = -BLEED * 2; x < worldWidth + BLEED * 2; x += 44) {
-        commands.push(['L', x + 10, GROUND_Y + 4], ['L', x + 16, GROUND_Y - 16], ['L', x + 22, GROUND_Y + 4])
+    const random = seeded(7)
+    const commands: PathCommand[] = []
+    for (let x = -BLEED * 2; x < worldWidth + BLEED * 2; x += 38 + random() * 26) {
+        const height = 18 + random() * 30
+        commands.push(['M', x, GROUND_Y + 1], ['L', x + 8, GROUND_Y - height], ['L', x + 16, GROUND_Y + 1], ['Z'])
     }
-    commands.push(['Z'])
     return commands
 }
 
@@ -59,11 +59,7 @@ function backdropTrack(plan: Plan, looks: Look[]): Track {
             const location = locate(plan, timeMs)
             const left = cameraX(location)
             const holding = location.from === location.to
-            const look = mixLook(
-                looks[location.from.index],
-                looks[location.to.index],
-                EASINGS.easeInOut(location.progress)
-            )
+            const look = mixLook(looks[location.from.index], looks[location.to.index], glide(location.progress))
             let land = holding ? settled.get(location.to.index) : undefined
             if (!land) {
                 land = landCommands(left, look.profile)
@@ -73,11 +69,11 @@ function backdropTrack(plan: Plan, looks: Look[]): Track {
             }
             const shapes: Shapes = {
                 sky: rect(0, left - BLEED, -BLEED, WIDTH + BLEED * 2, HEIGHT + BLEED * 2, look.sky),
-                halo: circle(2, left + look.sunX, look.sunY, 104, look.halo),
-                sun: circle(3, left + look.sunX, look.sunY, 56, look.sunFill),
+                halo: circle(2, left + look.sunX, look.sunY, look.sunRadius * 1.95, look.halo),
+                sun: circle(3, left + look.sunX, look.sunY, look.sunRadius, look.sunFill),
                 land: path(10, land, look.land),
                 ground: rect(70, left - BLEED, GROUND_Y, WIDTH + BLEED * 2, HEIGHT - GROUND_Y + BLEED, look.ground),
-                grass: path(71, grass, look.ground),
+                grass: path(69, grass, look.ground, 0.55),
             }
             stars.forEach((star, index) => {
                 shapes[`star-${index}`] = circle(
@@ -128,7 +124,7 @@ export function compileScript(script: Script): CompiledScript {
         const location = locate(plan, timeMs)
         // A slight pull-back mid-way softens the change of place.
         const pullBack = location.from === location.to ? 0 : Math.sin(Math.PI * location.progress)
-        return { scale: 1 - 0.05 * pullBack, translateX: -cameraX(location), translateY: 0 }
+        return { scale: 1 - 0.1 * pullBack, translateX: -cameraX(location), translateY: 0 }
     }
     const keyframes = sampleTracks(tracks, plan.durationMs, STEP_MS, cameraAt)
 

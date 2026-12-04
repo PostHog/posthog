@@ -11,6 +11,7 @@ export interface Look {
     ink: string
     sunX: number
     sunY: number
+    sunRadius: number
     sunFill: string
     halo: string
     /** 0 by day, 1 on a clear night. */
@@ -60,8 +61,15 @@ export function profileAt(heights: number[], u: number): number {
     return lerp(heights[index], heights[index + 1], position - index)
 }
 
-const DAY = { sunX: 840, sunY: 170, halo: 'rgba(255, 243, 207, 0.45)', stars: 0, ink: INK_DARK }
-const NIGHT = { sunX: 880, sunY: 190, sunFill: '#fdf6d3', halo: 'rgba(253, 246, 211, 0)', ink: INK_LIGHT }
+const DAY = { sunX: 900, sunY: 160, sunRadius: 96, halo: 'rgba(255, 243, 207, 0.45)', stars: 0, ink: INK_DARK }
+const NIGHT = {
+    sunX: 952,
+    sunY: 190,
+    sunRadius: 76,
+    sunFill: '#fdf6d3',
+    halo: 'rgba(253, 246, 211, 0)',
+    ink: INK_LIGHT,
+}
 
 export function lookFor(scene: ScriptScene): Look {
     switch (scene.type) {
@@ -83,8 +91,7 @@ export function lookFor(scene: ScriptScene): Look {
                 ground: '#6fae62',
                 land: '#93cc6b',
                 sunFill: '#fff3cf',
-                sunY: 200,
-                profile: hills(7, 1160, 80),
+                profile: hills(7, 1040, 120),
             }
         case 'flags':
             return {
@@ -93,7 +100,7 @@ export function lookFor(scene: ScriptScene): Look {
                 ground: '#6fae62',
                 land: '#a1d776',
                 sunFill: '#fff3cf',
-                profile: hills(11, 1290, 55),
+                profile: hills(11, 1200, 115),
             }
         case 'dunes':
             return {
@@ -102,7 +109,7 @@ export function lookFor(scene: ScriptScene): Look {
                 ground: '#a2603c',
                 land: '#e4b673',
                 sunFill: '#fff0d0',
-                sunX: 880,
+                sunX: 940,
                 profile: hills(5, 545, 28),
             }
         case 'storm':
@@ -114,10 +121,11 @@ export function lookFor(scene: ScriptScene): Look {
                 ink: INK_LIGHT,
                 sunFill: '#77789a',
                 halo: 'rgba(160, 160, 200, 0.25)',
-                sunX: 900,
-                sunY: 420,
+                sunX: 852,
+                sunY: 468,
+                sunRadius: 70,
                 stars: 0.15,
-                profile: jagged(3, 1140, 90),
+                profile: jagged(3, 1090, 120),
             }
         case 'tide':
             return {
@@ -126,8 +134,9 @@ export function lookFor(scene: ScriptScene): Look {
                 ground: '#e6c9a0',
                 land: '#e6c9a0',
                 sunFill: '#fde3cf',
-                sunX: 900,
-                sunY: 330,
+                sunX: 972,
+                sunY: 388,
+                sunRadius: 88,
                 profile: flat(),
             }
         case 'fireflies':
@@ -137,7 +146,7 @@ export function lookFor(scene: ScriptScene): Look {
                 ground: '#24452f',
                 land: '#33663f',
                 sunFill: '#8f84ad',
-                sunY: 620,
+                sunY: 608,
                 stars: 0.5,
                 profile: hills(13, 1265, 50),
             }
@@ -147,7 +156,7 @@ export function lookFor(scene: ScriptScene): Look {
                 sky: '#0d1541',
                 ground: '#dfe5f6',
                 land: '#f1f5ff',
-                sunY: 330,
+                sunY: 340,
                 stars: 0.7,
                 profile: hills(17, 1295, 45),
             }
@@ -157,7 +166,7 @@ export function lookFor(scene: ScriptScene): Look {
                 sky: '#100d34',
                 ground: '#1c1749',
                 land: '#231d55',
-                sunX: 900,
+                sunY: 160,
                 stars: 1,
                 profile: jagged(9, 1330, 80),
             }
@@ -184,6 +193,7 @@ export function mixLook(from: Look, to: Look, progress: number): Look {
         ink: to.ink,
         sunX: lerp(from.sunX, to.sunX, progress),
         sunY: lerp(from.sunY, to.sunY, progress),
+        sunRadius: lerp(from.sunRadius, to.sunRadius, progress),
         sunFill: mixColor(from.sunFill, to.sunFill, progress),
         halo: mixColor(from.halo, to.halo, progress),
         stars: lerp(from.stars, to.stars, progress),

@@ -3,42 +3,89 @@ import type { PathCommand, Shapes } from '../types'
 import { circle, FONT, INK_DARK, path, polygon, rect, text, textWidth, WIDTH } from './kit'
 import { cameraX, locate, type Cue, type Plan } from './timing'
 
-const FUR = '#8b3f2a'
-const SKIN = '#eba47b'
-const OUTLINE = '#2a1712'
-const STROKE = { stroke: OUTLINE, strokeWidth: 4 }
+const FUR = '#8a4029'
+const SKIN = '#eea985'
+const EAR = '#d98c6d'
+const OUTLINE = '#1c1512'
+const STROKE = { stroke: OUTLINE, strokeWidth: 5.5 }
 
 /** Where the narrator stands in the frame. It follows the camera, so the ground scrolls under it. */
-const STAND_X = 200
-const STAND_Y = 1800
+const STAND_X = 267
+const STAND_Y = 1792
 
-const SPIKES: PathCommand[] = (() => {
+/** The quill fan: a toothed dome behind the body with a flat base. */
+const FAN: PathCommand[] = (() => {
     const points: [number, number][] = []
-    const count = 22
-    for (let i = 0; i <= count; i++) {
-        const angle = ((-75 - (185 * i) / count) * Math.PI) / 180
-        const radius = i % 2 ? 112 : 92
-        points.push([-30 + radius * Math.cos(angle), -122 + radius * Math.sin(angle)])
+    const teeth = 19
+    for (let i = 0; i <= teeth * 2; i++) {
+        const angle = ((-62 - (144 * i) / (teeth * 2)) * Math.PI) / 180
+        const reach = i % 2 ? 1 : 0.925
+        points.push([-40 + 138 * reach * Math.cos(angle), -140 + 152 * reach * Math.sin(angle)])
     }
-    points.push([-20, -4], [30, -4], [30, -200])
+    points.push([-164, -12], [66, -12], [66, -150])
     return polygon(points)
 })()
 
+/** Quills drawn as dashes that radiate from the middle of the fan. */
+const QUILLS: PathCommand[] = (() => {
+    const commands: PathCommand[] = []
+    for (let ray = 0; ray < 15; ray++) {
+        const angle = ((-72 - ray * 9.2) * Math.PI) / 180
+        const offset = ray % 2 ? 0.08 : 0
+        for (const start of [0.36, 0.56, 0.76]) {
+            const from = start + offset
+            const to = from + 0.11
+            commands.push(
+                ['M', -40 + 138 * from * Math.cos(angle), -140 + 152 * from * Math.sin(angle)],
+                ['L', -40 + 138 * to * Math.cos(angle), -140 + 152 * to * Math.sin(angle)]
+            )
+        }
+    }
+    return commands
+})()
+
 const SHADOW: PathCommand[] = [
-    ['M', -100, 6],
-    ['C', -100, -2, 100, -2, 100, 6],
-    ['C', 100, 14, -100, 14, -100, 6],
+    ['M', -143, 2],
+    ['C', -143, -15, 93, -15, 93, 2],
+    ['C', 93, 19, -143, 19, -143, 2],
     ['Z'],
 ]
 
-const TAIL: PathCommand[] = polygon([
-    [-18, -2],
-    [18, -2],
-    [-6, 36],
+/** An arm hangs down from its shoulder, which is the origin, and ends in a point. */
+const ARM: PathCommand[] = polygon([
+    [-10, -2],
+    [10, -2],
+    [10, 54],
+    [1, 70],
+    [-10, 56],
 ])
 
-const BUBBLE_FONT = 36
-const BUBBLE_LINE = 44
+const BROWS: PathCommand[] = [
+    ['M', -27, -221],
+    ['L', -2, -225],
+    ['M', 35, -225],
+    ['L', 60, -220],
+]
+const NOSE: PathCommand[] = polygon([
+    [7, -196],
+    [25, -196],
+    [16, -186],
+])
+const MOUTH: PathCommand[] = [
+    ['M', 16, -187],
+    ['L', 16, -170],
+    ['M', 5, -168],
+    ['L', 27, -168],
+]
+
+const TAIL: PathCommand[] = polygon([
+    [-22, -3],
+    [22, -3],
+    [0, 42],
+])
+
+const BUBBLE_FONT = 40
+const BUBBLE_LINE = 46
 const BUBBLE_BOTTOM = 1470
 
 interface BubbleSize {
@@ -49,8 +96,8 @@ interface BubbleSize {
 const bubbleSize = (cue: Cue): BubbleSize => {
     const lines = cue.text.split('\n')
     return {
-        width: Math.max(...lines.map((line) => textWidth(line, BUBBLE_FONT))) + 84,
-        height: lines.length * BUBBLE_LINE + 48,
+        width: Math.max(...lines.map((line) => textWidth(line, BUBBLE_FONT))) + 92,
+        height: lines.length * BUBBLE_LINE + 54,
     }
 }
 
@@ -61,8 +108,8 @@ interface BubbleState extends BubbleSize {
 }
 
 const CHAIN_GAP_MS = 600
-const OPEN_MS = 250
-const WORDS_MS = 200
+const OPEN_MS = 280
+const WORDS_MS = 240
 
 /**
  * The bubble opens shortly before a line, grows to its size, and only then do the words fade in. When one
@@ -118,6 +165,14 @@ function bubbleAt(cues: Cue[], timeMs: number): BubbleState {
     return { width: 60, height: 40, open: 0, cue: upcoming, words: 0 }
 }
 
+const smooth = (value: number): number => {
+    const p = clamp01(value)
+    return p * p * (3 - 2 * p)
+}
+
+const BLINK_EVERY_MS = 3700
+const BLINK_MS = 260
+
 /** The narrator and its speech bubble: one character for the whole piece, posed from the plan alone. */
 export function narratorPose(plan: Plan, timeMs: number): Shapes {
     const location = locate(plan, timeMs)
@@ -127,25 +182,35 @@ export function narratorPose(plan: Plan, timeMs: number): Shapes {
     const walking =
         location.from === location.to
             ? 0
-            : clamp01(Math.min(location.progress, 1 - location.progress) * (travelMs / 300))
-    const stride = Math.sin(timeMs / 140)
-    const y = STAND_Y - 8 * Math.abs(stride) * walking
+            : smooth(Math.min(location.progress, 1 - location.progress) * (travelMs / 500))
+    const stride = Math.sin(timeMs / 170)
+    const y = STAND_Y - 7 * stride * stride * walking
 
     const cue = plan.cues.find((candidate) => timeMs >= candidate.startMs && timeMs <= candidate.endMs)
-    const speaking = cue ? clamp01(Math.min((timeMs - cue.startMs) / 300, (cue.endMs - timeMs) / 300)) : 0
+    const speaking = cue ? smooth(Math.min((timeMs - cue.startMs) / 450, (cue.endMs - timeMs) / 450)) : 0
     // Which gesture goes with a line is fixed by the line's position, so every playback moves the same way.
     const gesture = cue ? (cue.index * 7 + 3) % 3 : 0
-    const pointing = gesture === 0 ? 0 : speaking
-    const mouth = speaking * (3.5 + 3.5 * Math.abs(Math.sin(timeMs / 85)))
-    const nod = speaking * 3 * Math.sin(timeMs / 210)
+    const talk = speaking * (0.5 + 0.5 * Math.sin(timeMs / 130))
+    const nod = speaking * 2.5 * Math.sin(timeMs / 330)
+
+    // A blink closes the eyes for a moment. The phase comes from the clock, so it is the same on every playback.
+    const sinceBlink = timeMs % BLINK_EVERY_MS
+    const lids = sinceBlink < BLINK_MS ? Math.sin((Math.PI * sinceBlink) / BLINK_MS) : 0
+    const eye = lerp(6.5, 1.5, lids)
+
+    // Arms stay down on the move: a gesture belongs to a line spoken standing still.
+    const open = gesture === 2 ? speaking * (1 - walking) : 0
+    const point = gesture === 1 ? speaking * (1 - walking) : 0
 
     const at = { translateX: x, translateY: y }
     const head = { translateX: x, translateY: y + nod }
-    const swing = 18 * stride * walking
+    // The face turns towards where the walk is heading.
+    const face = { translateX: x + 9 * walking, translateY: y + nod }
+    const swing = 13 * stride * walking
 
     const bubble = bubbleAt(plan.cues, timeMs)
     const cameraLeft = x - STAND_X
-    const left = cameraLeft + (bubble.width > WIDTH - 180 ? (WIDTH - bubble.width) / 2 : 90)
+    const left = cameraLeft + Math.max(30, Math.min(200, WIDTH - 30 - bubble.width))
     const top = BUBBLE_BOTTOM - bubble.height
     const lines = bubble.cue?.text.split('\n') ?? []
     const centre = left + bubble.width / 2
@@ -154,7 +219,7 @@ export function narratorPose(plan: Plan, timeMs: number): Shapes {
             93,
             lines[index] ?? '',
             centre,
-            top + 24 + 34 + index * BUBBLE_LINE,
+            top + 27 + 36 + index * BUBBLE_LINE,
             BUBBLE_FONT,
             INK_DARK,
             lines[index] ? bubble.words : 0,
@@ -163,60 +228,58 @@ export function narratorPose(plan: Plan, timeMs: number): Shapes {
                 fontFamily: FONT,
             }
         )
+    const tailX = x + 38
 
     return {
-        'max-shadow': path(80, SHADOW, 'rgba(0, 0, 0, 0.18)', 1, { translateX: x, translateY: STAND_Y }),
-        'max-spikes': path(81, SPIKES, FUR, 1, { ...at, ...STROKE }),
-        'max-arm-back': rect(82, -62, -122, 20, 64, FUR, 1, {
-            ...at,
-            ...STROKE,
-            radius: 10,
-            originX: -52,
-            originY: -116,
-            rotation: swing,
-        }),
-        'max-foot-back': rect(83, -42, -10, 34, 16, FUR, 1, {
+        'max-shadow': path(80, SHADOW, '#c9c9c9', 1, { translateX: x, translateY: STAND_Y }),
+        'max-fan': path(81, FAN, FUR, 1, { ...at, ...STROKE }),
+        'max-quills': path(81.5, QUILLS, undefined, 1, { ...at, stroke: OUTLINE, strokeWidth: 4 }),
+        'max-foot-back': rect(82, -42, -24, 27, 24, FUR, 1, {
             translateX: x,
-            translateY: y - 14 * Math.max(0, stride) * walking,
+            translateY: y - 12 * Math.max(0, stride) * walking,
             ...STROKE,
-            radius: 6,
         }),
-        'max-foot-front': rect(84, 8, -10, 34, 16, FUR, 1, {
+        'max-foot-front': rect(83, 12, -24, 27, 24, FUR, 1, {
             translateX: x,
-            translateY: y - 14 * Math.max(0, -stride) * walking,
+            translateY: y - 12 * Math.max(0, -stride) * walking,
             ...STROKE,
-            radius: 6,
         }),
-        'max-body': rect(85, -54, -152, 108, 148, SKIN, 1, { ...at, ...STROKE, radius: 46 }),
-        'max-arm-front': rect(86, 42, -122, 20, 64, FUR, 1, {
-            ...at,
+        'max-body': rect(84, -69, -164, 137, 144, SKIN, 1, { ...at, ...STROKE, radius: 54 }),
+        'max-arm-back': path(85, ARM, FUR, 1, {
+            translateX: x - 36,
+            translateY: y - 128,
             ...STROKE,
-            radius: 10,
-            originX: 52,
-            originY: -116,
-            rotation: -swing - 72 * pointing,
+            rotation: 17 + swing + 50 * open + 8 * point,
         }),
-        'max-ear-back': circle(87, -46, -252, 17, SKIN, 1, { ...head, ...STROKE }),
-        'max-ear-front': circle(87.5, 46, -252, 17, SKIN, 1, { ...head, ...STROKE }),
-        'max-head': circle(88, 0, -202, 64, SKIN, 1, { ...head, ...STROKE }),
-        'max-eye-back': circle(88.2, -24, -212, 6.5, OUTLINE, 1, head),
-        'max-eye-front': circle(88.4, 24, -212, 6.5, OUTLINE, 1, head),
-        'max-snout': circle(88.6, 0, -186, 24, '#f7c9a8', 1, { ...head, stroke: OUTLINE, strokeWidth: 3 }),
-        'max-mouth': circle(88.7, 0, -172, mouth, OUTLINE, 1, head),
-        'max-nose': circle(88.8, 0, -196, 8, OUTLINE, 1, head),
+        'max-arm-front': path(85.5, ARM, FUR, 1, {
+            translateX: x + 61,
+            translateY: y - 128,
+            ...STROKE,
+            rotation: -21 - swing - 44 * open - 62 * point,
+        }),
+        'max-ear-back': circle(86, -39, -247, 18, SKIN, 1, { ...head, ...STROKE }),
+        'max-ear-back-inner': circle(86.2, -39, -247, 9, EAR, 1, head),
+        'max-ear-front': circle(86.4, 53, -249, 18, SKIN, 1, { ...head, ...STROKE }),
+        'max-ear-front-inner': circle(86.6, 53, -249, 9, EAR, 1, head),
+        'max-head': rect(87, -57, -250, 132, 103, SKIN, 1, { ...head, ...STROKE, radius: 50 }),
+        'max-brows': path(88, BROWS, undefined, 1, { ...face, stroke: OUTLINE, strokeWidth: 5.5 }),
+        'max-eye-back': rect(88.2, -13 - 6.5, -211 - eye, 13, eye * 2, OUTLINE, 1, { ...face, radius: eye }),
+        'max-eye-front': rect(88.4, 46 - 6.5, -211 - eye, 13, eye * 2, OUTLINE, 1, { ...face, radius: eye }),
+        'max-muzzle': circle(88.6, 16, -178, 30, SKIN, 1, { ...face, ...STROKE }),
+        'max-nose': path(88.7, NOSE, OUTLINE, 1, { ...face, stroke: OUTLINE, strokeWidth: 3 }),
+        'max-mouth': path(88.8, MOUTH, undefined, 1, { ...face, stroke: OUTLINE, strokeWidth: 4.5 }),
+        'max-voice': circle(88.9, 16, -165, 1 + 4 * talk, OUTLINE, speaking, face),
         'bubble-box': rect(90, left, top, bubble.width, bubble.height, '#ffffff', bubble.open, {
             ...STROKE,
-            strokeWidth: 3,
-            radius: 20,
+            radius: 24,
         }),
         'bubble-tail': path(91, TAIL, '#ffffff', bubble.open, {
-            translateX: x - 10,
+            translateX: tailX,
             translateY: BUBBLE_BOTTOM,
             ...STROKE,
-            strokeWidth: 3,
         }),
         // The box's own bottom edge would cut across the tail, so a patch the colour of the box hides that stretch.
-        'bubble-patch': rect(92, x - 25, BUBBLE_BOTTOM - 6, 30, 7, '#ffffff', bubble.open),
+        'bubble-patch': rect(92, tailX - 18, BUBBLE_BOTTOM - 8, 36, 8.5, '#ffffff', bubble.open),
         'bubble-line-1': word(0),
         'bubble-line-2': word(1),
     }

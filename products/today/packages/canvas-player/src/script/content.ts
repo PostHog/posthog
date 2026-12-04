@@ -13,6 +13,7 @@ import {
     polygon,
     rect,
     seeded,
+    SLOT,
     text,
     textWidth,
     WIDTH,
@@ -32,8 +33,8 @@ export interface SceneContext {
 
 type Pose = (timeMs: number) => Shapes
 
-export const ENTER_BEFORE_MS = 1100
-export const EXIT_AFTER_MS = 900
+export const ENTER_BEFORE_MS = 300
+export const EXIT_AFTER_MS = 1600
 
 /** Content fades in just before the camera arrives and out as it leaves. */
 const visibility = ({ place }: SceneContext, timeMs: number): number =>
@@ -41,22 +42,30 @@ const visibility = ({ place }: SceneContext, timeMs: number): number =>
     clamp01((place.leaveMs + EXIT_AFTER_MS - timeMs) / 800)
 
 const entrance = ({ place }: SceneContext, timeMs: number, delayMs = 0, durationMs = 700): number =>
-    EASINGS.easeOut(clamp01((timeMs - place.arriveMs - delayMs) / durationMs))
+    EASINGS.easeOut(clamp01((timeMs - place.arriveMs - 400 - delayMs) / durationMs))
 
 /** A linear fade, for shapes whose eased entrance would otherwise jump in opacity between two samples. */
 const fadeIn = ({ place }: SceneContext, timeMs: number, delayMs: number, durationMs = 250): number =>
-    clamp01((timeMs - place.arriveMs - delayMs) / durationMs)
+    clamp01((timeMs - place.arriveMs - 400 - delayMs) / durationMs)
 
 const points = (scene: ScriptScene): SeriesChart['points'] => (scene.chart.kind === 'series' ? scene.chart.points : [])
 
-const full = (x0: number): [number, number] => [x0 - BLEED, WIDTH + BLEED * 2]
+/**
+ * A band that fills the frame also runs on past the next slot, so the camera never reaches its edge while
+ * the band is still fading out behind it.
+ */
+const full = (x0: number): [number, number] => [x0 - BLEED, WIDTH + BLEED * 2 + SLOT]
+
+/** Points across a full band at an even pitch, so a wave keeps its shape whatever the band's width. */
+const across = (left: number, width: number, pitch: number, heightAt: (step: number) => number): [number, number][] =>
+    Array.from({ length: Math.ceil(width / pitch) + 1 }, (_, step) => [left + step * pitch, heightAt(step)])
 
 function headline(context: SceneContext, timeMs: number): Shapes {
     const { key, x0, scene, look, place } = context
     const shown = visibility(context, timeMs)
-    const counted = EASINGS.easeOut(clamp01((timeMs - (place.arriveMs - 400)) / 2000))
+    const counted = EASINGS.easeOut(clamp01((timeMs - (place.arriveMs - 200)) / 2200))
     return {
-        [`${key}-label`]: text(60, scene.headline.label, x0 + 84, 150, 38, look.ink, shown),
+        [`${key}-label`]: text(60, scene.headline.label, x0 + 84, 150, 40, look.ink, shown),
         [`${key}-value`]: {
             type: 'number',
             layer: 61,
@@ -64,15 +73,15 @@ function headline(context: SceneContext, timeMs: number): Shapes {
                 value: scene.headline.value * counted,
                 format: scene.headline.format,
                 x: x0 + 78,
-                y: 292,
-                fontSize: 150,
-                fontWeight: 800,
+                y: 318,
+                fontSize: 176,
+                fontWeight: 900,
                 fontFamily: FONT,
                 fill: look.ink,
                 opacity: shown,
             },
         },
-        [`${key}-caption`]: text(62, scene.headline.caption, x0 + 84, 396, 38, look.ink, shown),
+        [`${key}-caption`]: text(62, scene.headline.caption, x0 + 84, 400, 40, look.ink, shown),
     }
 }
 
@@ -129,22 +138,29 @@ function ridge(context: SceneContext): Pose {
     const u = highlight && series.length > 1 ? highlight.index / (series.length - 1) : 0.5
     const flagX = x0 + u * WIDTH
     const flagY = profileAt(look.profile, u)
-    const labelWidth = highlight ? textWidth(highlight.label, 24) + 36 : 0
+    const labelWidth = highlight ? textWidth(highlight.label, 30) + 44 : 0
     const labelX = u > 0.5 ? flagX - labelWidth : flagX
     const [left, width] = full(x0)
+    // The ridge mirrored in the lake, squashed so that it reads as a reflection on water.
+    const mirrored: [number, number][] = look.profile.map((height, index) => [
+        x0 + (index * WIDTH) / (look.profile.length - 1),
+        1190 + (1150 - height) * 0.75,
+    ])
+    const reflection = polygon([[left, 1190], ...mirrored, [left + width, 1190]])
 
     return (timeMs) => {
         const shown = visibility(context, timeMs)
         const shapes: Shapes = {
-            [`${key}-lake`]: rect(20, left, 1190, width, GROUND_Y - 1180, '#a9c7d6', shown),
-            [`${key}-shore`]: rect(21, left, 1190, width, 18, '#c5dbe5', shown),
+            [`${key}-lake`]: rect(20, left, 1150, width, GROUND_Y - 1140, '#a9c7d6', shown),
+            [`${key}-reflection`]: path(20.5, reflection, '#8fb0c3', shown),
+            [`${key}-shore`]: rect(21, left, 1150, width, 40, '#a3b6c0', shown),
         }
         if (highlight) {
             const planted = entrance(context, timeMs, 1200) * shown
             const rise = (1 - entrance(context, timeMs, 1200)) * 40
-            shapes[`${key}-pole`] = rect(22, flagX - 2, flagY - 132, 4, 132, INK_DARK, planted, { translateY: rise })
-            shapes[`${key}-flag`] = rect(23, labelX, flagY - 132, labelWidth, 46, BRAND, planted, { translateY: rise })
-            shapes[`${key}-flag-text`] = text(24, highlight.label, labelX + 18, flagY - 100, 24, '#ffffff', planted, {
+            shapes[`${key}-pole`] = rect(22, flagX - 2.5, flagY - 150, 5, 150, INK_DARK, planted, { translateY: rise })
+            shapes[`${key}-flag`] = rect(23, labelX, flagY - 150, labelWidth, 54, BRAND, planted, { translateY: rise })
+            shapes[`${key}-flag-text`] = text(24, highlight.label, labelX + 22, flagY - 113, 30, '#ffffff', planted, {
                 translateY: rise,
             })
         }
@@ -178,11 +194,11 @@ function river(context: SceneContext): Pose {
         const shown = visibility(context, timeMs)
         return {
             [`${key}-water`]: path(20, water, '#56a8dc', shown * entrance(context, timeMs, 200, 1200)),
-            [`${key}-note`]: text(63, highlight?.label ?? '', x0 + 84, 446, 26, INK_DARK, highlight ? shown : 0),
-            ...tree(`${key}-tree-a`, 30, x0 + 150, 1340, 250, '#2f7d5b', '#4fb983', shown),
-            ...tree(`${key}-tree-b`, 34, x0 + 300, 1545, 330, '#2f7d5b', '#4fb983', shown),
-            ...tree(`${key}-tree-c`, 31, x0 + 960, 1290, 240, '#2c6b50', '#4fb983', shown),
-            ...tree(`${key}-tree-d`, 35, x0 + 1010, 1530, 300, '#2f7d5b', '#4fb983', shown),
+            [`${key}-note`]: text(63, highlight?.label ?? '', x0 + 84, 458, 30, INK_DARK, highlight ? shown : 0),
+            ...tree(`${key}-tree-a`, 30, x0 + 140, 1130, 320, '#2f7d5b', '#4fb983', shown),
+            ...tree(`${key}-tree-b`, 34, x0 + 290, 1330, 400, '#2f7d5b', '#4fb983', shown),
+            ...tree(`${key}-tree-c`, 31, x0 + 950, 1020, 290, '#2c6b50', '#4fb983', shown),
+            ...tree(`${key}-tree-d`, 35, x0 + 1020, 1250, 340, '#2f7d5b', '#4fb983', shown),
         }
     }
 }
@@ -196,8 +212,8 @@ function flags(context: SceneContext): Pose {
     const count = 5 + Math.round(intensity * 4)
     const poles = Array.from({ length: count }, (_, index) => ({
         x: x0 + 110 + (index * (WIDTH - 220)) / (count - 1) + (random() - 0.5) * 40,
-        top: 1000 + random() * 200,
-        bottom: 1375 + random() * 70,
+        top: 820 + random() * 270,
+        bottom: 1330 + random() * 90,
         color: PENNANTS[index % PENNANTS.length],
     }))
     const clouds = [
@@ -210,24 +226,16 @@ function flags(context: SceneContext): Pose {
         const shapes: Shapes = {}
         clouds.forEach((cloud, index) => {
             const drift = 24 * Math.sin(timeMs / 4000 + index * 2)
-            shapes[`${key}-cloud-${index}-a`] = circle(20, cloud.x + drift, cloud.y, 46, '#ffffff', shown)
-            shapes[`${key}-cloud-${index}-b`] = circle(20.1, cloud.x + 60 + drift, cloud.y + 12, 38, '#ffffff', shown)
-            shapes[`${key}-cloud-${index}-c`] = circle(20.2, cloud.x - 58 + drift, cloud.y + 14, 34, '#ffffff', shown)
+            shapes[`${key}-cloud-${index}-a`] = circle(20, cloud.x + drift, cloud.y, 66, '#ffffff', shown)
+            shapes[`${key}-cloud-${index}-b`] = circle(20.1, cloud.x + 88 + drift, cloud.y + 18, 52, '#ffffff', shown)
+            shapes[`${key}-cloud-${index}-c`] = circle(20.2, cloud.x - 84 + drift, cloud.y + 22, 46, '#ffffff', shown)
         })
         poles.forEach((pole, index) => {
             const raised = entrance(context, timeMs, 300 + index * 140, 900)
             const y = lerp(pole.bottom - 60, pole.top + 8, raised)
             const wave = 9 * Math.sin(timeMs / 260 + index * 1.7)
-            shapes[`${key}-pole-${index}`] = rect(
-                30,
-                pole.x - 2.5,
-                pole.top,
-                5,
-                pole.bottom - pole.top,
-                INK_DARK,
-                shown
-            )
-            shapes[`${key}-knob-${index}`] = circle(32, pole.x, pole.top, 9, '#f0a830', shown, {
+            shapes[`${key}-pole-${index}`] = rect(30, pole.x - 3, pole.top, 5, pole.bottom - pole.top, INK_DARK, shown)
+            shapes[`${key}-knob-${index}`] = circle(32, pole.x, pole.top, 11, '#f0a830', shown, {
                 stroke: INK_DARK,
                 strokeWidth: 3,
             })
@@ -235,9 +243,9 @@ function flags(context: SceneContext): Pose {
                 31,
                 polygon([
                     [pole.x + 2, y],
-                    [pole.x + 80, y + 6 + wave],
-                    [pole.x + 80, y + 46 + wave],
-                    [pole.x + 2, y + 44],
+                    [pole.x + 102, y + 8 + wave],
+                    [pole.x + 102, y + 62 + wave],
+                    [pole.x + 2, y + 58],
                 ]),
                 pole.color,
                 shown * fadeIn(context, timeMs, 300 + index * 140)
@@ -264,10 +272,7 @@ function dunes(context: SceneContext): Pose {
         const band = { top, label: `${item.label} ${Math.round(item.share)}%`, labelY: 0, crest: [] as PathCommand[] }
         const thickness = raw[index] * scale
         band.labelY = top + 34 + Math.min(thickness / 2, 90)
-        const crest: [number, number][] = Array.from({ length: 25 }, (_, step) => [
-            left + (step * width) / 24,
-            band.top + 24 * Math.sin(step * 0.7 + index * 1.9),
-        ])
+        const crest = across(left, width, 58, (step) => band.top + 24 * Math.sin(step * 0.7 + index * 1.9))
         band.crest = polygon([...crest, [left + width, GROUND_Y + 10], [left, GROUND_Y + 10]])
         top += thickness
         return band
@@ -325,15 +330,15 @@ function storm(context: SceneContext): Pose {
     const random = seeded(77)
     const intensity = scene.chart.kind === 'ambient' ? clamp01(scene.chart.intensity) : 0.5
     const [left, width] = full(x0)
-    const steps = 40
-    const upper: [number, number][] = []
-    const lower: [number, number][] = []
-    for (let step = 0; step <= steps; step++) {
-        const x = left + (step * width) / steps
-        upper.push([x, 480 + 38 * Math.sin(step * 0.55) + 24 * Math.sin(step * 1.3)])
-        lower.unshift([x, 625 + 30 * Math.sin(step * 0.8 + 1)])
-    }
-    const cloud = polygon([...upper, ...lower])
+    // The top of the cloud is a row of rounded lumps, which is what makes it read as cloud and not as hills.
+    const upper = across(
+        left,
+        width,
+        14,
+        (step) => 560 - 95 * Math.abs(Math.sin(step * 0.148)) - 18 * Math.sin(step * 0.36)
+    )
+    const lower = across(left, width, 35, (step) => 640 + 22 * Math.sin(step * 0.8 + 1))
+    const cloud = polygon([...upper, ...lower.reverse()])
     const bolt = polygon([
         [x0 + 800, 640],
         [x0 + 740, 880],
@@ -411,15 +416,17 @@ function tide(context: SceneContext): Pose {
             : 1500
         const bob = 6 * Math.sin(timeMs / 600)
         const shapes: Shapes = {
-            [`${key}-post`]: rect(36, x0 + 800, 620, 34, GROUND_Y - 610, '#8a5a3c', shown, { radius: 6 }),
+            [`${key}-post`]: rect(36, x0 + 800, 560, 40, GROUND_Y - 550, '#8a5a3c', shown, { radius: 6 }),
             [`${key}-hull`]: rect(31, x0 + 300, -18, 112, 18, '#a5482f', shown, { radius: 6, translateY: level + bob }),
             [`${key}-sail`]: path(31.5, SAIL, '#fff8ec', shown, { translateX: x0 + 300, translateY: level + bob }),
         }
         SEA.forEach((color, band) => {
-            const crest: [number, number][] = Array.from({ length: 29 }, (_, step) => [
-                left + (step * width) / 28,
-                level + band * 85 + 14 * Math.sin(step * 0.6 + timeMs / 700 + band * 2),
-            ])
+            const crest = across(
+                left,
+                width,
+                50,
+                (step) => level + band * 85 + 14 * Math.sin(step * 0.6 + timeMs / 700 + band * 2)
+            )
             shapes[`${key}-sea-${band}`] = path(
                 30 + band * 2,
                 polygon([...crest, [left + width, GROUND_Y + 10], [left, GROUND_Y + 10]]),
@@ -431,7 +438,7 @@ function tide(context: SceneContext): Pose {
             // A mark shows once the water reaches it.
             const reached = shown * clamp01((mark.y + 30 - level) / 40)
             shapes[`${key}-tick-${markIndex}`] = rect(37, x0 + 772, mark.y - 2, 30, 4, INK_DARK, reached)
-            shapes[`${key}-mark-${markIndex}`] = text(38, mark.label, x0 + 760, mark.y + 10, 28, INK_DARK, reached, {
+            shapes[`${key}-mark-${markIndex}`] = text(38, mark.label, x0 + 760, mark.y + 11, 32, INK_DARK, reached, {
                 align: 'right',
             })
         })
@@ -457,7 +464,7 @@ function fireflies(context: SceneContext): Pose {
     return (timeMs) => {
         const shown = visibility(context, timeMs)
         const shapes: Shapes = {
-            [`${key}-note`]: text(63, note, x0 + 84, 446, 26, INK_LIGHT, note ? shown : 0),
+            [`${key}-note`]: text(63, note, x0 + 84, 458, 30, INK_LIGHT, note ? shown : 0),
             ...tree(`${key}-tree-a`, 30, x0 + 50, 1470, 330, '#1f4a2e', '#255a36', shown),
             ...tree(`${key}-tree-b`, 31, x0 + 190, 1560, 260, '#1f4a2e', '#255a36', shown),
             ...tree(`${key}-tree-c`, 32, x0 + 900, 1500, 360, '#1f4a2e', '#255a36', shown),
@@ -468,8 +475,8 @@ function fireflies(context: SceneContext): Pose {
                 shown * entrance(context, timeMs, index * 90, 600) * (0.6 + 0.4 * Math.sin(timeMs / 500 + light.c))
             const x = light.x + 26 * Math.sin(timeMs / 1700 + light.a)
             const y = light.y + 20 * Math.sin(timeMs / 1300 + light.b)
-            shapes[`${key}-glow-${index}`] = circle(40, x, y, 15, 'rgba(255, 238, 150, 0.22)', lit)
-            shapes[`${key}-light-${index}`] = circle(41, x, y, 5, '#fff2a0', lit)
+            shapes[`${key}-glow-${index}`] = circle(40, x, y, 20, 'rgba(255, 238, 150, 0.22)', lit)
+            shapes[`${key}-light-${index}`] = circle(41, x, y, 6.5, '#fff2a0', lit)
         })
         return shapes
     }
@@ -480,11 +487,11 @@ function aurora(context: SceneContext): Pose {
     const series = points(scene)
     const peak = Math.max(1, ...series.map((point) => point.value))
     const base = 1345
-    const span = WIDTH - 180
+    const span = WIDTH - 230
     const pitch = span / Math.max(1, series.length)
     const bars = series.map((point, index) => {
-        const x = x0 + 100 + index * pitch
-        const height = 50 + 570 * (point.value / peak)
+        const x = x0 + 140 + index * pitch
+        const height = 60 + 660 * (point.value / peak)
         const shape = (grown: number): ShapeDef =>
             ({
                 type: 'path',
@@ -493,8 +500,8 @@ function aurora(context: SceneContext): Pose {
                     commands: polygon([
                         [x, base],
                         [x, base - height * grown],
-                        [x + pitch * 0.78, base - height * grown],
-                        [x + pitch * 0.78, base],
+                        [x + pitch * 0.84, base - height * grown],
+                        [x + pitch * 0.84, base],
                     ]),
                     gradient: {
                         x0: 0,
@@ -587,7 +594,7 @@ function constellation(context: SceneContext): Pose {
                 star.label,
                 star.x + 20,
                 star.y - 34,
-                24,
+                28,
                 INK_LIGHT,
                 labelled ? lit : 0,
                 { align: 'right' }
@@ -646,17 +653,17 @@ export function closingPose(
         }
         const [title, value, caption] = [step(0), step(350), step(800)]
         return {
-            'closing-title': text(60, card.title, centre, 850, 130, ink, title.opacity, {
+            'closing-title': text(60, card.title, centre, 480, 136, ink, title.opacity, {
                 align: 'center',
                 fontWeight: 800,
                 translateY: title.rise,
             }),
-            'closing-value': text(61, card.value, centre, 1090, 280, BRAND, value.opacity, {
+            'closing-value': text(61, card.value, centre, 800, 310, BRAND, value.opacity, {
                 align: 'center',
                 fontWeight: 800,
                 translateY: value.rise,
             }),
-            'closing-caption': text(62, card.caption, centre, 1210, 50, ink, caption.opacity, {
+            'closing-caption': text(62, card.caption, centre, 950, 52, ink, caption.opacity, {
                 align: 'center',
                 translateY: caption.rise,
             }),

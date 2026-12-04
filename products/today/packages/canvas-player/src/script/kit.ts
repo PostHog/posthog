@@ -4,7 +4,7 @@ export const WIDTH = 1080
 export const HEIGHT = 1920
 /** Distance between two scenes on the strip of world. Wider than the frame, so two scenes never fully share it. */
 export const SLOT = 1400
-export const STEP_MS = 50
+export const STEP_MS = 40
 export const GROUND_Y = 1560
 /** Every land profile has this many heights, which is what lets one land path morph between scenes. */
 export const PROFILE_POINTS = 49
@@ -81,4 +81,4 @@ export function polygon(points: [number, number][]): PathCommand[] {
 }
 
 /** Rough width of a line of bold text, since nothing here can measure fonts. */
-export const textWidth = (content: string, fontSize: number): number => content.length * fontSize * 0.56
+export const textWidth = (content: string, fontSize: number): number => content.length * fontSize * 0.5

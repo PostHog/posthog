@@ -1,4 +1,4 @@
-import { EASINGS, lerp } from '../easing'
+import { clamp01, lerp } from '../easing'
 import { SLOT, STEP_MS } from './kit'
 import type { Script, ScriptLine, ScriptScene } from './types'
 
@@ -28,7 +28,7 @@ export interface Plan {
     durationMs: number
 }
 
-const MIN_TRAVEL_MS = 2600
+const MIN_TRAVEL_MS = 3200
 const MIN_HOLD_MS = 5000
 const LINE_GAP_MS = 350
 
@@ -62,13 +62,13 @@ export function planScript(script: Script, scenes: ScriptScene[]): Plan {
     const travelTo = (place: number, id: string, leadIn: ScriptLine | undefined): Place => {
         const travelStartMs = clock
         const spoken = leadIn ? say('leadIn', place, travelStartMs + 200, leadIn) - travelStartMs : 0
-        const arriveMs = travelStartMs + snap(Math.max(MIN_TRAVEL_MS, spoken + 300))
+        const arriveMs = travelStartMs + snap(Math.max(MIN_TRAVEL_MS, spoken + 500))
         return { index: place, id, slotX: place * SLOT, travelStartMs, arriveMs, leaveMs: arriveMs }
     }
 
     scenes.forEach((scene, sceneIndex) => {
         const place = travelTo(sceneIndex + 1, `${sceneIndex + 1}-${scene.type}`, scene.leadIn)
-        let end = place.arriveMs + 500 - LINE_GAP_MS
+        let end = place.arriveMs + 900 - LINE_GAP_MS
         for (const line of scene.narration) {
             end = say('narration', place.index, end + LINE_GAP_MS, line)
         }
@@ -106,9 +106,15 @@ export function locate(plan: Plan, timeMs: number): Location {
     return { from, to, progress: (timeMs - to.travelStartMs) / (to.arriveMs - to.travelStartMs) }
 }
 
+/** A gentle ease for travel: it never moves faster than one and a half times its average speed. */
+export function glide(progress: number): number {
+    const p = clamp01(progress)
+    return p * p * (3 - 2 * p)
+}
+
 /** The camera stays on a slot during the hold and glides to the next one during travel. */
 export function cameraX({ from, to, progress }: Location): number {
-    return lerp(from.slotX, to.slotX, EASINGS.easeInOut(progress))
+    return lerp(from.slotX, to.slotX, glide(progress))
 }
 
 /** The cue whose line is up at a time, for captions and voice-over. */
