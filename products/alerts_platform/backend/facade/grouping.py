@@ -71,6 +71,12 @@ def bounded_grouping_key(key: str) -> str:
 MAX_GROUP_LABELS: Final = 4
 # In bytes of the JSON a payload carries, where a non-ASCII character is escaped to up to 12 bytes.
 MAX_LABEL_BYTES: Final = 256
+# The quotes, colon and comma around one name and value in JSON, with the space `json.dumps` puts after
+# each separator. Counted per label, so many short labels cannot outgrow four long ones.
+_LABEL_ENCODING_OVERHEAD: Final = 8
+# The most a group's label names and values take together, which is the most `MAX_GROUP_LABELS` cut
+# labels take. A group that keeps every label stays inside the payload that four would.
+MAX_GROUP_LABEL_BYTES: Final = MAX_GROUP_LABELS * (2 * MAX_LABEL_BYTES + _LABEL_ENCODING_OVERHEAD)
 _TRUNCATED: Final = "…"
 
 
@@ -97,20 +103,32 @@ def encoded_length(value: str) -> int:
     return len(json.dumps(value)) - 2
 
 
-def bounded_labels(labels: dict[str, str], *, first: Sequence[str] = ()) -> dict[str, str]:
-    """The labels a group may carry: `MAX_GROUP_LABELS` of them, each name and value storable and cut to size.
+def bounded_labels(
+    labels: dict[str, str], *, first: Sequence[str] = (), max_labels: int | None = MAX_GROUP_LABELS
+) -> dict[str, str]:
+    """The labels a group may carry: at most `max_labels` of them, within `MAX_GROUP_LABEL_BYTES`, each
+    name and value storable and cut to size. None for `max_labels` keeps as many as the bytes allow.
 
-    The names in `first` are kept before the rest, so a label routing reads survives the cut. The
-    grouping key is derived from the full values, so a cut label never merges two groups.
+    The names in `first` are kept before the rest, so a label routing reads survives the cut. A label
+    past the byte budget is skipped and a shorter one after it may still fit. The grouping key is
+    derived from the full values, so a cut label never merges two groups.
     """
-    kept = [name for name in dict.fromkeys(first) if name in labels][:MAX_GROUP_LABELS]
-    chosen = set(kept)
-    for name in labels:
-        if len(kept) == MAX_GROUP_LABELS:
+    ordered = [*(name for name in first if name in labels), *labels]
+    kept: dict[str, str] = {}
+    spent = 0
+    for name in dict.fromkeys(ordered):
+        if max_labels is not None and len(kept) == max_labels:
             break
-        if name not in chosen:
-            kept.append(name)
-    return {_bounded_label(name): _bounded_label(labels[name]) for name in kept}
+        bounded_name, bounded_value = _bounded_label(name), _bounded_label(labels[name])
+        # Two long names cut to the same prefix keep the first, so the second costs nothing it does not hold.
+        if bounded_name in kept:
+            continue
+        size = encoded_length(bounded_name) + encoded_length(bounded_value) + _LABEL_ENCODING_OVERHEAD
+        if spent + size > MAX_GROUP_LABEL_BYTES:
+            continue
+        kept[bounded_name] = bounded_value
+        spent += size
+    return kept
 
 
 # One delivery activity sends every message it holds, to every destination, inside its timeout. An
@@ -253,6 +271,7 @@ def decide_groups(
     judged.sort(key=lambda item: item[2].new_state == AlertState.NOT_FIRING)
     # Routing sees only the labels a group keeps, so route labels go first, then the grouping keys.
     kept_first = (*sorted(check.routed_label_names), *check.grouping.keys)
+    max_labels = None if check.grouping.carries_all_labels else MAX_GROUP_LABELS
     admission = check.admit([observation.grouping_key for observation, _, _ in judged], now=now)
     verdicts = tuple(
         GroupVerdict(
@@ -266,7 +285,7 @@ def decide_groups(
                 notified=outcome.update_last_notified_at,
                 firing_episode=decide_firing_episode(snapshot, outcome, now, policy=policy),
                 value=observation.value,
-                labels=bounded_labels(observation.labels, first=kept_first),
+                labels=bounded_labels(observation.labels, first=kept_first, max_labels=max_labels),
                 muted_notification=muted_value(outcome),
             ),
         )

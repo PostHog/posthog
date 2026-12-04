@@ -18,6 +18,8 @@ export interface MetricsAlertFormType {
     operator: MetricsAlertOperator
     threshold: number | null
     groupByLabels: string[]
+    // Kept from a saved alert keyed on all of a series' labels, which the form has no control for.
+    groupByAllLabels?: boolean
     // Kept from a saved alert, so an edit does not reset a limit set through the API to the default.
     maxInstances?: number
     // Null while the field is cleared.
@@ -89,6 +91,7 @@ export function buildFormDefaults(alert: PlatformAlertConfigurationApi | null): 
         query: config?.query ?? '',
         ...conditionFields(config?.condition),
         groupByLabels: alert.grouping.mode === GroupingModeEnumApi.ByResultLabels ? (alert.grouping.keys ?? []) : [],
+        groupByAllLabels: alert.grouping.mode === GroupingModeEnumApi.ByAllResultLabels,
         evaluationPeriods: alert.evaluation_periods,
         maxInstances: alert.grouping.max_instances,
         datapointsToAlarm: alert.datapoints_to_alarm,
@@ -151,9 +154,13 @@ function toCondition(form: MetricsAlertFormType): MetricsPlatformAlertConditionA
 }
 
 function toGrouping(form: MetricsAlertFormType): GroupingApi {
-    return form.groupByLabels.length > 0
-        ? { mode: GroupingModeEnumApi.ByResultLabels, keys: form.groupByLabels, max_instances: form.maxInstances }
-        : { mode: GroupingModeEnumApi.Single, max_instances: form.maxInstances }
+    if (form.groupByLabels.length > 0) {
+        return { mode: GroupingModeEnumApi.ByResultLabels, keys: form.groupByLabels, max_instances: form.maxInstances }
+    }
+    if (form.groupByAllLabels) {
+        return { mode: GroupingModeEnumApi.ByAllResultLabels, max_instances: form.maxInstances }
+    }
+    return { mode: GroupingModeEnumApi.Single, max_instances: form.maxInstances }
 }
 
 export type MetricsAlertWritePayload = Pick<

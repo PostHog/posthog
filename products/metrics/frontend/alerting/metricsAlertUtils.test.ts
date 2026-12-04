@@ -1,3 +1,5 @@
+import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend/generated/api.schemas'
+
 import { buildFormDefaults, MetricsAlertFormType, toWritePayload, validateForm } from './metricsAlertUtils'
 
 describe('metricsAlertUtils', () => {
@@ -45,6 +47,23 @@ describe('metricsAlertUtils', () => {
             grouping: expected.grouping,
         })
         expect(payload.source_config.condition).toEqual(expected.condition)
+    })
+
+    // The form has no control for this mode, so an edit that dropped it would reset every instance.
+    it('an edit keeps a grouping keyed on all labels', () => {
+        const saved = {
+            name: 'Unit failed',
+            source_config: { query: 'node_systemd_unit_state > 0', condition: { kind: 'present' } },
+            grouping: { mode: 'by_all_result_labels', keys: [], max_instances: 100, on_overflow: 'degrade_visible' },
+            evaluation_periods: 1,
+            datapoints_to_alarm: 1,
+            cooldown_minutes: 0,
+        } as unknown as PlatformAlertConfigurationApi
+
+        expect(toWritePayload(buildFormDefaults(saved)).grouping).toEqual({
+            mode: 'by_all_result_labels',
+            max_instances: 100,
+        })
     })
 
     // The platform accepts up to 1441 checks for a metrics alert, so the form must too.

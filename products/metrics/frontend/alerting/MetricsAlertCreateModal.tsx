@@ -99,7 +99,11 @@ function MetricsAlertCreateModalContent({ onClose }: { onClose: () => void }): J
                         { label: 'Fires when', value: describeMetricsCondition(payload.source_config.condition) },
                         {
                             label: 'Group by',
-                            value: alertForm.groupByLabels.length ? alertForm.groupByLabels.join(', ') : 'None',
+                            value: alertForm.groupByLabels.length
+                                ? alertForm.groupByLabels.join(', ')
+                                : alertForm.groupByAllLabels
+                                  ? 'Every label'
+                                  : 'None',
                         },
                         {
                             label: 'Noise reduction',

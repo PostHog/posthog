@@ -82,6 +82,10 @@ def _validated(
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
         raise PlatformAlertNotEditable(f"{source_kind} alerts cannot be edited through this API.")
+    if edit.grouping.mode not in spec.grouping_modes:
+        raise InvalidPlatformAlertEdit(
+            "grouping", f"A {source_kind} alert cannot use the {edit.grouping.mode.value} grouping mode."
+        )
     for name, value in (
         ("evaluation_periods", edit.evaluation_periods),
         ("datapoints_to_alarm", edit.datapoints_to_alarm),
@@ -101,7 +105,10 @@ def _validated(
     except rule_metadata.InvalidRuleMetadata as error:
         raise InvalidPlatformAlertEdit("labels", str(error)) from error
     try:
-        rule_metadata.validate_annotations(edit.annotations, {*edit.grouping.keys, *edit.labels})
+        rule_metadata.validate_annotations(
+            edit.annotations,
+            None if edit.grouping.carries_all_labels else {*edit.grouping.keys, *edit.labels},
+        )
     except rule_metadata.InvalidRuleMetadata as error:
         raise InvalidPlatformAlertEdit("annotations", str(error)) from error
     source_config = edit.source_config

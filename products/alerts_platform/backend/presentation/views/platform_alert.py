@@ -134,13 +134,14 @@ class GroupingSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(
         choices=GroupingMode.choices,
         help_text="single keeps one instance for the whole alert. by_result_labels keeps one instance per "
-        "distinct value of the labels in keys, so each group fires and resolves on its own.",
+        "distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels "
+        "keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.",
     )
     keys = serializers.ListField(
         child=serializers.CharField(),
         default=list,
-        help_text="Result labels whose values make a group, such as service_name. Empty for mode single, "
-        "required for by_result_labels. Changing them deletes the existing instances and closes their "
+        help_text="Result labels whose values make a group, such as service_name. Empty for modes single and "
+        "by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their "
         "notification threads without a message.",
     )
     max_instances = serializers.IntegerField(

@@ -49264,6 +49264,7 @@ export namespace Schemas {
     /**
      * * `single` - Single
      * * `by_result_labels` - By result labels
+     * * `by_all_result_labels` - By all result labels
      */
     export type GroupingModeEnum = typeof GroupingModeEnum[keyof typeof GroupingModeEnum];
 
@@ -49271,6 +49272,7 @@ export namespace Schemas {
     export const GroupingModeEnum = {
       Single: 'single',
       ByResultLabels: 'by_result_labels',
+      ByAllResultLabels: 'by_all_result_labels',
     } as const;
 
     /**
@@ -49284,12 +49286,13 @@ export namespace Schemas {
     } as const;
 
     export interface Grouping {
-      /** single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.
+      /** single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.
        *
        * * `single` - Single
-       * * `by_result_labels` - By result labels */
+       * * `by_result_labels` - By result labels
+       * * `by_all_result_labels` - By all result labels */
       mode: GroupingModeEnum;
-      /** Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message. */
+      /** Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message. */
       keys?: string[];
       /**
          * Most instances the alert keeps at once. Groups past it are not tracked, and the last message says how many were left out.
@@ -74897,12 +74900,13 @@ export namespace Schemas {
      * How a logs alert splits its results into instances.
      */
     export interface LogsAlertGrouping {
-      /** single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.
+      /** single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.
        *
        * * `single` - Single
-       * * `by_result_labels` - By result labels */
+       * * `by_result_labels` - By result labels
+       * * `by_all_result_labels` - By all result labels */
       mode: GroupingModeEnum;
-      /** Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message. */
+      /** Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message. */
       keys?: string[];
       /**
          * Most instances the alert keeps at once. Groups past it are not tracked, and the last message says how many were left out.

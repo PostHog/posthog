@@ -68,7 +68,11 @@ export function MetricsAlertTriggerFields({ thresholdError }: { thresholdError?:
             </div>
             <LemonField.Pure
                 label="Group by labels"
-                help="One alert per distinct value of these labels, so each fires and resolves on its own. Leave empty to treat all series as one alert."
+                help={
+                    alertForm.groupByAllLabels
+                        ? 'This alert keeps one alert per distinct set of labels. Add labels here to group by only those labels.'
+                        : 'One alert per distinct value of these labels, so each fires and resolves on its own. Leave empty to treat all series as one alert.'
+                }
             >
                 <LemonInputSelect
                     mode="multiple"

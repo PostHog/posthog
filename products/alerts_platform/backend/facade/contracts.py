@@ -127,6 +127,9 @@ def source_condition(source_config: dict[str, Any]) -> dict[str, Any]:
 class GroupingMode(LabeledStrEnum):
     SINGLE = "single", "Single"
     BY_RESULT_LABELS = "by_result_labels", "By result labels"
+    # One instance per distinct label set, as vmalert keeps one alert per series. Only a source whose
+    # results carry their own labels can key on all of them, so a kind opts in through `SourceConfigSpec`.
+    BY_ALL_RESULT_LABELS = "by_all_result_labels", "By all result labels"
 
 
 class OnOverflow(LabeledStrEnum):
@@ -151,7 +154,7 @@ class Grouping:
     """How a configuration splits its results into instances.
 
     `keys` names the result labels whose values make a group's key, so it is empty for a single
-    instance and required for grouping by labels. `max_instances` bounds how many instance rows a
+    instance and for grouping by all labels, and required for grouping by named labels. `max_instances` bounds how many instance rows a
     configuration holds, which bounds the messages one check can post.
     """
 
@@ -161,8 +164,8 @@ class Grouping:
     on_overflow: OnOverflow = OnOverflow.DEGRADE_VISIBLE
 
     def __post_init__(self) -> None:
-        if self.mode == GroupingMode.SINGLE and self.keys:
-            raise ValueError("a single-instance grouping takes no keys")
+        if self.mode != GroupingMode.BY_RESULT_LABELS and self.keys:
+            raise ValueError(f"a {self.mode.value} grouping takes no keys")
         if self.mode == GroupingMode.BY_RESULT_LABELS and not self.keys:
             raise ValueError("grouping by result labels needs at least one key")
         if len(set(self.keys)) != len(self.keys):
@@ -180,6 +183,11 @@ class Grouping:
             max_instances=int(stored.get("max_instances", DEFAULT_MAX_INSTANCES)),
             on_overflow=OnOverflow(stored.get("on_overflow", OnOverflow.DEGRADE_VISIBLE)),
         )
+
+    @property
+    def carries_all_labels(self) -> bool:
+        """Whether each group is told apart by every label of its result, so it may show and route on any of them."""
+        return self.mode == GroupingMode.BY_ALL_RESULT_LABELS
 
     def splits_like(self, other: Grouping) -> bool:
         """Whether the two key a check's results the same way, so their instances are interchangeable.
@@ -1625,6 +1633,7 @@ class SourceConfigSpec:
     # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
     # shows only the alerts the platform holds (a copy its source owns is a shadow).
     read_only: bool = False
+    grouping_modes: frozenset[GroupingMode] = frozenset({GroupingMode.SINGLE, GroupingMode.BY_RESULT_LABELS})
 
     @property
     def creatable(self) -> bool:
