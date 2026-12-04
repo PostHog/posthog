@@ -2293,6 +2293,8 @@ class TicketViewSet(
         # Runs the ticket lookup for its access check. The upload itself does not depend on the ticket.
         self.get_object()
 
+        if not self.team.conversations_enabled:
+            raise ValidationError(code="support_disabled", detail="Support is not enabled.")
         if not settings.OBJECT_STORAGE_ENABLED:
             raise ValidationError(
                 code="object_storage_required", detail="Object storage must be available to attach files."

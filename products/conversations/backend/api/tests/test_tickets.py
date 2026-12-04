@@ -3840,6 +3840,8 @@ def _png_bytes() -> bytes:
 class TestTicketAttachmentsAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
+        self.team.conversations_enabled = True
+        self.team.save()
         self.ticket = Ticket.objects.create_with_number(
             team=self.team,
             channel_source=Channel.SLACK,
@@ -3906,6 +3908,16 @@ class TestTicketAttachmentsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["code"] == "file_too_large"
+
+    def test_upload_requires_support_enabled(self, _mock_save):
+        self.team.conversations_enabled = False
+        self.team.save()
+
+        response = self._upload(SimpleUploadedFile("report.pdf", b"%PDF-1.4", "application/pdf"))
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["code"] == "support_disabled"
+        assert not UploadedMedia.objects.filter(team=self.team).exists()
 
     def test_upload_requires_object_storage(self, _mock_save):
         with self.settings(OBJECT_STORAGE_ENABLED=False):
