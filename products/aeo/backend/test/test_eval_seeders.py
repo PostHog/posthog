@@ -22,38 +22,38 @@ class TestAEOEvalSeeders(APIBaseTest):
         [
             (
                 seed_topic_visibility,
-                "Backup prompts, 2026-10-21 to 2026-11-20: Hedgebox was named in 33 of 102 answers (32.4%) and cited "
-                "in 12 (11.8%). 1 of 3 backup prompts were cited at least once.",
+                "Backup prompts, 2026-10-21 to 2026-11-20: Hedgebox was named in 31 of 78 answers (39.7%) and cited "
+                "in 10 (12.8%). 1 of 3 backup prompts were cited at least once.",
             ),
             (
                 seed_weakest_engine,
-                "exa-answer names Hedgebox least. Mention rate by engine, lowest first: exa-answer 30 of 96 (31.2%), "
-                "claude-web-search 51 of 96 (53.1%), openai-web-search 63 of 90 (70.0%).",
+                "claude-web-search names Hedgebox least. Mention rate by engine, lowest first: claude-web-search 45 of "
+                "96 (46.9%), exa-answer 16 of 32 (50.0%), openai-web-search 48 of 90 (53.3%).",
             ),
             (
                 seed_competitors_ahead,
-                "Ahead of Hedgebox: Nestvault 147 of 282 (52.1%). Hedgebox: 144 of 282 (51.1%). Behind: Sparrowsync "
-                "132 of 282 (46.8%), Tundrabox 72 of 282 (25.5%).",
+                "Ahead of Hedgebox: Nestvault 113 of 218 (51.8%). Hedgebox: 109 of 218 (50.0%). Behind: Sparrowsync "
+                "102 of 218 (46.8%), Tundrabox 56 of 218 (25.7%).",
             ),
             (
                 seed_competitors_on_prompt,
                 "On 'What is the cheapest encrypted cloud backup service?', named more often than Hedgebox: Nestvault "
-                "in 33 of 33 answers (100.0%), Tundrabox in 27 of 33 answers (81.8%). Hedgebox: 9 of 33 (27.3%). "
-                "Not ahead: Sparrowsync 0 of 33.",
+                "in 25 of 25 answers (100.0%), Tundrabox in 21 of 25 answers (84.0%). Hedgebox: 10 of 25 (40.0%). "
+                "Not ahead: Sparrowsync 0 of 25.",
             ),
             (
                 seed_top_cited_sites,
-                "Sites the AI answers cite most, in order: nestvault.com in 147 of 282 answers (52.1%), "
-                "storagebench.org in 144 of 282 answers (51.1%), cloudshelfreview.com in 138 of 282 answers (48.9%), "
-                "sparrowsync.io in 132 of 282 answers (46.8%), hedgebox.net (ours) in 87 of 282 answers (30.9%).",
+                "Sites the AI answers cite most, in order: nestvault.com in 113 of 218 answers (51.8%), "
+                "storagebench.org in 112 of 218 answers (51.4%), cloudshelfreview.com in 106 of 218 answers (48.6%), "
+                "sparrowsync.io in 102 of 218 answers (46.8%), hedgebox.net (ours) in 70 of 218 answers (32.1%).",
             ),
             (
                 seed_own_cited_pages,
-                "Hedgebox pages the engines cite, most cited first, out of 282 answers: "
-                "https://hedgebox.net/features/sharing in 45 answers (16.0%), https://hedgebox.net/security in 18 "
-                "answers (6.4%), https://hedgebox.net/backup in 12 answers (4.3%), "
-                "https://hedgebox.net/compare/nestvault in 6 answers (2.1%), https://hedgebox.net/pricing in 6 "
-                "answers (2.1%).",
+                "Hedgebox pages the engines cite, most cited first, out of 218 answers: "
+                "https://hedgebox.net/features/sharing in 34 answers (15.6%), https://hedgebox.net/security in 16 "
+                "answers (7.3%), https://hedgebox.net/backup in 10 answers (4.6%), "
+                "https://hedgebox.net/compare/nestvault in 6 answers (2.8%), https://hedgebox.net/pricing in 4 "
+                "answers (1.8%).",
             ),
             (
                 seed_never_cited_prompts,
