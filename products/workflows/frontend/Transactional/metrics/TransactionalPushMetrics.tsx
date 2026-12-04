@@ -23,7 +23,9 @@ export function TransactionalPushMetrics({ actions }: { actions: JSX.Element }):
     const { pushStats, pushStatsLoading, pushStatsFailed } = useValues(transactionalPushMetricsLogic)
     const { loadPushStats } = useActions(transactionalPushMetricsLogic)
 
-    const totals = (pushStats ?? []).reduce(
+    // A failed reload keeps the last numbers, which belong to the range picked before.
+    const rows = pushStatsFailed ? [] : (pushStats ?? [])
+    const totals = rows.reduce(
         (sum, row) => ({
             sent: sum.sent + row.sent,
             not_sent: sum.not_sent + row.not_sent,
@@ -51,7 +53,7 @@ export function TransactionalPushMetrics({ actions }: { actions: JSX.Element }):
                 </LemonBanner>
             )}
             <LemonTable<TransactionalPushStatsRowApi>
-                dataSource={pushStats ?? []}
+                dataSource={rows}
                 loading={pushStatsLoading}
                 rowKey="template_id"
                 pagination={{ pageSize: PAGE_SIZE, hideOnSinglePage: true }}
@@ -82,7 +84,7 @@ export function TransactionalPushMetrics({ actions }: { actions: JSX.Element }):
                     },
                 ]}
                 footer={
-                    pushStats && pushStats.length > 1 ? (
+                    rows.length > 1 ? (
                         <div className="flex justify-end gap-6 px-3 py-2 font-semibold tabular-nums">
                             <span>
                                 Sent <Count value={totals.sent} />
