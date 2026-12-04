@@ -120,7 +120,7 @@ from products.slack_app.backend.services import (
     turn_feedback,
 )
 from products.slack_app.backend.services.channel_metadata import (
-    apply_channel_lifecycle_event,
+    clear_stored_description,
     schedule_channel_metadata_refresh,
 )
 from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
@@ -214,6 +214,9 @@ from products.slack_app.backend.temporal.slack_app_mention_processing import Sla
 
 logger = structlog.get_logger(__name__)
 
+# A deleted channel and a channel shared beyond the workspace both stop being readable by the whole organization.
+CHANNEL_GONE_EVENT_TYPES = frozenset({"channel_deleted", "channel_shared"})
+
 HANDLED_EVENT_TYPES = [
     "app_mention",
     "link_shared",
@@ -225,13 +228,8 @@ HANDLED_EVENT_TYPES = [
     "app_home_opened",
     "app_uninstalled",
     "reaction_added",
-    "channel_archive",
-    "channel_unarchive",
-    "channel_deleted",
-    "channel_shared",
+    *sorted(CHANNEL_GONE_EVENT_TYPES),
 ]
-
-CHANNEL_LIFECYCLE_EVENT_TYPES = frozenset({"channel_archive", "channel_unarchive", "channel_deleted", "channel_shared"})
 
 # The notifications Slack app (`slack`) install carries every scope the coding-agent flow
 # needs, so both surfaces share one kind.
@@ -3329,8 +3327,8 @@ def route_posthog_code_event_to_relevant_region(
             is_ext_shared_channel=is_ext_shared_channel,
         )
 
-    if event_type in CHANNEL_LIFECYCLE_EVENT_TYPES:
-        return _route_channel_lifecycle(
+    if event_type in CHANNEL_GONE_EVENT_TYPES:
+        return _route_channel_gone(
             request,
             event,
             slack_team_id,
@@ -3689,7 +3687,7 @@ def _count_session_thread_messages(
         return None
 
 
-def _route_channel_lifecycle(
+def _route_channel_gone(
     request: HttpRequest,
     event: dict[str, Any],
     slack_team_id: str,
@@ -3699,7 +3697,7 @@ def _route_channel_lifecycle(
     can_defer_to_other_region: bool,
     incoming_host: str,
 ) -> str:
-    """Record that a channel was archived, unarchived, deleted or shared, in the region that holds its row."""
+    """Forget the description of a deleted or newly shared channel now, in the region that holds its row."""
     channel_id = event.get("channel") if isinstance(event.get("channel"), str) else None
     if not channel_id:
         return ROUTE_HANDLED_LOCALLY
@@ -3708,7 +3706,7 @@ def _route_channel_lifecycle(
         return _route_to_other_region_or_drop(request, slack_team_id, proxied=proxied, other_domain=other_domain)
     if _us_should_handle_instead(slack_team_id, [SLACK_INTEGRATION_KIND], can_defer_to_other_region, incoming_host):
         return _proxy_event_and_return_route(request, other_domain)
-    apply_channel_lifecycle_event(slack_team_id, channel_id, str(event.get("type")))
+    clear_stored_description(slack_team_id, channel_id)
     return ROUTE_HANDLED_LOCALLY
 
 

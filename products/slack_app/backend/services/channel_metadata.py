@@ -105,23 +105,6 @@ def clear_stored_description(slack_workspace_id: str, slack_channel_id: str) -> 
     ).update(topic="", purpose="", owner_groups=[])
 
 
-def apply_channel_lifecycle_event(slack_workspace_id: str, slack_channel_id: str, event_type: str) -> None:
-    """Record a Slack `channel_archive`, `channel_unarchive`, `channel_deleted` or `channel_shared` event.
-
-    A deleted or newly shared channel loses its description now, because the organization must not keep reading
-    it until the next refresh.
-    """
-    rows = SlackChannel.objects.filter(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_channel_id)
-    if event_type == "channel_archive":
-        rows.update(archived_at=timezone.now())
-    elif event_type == "channel_unarchive":
-        rows.update(archived_at=None)
-    elif event_type == "channel_deleted":
-        rows.update(archived_at=timezone.now(), topic="", purpose="", owner_groups=[])
-    elif event_type == "channel_shared":
-        clear_stored_description(slack_workspace_id, slack_channel_id)
-
-
 def schedule_channel_metadata_refresh(
     integration: IntegrationRecord, slack_channel_id: str, *, is_ext_shared: bool = False
 ) -> None:
@@ -190,7 +173,6 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
         clear_stored_description(slack_workspace_id, slack_channel_id)
         return False
     if channel.get("is_archived"):
-        channel_row.filter(archived_at__isnull=True).update(archived_at=timezone.now())
         return False
 
     # Slack escapes &, < and > in this text. Tags are read before unescaping, so an escaped `&lt;` cannot form one.
@@ -213,7 +195,6 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
             "purpose": html.unescape(raw_purpose),
             "owner_groups": [dataclasses.asdict(group) for group in groups],
             "description_refreshed_at": timezone.now(),
-            "archived_at": None,
         },
     )
     if not lookup_answered:
