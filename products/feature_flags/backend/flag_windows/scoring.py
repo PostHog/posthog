@@ -130,7 +130,9 @@ def score_team(team_id: int, now: datetime) -> TeamScore:
         key = str(row.activity_log_id)
         kind = windows[key].edit.group_type_index
         flag = flags.get(row.feature_flag_id)
-        if key not in data or kind in failed_kinds:
+        # A read of the counts by last value that runs out of time gives None. Without those counts the score misses the
+        # calls of a flag that only a backend evaluates, so the window waits for the next tick instead.
+        if key not in data or data[key].last_values is None or kind in failed_kinds:
             failed += 1
             continue
         if flag is None:
