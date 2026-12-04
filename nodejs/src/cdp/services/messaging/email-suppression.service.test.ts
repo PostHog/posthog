@@ -1390,6 +1390,7 @@ describe('EmailSuppressionService', () => {
                 await svc.recordHardBounces(team.id, [email('spends-window')])
                 await svc.recordHardBounces(team.id, [email('hangs')])
                 await svc.recordHardBounces(team.id, [email('after-hang')])
+                jest.restoreAllMocks()
 
                 expect(await stored(TEAM_LIST, email('after-hang'))).toBe(false)
             })
