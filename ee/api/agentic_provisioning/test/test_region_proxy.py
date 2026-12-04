@@ -25,7 +25,7 @@ from ee.api.agentic_provisioning.test.base import (
     UnreachableCache,
     planted_redis_value,
 )
-from ee.api.agentic_provisioning.throttling import PROCESS_FORWARDING_BUDGET, RegionProxyThrottle
+from ee.api.agentic_provisioning.throttling import RegionProxyThrottle, process_forwarding_budget
 
 factory = APIRequestFactory()
 
@@ -325,7 +325,7 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
     def setUp(self):
         super().setUp()
         cache.clear()
-        PROCESS_FORWARDING_BUDGET.clear()
+        process_forwarding_budget().clear()
 
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch.object(RegionProxyThrottle, "rate", "1/minute")

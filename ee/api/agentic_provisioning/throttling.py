@@ -16,12 +16,12 @@ across a window boundary (``limit`` at :59:59 plus ``limit`` at :00:00).
 from __future__ import annotations
 
 import time
+import functools
 from hashlib import sha256
-from typing import ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, cast
 from urllib.parse import urlparse
 
 from django.core.cache import cache
-from django.core.cache.backends.locmem import LocMemCache
 from django.http import HttpRequest
 
 import structlog
@@ -47,11 +47,19 @@ from ee.api.agentic_provisioning.constants import (
     REGION_PROXY_RATE_LIMIT,
 )
 
+if TYPE_CHECKING:
+    from django.core.cache.backends.base import BaseCache
+
 logger = structlog.get_logger(__name__)
 
-# The forwarding cap falls back to this per-process count when Redis fails, so a Redis outage neither stops a
-# forward to the healthy region nor lifts the cap.
-PROCESS_FORWARDING_BUDGET = LocMemCache("agentic-region-proxy-forwarding", {})
+
+@functools.cache
+def process_forwarding_budget() -> BaseCache:
+    """The forwarding cap counts here when Redis fails, so a Redis outage neither stops a forward to the healthy
+    region nor lifts the cap."""
+    from django.core.cache.backends.locmem import LocMemCache
+
+    return LocMemCache("agentic-region-proxy-forwarding", {})
 
 
 def _fixed_window_count(cache_key: str, window_seconds: int) -> int:
@@ -105,7 +113,7 @@ class RegionProxyThrottle(IPThrottle):
             return self.allow_request(cast(Request, request), cast(APIView, None))
         except (RedisError, ConnectionInterrupted):
             logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
-            self.cache = PROCESS_FORWARDING_BUDGET
+            self.cache = process_forwarding_budget()
             return self.allow_request(cast(Request, request), cast(APIView, None))
 
 
