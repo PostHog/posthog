@@ -49,7 +49,11 @@ class TestLoopsImport(BaseTest):
         return run
 
     def _templates(self) -> dict[str, MessageTemplate]:
-        return {template.key: template for template in MessageTemplate.objects.filter(team_id=self.team.id)}
+        return {
+            template.key: template
+            for template in MessageTemplate.objects.filter(team_id=self.team.id)
+            if template.key is not None
+        }
 
     def test_an_import_only_reads_and_pages_with_the_documented_parameters(self) -> None:
         run = self._run()
