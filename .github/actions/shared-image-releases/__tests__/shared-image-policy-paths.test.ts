@@ -147,6 +147,39 @@ describe('shared-image policy paths', () => {
         {filter: 'worker', row: 'added|modified: posthog/missing_status.py', kind: 'missing', negated: false},
         {filter: 'worker', row: 'deleted: !posthog/missing_veto.py', kind: 'missing', negated: true}
       ]
+    ],
+    [
+      'dead row shared across two filters and repeated in one filter through two aliases',
+      samplePolicy(
+        [
+          '  partA: &partA',
+          '    - Dockerfile',
+          '    - posthog/deleted_alias.py',
+          '  partB: &partB',
+          '    - Dockerfile',
+          '    - posthog/deleted_alias.py',
+          '  worker:',
+          '    - *partA',
+          '    - *partB'
+        ].join('\n')
+      ),
+      [
+        {filter: 'partA', row: 'posthog/deleted_alias.py', kind: 'missing', negated: false},
+        {filter: 'partB', row: 'posthog/deleted_alias.py', kind: 'missing', negated: false},
+        {filter: 'worker', row: 'posthog/deleted_alias.py', kind: 'missing', negated: false},
+        {filter: 'worker', row: 'posthog/deleted_alias.py', kind: 'missing', negated: false}
+      ]
+    ],
+    [
+      'quoted literal matching the display text of an earlier status row',
+      samplePolicy(
+        [
+          '  worker:',
+          '    - added: Dockerfile',
+          '    - "added: Dockerfile"'
+        ].join('\n')
+      ),
+      [{filter: 'worker', row: 'added: Dockerfile', kind: 'missing', negated: false}]
     ]
   ])('reports %s', (_label, policyText, expected) => {
     expect(checkPolicyPaths(policyText, sampleTrackedFiles)).toEqual(expected)

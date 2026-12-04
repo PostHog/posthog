@@ -49,7 +49,6 @@ export function checkPolicyPaths(policyText: string, trackedFiles: readonly stri
   }
 
   for (const [filterName, entries] of Object.entries(policy.filters)) {
-    const checkedRows = new Set<string>()
     for (const entry of entries) {
       const rows =
         typeof entry === 'string'
@@ -60,8 +59,6 @@ export function checkPolicyPaths(policyText: string, trackedFiles: readonly stri
             })
 
       for (const {row, pattern} of rows) {
-        if (checkedRows.has(row)) continue
-        checkedRows.add(row)
         const {negated, unmatchedKind} = evaluate(pattern)
         if (unmatchedKind !== undefined) {
           issues.push({filter: filterName, row, kind: unmatchedKind, negated})

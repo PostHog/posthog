@@ -88,7 +88,7 @@ Find a worker's own rows from its task queue:
 
 Stop at code the base lists and at code the worker does not run. The base lists what every worker runs at start. It does not list every module a worker loads.
 
-The action's policy-path test in `.github/actions/shared-image-releases/__tests__/shared-image-policy-paths.test.ts` checks every filter row (including negated rows) against tracked files and fails on any missing path or unmatched wildcard. It runs on pull requests that change the action or the policy, so a rename elsewhere is reported at the next policy change. It cannot catch a tracked file that exists and is simply not listed in a filter.
+The action's policy-path test in `.github/actions/shared-image-releases/__tests__/shared-image-policy-paths.test.ts` checks every filter row (including negated rows) against tracked files and fails on any missing path or unmatched wildcard. It runs when `.github/workflows/ci-paths-filter.yml` runs (pull requests that change the policy, the actions or the workflows that file lists), so a rename elsewhere is reported by the next such pull request. It cannot catch a tracked file that exists and is simply not listed in a filter.
 
 The table shows the waits on 2026-11-19 at `master` tip `adf1f847400`. It covers the 20,646 first-parent commits on `master` in the previous 90 days. For each commit that no row matches, the wait is the committer time from that commit to the next commit that a row matches. Unmatched commits after the last matching commit have no wait and are left out, 20 of them for the base alone. The table measures the time to the next matching commit, not the time to a publication.
 
