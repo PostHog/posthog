@@ -129,7 +129,6 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
-    built_through_error,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
@@ -140,7 +139,10 @@ from products.warehouse_sources.backend.facade.hooks import saved_query_binding
 from products.warehouse_sources.backend.facade.pipelines import CDPProducer
 from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
 
-from . import arrow_batch_transforms
+from . import (
+    arrow_batch_transforms,
+    utils as activity_utils,
+)
 
 LOGGER = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -2312,7 +2314,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             if through is not None and isinstance(
                                 error, DuplicateUniqueKeyError | WindowCannotShrinkError
                             ):
-                                raise type(error)(built_through_error(through, str(error))) from error
+                                raise type(error)(activity_utils.built_through_error(through, str(error))) from error
                             raise
                     elif plan.incremental:
                         row_count, files = await _materialize_incrementally(
