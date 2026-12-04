@@ -112,6 +112,7 @@ SDK_READABLE_NAME: dict[str, str] = {
 SDK_MIGRATION_GUIDE_URLS: dict[str, str] = {
     "posthog-ios": "https://github.com/PostHog/posthog-ios/blob/main/MIGRATION.md",
     "posthog-android": "https://github.com/PostHog/posthog-android/blob/main/MIGRATION.md",
+    "posthog-react-native": "https://github.com/PostHog/posthog-js/blob/main/packages/react-native/MIGRATION.md",
 }
 
 
