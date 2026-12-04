@@ -312,6 +312,17 @@ class TestCIFailuresView(ClickhouseTestMixin, BaseTest):
                 self._log("E2E_TESTS: FAILED [1] (stage: build)", attrs, minute=3),
                 # The space inside [...] must not truncate the node id.
                 self._log("FAILED tests/test_api.py::test_status[user 123] - AssertionError: boom", attrs, minute=4),
+                # Turbo runs product suites from the package directory, so their node ids are package-relative.
+                self._log(
+                    "@posthog/products-alpha:backend:test: FAILED backend/tests/test_a.py::test_b - KeyError: x",
+                    attrs,
+                    minute=5,
+                ),
+                self._log(
+                    "@posthog/products-beta-gamma:backend:test: FAILED backend/tests/test_a.py::test_b - KeyError: x",
+                    attrs,
+                    minute=6,
+                ),
             ]
         )
 
@@ -325,9 +336,14 @@ class TestCIFailuresView(ClickhouseTestMixin, BaseTest):
             "posthog/api/test_foo.py::TestFoo::test_bar",
             "posthog/api/test_baz.py::test_qux",
             "tests/test_api.py::test_status[user 123]",
+            "products/alpha/backend/tests/test_a.py::test_b",
+            "products/beta_gamma/backend/tests/test_a.py::test_b",
         }
         assert by_test["tests/test_api.py::test_status[user 123]"][field_index["error_signature"]] == (
             "AssertionError: boom"
+        )
+        assert by_test["products/beta_gamma/backend/tests/test_a.py::test_b"][field_index["fingerprint"]] == (
+            "products/beta_gamma/backend/tests/test_a.py::test_b | KeyError: x"
         )
 
         detailed = by_test["posthog/api/test_foo.py::TestFoo::test_bar"]

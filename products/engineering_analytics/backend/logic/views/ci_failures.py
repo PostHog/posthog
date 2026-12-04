@@ -45,7 +45,15 @@ FIELDS: dict[str, FieldOrTable] = {
 _SELECT = """
     SELECT
         `timestamp`,
-        test_id,
+        -- Turbo runs a product's pytest from products/<dir>/, so the node id is relative to that
+        -- directory. Turbo prefixes each line with the package name, which is <dir> with '_' written
+        -- as '-'. The repo-relative id matches the per-test spans and keeps same-named tests in two
+        -- products apart.
+        if(
+            product_package = '',
+            node_id,
+            concat('products/', replaceAll(product_package, '-', '_'), '/', node_id)
+        ) AS test_id,
         nullIf(signature, '') AS error_signature,
         concat(test_id, ' | ', signature) AS fingerprint,
         branch,
@@ -68,7 +76,8 @@ _SELECT = """
             -- form, for FAILED lines without a ' - ' detail suffix. Residual limitation: a param value
             -- containing a literal ' - ' still truncates at it — regex can't disambiguate that from the
             -- message separator.
-            coalesce(nullIf(regexpExtract(body, 'FAILED (.+?::.*?) - '), ''), regexpExtract(body, __FAILED_TEST_PATTERN__)) AS test_id,
+            coalesce(nullIf(regexpExtract(body, 'FAILED (.+?::.*?) - '), ''), regexpExtract(body, __FAILED_TEST_PATTERN__)) AS node_id,
+            regexpExtract(body, '^@posthog/products-([a-z0-9-]+):') AS product_package,
             substring(replaceRegexpAll(regexpExtract(body, ' - (.*)$'), '[0-9a-fA-F-]{8,}|[0-9]+', 'N'), 1, 200) AS signature,
             attributes['branch'] AS branch,
             attributes['head_sha'] AS head_sha,
