@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 
-import { Team } from '../../types'
+import { createTestTeam } from '../../../tests/helpers/team'
+import { createKafkaMessage } from '../_tests/fixtures'
 import { assertTeamId, parseBatch, readTeamIdHeader, skipIfMalformed } from './message-parsing'
 
 describe('message-parsing', () => {
@@ -37,7 +38,8 @@ describe('message-parsing', () => {
             const outage = Object.assign(new Error('query_wait_timeout'), { isRetriable: true })
             const onError = jest.fn()
 
-            const parsing = parseBatch([{ offset: 0 }, { offset: 1 }] as Message[], {
+            const messages = [createKafkaMessage({}, { offset: 0 }), createKafkaMessage({}, { offset: 1 })]
+            const parsing = parseBatch(messages, {
                 errorLog: 'parse error',
                 parse: (message) => ({
                     teamId: message.offset + 1,
@@ -50,13 +52,13 @@ describe('message-parsing', () => {
                         throw outage
                     }
                     await new Promise((resolve) => setImmediate(resolve))
-                    return {} as Team
+                    return createTestTeam({ id: teamId })
                 },
                 onError,
             })
 
             await expect(parsing).rejects.toBe(outage)
-            expect(onError).toHaveBeenCalledWith({ offset: 1 }, 'properties are not JSON')
+            expect(onError).toHaveBeenCalledWith(messages[1], 'properties are not JSON')
         })
     })
 
