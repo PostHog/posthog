@@ -80,15 +80,14 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
             ),
         },
         {
-            title: 'Capture model calls',
+            title: 'Create a tracked session',
             badge: 'required',
             content: (
                 <>
                     <Markdown>
                         {dedent`
-                            Wrap each call on a \`LanguageModelSession\` in \`PostHogAI.capture\`. When the call finishes,
-                            PostHog captures an \`$ai_generation\` event for the turn. The call's result and any error it
-                            throws are passed through unchanged.
+                            Import \`PostHogAI\` and add \`postHog:\` to the \`LanguageModelSession\` initializer you
+                            already use. Then use the session as usual – \`respond\` and \`streamResponse\` don't change.
                         `}
                     </Markdown>
                     <CodeBlock
@@ -100,80 +99,84 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                                     import FoundationModels
                                     import PostHogAI
 
-                                    let session = LanguageModelSession()
+                                    let session = LanguageModelSession(tools: [WeatherTool()], instructions: "Be brief.", postHog: .shared)
 
-                                    let reply = try await PostHogAI.capture(session, model: "apple-foundation-model", provider: "apple") {
-                                        try await session.respond(to: "Suggest a name for my hiking playlist")
-                                    }
-                                `,
-                            },
-                        ]}
-                    />
-                    <Markdown>
-                        {dedent`
-                            Make exactly one call on the session inside the closure. To stream a response, create the stream
-                            and read it inside the closure too:
-                        `}
-                    </Markdown>
-                    <CodeBlock
-                        blocks={[
-                            {
-                                language: 'swift',
-                                file: 'Swift',
-                                code: dedent`
+                                    let reply = try await session.respond(to: "What's the weather in Lisbon?")
+
                                     var text = ""
-                                    try await PostHogAI.capture(session, model: "apple-foundation-model", provider: "apple") {
-                                        for try await partial in session.streamResponse(to: prompt) {
-                                            text = partial.content
-                                        }
+                                    for try await partial in session.streamResponse(to: "And tomorrow?") {
+                                        text = partial.content
                                     }
                                 `,
                             },
                         ]}
                     />
-                    <CalloutBox type="caution" icon="IconWarning" title="Don't overlap captures on a session">
-                        <Markdown>
-                            {dedent`
-                                Each event counts what the session gained while the closure ran. If two captures run on the
-                                same session at once, each one counts the other's tokens and messages.
-                            `}
-                        </Markdown>
-                    </CalloutBox>
                     <Markdown>
                         {dedent`
-                            Each event includes the turn's input, output, cached and reasoning tokens (including the model
-                            calls the session makes while it uses tools), latency, the tools the session offers, the names
-                            of the tools the turn called, the model parameters and, if the turn fails, the error.
+                            \`postHog:\` works with each of Apple's initializers: instructions as \`Instructions\` or a
+                            \`String\`, instructions built in a closure (the PostHog options come before the closure), or a
+                            saved \`Transcript\`. When you continue a saved transcript, its earlier turns aren't captured
+                            again.
 
-                            Every turn of a session shares one \`$ai_trace_id\`, so a conversation shows up as one trace. To
-                            group turns differently, or to add your own properties, pass \`properties\`:
-                        `}
-                    </Markdown>
-                    <CodeBlock
-                        blocks={[
-                            {
-                                language: 'swift',
-                                file: 'Swift',
-                                code: dedent`
-                                    let reply = try await PostHogAI.capture(
-                                        session,
-                                        model: "apple-foundation-model",
-                                        provider: "apple",
-                                        properties: ["$ai_trace_id": conversationId, "feature": "playlist-names"]
-                                    ) {
-                                        try await session.respond(to: prompt)
-                                    }
-                                `,
-                            },
-                        ]}
-                    />
-                    <Markdown>
-                        {dedent`
-                            PostHog sends these events to its AI endpoint with \`PostHogSDK.captureAi\`, and your
-                            \`beforeSend\` hooks run on them like on any other event.
+                            Each turn – from a prompt to the model's answer – is captured as an \`$ai_generation\` event
+                            with its tokens (across every model call in a tool loop, including cached and reasoning
+                            tokens), latency, time to first token, the tools the session offers, the names of the tools it
+                            called, the model parameters and, if the turn fails, the error. Each tool call is also captured
+                            as an \`$ai_span\` event with its own latency and error. All of a session's events share one
+                            \`$ai_trace_id\`, so a conversation shows up as one trace.
+
+                            Events are captured shortly after each turn ends. PostHog sends them to its AI endpoint with
+                            \`PostHogSDK.captureAi\`, and your \`beforeSend\` hooks run on them like on any other event.
                         `}
                     </Markdown>
                     {NotableGenerationProperties && <NotableGenerationProperties />}
+                </>
+            ),
+        },
+        {
+            title: 'Set options',
+            badge: 'optional',
+            content: (
+                <>
+                    <Markdown>
+                        {dedent`
+                            Every option after \`postHog:\` is optional:
+
+                            - \`postHogPrivacyMode\` – leaves content out of events. Defaults to \`true\`. See the next step.
+                            - \`postHogProperties\` – properties to add to every event from the session, such as
+                              \`["feature": "chat"]\`.
+                            - \`postHogTraceId\` – the trace to group the session's events under. Defaults to a new ID for
+                              each session. Pass the same ID to several sessions to show them as one conversation.
+                            - \`postHogModelOverride\` and \`postHogProviderOverride\` – the model and provider to report.
+                              They default to \`"apple-foundation-model"\` and \`"apple"\` for Apple's on-device model, and
+                              \`"apple-private-cloud-compute"\` for Private Cloud Compute. Set them when you use another
+                              model, so PostHog can look up its pricing.
+                        `}
+                    </Markdown>
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'swift',
+                                file: 'Swift',
+                                code: dedent`
+                                    let session = LanguageModelSession(
+                                        instructions: "Suggest playlist names.",
+                                        postHog: .shared,
+                                        postHogProperties: ["feature": "playlist-names"],
+                                        postHogTraceId: conversationId
+                                    )
+                                `,
+                            },
+                        ]}
+                    />
+                    <CalloutBox type="fyi" icon="IconInfo" title="Sessions you don't create">
+                        <Markdown>
+                            {dedent`
+                                Only sessions created with \`postHog:\` are captured. Sessions that a third-party package
+                                creates inside its own code can't be tracked.
+                            `}
+                        </Markdown>
+                    </CalloutBox>
                 </>
             ),
         },
@@ -185,12 +188,14 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                     <Markdown>
                         {dedent`
                             Privacy mode is on by default. With it on, events don't include prompts or responses
-                            (\`$ai_input\` and \`$ai_output_choices\`), and a failed turn's \`$ai_error\` names only the
-                            error's type and case, such as \`GenerationError.exceededContextWindowSize\`, because an error's
-                            description can contain the prompt. Token counts, latency, and tool names and definitions are
-                            still sent – tool definitions come from your app's code, not from your users.
+                            (\`$ai_input\` and \`$ai_output_choices\`) or tool arguments and results, and an error is
+                            reported by its type and case only, such as \`GenerationError.exceededContextWindowSize\`,
+                            because an error's description can contain the prompt. Token counts, latency, and tool names
+                            and definitions are still sent – tool definitions come from your app's code, not from your
+                            users.
 
-                            To send prompts, responses and full error descriptions, turn privacy mode off for the call:
+                            To send prompts, responses, tool arguments and results, and full error descriptions, turn
+                            privacy mode off for the session:
                         `}
                     </Markdown>
                     <CodeBlock
@@ -199,9 +204,7 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                                 language: 'swift',
                                 file: 'Swift',
                                 code: dedent`
-                                    let reply = try await PostHogAI.capture(session, model: "apple-foundation-model", provider: "apple", privacyMode: false) {
-                                        try await session.respond(to: prompt)
-                                    }
+                                    let session = LanguageModelSession(instructions: "Be brief.", postHog: .shared, postHogPrivacyMode: false)
                                 `,
                             },
                         ]}
