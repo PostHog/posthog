@@ -339,8 +339,8 @@ def _own_target_configs_by_user(team_id: int, user_ids: set[int]) -> dict[int, _
     }
 
 
-def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[IntegrationRecord, str] | None:
-    """The team-default channel and the Slack workspace that owns it."""
+def _configured_team_notification(team_id: int) -> tuple[IntegrationRecord, str, str | None] | None:
+    """The configured team channel, owning Slack workspace, and optional channel priority cutoff."""
     config = (
         SignalTeamConfig.objects.filter(team_id=team_id)
         .only(
@@ -353,12 +353,21 @@ def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[In
     channel = ((config.default_slack_notification_channel if config else None) or "").strip()
     if config is None or not channel:
         return None
-    if config.default_slack_notification_min_priority and not _meets_min_priority(
-        priority, config.default_slack_notification_min_priority
-    ):
-        return None
     integration = _team_notification_integration(team_id, config)
-    return (integration, channel) if integration is not None else None
+    if integration is None:
+        return None
+    return (integration, channel, config.default_slack_notification_min_priority)
+
+
+def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[IntegrationRecord, str] | None:
+    """The team-default channel and the Slack workspace that owns it."""
+    configured = _configured_team_notification(team_id)
+    if configured is None:
+        return None
+    integration, channel, min_priority = configured
+    if min_priority and not _meets_min_priority(priority, min_priority):
+        return None
+    return (integration, channel)
 
 
 def _team_notification_integration(team_id: int, config: SignalTeamConfig | None) -> IntegrationRecord | None:
@@ -654,20 +663,21 @@ def _reviewer_destination(
             is_team_channel=False,
             routing="own_target",
         )
+    if (
+        team_integration is not None
+        and automatic_dm_enabled
+        and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY)
+        and can_read_reports
+        and not automatic_dm_opted_out
+        and automatic_dm_member_id
+    ):
+        return _Destination(
+            integration=team_integration,
+            channel=automatic_dm_member_id,
+            is_team_channel=False,
+            routing="automatic",
+        )
     if team_integration is not None and team_channel:
-        if (
-            automatic_dm_enabled
-            and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY)
-            and can_read_reports
-            and not automatic_dm_opted_out
-            and automatic_dm_member_id
-        ):
-            return _Destination(
-                integration=team_integration,
-                channel=automatic_dm_member_id,
-                is_team_channel=False,
-                routing="automatic",
-            )
         return _Destination(
             integration=team_integration,
             channel=team_channel,
@@ -700,7 +710,6 @@ def _build_reviewer_routes(
     auto_dm_on = (
         bool(reviewer_user_ids)
         and team_integration is not None
-        and bool(team_channel)
         and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY)
         and automatic_direct_messages_enabled(report.team)
     )
@@ -951,8 +960,14 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
         return 0
 
     priority = _latest_priority(report)
-    team_target = _team_notification_target(team_id, priority=priority)
-    team_integration, team_channel = team_target if team_target is not None else (None, None)
+    configured_team_target = _configured_team_notification(team_id)
+    if configured_team_target is not None:
+        team_integration, configured_channel, team_min_priority = configured_team_target
+        team_channel = (
+            configured_channel if (not team_min_priority or _meets_min_priority(priority, team_min_priority)) else None
+        )
+    else:
+        team_integration, team_channel = None, None
 
     routes = _build_reviewer_routes(
         report,
@@ -1023,9 +1038,9 @@ def _build_added_reviewer_routes(report: SignalReport, user_ids: set[int], prior
     team_channel: str | None = None
     auto_dm_on = False
     if _priority_rank(priority) is not None and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY):
-        team_target = _team_notification_target(report.team_id, priority=priority)
-        if team_target is not None:
-            team_integration, team_channel = team_target
+        configured_team_target = _configured_team_notification(report.team_id)
+        if configured_team_target is not None:
+            team_integration, team_channel, _ = configured_team_target
             auto_dm_on = automatic_direct_messages_enabled(report.team)
     opted_out_ids = _automatic_dm_opted_out_user_ids(user_ids) if auto_dm_on else set()
 
@@ -1111,6 +1126,13 @@ def dispatch_reviewer_added_notifications(
     except SignalReport.DoesNotExist:
         logger.warning(
             "dispatch_reviewer_added_notifications: report not found",
+            extra={"report_id": report_id, "team_id": team_id},
+        )
+        return 0
+
+    if report_is_hidden_from_inbox(team_id, report_id):
+        logger.info(
+            "dispatch_reviewer_added_notifications: authoring scout keeps reports out of the inbox, skipping",
             extra={"report_id": report_id, "team_id": team_id},
         )
         return 0

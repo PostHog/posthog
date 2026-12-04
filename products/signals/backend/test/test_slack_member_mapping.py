@@ -5,6 +5,7 @@ import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.apps import apps
 from django.test import override_settings
 from django.utils import timezone
 
@@ -16,11 +17,12 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.models.integration import Integration
 
 from products.signals.backend.facade.api import request_slack_member_sync
-from products.signals.backend.models import SignalReport, SignalTeamConfig
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun, SignalTeamConfig
 from products.signals.backend.slack_member_tasks import launch_slack_member_sync_task
 from products.signals.backend.temporal.inbox_notification import SignalReportInboxNotificationWorkflow
 from products.signals.backend.temporal.slack_member_sync import (
     ResendReportsAfterConnectInputs,
+    ResendReportsAfterConnectResult,
     SignalsSlackMemberSyncInputs,
     SignalsSlackMemberSyncWorkflow,
     SweepSlackMemberLinksBatchInputs,
@@ -92,6 +94,24 @@ class TestSignalsSlackMemberSync(BaseTest):
 
     def test_first_sync_resends_up_to_five_recent_unnotified_ready_reports(self) -> None:
         now = timezone.now()
+        hidden_reports = []
+        for index in range(5):
+            report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
+            SignalReport.objects.filter(pk=report.pk).update(created_at=now - timedelta(minutes=index + 1))
+            hidden_reports.append(report)
+        hidden_scout = SignalScoutConfig.objects.for_team(self.team.id).create(
+            team=self.team, skill_name="signals-scout-hidden", output_destinations={"inbox": False}
+        )
+        task = apps.get_model("tasks", "Task").objects.create(team=self.team, title="scout", description="d")
+        SignalScoutRun.objects.for_team(self.team.id).create(
+            team=self.team,
+            task_run=apps.get_model("tasks", "TaskRun").objects.create(team=self.team, task=task),
+            scout_config=hidden_scout,
+            skill_name=hidden_scout.skill_name,
+            skill_version=1,
+            emitted_report_ids=[str(report.id) for report in hidden_reports],
+        )
+
         eligible_reports = []
         for index in range(6):
             report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
@@ -135,6 +155,13 @@ class TestSignalsSlackMemberSync(BaseTest):
         ]
         assert started_ids == expected_ids
 
+        with patch(
+            "products.signals.backend.temporal.slack_member_sync.sync_connect",
+            side_effect=RuntimeError("temporal unavailable"),
+        ):
+            with pytest.raises(RuntimeError, match="temporal unavailable"):
+                resend_unnotified_reports_after_slack_connect(self.team.id)
+
 
 @pytest.mark.asyncio
 async def test_a_start_signals_slack_member_sync_ignores_already_running() -> None:
@@ -173,9 +200,11 @@ async def test_signals_sync_workflow_delegates_and_resends_after_first_sync(
     resend_calls: list[ResendReportsAfterConnectInputs] = []
 
     @activity.defn(name="resend_unnotified_reports_after_slack_connect_activity")
-    async def fake_resend(inputs: ResendReportsAfterConnectInputs) -> int:
+    async def fake_resend(inputs: ResendReportsAfterConnectInputs) -> ResendReportsAfterConnectResult:
         resend_calls.append(inputs)
-        return 2
+        if len(resend_calls) == 1:
+            return ResendReportsAfterConnectResult(started=0, channel_ready=False)
+        return ResendReportsAfterConnectResult(started=2, channel_ready=True)
 
     with override_settings(TASKS_TASK_QUEUE="test-tasks-queue"):
         async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -216,7 +245,7 @@ async def test_signals_sync_workflow_delegates_and_resends_after_first_sync(
     ]
     assert first_result.is_first_sync is True
     assert weekly_result.is_first_sync is False
-    assert resend_calls == [ResendReportsAfterConnectInputs(team_id=7)]
+    assert resend_calls == [ResendReportsAfterConnectInputs(team_id=7), ResendReportsAfterConnectInputs(team_id=7)]
 
 
 @pytest.mark.asyncio

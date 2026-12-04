@@ -772,6 +772,43 @@ def test_dispatch_reviewer_added_sends_automatic_dm_only_for_recognised_p0_to_p2
 
 
 @pytest.mark.django_db
+def test_automatic_dm_ignores_stricter_team_channel_priority_cutoff(org_and_team):
+    org, team = org_and_team
+    reviewer = _make_reviewer_user(org, "cutoff-auto@example.com", "cutoff-auto-bot")
+    integration = _make_slack_integration(team, reviewer)
+    _set_team_channel(team, "CTEAM|#posthog-inbox", integration=integration)
+    SignalTeamConfig.objects.filter(team=team).update(
+        onboarding={"slack_dm_variant": "test"},
+        default_slack_notification_min_priority=AutonomyPriority.P0,
+    )
+    p1_report = _make_ready_report(team, priority=AutonomyPriority.P1, suggested_logins=["cutoff-auto-bot"])
+
+    fake_client = MagicMock()
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.resolve_weak_slack_member_id",
+            return_value="U0123CUTOFF",
+        ),
+        patch(
+            "products.signals.backend.slack_inbox_notifications.organization_inbox_slack_state_buttons_enabled",
+            return_value=False,
+        ),
+    ):
+        slack_cls.return_value.client = fake_client
+        slack_cls.return_value.get_user_by_id.return_value = {"id": "U0123CUTOFF"}
+        sent_initial = dispatch_inbox_item_notifications(str(p1_report.id), team.id)
+        sent_added = dispatch_reviewer_added_notifications(str(p1_report.id), team.id, ["cutoff-auto-bot"])
+
+    assert sent_initial == 1
+    assert sent_added == 1
+    assert [call.kwargs["channel"] for call in fake_client.chat_postMessage.call_args_list] == [
+        "U0123CUTOFF",
+        "U0123CUTOFF",
+    ]
+
+
+@pytest.mark.django_db
 def test_dispatch_skips_a_direct_message_to_an_ineligible_member(org_and_team):
     # Report contents must not follow a member who left the workspace or became a guest.
     org, team = org_and_team
@@ -814,12 +851,22 @@ def test_dispatch_skips_report_authored_by_scout_kept_out_of_inbox(org_and_team)
         emitted_report_ids=[str(report.id)],
     )
 
+    SignalTeamConfig.objects.filter(team=team).update(onboarding={"slack_dm_variant": "test"})
     fake_client = MagicMock()
-    with patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls:
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.resolve_weak_slack_member_id",
+            return_value="U0123HIDDEN",
+        ),
+    ):
         slack_cls.return_value.client = fake_client
+        slack_cls.return_value.get_user_by_id.return_value = {"id": "U0123HIDDEN"}
         sent = dispatch_inbox_item_notifications(str(report.id), team.id)
+        sent_added = dispatch_reviewer_added_notifications(str(report.id), team.id, ["digest-bot"])
 
     assert sent == 0
+    assert sent_added == 0
     assert fake_client.chat_postMessage.call_count == 0
 
 

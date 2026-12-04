@@ -31,6 +31,7 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
 from products.signals.backend.models import SignalReport, SignalTeamConfig
+from products.signals.backend.scout_authorship import inbox_hidden_report_filter
 from products.signals.backend.slack_dm_experiment import automatic_direct_messages_enabled
 from products.signals.backend.slack_inbox_notifications import _team_notification_integration
 from products.slack_app.backend.facade.api import WeakSlackMemberSyncTrigger, project_weak_slack_members_changed
@@ -54,6 +55,8 @@ _SWEEP_BATCH_TIMEOUT = timedelta(minutes=5)
 _SWEEP_WORKFLOW_TIMEOUT = timedelta(minutes=30)
 _RESEND_REPORT_LOOKBACK_DAYS = 7
 _RESEND_REPORT_LIMIT = 5
+_RESEND_CHANNEL_WAIT_ATTEMPTS = 6
+_RESEND_CHANNEL_WAIT_INTERVAL = timedelta(seconds=10)
 
 
 def automatic_direct_messages_enabled_for_sync(team: Team) -> bool:
@@ -71,6 +74,12 @@ class SignalsSlackMemberSyncInputs:
 @frozen
 class ResendReportsAfterConnectInputs:
     team_id: int
+
+
+@frozen
+class ResendReportsAfterConnectResult:
+    started: int = 0
+    channel_ready: bool = True
 
 
 @frozen
@@ -100,6 +109,15 @@ class SweepSlackMemberLinksResult:
     started_workflows: int = 0
 
 
+def _has_default_slack_notification_channel(team_id: int) -> bool:
+    return (
+        SignalTeamConfig.objects.filter(team_id=team_id)
+        .exclude(default_slack_notification_channel__isnull=True)
+        .exclude(default_slack_notification_channel="")
+        .exists()
+    )
+
+
 def resend_unnotified_reports_after_slack_connect(team_id: int) -> int:
     """Restart inbox notification workflows for recent ready reports that never got a Slack card.
 
@@ -115,6 +133,7 @@ def resend_unnotified_reports_after_slack_connect(team_id: int) -> int:
             inbox_notified_at__isnull=True,
             created_at__gte=cutoff,
         )
+        .filter(inbox_hidden_report_filter(team_id))
         .order_by("-created_at")
         .values_list("id", flat=True)[:_RESEND_REPORT_LIMIT]
     ]
@@ -126,15 +145,7 @@ def resend_unnotified_reports_after_slack_connect(team_id: int) -> int:
         SignalReportInboxNotificationWorkflow,
     )
 
-    try:
-        client = sync_connect()
-    except Exception:
-        logger.warning(
-            "signals_slack_connect_resend_temporal_connect_failed",
-            team_id=team_id,
-            exc_info=True,
-        )
-        return 0
+    client = sync_connect()
 
     started = 0
     timeout = timedelta(seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 600)
@@ -151,14 +162,14 @@ def resend_unnotified_reports_after_slack_connect(team_id: int) -> int:
             started += 1
         except WorkflowAlreadyStartedError:
             continue
-        except Exception:
-            logger.warning(
-                "signals_slack_connect_resend_start_failed",
-                team_id=team_id,
-                report_id=report_id,
-                exc_info=True,
-            )
     return started
+
+
+def _resend_reports_when_channel_ready(team_id: int) -> ResendReportsAfterConnectResult:
+    if not _has_default_slack_notification_channel(team_id):
+        return ResendReportsAfterConnectResult(started=0, channel_ready=False)
+    started = resend_unnotified_reports_after_slack_connect(team_id)
+    return ResendReportsAfterConnectResult(started=started, channel_ready=True)
 
 
 def _find_stale_sync_targets_batch(after_team_id: int | None = None) -> SweepSlackMemberLinksBatchResult:
@@ -192,10 +203,10 @@ def _find_stale_sync_targets_batch(after_team_id: int | None = None) -> SweepSla
 @activity.defn
 @scoped_temporal()
 @close_db_connections
-async def resend_unnotified_reports_after_slack_connect_activity(inputs: ResendReportsAfterConnectInputs) -> int:
-    return await database_sync_to_async(resend_unnotified_reports_after_slack_connect, thread_sensitive=False)(
-        inputs.team_id
-    )
+async def resend_unnotified_reports_after_slack_connect_activity(
+    inputs: ResendReportsAfterConnectInputs,
+) -> ResendReportsAfterConnectResult:
+    return await database_sync_to_async(_resend_reports_when_channel_ready, thread_sensitive=False)(inputs.team_id)
 
 
 @activity.defn
@@ -230,12 +241,16 @@ class SignalsSlackMemberSyncWorkflow:
         )
 
         if result.status == "completed" and result.is_first_sync:
-            await workflow.execute_activity(
-                resend_unnotified_reports_after_slack_connect_activity,
-                ResendReportsAfterConnectInputs(team_id=inputs.team_id),
-                start_to_close_timeout=timedelta(minutes=2),
-                retry_policy=RetryPolicy(maximum_attempts=2),
-            )
+            for attempt in range(_RESEND_CHANNEL_WAIT_ATTEMPTS):
+                resend_result = await workflow.execute_activity(
+                    resend_unnotified_reports_after_slack_connect_activity,
+                    ResendReportsAfterConnectInputs(team_id=inputs.team_id),
+                    start_to_close_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(maximum_attempts=2),
+                )
+                if resend_result.channel_ready or attempt + 1 >= _RESEND_CHANNEL_WAIT_ATTEMPTS:
+                    break
+                await workflow.sleep(_RESEND_CHANNEL_WAIT_INTERVAL)
 
         return result
 
