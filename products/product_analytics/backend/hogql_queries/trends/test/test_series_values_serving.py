@@ -8,9 +8,8 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.core.cache import cache
 from django.db import OperationalError
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
@@ -47,6 +46,7 @@ from products.product_analytics.backend.hogql_queries.trends.series_values_rewri
 from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
     PROPOSED_SETTLED_HOURS,
     SERIES_VALUES_SERVE_FLAG,
+    _outcome,
     calculate_with_series_values,
     compared_series_values,
 )
@@ -310,13 +310,13 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("served", _EVENT_NAME, "served", None, "served"),
-            ("partly_served", _SETTLED_AFTER_A_DAY, "served", Blocker.NOT_SETTLED, "served:not_settled"),
-            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED, "not_trusted"),
+            ("served", _EVENT_NAME, "served", None),
+            ("partly_served", _SETTLED_AFTER_A_DAY, "served", Blocker.NOT_SETTLED),
+            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED),
         ]
     )
     def test_a_result_from_the_serving_cache_keeps_its_outcome_and_stays_out_of_the_events_cache(
-        self, _name: str, payload: object, mode: str, reason: Blocker | None, remembered: str
+        self, _name: str, payload: object, mode: str, reason: Blocker | None
     ) -> None:
         query = _query()
         self._store(query)
@@ -329,7 +329,6 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == (mode, reason, True)
-        assert cache.get(f"series_values_outcome:{first.cache_key}")["outcome"] == remembered
         assert on_events.is_cached is False
 
     @parameterized.expand(
@@ -397,37 +396,33 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert (outcome.mode, outcome.reason) == ("shadow", Blocker.SERVE_FAILED)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
 
-    def test_a_failing_outcome_store_never_fails_a_check(self) -> None:
+    def test_a_cached_result_stored_without_its_outcome_is_not_compared(self) -> None:
         query = _query()
         self._store(query)
         cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
 
-        with self._flags(_EVENT_NAME), patch(f"{_SERVING}.cache") as outcomes:
-            outcomes.set.side_effect = ConnectionError("store down")
-            outcomes.get.side_effect = ConnectionError("store down")
-            first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+        with self._flags(_EVENT_NAME):
+            with patch.object(TrendsQueryRunner, "_computed_run_event_properties", return_value={}):
+                first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
             second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
 
         assert (first_outcome.mode, first.is_cached) == ("served", False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
         assert json.dumps(second.results, default=str) == json.dumps(first.results, default=str)
 
-    def test_a_cached_result_never_takes_the_outcome_of_an_earlier_calculation(self) -> None:
+    def test_a_cached_result_reports_the_calculation_that_filled_it_last(self) -> None:
         query = _query()
         cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
 
         with self._flags(_EVENT_NAME):
             _, on_events = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
             self._store(query)
-            with time_machine.travel("2024-01-15T12:05:00Z", tick=False):
-                with patch(f"{_SERVING}.cache") as outcomes:
-                    outcomes.set.side_effect = ConnectionError("store down")
-                    _, refreshed = calculate_with_series_values(self.team, query, lambda: self._run(query))
-                hit, hit_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            _, refreshed = calculate_with_series_values(self.team, query, lambda: self._run(query))
+            hit, hit_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
 
         assert (on_events.mode, on_events.reason) == ("shadow", Blocker.NOT_READY)
         assert refreshed.mode == "served"
-        assert (hit_outcome.mode, hit_outcome.reason, hit.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
+        assert (hit_outcome.mode, hit_outcome.reason, hit.is_cached) == ("served", None, True)
 
     def test_a_follower_whose_leader_left_nothing_to_share_does_not_run_again(self) -> None:
         runs: list[int] = []
@@ -466,3 +461,23 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             result, outcome = calculate_with_series_values(self.team, query, calculate)
 
         assert (outcome.mode, outcome.reason, result) == ("shadow", Blocker.SERVE_FAILED, live)
+
+
+class TestSeriesValuesStoredOutcome(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("served", "served", "served", None),
+            ("partly_served", "served:not_settled", "served", Blocker.NOT_SETTLED),
+            ("on_events_with_a_reason", "not_ready", "shadow", Blocker.NOT_READY),
+            ("on_events_without_a_reason", "", "shadow", None),
+            ("nothing_stored", None, "live", Blocker.UNKNOWN_OUTCOME),
+            ("a_reason_this_version_does_not_know", "served:made_up", "live", Blocker.UNKNOWN_OUTCOME),
+            ("not_text", 3, "live", Blocker.UNKNOWN_OUTCOME),
+        ]
+    )
+    def test_a_stored_outcome_reads_back_or_is_unknown(
+        self, _name: str, stored: object, mode: str, reason: Blocker | None
+    ) -> None:
+        outcome = _outcome(stored, "shadow")
+
+        assert (outcome.mode, outcome.reason) == (mode, reason)

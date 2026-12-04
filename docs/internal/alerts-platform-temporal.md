@@ -677,8 +677,8 @@ Only a comparison builds them, so keep `alerts-series-values-precompute` on wher
 A check served for its whole range is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
-A check answered from the serving cache records the outcome of the check that filled the cache.
-When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
+A check answered from the serving cache records the outcome of the check that filled the cache, which is stored with the cached result.
+A cached result stored without an outcome records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
 A comparison of a threshold alert also records whether serving would have changed the check's decision.
 It first works out which buckets a served check would have read from stored values, by the rule above: the days from the start of the range that were stored and settled before the comparison built anything.
