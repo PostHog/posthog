@@ -167,6 +167,12 @@ export class HogFunctionMonitoringService {
         ]).finally(end)
     }
 
+    /** Drops the logs of a batch the consumer reads again, which queues the same logs again. */
+    discardQueuedLogs(): void {
+        this.queuedLogMessages = []
+        hogFunctionMonitoringPendingMessages.set(0)
+    }
+
     queueAppMetric(metric: MinimalAppMetric, source: MetricLogSource) {
         counterHogFunctionMetric
             .labels(metric.metric_kind, metric.prometheus_metric_name ?? metric.metric_name)

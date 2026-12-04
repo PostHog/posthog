@@ -296,6 +296,11 @@ export class LazyLoader<T> {
                     continue
                 }
 
+                // Past the first deadline only a failed reload's deferral keeps the value cached.
+                if (Date.now() > cached.staleUntil - this.refreshAgeMs) {
+                    lazyLoaderStaleServes.labels({ name: this.options.name, reason: 'deferred' }).inc()
+                }
+
                 if (backgroundRefreshAfter && Date.now() > backgroundRefreshAfter) {
                     // Joining a pending reload on every hit of a hot key would pile up handlers on a
                     // reload that hangs, so a hit only starts a refresh when none is pending.
@@ -419,7 +424,7 @@ export class LazyLoader<T> {
             const expiry = this.expiryOf(entry) ?? Infinity
             // Cache hits skip the hung check, so the deadline must not outlast the point where the
             // pending reload counts as hung.
-            const hungAt = (this.pendingSince[key] ?? Infinity) + this.refreshAgeMs
+            const hungAt = (this.pendingSince[key] ?? Infinity) + this.refreshAgeMs - 1
             entry.backgroundRefreshAfter = now + Math.min(STALE_RETRY_MS, this.refreshAgeMs)
             entry.cacheUntil = Math.max(
                 entry.cacheUntil,

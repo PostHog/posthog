@@ -1224,6 +1224,23 @@ describe('CdpEventsConsumer', () => {
                 expect(mockProducerObserver.getProducedKafkaMessagesForTopic('cdp_events_dlq_test')).toHaveLength(1)
             })
 
+            it('logs a filter error once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.input_printer,
+                    ...HOG_INPUTS_EXAMPLES.secret_inputs,
+                    ...HOG_FILTERS_EXAMPLES.broken_filters,
+                })
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [createKafkaMessage(createIncomingEvent(team.id, {}))]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                expect(mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')).toHaveLength(1)
+            })
+
             it('releases the masking claims of a destination when the workflow build fails on a dependency', async () => {
                 await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,

@@ -5,6 +5,7 @@ import {
     ReadableSpan,
     SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
+import { register } from 'prom-client'
 
 import { LazyLoader } from './lazy-loader'
 import { delay } from './utils'
@@ -524,10 +525,16 @@ describe('LazyLoader', () => {
             })
 
             it('stops serving the cached value one refresh age past its deadline, however often the reload fails', async () => {
+                const deferredServes = async () =>
+                    (await register.getSingleMetric('lazy_loader_stale_serves')?.get())?.values.find(
+                        ({ labels }) => labels.name === 'test' && labels.reason === 'deferred'
+                    )?.value ?? 0
                 loader.mockRejectedValue(outage())
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
                 jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 9)
+                const servedBefore = await deferredServes()
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
+                expect(await deferredServes()).toBe(servedBefore + 1)
 
                 jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 10.5)
                 await expect(settle(lazyLoader.get('key1'))).rejects.toThrow('query_wait_timeout')
