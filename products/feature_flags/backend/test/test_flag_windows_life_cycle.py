@@ -38,12 +38,12 @@ def _unreadable(filters: object) -> FlagExposureConfig:
 
 
 def _history(
-    *versions: tuple[timedelta | None, float | None, str | None], aggregation: int | None = None
+    *versions: tuple[timedelta | None, float | None, str | None], aggregation: int | None = None, flag_id: int = FLAG_ID
 ) -> FlagHistory:
     """Each version as (time since the first edit, rollout, activity log entry). A rollout of None is a flag that the
     first entry created."""
     return FlagHistory(
-        flag_id=FLAG_ID,
+        flag_id=flag_id,
         versions=tuple(
             FlagVersion(
                 since=EDITED_AT + offset if offset is not None else None,
@@ -103,6 +103,11 @@ class TestPlanTick(SimpleTestCase):
                 histories=[_history((None, 25, None), (HOUR, 10, "b"))],
                 windows=[_window("a", 10, 25)],
                 closed=[("a", CloseReason.REVERTED, HOUR)],
+            ),
+            param(
+                "an_edit_of_another_flag_leaves_the_window_open",
+                histories=[_history((None, 50, None), (HOUR, 10, "b"), flag_id=FLAG_ID + 1)],
+                windows=[_window("a", 10, 25)],
             ),
             param(
                 "a_ramp_up_supersedes_the_window_and_the_next_window_keeps_it",
