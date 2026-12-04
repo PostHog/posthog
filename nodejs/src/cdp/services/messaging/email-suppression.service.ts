@@ -164,17 +164,18 @@ const LEGACY_HARD_BOUNCE_REASONS = [
  */
 export type SuppressionWriteOptions = { throwOnFailure?: boolean }
 
-type OutageWindow = { endsAt: number; lastFailureAt: number }
+type RetryWindow = { outage: number; endsAt: number }
 
 export class EmailSuppressionService {
     private readonly threshold: number
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
     private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
-    // One retry window per outage. A transient failure after a quiet budget opens a new one. Deliveries far outnumber
-    // bounces and complaints, so they keep their own window and never spend the one that protects suppression.
-    private readonly feedbackOutage: OutageWindow = { endsAt: 0, lastFailureAt: -Infinity }
-    private readonly deliveryOutage: OutageWindow = { endsAt: 0, lastFailureAt: -Infinity }
+    // Each outage gives each kind of write one retry window. A transient failure after a quiet budget starts a new outage.
+    private outage = 0
+    private lastTransientFailureAt = -Infinity
+    private readonly feedbackRetry: RetryWindow = { outage: 0, endsAt: 0 }
+    private readonly deliveryRetry: RetryWindow = { outage: 0, endsAt: 0 }
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -398,7 +399,7 @@ export class EmailSuppressionService {
     private async retryBeforeDropping<T>(
         throwOnFailure: boolean,
         write: () => Promise<T>,
-        outage: OutageWindow = this.feedbackOutage
+        retryWindow: RetryWindow = this.feedbackRetry
     ): Promise<T> {
         let delayMs = this.writeRetry.initialDelayMs
         // Fixed at the write's first failure, so neither its own slow retries nor another write's window can extend it.
@@ -413,12 +414,16 @@ export class EmailSuppressionService {
                 }
                 const now = performance.now()
                 if (deadline === undefined) {
-                    if (now - outage.lastFailureAt >= this.writeRetry.budgetMs) {
-                        outage.endsAt = now + this.writeRetry.budgetMs
+                    if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
+                        this.outage++
                     }
-                    deadline = Math.min(outage.endsAt, triedAt + this.writeRetry.budgetMs)
+                    if (retryWindow.outage !== this.outage) {
+                        retryWindow.outage = this.outage
+                        retryWindow.endsAt = now + this.writeRetry.budgetMs
+                    }
+                    deadline = Math.min(retryWindow.endsAt, triedAt + this.writeRetry.budgetMs)
                 }
-                outage.lastFailureAt = now
+                this.lastTransientFailureAt = now
                 const remainingMs = deadline - now
                 if (remainingMs <= 0) {
                     throw error
@@ -668,7 +673,7 @@ export class EmailSuppressionService {
                         [teamId, identifiers, deliveryTimestamp ?? null],
                         'resetBounceCounts'
                     ),
-                this.deliveryOutage
+                this.deliveryRetry
             )
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))
         } catch (error) {
@@ -711,7 +716,7 @@ export class EmailSuppressionService {
                         [identifiers, deliveryTimestamp ?? null],
                         'clearGlobalHardBounces'
                     ),
-                this.deliveryOutage
+                this.deliveryRetry
             )
             const cleared = result.rows.filter((row) => row.cleared).length
             if (cleared) {
