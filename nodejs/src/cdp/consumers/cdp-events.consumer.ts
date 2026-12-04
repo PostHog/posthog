@@ -41,22 +41,6 @@ const isEventObject = (value: unknown): value is RawClickHouseEvent =>
 
 type TeamWithEventNameGate = { team: Team; gate: EventNameGate }
 
-type Build = { release: () => Promise<void> }
-
-/**
- * Like Promise.all, but waits for every build and releases the masking claims of those that
- * succeeded when another one failed. The batch is read again, and a claim left in place would mask
- * its events as duplicates.
- */
-async function allOrRelease<A extends Build, B extends Build>(builds: [Promise<A>, Promise<B>]): Promise<[A, B]> {
-    const [a, b] = await Promise.allSettled(builds)
-    if (a.status === 'fulfilled' && b.status === 'fulfilled') {
-        return [a.value, b.value]
-    }
-    await Promise.all([a, b].flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : [])))
-    throw a.status === 'rejected' ? a.reason : (b as PromiseRejectedResult).reason
-}
-
 const EVENT_HOG_FLOW_TRIGGER_TYPES: HogFlowTriggerType[] = ['event']
 
 // Runs outside the pipelines' per-event error handling, so a malformed stored filter admits the source here
@@ -121,7 +105,7 @@ export class CdpEventsConsumer<
         // TODO: Add a helper to hog functions to determine if they require groups or not and then only load those
         await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
-        const [hogBuild, hogflowBuild] = await allOrRelease([
+        const [hogBuild, hogflowBuild] = await this.buildAllOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: runsOnEvents,

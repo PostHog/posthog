@@ -51,9 +51,6 @@ import {
 const DEFAULT_BATCH_TIMEOUT_MS = 500
 const STATISTICS_INTERVAL_MS = 5000
 const LOOP_STALL_THRESHOLD_MS_DEFAULT = 60_000
-// Long enough for a read that waits out a pooler's query_wait_timeout, short enough that a
-// connection that never answers still gets the pod restarted.
-const DEPENDENCY_WAIT_MAX_MS = 10 * 60_000
 const SEEK_TIMEOUT_MS = 10_000
 // auto.offset.reset is a topic-level property and which config form librdkafka honors varies by
 // version (see node-rdkafka #984), so it's applied to both the global config and the explicit
@@ -156,6 +153,7 @@ export class KafkaConsumerV2 {
     private lastLoopTickAt = 0
     private dependencyWaits = new DependencyWaits()
     private heldAttempts = 0
+    private dependencyWaitMaxMs: number
 
     constructor(
         private config: KafkaConsumerV2Config,
@@ -211,6 +209,10 @@ export class KafkaConsumerV2 {
             rebalance_cb: this.rebalanceCallback.bind(this),
             offset_commit_cb: true,
         })
+        // A read that outlasts max.poll.interval.ms makes the client leave the group while it still
+        // holds the batch. Failing the health check at half that leaves the liveness probe time to
+        // restart the pod first.
+        this.dependencyWaitMaxMs = Number(this.rdKafkaConfig['max.poll.interval.ms'] ?? 300_000) / 2
 
         this.rdKafkaConsumer = this.createConsumer()
     }
@@ -227,7 +229,7 @@ export class KafkaConsumerV2 {
         if (this.lastLoopTickAt > 0 && timeSinceLastTick > this.loopStallThresholdMs) {
             const waitingSince = this.dependencyWaits.waitingSince()
             const waitedMs = waitingSince === undefined ? undefined : Date.now() - waitingSince
-            if (waitedMs !== undefined && waitedMs < DEPENDENCY_WAIT_MAX_MS) {
+            if (waitedMs !== undefined && waitedMs < this.dependencyWaitMaxMs) {
                 return new HealthCheckResultDegraded('Consumer loop waiting on a dependency', {
                     topic: this.config.topic,
                     groupId: this.config.groupId,

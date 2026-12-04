@@ -9,6 +9,8 @@ import {
 import { LazyLoader } from './lazy-loader'
 import { delay } from './utils'
 
+const outage = () => Object.assign(new Error('query_wait_timeout'), { isRetriable: true })
+
 describe('LazyLoader', () => {
     jest.setTimeout(1000)
 
@@ -381,7 +383,7 @@ describe('LazyLoader', () => {
             })
 
             it.each([
-                ['fails', () => Promise.reject(new Error('query_wait_timeout'))],
+                ['fails', () => Promise.reject(outage())],
                 ['outlasts the refresh wait', () => new Promise(() => {})],
             ])('serves the cached value when the reload %s', async (_label, reload) => {
                 loader.mockImplementationOnce(reload)
@@ -390,7 +392,7 @@ describe('LazyLoader', () => {
             })
 
             it('retries in the background and serves the new value once the reload succeeds', async () => {
-                loader.mockRejectedValueOnce(new Error('query_wait_timeout'))
+                loader.mockRejectedValueOnce(outage())
                 await lazyLoader.get('key1')
                 loader.mockResolvedValue({ key1: 'value2' })
 
@@ -402,8 +404,50 @@ describe('LazyLoader', () => {
                 await expect(lazyLoader.get('key1')).resolves.toBe('value2')
             })
 
+            it.each([
+                [
+                    'fails with an error a retry cannot fix',
+                    () => loader.mockRejectedValueOnce(new TypeError('query_wait_timeout')),
+                ],
+                [
+                    'fails after the value expired during the wait',
+                    () => {
+                        lazyLoader = new LazyLoader({
+                            name: 'test',
+                            loader,
+                            refreshJitterMs: 0,
+                            refreshWaitMs: 5,
+                            bufferMs: 0,
+                            expiresAt: () => start + 1000 * 60 * 10,
+                        })
+                        loader.mockResolvedValueOnce({ key1: 'value1' })
+                        loader.mockImplementationOnce(() => {
+                            jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 11)
+                            return Promise.reject(outage())
+                        })
+                    },
+                ],
+            ])('fails the lookup when the reload %s', async (_label, arrange) => {
+                arrange()
+                jest.spyOn(Date, 'now').mockReturnValue(start)
+                await lazyLoader.get('key1')
+                pastRefreshAge()
+
+                await expect(lazyLoader.get('key1')).rejects.toThrow('query_wait_timeout')
+            })
+
+            it('never serves a value marked for refresh, also on the lookup after the failed reload', async () => {
+                // Before the next sweep, which would drop the marked entry on its own.
+                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60)
+                lazyLoader.markForRefresh('key1')
+                loader.mockRejectedValue(outage())
+
+                await expect(lazyLoader.get('key1')).rejects.toThrow('query_wait_timeout')
+                await expect(lazyLoader.get('key1')).rejects.toThrow('query_wait_timeout')
+            })
+
             it('still fails a lookup that also needs a key it never loaded', async () => {
-                loader.mockRejectedValueOnce(new Error('query_wait_timeout'))
+                loader.mockRejectedValueOnce(outage())
 
                 await expect(lazyLoader.getMany(['key1', 'key2'])).rejects.toThrow('query_wait_timeout')
             })
@@ -419,7 +463,7 @@ describe('LazyLoader', () => {
             loader.mockResolvedValueOnce({ key1: 'token' })
             await lazyLoader.get('key1')
             jest.spyOn(Date, 'now').mockReturnValue(start + 2000)
-            loader.mockRejectedValueOnce(new Error('query_wait_timeout'))
+            loader.mockRejectedValueOnce(outage())
 
             await expect(lazyLoader.get('key1')).rejects.toThrow('query_wait_timeout')
         })
@@ -602,7 +646,7 @@ describe('LazyLoader', () => {
             loader.mockResolvedValueOnce({ key1: 'value1' })
             await lazyLoader.get('key1')
             jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 1.5)
-            loader.mockRejectedValueOnce(new Error('query_wait_timeout'))
+            loader.mockRejectedValueOnce(outage())
             await lazyLoader.get('key1')
             await delay(20)
             loader.mockClear()

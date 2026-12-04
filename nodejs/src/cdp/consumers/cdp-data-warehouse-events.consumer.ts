@@ -69,7 +69,7 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
         // Warehouse rows carry no `$groups` property — group enrichment is a no-op here, so we skip the
         // call entirely to avoid the per-batch group-types lookup.
 
-        const [hogInvocations, hogflowInvocations] = await this.buildAllOrRelease([
+        const [hogBuild, hogflowBuild] = await this.buildAllOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: (fn) => WAREHOUSE_TRIGGER_TYPES.has(fn.filters?.source ?? 'events'),
@@ -93,6 +93,8 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
             }),
         ])
 
+        const hogInvocations = hogBuild.invocations
+        const hogflowInvocations = hogflowBuild.invocations
         const invocationsToBeQueued = [...hogInvocations, ...hogflowInvocations]
 
         // Emit a `running` lifecycle row for each freshly-created invocation so the runs UI shows

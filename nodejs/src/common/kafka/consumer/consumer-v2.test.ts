@@ -1137,8 +1137,8 @@ describe('KafkaConsumerV2', () => {
         ['waits on a dependency', 61_000, () => awaitDependency(triggerablePromise().promise), 'degraded'],
         ['waits on nothing it declared', 61_000, () => triggerablePromise().promise, 'error'],
         [
-            'has waited on a dependency for too long',
-            11 * 60_000,
+            'has waited on a dependency past half the poll interval',
+            151_000,
             () => awaitDependency(triggerablePromise().promise),
             'error',
         ],

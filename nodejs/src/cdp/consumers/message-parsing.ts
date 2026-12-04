@@ -103,7 +103,7 @@ export type ParseBatchOptions<TLoaded = Team> = {
  * also skips a team id that `loadTeam` cannot query, for the reason `assertTeamId` gives.
  *
  * `loadTeam` reads Postgres. A retriable error from it fails the batch, so the consumer does not store
- * the batch's offsets and reads the batch again after the pod restarts. Skipping the message instead
+ * the batch's offsets and reads the batch again. Skipping the message instead
  * would lose the event. Any other lookup error fails the batch too, unless `parkLookupError` keeps the
  * message.
  */
@@ -111,7 +111,9 @@ export async function parseBatch<TLoaded = Team>(
     messages: Message[],
     { errorLog, parse, loadTeam, onInvalidTeamId, onError, parkLookupError }: ParseBatchOptions<TLoaded>
 ): Promise<HogFunctionInvocationGlobals[]> {
-    const results = await Promise.all(
+    // Every message settles before a failure fails the batch, so no message reports a parse error
+    // after the consumer discards the errors of the failed batch.
+    const settled = await Promise.allSettled(
         messages.map(async (message) => {
             const reportError = onError && ((error: string) => onError(message, error))
             const parsed = skipIfMalformed(
@@ -149,5 +151,9 @@ export async function parseBatch<TLoaded = Team>(
             return skipIfMalformed(errorLog, () => parsed.toGlobals(loaded), reportError)
         })
     )
-    return results.filter((globals): globals is HogFunctionInvocationGlobals => globals !== null)
+    const failure = settled.find((result) => result.status === 'rejected')
+    if (failure) {
+        throw failure.reason
+    }
+    return settled.flatMap((result) => (result.status === 'fulfilled' && result.value !== null ? [result.value] : []))
 }

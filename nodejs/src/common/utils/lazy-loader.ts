@@ -143,6 +143,8 @@ type CacheEntry<T> = {
     cacheUntil: number
     /** Past this, the next lookup returns the cached value and reloads in the background. */
     backgroundRefreshAfter?: number
+    /** Set by markForRefresh: the value changed at its source, so a lookup never gets it after a failed reload. */
+    invalidated?: boolean
 }
 
 export class LazyLoader<T> {
@@ -216,6 +218,7 @@ export class LazyLoader<T> {
                 // background deadline goes with it so the entry never holds two that disagree.
                 entry.cacheUntil = 0
                 entry.backgroundRefreshAfter = undefined
+                entry.invalidated = true
             }
         }
     }
@@ -346,8 +349,12 @@ export class LazyLoader<T> {
         const now = Date.now()
         return Array.from(keys).every((key) => {
             const entry = this.cache[key]
-            return entry !== undefined && (this.expiryOf(entry) ?? Infinity) > now
+            return entry !== undefined && this.isServable(entry, now)
         })
+    }
+
+    private isServable(entry: CacheEntry<T>, now: number): boolean {
+        return !entry.invalidated && (this.expiryOf(entry) ?? Infinity) > now
     }
 
     private async reloadOrServeCached(
@@ -358,20 +365,23 @@ export class LazyLoader<T> {
         const reload = await awaitDependency(
             settleWithin(loading, this.options.refreshWaitMs ?? DEFAULT_REFRESH_WAIT_MS)
         )
-        if (reload.status === 'loaded') {
-            for (const key of keys) {
-                cached[key] = reload.value[key]
-            }
+        const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
+        // The wait can outlast an expiry or a markForRefresh, so check again before serving.
+        if (transient && this.canServeCached(keys)) {
+            this.deferRefresh(keys)
+            lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keys.size)
+            logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
+                outcome: reload.status,
+                keys: keys.size,
+                error: reload.status === 'failed' ? String(reload.error) : undefined,
+            })
             return cached
         }
 
-        this.deferRefresh(keys)
-        lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keys.size)
-        logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
-            outcome: reload.status,
-            keys: keys.size,
-            error: reload.status === 'failed' ? String(reload.error) : undefined,
-        })
+        const loaded = await awaitDependency(loading)
+        for (const key of keys) {
+            cached[key] = loaded[key]
+        }
         return cached
     }
 
@@ -386,10 +396,10 @@ export class LazyLoader<T> {
             if (!entry) {
                 continue
             }
-            const expiry = this.expiryOf(entry) ?? Infinity
-            if (expiry <= now) {
+            if (!this.isServable(entry, now)) {
                 continue
             }
+            const expiry = this.expiryOf(entry) ?? Infinity
             entry.backgroundRefreshAfter = now + Math.min(STALE_RETRY_MS, this.refreshAgeMs)
             entry.cacheUntil = Math.max(entry.cacheUntil, Math.min(now + this.refreshAgeMs, expiry))
         }
@@ -481,7 +491,9 @@ export class LazyLoader<T> {
             try {
                 loaded = await this.invokeLoader(bufferedKeys)
             } catch (error) {
-                this.deferRefresh(bufferedKeys)
+                if (isTransient(error)) {
+                    this.deferRefresh(bufferedKeys)
+                }
                 throw error
             }
             this.setValues(loaded)
@@ -598,6 +610,11 @@ export class LazyLoader<T> {
     private updateCacheSizeMetric(): void {
         lazyLoaderCacheSize.labels({ name: this.options.name }).set(this.cacheSize)
     }
+}
+
+/** The convention invokeLoaderWithRetry retries on: a dependency failure that can pass, not a bug. */
+function isTransient(error: unknown): boolean {
+    return (error as { isRetriable?: unknown } | undefined)?.isRetriable === true
 }
 
 type Settled<V> = { status: 'loaded'; value: V } | { status: 'failed'; error: unknown } | { status: 'timed_out' }

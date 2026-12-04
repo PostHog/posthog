@@ -47,7 +47,7 @@ import { WorkflowsActivationReporter } from '../services/monitoring/workflows-ac
 import { NativeDestinationExecutorService } from '../services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from '../services/segment-destination-executor.service'
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
-import { CyclotronJobInvocation, HogFunctionType, HogFunctionTypeType } from '../types'
+import { HogFunctionType, HogFunctionTypeType } from '../types'
 
 /** `hogFlows` holds only the trigger types asked for, if any; `hasHogFlows` counts a flow of any trigger type. */
 export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[]; hasHogFlows: boolean }
@@ -66,6 +66,8 @@ export interface TeamIDWithConfig {
     teamId: TeamId | null
     consoleLogIngestionEnabled: boolean
 }
+
+type Build = { release: () => Promise<void> }
 
 export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = CdpConsumerBaseConfig> {
     redis: RedisV2
@@ -188,21 +190,17 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
      * Builds run in parallel and each writes masking claims as it goes. When one fails the batch is retried,
      * so the builds that succeeded release their claims, or the retry masks their invocations as duplicates.
      */
-    protected async buildAllOrRelease(
-        builds: Promise<{
-            invocations: CyclotronJobInvocation[]
-            release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
-        }>[]
-    ): Promise<CyclotronJobInvocation[][]> {
-        const settled = await Promise.allSettled(builds)
-        const failure = settled.find((result) => result.status === 'rejected')
-        if (failure) {
-            await Promise.allSettled(
-                settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value.release()] : []))
-            )
-            throw failure.reason
+    protected async buildAllOrRelease<A extends Build, B extends Build>(
+        builds: [Promise<A>, Promise<B>]
+    ): Promise<[A, B]> {
+        const [a, b] = await Promise.allSettled(builds)
+        if (a.status === 'fulfilled' && b.status === 'fulfilled') {
+            return [a.value, b.value]
         }
-        return settled.map((result) => (result.status === 'fulfilled' ? result.value.invocations : []))
+        await Promise.allSettled(
+            [a, b].flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : []))
+        )
+        throw a.status === 'rejected' ? a.reason : (b as PromiseRejectedResult).reason
     }
 
     /** The team, or null when it has no hog function of these types and no hog flow. */
