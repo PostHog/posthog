@@ -9,6 +9,7 @@ import html
 import dataclasses
 
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 
 import structlog
@@ -187,16 +188,20 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
         known = {**known, **group_lookup.handles}
         lookup_answered = group_lookup.answered
     groups = [group if group.handle else OwnerGroup(id=group.id, handle=known.get(group.id, "")) for group in groups]
-    SlackChannel.objects.update_or_create(
-        slack_workspace_id=slack_workspace_id,
-        slack_channel_id=slack_channel_id,
-        defaults={
-            "topic": html.unescape(raw_topic),
-            "purpose": html.unescape(raw_purpose),
-            "owner_groups": [dataclasses.asdict(group) for group in groups],
-            "description_refreshed_at": timezone.now(),
-        },
-    )
+    with transaction.atomic():
+        # Someone can turn the notes off while Slack answers, so the opt-out is checked again under the row lock.
+        if channel_row.select_for_update().filter(context_opted_out_at__isnull=False).first() is not None:
+            return False
+        SlackChannel.objects.update_or_create(
+            slack_workspace_id=slack_workspace_id,
+            slack_channel_id=slack_channel_id,
+            defaults={
+                "topic": html.unescape(raw_topic),
+                "purpose": html.unescape(raw_purpose),
+                "owner_groups": [dataclasses.asdict(group) for group in groups],
+                "description_refreshed_at": timezone.now(),
+            },
+        )
     if not lookup_answered:
         cache.set(_refresh_slot_key(slack.integration.id, slack_channel_id), 1, timeout=GROUP_LOOKUP_RETRY_SECONDS)
     return True

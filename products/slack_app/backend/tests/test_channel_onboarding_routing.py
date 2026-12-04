@@ -345,3 +345,15 @@ class TestChannelLifecycleRouting(_SlackRoutingTestBase):
 
         assert result == ROUTE_HANDLED_LOCALLY
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
+    @patch("products.slack_app.backend.api.cross_region_routing_enabled", return_value=True)
+    @patch("products.slack_app.backend.api._proxy_event_to_region")
+    def test_a_gone_channel_is_forgotten_in_both_regions(self, proxy, _cross_region):
+        SlackChannel.objects.create(slack_workspace_id=self.SLACK_TEAM_ID, slack_channel_id="C01", topic="Replays")
+
+        route_posthog_code_event_to_relevant_region(
+            self._request(), {"type": "channel_deleted", "channel": "C01"}, self.SLACK_TEAM_ID
+        )
+
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+        assert proxy.call_args.args[1] == "eu.posthog.com"

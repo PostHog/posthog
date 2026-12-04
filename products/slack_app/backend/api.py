@@ -3328,15 +3328,7 @@ def route_posthog_code_event_to_relevant_region(
         )
 
     if event_type in CHANNEL_GONE_EVENT_TYPES:
-        return _route_channel_gone(
-            request,
-            event,
-            slack_team_id,
-            proxied=proxied,
-            other_domain=other_domain,
-            can_defer_to_other_region=can_defer_to_other_region,
-            incoming_host=incoming_host,
-        )
+        return _route_channel_gone(request, event, slack_team_id)
 
     if event_type == "team_join":
         return _route_team_join(
@@ -3687,26 +3679,17 @@ def _count_session_thread_messages(
         return None
 
 
-def _route_channel_gone(
-    request: HttpRequest,
-    event: dict[str, Any],
-    slack_team_id: str,
-    *,
-    proxied: bool,
-    other_domain: str,
-    can_defer_to_other_region: bool,
-    incoming_host: str,
-) -> str:
-    """Forget the description of a deleted or newly shared channel now, in the region that holds its row."""
+def _route_channel_gone(request: HttpRequest, event: dict[str, Any], slack_team_id: str) -> str:
+    """Forget the description of a deleted or newly shared channel now.
+
+    A workspace connected in both regions stores the channel in each, so the event is cleared here and forwarded
+    once to the other region, the same way as `app_uninstalled`.
+    """
     channel_id = event.get("channel") if isinstance(event.get("channel"), str) else None
-    if not channel_id:
-        return ROUTE_HANDLED_LOCALLY
-    workspace_result = load_integrations(slack_team_id=slack_team_id, kinds=[SLACK_INTEGRATION_KIND])
-    if not workspace_result.candidates:
-        return _route_to_other_region_or_drop(request, slack_team_id, proxied=proxied, other_domain=other_domain)
-    if _us_should_handle_instead(slack_team_id, [SLACK_INTEGRATION_KIND], can_defer_to_other_region, incoming_host):
-        return _proxy_event_and_return_route(request, other_domain)
-    clear_stored_description(slack_team_id, channel_id)
+    if channel_id:
+        clear_stored_description(slack_team_id, channel_id)
+    if not was_proxied(request) and cross_region_routing_enabled():
+        _proxy_event_to_region(request, other_region_domain(request.get_host()))
     return ROUTE_HANDLED_LOCALLY
 
 
