@@ -404,10 +404,7 @@ export interface TeamIngesterTestConfig {
     pluginServerConfig?: Partial<IngestionTestConfig>
 }
 
-export type BuildIngester<T extends IngesterLike> = (
-    infra: IngestionTestInfra,
-    kafkaProducer: KafkaProducerWrapper
-) => T | Promise<T>
+export type BuildIngester<T extends IngesterLike> = (infra: IngestionTestInfra) => T | Promise<T>
 
 /**
  * Builds the ingestion test infrastructure (postgres, redis, repos, managers) directly from
@@ -585,14 +582,8 @@ export function createTestWithTeamIngester<T extends IngesterLike>(
 
             let stopIngester: (() => Promise<void>) | undefined
             try {
-                const ingester = await buildIngester(infra, kafkaProducer)
+                const ingester = await buildIngester(infra)
                 stopIngester = () => ingester.stop()
-                // We don't actually use kafka so we skip instantiation for faster tests
-                ;(ingester as unknown as { kafkaConsumer: unknown }).kafkaConsumer = {
-                    connect: jest.fn(),
-                    disconnect: jest.fn(),
-                    isHealthy: jest.fn(),
-                }
                 await ingester.start()
                 await testFn({ infra, team: fetchedTeam, kafkaProducer, ingester, token: fetchedTeam.api_token })
             } finally {
