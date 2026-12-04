@@ -905,7 +905,7 @@ class TestSyncFeatureFlagLastCalledSource(ClickhouseTestMixin, BaseTest):
 
         assert self._last_called_at_by_key()[flag_key] == called_at
 
-    @parameterized.expand([("inside_the_bound", 29, True), ("past_the_bound", 31, False)])
+    @parameterized.expand([("inside_the_bound", 9, True), ("past_the_bound", 11, False)])
     def test_flag_evaluations_reads_late_calls_only_inside_the_max_call_age(
         self, _name: str, days_late: int, recorded: bool
     ) -> None:
@@ -915,7 +915,7 @@ class TestSyncFeatureFlagLastCalledSource(ClickhouseTestMixin, BaseTest):
 
         with self.settings(
             FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE="flag_evaluations",
-            FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS=30,
+            FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS=10,
         ):
             sync_feature_flag_last_called()
 
