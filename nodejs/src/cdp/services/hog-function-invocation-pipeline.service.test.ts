@@ -174,6 +174,41 @@ describe('HogFunctionInvocationPipeline', () => {
         ).rejects.toThrow('Postgres is down')
     })
 
+    it('rejects on a retriable build error only after the other events recorded their build failures', async () => {
+        const outage = Object.assign(new Error('Postgres is down'), { isRetriable: true })
+        const failure = { sourceId: 'fn-1', sourceKind: 'hog_function', step: 'inputs', error: 'bad input' } as any
+        jest.mocked(buildHogFunctionInvocations)
+            .mockRejectedValueOnce(outage)
+            .mockImplementationOnce(async () => {
+                await new Promise((resolve) => setImmediate(resolve))
+                return { invocations: [], metrics: [], logs: [], buildFailures: [failure] }
+            })
+        const recorded: unknown[] = []
+        const withDeadLetters = new HogFunctionInvocationPipeline(config, {
+            hogFunctionManager,
+            hogInputsService: {} as any,
+            hogWatcher,
+            hogWatcherMirror: hogWatcher,
+            hogMasker,
+            hogFunctionMonitoringService,
+            quotaLimiting,
+            redis: {} as any,
+            valkeyShadow: { writer: {} as any, reader: {} as any },
+            deadLetterService: {
+                recordBuildFailures: (_globals, failures) => recorded.push(...failures),
+                recordProcessFailure: () => true,
+            },
+        })
+
+        const build = withDeadLetters.buildInvocations([makeGlobals(), makeGlobals()], {
+            hogTypes: ['destination'],
+            filterFn: () => true,
+        })
+
+        await expect(build).rejects.toThrow('Postgres is down')
+        expect(recorded).toEqual([failure])
+    })
+
     it('drops invocations in disabled watcher state', async () => {
         const fn = makeHogFunction()
         const inv = makeInvocation(fn)

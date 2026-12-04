@@ -55,10 +55,7 @@ export const retryOnDependencyUnavailableError = async <T>(
 
 const CAUSE_DEPTH = 5
 
-/**
- * A dependency that did not answer, such as a pooler past its query_wait_timeout or a dropped
- * connection (SQLSTATE class 08), rather than a bug: the same work can succeed once it answers.
- */
+/** A dependency that did not answer, such as a pooler timeout or SQLSTATE class 08, rather than a bug. */
 export function isDependencyError(error: unknown): boolean {
     let current = error
     for (let depth = 0; current && depth < CAUSE_DEPTH; depth++) {

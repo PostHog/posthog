@@ -1,7 +1,6 @@
 import { Message } from 'node-rdkafka'
 
 import { KafkaConsumerInterface, createKafkaConsumer } from '~/common/kafka/consumer'
-import { DEFAULT_DEPENDENCY_RETRY } from '~/common/kafka/consumer/consumer-v2'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -80,7 +79,7 @@ export class CdpEventsConsumer<
         super(config, deps)
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.kafkaConsumer = createKafkaConsumer({ groupId, topic, dependencyRetry: DEFAULT_DEPENDENCY_RETRY })
+        this.kafkaConsumer = createKafkaConsumer({ groupId, topic, holdOnDependencyError: true })
         this.deadLetterService = new CdpDeadLetterService(config, {
             outputs: this.outputs,
             output: CDP_EVENTS_DLQ_OUTPUT,

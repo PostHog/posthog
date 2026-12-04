@@ -852,7 +852,7 @@ describe('KafkaConsumerV2', () => {
         // afterEach calls disconnect() — the loopDone has already settled, so it's a no-op.
     })
 
-    describe('with a dependency retry', () => {
+    describe('when it holds batches on a dependency error', () => {
         const batch = [createMessage({ offset: 7, partition: 0 }), createMessage({ offset: 8, partition: 0 })]
         const poolerTimeout = () =>
             new DependencyUnavailableError('query_wait_timeout', 'Postgres', new Error('query_wait_timeout'))
@@ -861,7 +861,7 @@ describe('KafkaConsumerV2', () => {
             consumer = new KafkaConsumerV2({
                 groupId: 'test-group',
                 topic: 'test-topic',
-                dependencyRetry: { initialBackoffMs: 1, maxBackoffMs: 1 },
+                holdOnDependencyError: true,
             })
             mockRdKafka.seek.mockImplementation(((
                 tp: { partition: number; offset: number },
@@ -880,20 +880,39 @@ describe('KafkaConsumerV2', () => {
                 Object.assign(new Error('query_wait_timeout'), { code: '08P01', severity: 'FATAL' }),
             ],
             ['a dependency error as the cause', new Error('build failed', { cause: poolerTimeout() })],
-        ])('holds a batch that fails on %s and reads it again', async (_label, error) => {
-            const eachBatch = jest.fn().mockRejectedValueOnce(error).mockResolvedValue({})
-            await startConsuming(eachBatch)
+        ])('holds a batch that fails on %s and reads it again after the backoff', async (_label, error) => {
+            jest.useFakeTimers()
+            try {
+                const eachBatch = jest.fn().mockRejectedValueOnce(error).mockResolvedValue({})
+                const starting = startConsuming(eachBatch)
+                await jest.advanceTimersByTimeAsync(5)
+                await starting
 
-            consumeCallback!(null, batch)
-            await delay(20)
+                consumeCallback!(null, batch)
+                await jest.advanceTimersByTimeAsync(990)
+                expect(eachBatch.mock.calls).toEqual([[batch]])
+                expect(mockRdKafka.offsetsStore.mock.calls).toEqual([])
 
-            expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
-            expect(mockRdKafka.offsetsStore.mock.calls).toEqual([[[{ topic: 'test-topic', partition: 0, offset: 9 }]]])
-            expect(consumer.hasFailed()).toBe(false)
+                await jest.advanceTimersByTimeAsync(20)
+                expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
+                expect(mockRdKafka.offsetsStore.mock.calls).toEqual([
+                    [[{ topic: 'test-topic', partition: 0, offset: 9 }]],
+                ])
+                expect(consumer.hasFailed()).toBe(false)
+            } finally {
+                jest.useRealTimers()
+            }
         })
 
         it.each([
             ['any other error', new Error('boom'), () => {}],
+            [
+                'a dependency error when it does not hold batches',
+                poolerTimeout(),
+                () => {
+                    consumer = new KafkaConsumerV2({ groupId: 'test-group', topic: 'test-topic' })
+                },
+            ],
             [
                 'a dependency error it cannot rewind',
                 poolerTimeout(),
@@ -1134,23 +1153,62 @@ describe('KafkaConsumerV2', () => {
     })
 
     it.each([
-        ['waits on a dependency', 61_000, () => awaitDependency(triggerablePromise().promise), 'degraded'],
-        ['waits on nothing it declared', 61_000, () => triggerablePromise().promise, 'error'],
-        [
-            'has waited on a dependency past half the poll interval',
-            151_000,
-            () => awaitDependency(triggerablePromise().promise),
-            'error',
-        ],
-    ])('Health: a batch that %s for %i ms reports %s', async (_label, elapsedMs, wait, status) => {
-        const eachBatch = jest.fn().mockImplementation(wait)
-        await startConsuming(eachBatch)
+        {
+            label: 'waits on a dependency',
+            holdOnDependencyError: true,
+            wait: () => awaitDependency(triggerablePromise().promise),
+            status: 'degraded',
+        },
+        {
+            label: 'waits on a dependency without holding batches',
+            holdOnDependencyError: false,
+            wait: () => awaitDependency(triggerablePromise().promise),
+            status: 'error',
+        },
+        {
+            label: 'waits on nothing it declared',
+            holdOnDependencyError: true,
+            wait: () => triggerablePromise().promise,
+            status: 'error',
+        },
+    ])('Health: a batch that $label for 61 s reports $status', async ({ holdOnDependencyError, wait, status }) => {
+        consumer = new KafkaConsumerV2({ groupId: 'test-group', topic: 'test-topic', holdOnDependencyError })
+        await startConsuming(jest.fn().mockImplementation(wait))
         consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
         await delay(5)
 
-        const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + elapsedMs)
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
         try {
             expect(consumer.isHealthy().status).toBe(status)
+        } finally {
+            clock.mockRestore()
+        }
+    })
+
+    it('Health: fails a batch whose dependency waits add up past half the poll interval', async () => {
+        consumer = new KafkaConsumerV2({
+            groupId: 'test-group',
+            topic: 'test-topic',
+            holdOnDependencyError: true,
+        })
+        const firstRead = triggerablePromise()
+        await startConsuming(
+            jest.fn().mockImplementation(async () => {
+                await awaitDependency(firstRead.promise)
+                await awaitDependency(triggerablePromise().promise)
+            })
+        )
+        consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
+        await delay(5)
+
+        const start = Date.now()
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start + 100_000)
+        try {
+            expect(consumer.isHealthy().status).toBe('degraded')
+            firstRead.resolve()
+            await delay(0)
+            clock.mockReturnValue(start + 151_000)
+            expect(consumer.isHealthy().status).toBe('error')
         } finally {
             clock.mockRestore()
         }

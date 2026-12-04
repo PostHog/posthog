@@ -37,7 +37,6 @@ import { promisifyCallback } from '../../utils/utils'
 import { ensureTopicExists } from '../admin'
 import { getKafkaConfigFromEnv, redactKafkaConfig, stripClassicProtocolConfig } from '../config'
 import { parseBrokerStatistics, trackBrokerMetrics } from '../kafka-client-metrics'
-import type { DependencyRetry } from './consumer-v2'
 import {
     consumedBatchBackgroundDuration,
     consumedBatchBackpressureDuration,
@@ -121,7 +120,8 @@ export type KafkaConsumerConfig = {
     fetchBatchSize?: number
     /** Background tasks in flight before the consumer waits for the oldest one, overriding CONSUMER_MAX_BACKGROUND_TASKS. */
     maxBackgroundTasks?: number
-    dependencyRetry?: DependencyRetry
+    /** Only the v2 consumer holds a batch on a dependency error; v1 stops as before. */
+    holdOnDependencyError?: boolean
 }
 
 export type RdKafkaConsumerConfig = Omit<

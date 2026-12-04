@@ -2,6 +2,7 @@ import { Message } from 'node-rdkafka'
 
 import { EVENT_NAME_HEADER, TEAM_ID_HEADER } from '~/common/kafka/headers'
 import { logger } from '~/common/utils/logger'
+import { settleAll } from '~/common/utils/settle-all'
 import { isValidTeamId } from '~/common/utils/team-manager'
 
 import { Team } from '../../types'
@@ -113,7 +114,7 @@ export async function parseBatch<TLoaded = Team>(
 ): Promise<HogFunctionInvocationGlobals[]> {
     // Every message settles before a failure fails the batch, so no message reports a parse error
     // after the consumer discards the errors of the failed batch.
-    const settled = await Promise.allSettled(
+    const parsed = await settleAll(
         messages.map(async (message) => {
             const reportError = onError && ((error: string) => onError(message, error))
             const parsed = skipIfMalformed(
@@ -151,9 +152,5 @@ export async function parseBatch<TLoaded = Team>(
             return skipIfMalformed(errorLog, () => parsed.toGlobals(loaded), reportError)
         })
     )
-    const failure = settled.find((result) => result.status === 'rejected')
-    if (failure) {
-        throw failure.reason
-    }
-    return settled.flatMap((result) => (result.status === 'fulfilled' && result.value !== null ? [result.value] : []))
+    return parsed.filter((globals) => globals !== null)
 }

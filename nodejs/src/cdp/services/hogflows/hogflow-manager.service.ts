@@ -3,7 +3,7 @@ import { Counter } from 'prom-client'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
-import { DEFAULT_LOADER_RETRY, LazyLoader } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, LazyLoader, SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 import { PubSub } from '~/common/utils/pubsub'
@@ -99,6 +99,7 @@ export class HogFlowManagerService {
             // Absorb transient Postgres blips inside a single load attempt so failed background
             // refreshes don't re-fire at caller QPS and hard-cap refreshes don't fail the batch.
             loaderRetry: DEFAULT_LOADER_RETRY,
+            serveStaleAfterMs: SERVE_STALE_AFTER_MS,
         }
 
         this.lazyLoaderByTeam = new LazyLoader({

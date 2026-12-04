@@ -197,10 +197,12 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         if (a.status === 'fulfilled' && b.status === 'fulfilled') {
             return [a.value, b.value]
         }
+        const settled = [a, b]
         await Promise.allSettled(
-            [a, b].flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : []))
+            settled.flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : []))
         )
-        throw a.status === 'rejected' ? a.reason : (b as PromiseRejectedResult).reason
+        const failures = settled.flatMap((build) => (build.status === 'rejected' ? [build.reason] : []))
+        throw failures[0]
     }
 
     /** The team, or null when it has no hog function of these types and no hog flow. */
