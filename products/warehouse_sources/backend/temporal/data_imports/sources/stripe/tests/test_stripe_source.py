@@ -629,6 +629,56 @@ class TestStripeFlatResourceResumeCursor:
                 )
 
 
+class TestStripeRefusedPagingCursor:
+    @pytest.mark.parametrize(
+        "seconds_shared_at_page_end, recovers",
+        [(3, True), (DEFAULT_LIMIT, False)],
+        ids=["continues_by_created", "no_progress_raises"],
+    )
+    def test_a_listed_object_refused_as_cursor(self, seconds_shared_at_page_end: int, recovers: bool) -> None:
+        # Stripe can list an object and still 404 its id as `starting_after`. A restart from the
+        # beginning reaches the same page boundary, so the listing must stop using that id as a cursor.
+        # The last objects of the first page share one second with the first two of the next page.
+        shared_from = DEFAULT_LIMIT - seconds_shared_at_page_end
+        payments = [
+            {
+                "id": f"inpay_{i:03}",
+                "object": "invoice_payment",
+                "created": NOW - (shared_from if shared_from <= i < DEFAULT_LIMIT + 2 else i),
+            }
+            for i in range(DEFAULT_LIMIT + 50)
+        ]
+        refused = payments[DEFAULT_LIMIT - 1]["id"]
+        list_api = _stripe_list_api(payments, "created")
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.param("starting_after") == refused:
+                return ScriptedResponse(
+                    status=404,
+                    json={
+                        "error": {
+                            "type": "invalid_request_error",
+                            "code": "resource_missing",
+                            "message": f"No such invoice_payment: '{refused}'",
+                        }
+                    },
+                )
+            return list_api(request)
+
+        result = SourceDriver(
+            StripeSource(),
+            StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
+        ).run(INVOICE_PAYMENT_RESOURCE_NAME, respond, api_version=STRIPE_API_VERSION_ACACIA)
+
+        if recovers:
+            assert result.raised is None
+            loaded = [row["id"] for table in result.items for row in table.to_pylist()]
+            assert sorted(loaded) == sorted(payment["id"] for payment in payments)
+        else:
+            assert isinstance(result.raised, stripe_lib.InvalidRequestError)
+            assert "No such invoice_payment" in str(result.raised)
+
+
 class TestStripeSource:
     def setup_method(self):
         self.source = StripeSource()
