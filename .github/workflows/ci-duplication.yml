@@ -30,7 +30,7 @@ jobs:
             !startsWith(github.head_ref, 'trunk-merge/') &&
             (github.event.pull_request.draft != true || !contains(github.event.pull_request.labels.*.name, 'no-ci'))
             )
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag

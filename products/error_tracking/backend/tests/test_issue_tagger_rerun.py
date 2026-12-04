@@ -16,7 +16,7 @@ from parameterized import parameterized
 from posthog.hogql.query import execute_hogql_query
 
 from products.error_tracking.backend.logic import team_flags
-from products.error_tracking.backend.logic.issue_tags import rerun, runner
+from products.error_tracking.backend.logic.issue_tags import registry, rerun, runner
 from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.registry import (
     IssueTagDefinition,
@@ -133,6 +133,7 @@ class TestEventBatches(SimpleTestCase):
         assert [[(now - issue.first_seen) / timedelta(days=1) for issue in batch] for batch in batches] == expected
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestRerunIssueTaggers(ClickhouseTestMixin, BaseTest):
     def setUp(self) -> None:
