@@ -129,10 +129,25 @@ class TestFlagWindowJudgment(APIBaseTest):
 
         assert response.status_code == expected, response.content
         window.refresh_from_db()
-        closed = expected == status.HTTP_200_OK
-        assert (window.state, window.verdict) == (
-            (FlagWindowState.CLOSED, "report") if closed else (FlagWindowState.SUSPICIOUS, None)
+        stored = (
+            window.state,
+            window.verdict,
+            window.verdict_reason,
+            window.reversibility,
+            window.reversibility_reason,
+            window.analyzed_commit,
         )
+        if expected == status.HTTP_200_OK:
+            assert stored == (
+                FlagWindowState.CLOSED,
+                "report",
+                VERDICT["reason"],
+                "reversible",
+                VERDICT["reversibility_reason"],
+                VERDICT["analyzed_commit"],
+            )
+        else:
+            assert stored == (FlagWindowState.SUSPICIOUS, None, None, None, None, None)
 
     def test_a_window_takes_one_verdict(self) -> None:
         window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
