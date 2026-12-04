@@ -38,8 +38,8 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.test.persons import create_person
 
-from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 
@@ -308,7 +308,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert results_[1]["distinct_id"] in twelve_distinct_ids
 
     @patch("posthoganalytics.capture")
-    @patch("products.session_replay.backend.api.session_recording_api.list_recordings_from_query")
+    @patch("products.session_replay.backend.logic.recording_listing.list_recordings_from_query")
     def test_console_log_filters_are_correctly_passed_to_listing(self, mock_query_lister, mock_capture):
         mock_query_lister.return_value = RecordingsListingResult(
             recordings=[], more_recordings_available=False, timings_header="", next_cursor=None

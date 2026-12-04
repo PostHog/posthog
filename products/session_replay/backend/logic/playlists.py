@@ -38,7 +38,7 @@ from products.session_replay.backend.facade.contracts import (
     PlaylistWrite,
     PlaylistWriteRejectedError,
 )
-from products.session_replay.backend.logic import playlist_counts
+from products.session_replay.backend.logic import playlist_counts, recording_listing
 from products.session_replay.backend.models import (
     SessionRecording,
     SessionRecordingPlaylist,
@@ -50,6 +50,7 @@ from products.session_replay.backend.synthetic_playlists import (
     get_all_synthetic_playlists,
     get_synthetic_playlist,
 )
+from products.session_replay.backend.utils import query_as_params_to_dict
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -620,13 +621,13 @@ def playlist_recordings(
     if playlist.type == PlaylistType.COLLECTION:
         query = RecordingsQuery(session_ids=playlist_items, date_from="-1y", date_to=None, limit=limit)
     else:
-        data_dict = session_recording_api.query_as_params_to_dict(dict(params))
+        data_dict = query_as_params_to_dict(dict(params))
         query = RecordingsQuery.model_validate(data_dict)
         query.session_ids = playlist_items
 
     # No list-view marker in the context, so each recording loads its linked issues as it did from this endpoint.
     response = session_recording_api.list_recordings_response(
-        session_recording_api.list_recordings_from_query(query, user, team=team), context={"get_team": lambda: team}
+        recording_listing.list_recordings_from_query(query, user, team=team), context={"get_team": lambda: team}
     )
     return PlaylistRecordingsPage(
         payload=cast(dict[str, JsonValue], response.data), timings_header=response.headers["Server-Timing"]

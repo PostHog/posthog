@@ -22,6 +22,8 @@ from products.session_replay.backend.facade.contracts import (
     PlaylistRecordingsPage,
     PlaylistWithCounts,
     PlaylistWrite,
+    RateLimitedRequest,
+    RateLimitedView,
     RecordingBlock,
     RecordingsSystemStatus,
     SavedFilterViews,
@@ -56,6 +58,8 @@ __all__ = [
     "describe_query",
     "ensure_recording",
     "list_recording_blocks",
+    "list_recordings_payload",
+    "listing_rate_limit_error",
     "navigation_from_export_context",
     "normalize_date_filter",
     "parse_feature_to_entitlement",
@@ -244,6 +248,20 @@ def shared_recording_data(
     return recordings.shared_recording_data(
         team_id, session_id, serializer_context=serializer_context, create_missing=create_missing
     )
+
+
+def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:
+    """The recordings list endpoint's response body for a query."""
+    return recordings.list_recordings_payload(team=team, user=user, query=query)
+
+
+def listing_rate_limit_error(request: RateLimitedRequest, view: RateLimitedView) -> str | None:
+    """Why the recordings list rate limits refuse this request, or None when they let it through and count it."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the throttles off the facade import path
+        rate_limits,
+    )
+
+    return rate_limits.get_replay_listing_throttle_error(request, view)
 
 
 def list_external_references(*, team_id: int, session_id: str) -> list[ExternalReference]:

@@ -211,3 +211,11 @@ def shared_recording_data(
             return None
         recording = found
     return SessionRecordingSerializer(recording, context=dict(serializer_context)).data
+
+
+def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:
+    from products.session_replay.backend.api.session_recording_api import (  # noqa: PLC0415 -- the API module is heavy to import
+        run_recordings_list_query,
+    )
+
+    return run_recordings_list_query(query=query, user=user, team=team, allow_event_property_expansion=False)

@@ -6019,7 +6019,6 @@ presentation-uses-facade	products.dashboards.backend.presentation.views.dashboar
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_tile	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_widget	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.product_analytics.backend.presentation.insight	1
-presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.session_replay.backend.api.session_recording_api	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.serializers	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.views	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.managed_warehouse.backend.presentation.views	1
@@ -6324,6 +6323,12 @@ receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.a
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
 removed:public-surface	ai_training	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	ai_training	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.ListingBurstRateThrottle	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.ListingSustainedRateThrottle	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.RecordingsListingResult	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.get_replay_listing_throttle_error	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.list_recordings_from_query	1
+removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.run_recordings_list_query	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.filter_from_params_to_query	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.recordings_query_has_event_filters	1
 removed:public-surface	demo	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
