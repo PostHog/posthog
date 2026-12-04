@@ -11,6 +11,13 @@ PostHog keeps the active project per token, so one trial's project switch moves 
 
 ``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
 ``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
+
+The agent's model calls go through the AI gateway. Outside the dev stack, set
+``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1`` and ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``.
+The gateway records each call in the project that owns its credential. Prompts and tool results
+stay off that record, which a developer-mode token cannot ask for. The command refuses that
+credential unless ``--allow-recorded-prompts`` is passed. Pass it only against a server whose data
+may be read in the gateway's developer project.
 """
 
 import os
@@ -20,11 +27,13 @@ from pathlib import Path
 from typing import cast, get_args
 from urllib.parse import urlsplit
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-import anthropic
-
+from products.mcp_analytics.backend.agent_evals.model_client import (
+    ModelUnavailable,
+    add_allow_recorded_prompts,
+    eval_model_client,
+)
 from products.mcp_analytics.backend.agent_evals.runner import (
     Effort,
     RunConfig,
@@ -60,10 +69,15 @@ class Command(BaseCommand):
             "--effort", choices=get_args(Effort), help="Omitted unless set; the model's default applies."
         )
         parser.add_argument("--max-turns", type=int, default=20)
+        add_allow_recorded_prompts(parser)
 
     def handle(self, *args: object, **options: object) -> None:
-        if not settings.ANTHROPIC_API_KEY:
-            raise CommandError("ANTHROPIC_API_KEY is not set")
+        try:
+            client = eval_model_client(
+                "eval_agent", allow_recorded_prompts=cast(bool, options["allow_recorded_prompts"])
+            )
+        except ModelUnavailable as unavailable:
+            raise CommandError(str(unavailable)) from None
         for name in ("trials", "concurrency", "max_turns"):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name.replace('_', '-')} must be a positive integer")
@@ -92,9 +106,7 @@ class Command(BaseCommand):
         )
         try:
             with quiet_transport_logs():
-                report = asyncio.run(
-                    run_agent_evals(config, anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY))
-                )
+                report = asyncio.run(run_agent_evals(config, client))
         except UnknownTools as unknown_tools:
             raise CommandError(str(unknown_tools)) from None
         except Exception as unreachable:

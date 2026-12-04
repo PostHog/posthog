@@ -15,6 +15,7 @@ import psycopg
 import pyarrow as pa
 import aioboto3
 import botocore.exceptions
+from opentelemetry import trace
 from psycopg import sql
 from structlog.contextvars import bind_contextvars
 from temporalio import activity, exceptions, workflow
@@ -94,6 +95,7 @@ from products.batch_exports.backend.temporal.utils import (
 
 LOGGER = get_write_only_logger(__name__)
 EXTERNAL_LOGGER = get_logger()
+TRACER = trace.get_tracer(__name__)
 
 NON_RETRYABLE_ERROR_TYPES = (
     "InvalidKeyError",
@@ -566,29 +568,93 @@ class RedshiftClient(PostgreSQLClient):
             credentials=credentials,
         )
 
-        async with self.connection.transaction():
-            async with self.connection.cursor() as cursor:
-                try:
-                    await cursor.execute(copy_query)
-                except psycopg.errors.InternalError_ as err:
-                    msg_detail = err.diag.message_detail
-                    # This error is generic, and not well parsed by psycopg
-                    # so we have to do some awkward substring check.
-                    if msg_detail is not None and all(
-                        s in msg_detail
-                        for s in (
-                            "Spectrum Scan Error",
-                            "length of the data column",
-                            "longer than the length defined in the table",
-                        )
-                    ):
-                        try:
-                            column = msg_detail.split("length of the data column ", 1)[1].split(" ")[0]
-                        except Exception:
-                            column = "unknown"
+        # The traced cursor from `self.connection.cursor()` records the query text, which holds the customer's
+        # AWS keys. A cursor built directly is not traced. The span below records no query text and no error
+        # message, because libpq adds the query line to the message of an error with a position. Such an error
+        # is re-raised with a message built from its diag fields, as callers and the activity span record it.
+        # The message of every error is also redacted, because its free-form diag fields can quote the query,
+        # and the message reaches worker logs and the run's latest_error, which project users can read.
+        secrets: list[str] = []
+        if isinstance(authorization, AWSCredentials):
+            secrets = [
+                secret
+                for secret in (
+                    authorization.aws_access_key_id,
+                    authorization.aws_secret_access_key,
+                    authorization.aws_session_token,
+                )
+                if secret
+            ]
 
-                        raise StringLimitExceededError(column, table_name, schema_name)
-                    raise
+        # Closing the cursor or committing the transaction can also raise, so the redaction covers both.
+        try:
+            async with self.connection.transaction():
+                async with psycopg.AsyncCursor(self.connection) as cursor:
+                    try:
+                        with TRACER.start_as_current_span(
+                            "COPY",
+                            kind=trace.SpanKind.CLIENT,
+                            attributes={
+                                "db.system": "redshift",
+                                "db.operation": "COPY",
+                                "db.name": self.database,
+                                "db.user": self.user,
+                                "net.peer.name": self.host,
+                                "net.peer.port": self.port,
+                            },
+                            record_exception=False,
+                            set_status_on_exception=False,
+                        ) as span:
+                            try:
+                                await cursor.execute(copy_query)
+                            except BaseException as err:
+                                span.set_status(trace.StatusCode.ERROR, type(err).__name__)
+                                if isinstance(err, psycopg.Error):
+                                    if err.diag.statement_position:
+                                        parts = [
+                                            err.diag.message_primary,
+                                            err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
+                                            err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
+                                        ]
+                                        err.args = ("\n".join(part for part in parts if part), *err.args[1:])
+                                    err.args = (_redact(str(err), secrets), *err.args[1:])
+                                raise
+                    except psycopg.errors.InternalError_ as err:
+                        msg_detail = err.diag.message_detail
+                        # This error is generic, and not well parsed by psycopg
+                        # so we have to do some awkward substring check.
+                        if msg_detail is not None and all(
+                            s in msg_detail
+                            for s in (
+                                "Spectrum Scan Error",
+                                "length of the data column",
+                                "longer than the length defined in the table",
+                            )
+                        ):
+                            column = _string_limit_column(msg_detail, parquet_fields)
+                            raise StringLimitExceededError(column, table_name, schema_name)
+                        raise
+
+        except psycopg.Error as err:
+            err.args = (_redact(str(err), secrets), *err.args[1:])
+            raise
+
+
+def _string_limit_column(msg_detail: str, parquet_fields: list[str]) -> str | None:
+    # The detail is free-form server text that is not redacted, and the column name reaches the run's
+    # latest_error. Only a name from the fields of the COPY is used.
+    _, _, rest = msg_detail.partition("length of the data column ")
+    candidate = rest.split(" ", 1)[0].strip("'\"`,.:")
+    return candidate if candidate in parquet_fields else None
+
+
+def _redact(message: str, secrets: list[str]) -> str:
+    # The query holds each secret as an SQL literal, which doubles any single quote. Longer values go first,
+    # so that a secret that contains another secret is not broken up before it is matched.
+    variants = {variant for secret in secrets for variant in (secret, secret.replace("'", "''"))}
+    for variant in sorted(variants, key=len, reverse=True):
+        message = message.replace(variant, "***")
+    return message
 
 
 def redshift_default_fields() -> list[BatchExportField]:

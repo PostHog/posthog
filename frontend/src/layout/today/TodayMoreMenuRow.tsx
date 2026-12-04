@@ -15,7 +15,7 @@ export function TodayMoreMenuRow({ pane }: { pane: TodayRailPane }): JSX.Element
 
     return (
         <DropdownMenuItem
-            description={TODAY_PANE_INTROS[pane].description}
+            description={<span className="text-xs">{TODAY_PANE_INTROS[pane].description}</span>}
             className={cn(active && 'bg-[var(--fill-selected)]')}
             aria-current={active ? 'page' : undefined}
             // pinned: matches the rail tile's data-attr, so a pick counts as the same pane wherever it sits.
@@ -23,7 +23,7 @@ export function TodayMoreMenuRow({ pane }: { pane: TodayRailPane }): JSX.Element
             onClick={() => pickPane(pane)}
         >
             {TODAY_PANES[pane].icon}
-            {TODAY_PANES[pane].label}
+            <span className="text-xs font-semibold">{TODAY_PANES[pane].label}</span>
         </DropdownMenuItem>
     )
 }

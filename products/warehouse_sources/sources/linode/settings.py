@@ -4,6 +4,7 @@ from typing import Optional
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 LINODE_MONTHLY_TRANSFER = "linode_monthly_transfer"
+LINODE_NODEBALANCER_NODES = "nodebalancer_nodes"
 
 # Months of history the first monthly transfer sync reads, the current month included. Each month
 # costs one request per Linode, so the window stays bounded.
@@ -47,10 +48,11 @@ class LinodeEndpointConfig:
 # params and the {data, page, pages, results} response envelope, so a single paginated client fits all.
 #
 # Incremental sync uses the JSON `X-Filter` header with the `+gte`/`+order_by`/`+order` operators on
-# fields the API documents as filterable. Only `events` (by monotonic integer id) and `invoices` (by
-# date) expose a genuine server-side filter; the infrastructure inventories are small and their
-# created/updated timestamps are not consistently filterable, so they ship full refresh. The monthly
-# transfer table is incremental without X-Filter: the month is part of the request path.
+# fields the API documents as filterable. Only `events` (by monotonic integer id), `invoices` (by
+# date) and `support_tickets` (by updated) expose a genuine server-side filter; the infrastructure
+# inventories are small and their created/updated timestamps are not consistently filterable, so
+# they ship full refresh. The monthly transfer table is incremental without X-Filter: the month is
+# part of the request path.
 LINODE_ENDPOINTS: dict[str, LinodeEndpointConfig] = {
     "linodes": LinodeEndpointConfig(
         name="linodes",
@@ -237,6 +239,84 @@ LINODE_ENDPOINTS: dict[str, LinodeEndpointConfig] = {
             # Quotas with `has_usage` false return 404 for their usage.
             child_response_actions=[{"status_code": 404, "action": "ignore", "message": None}],
         ),
+    ),
+    "nodebalancer_configs": LinodeEndpointConfig(
+        name="nodebalancer_configs",
+        path="/nodebalancers/{nodebalancer_id}/configs",
+        primary_keys=["nodebalancer_id", "id"],
+        # Configs carry no timestamp, so there is nothing stable to partition on.
+        incremental_fields=[],
+        fanout=DependentEndpointConfig(
+            parent_name="nodebalancers",
+            resolve_param="nodebalancer_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "nodebalancer_id"},
+            # A NodeBalancer deleted between the listing and this request returns 404.
+            child_response_actions=[{"status_code": 404, "action": "ignore", "message": None}],
+        ),
+    ),
+    LINODE_NODEBALANCER_NODES: LinodeEndpointConfig(
+        name=LINODE_NODEBALANCER_NODES,
+        # Nodes sit two levels below the NodeBalancer listing (NodeBalancer -> config -> node), so the
+        # source walks them itself instead of through the single-level fan-out helper.
+        path="/nodebalancers/{nodebalancer_id}/configs/{config_id}/nodes",
+        primary_keys=["nodebalancer_id", "config_id", "id"],
+        incremental_fields=[],
+    ),
+    "object_storage_buckets": LinodeEndpointConfig(
+        name="object_storage_buckets",
+        path="/object-storage/buckets",
+        # Buckets have no id. A bucket label is unique within its region.
+        primary_keys=["region", "label"],
+        partition_key="created",
+        incremental_fields=[],
+    ),
+    "object_storage_transfer": LinodeEndpointConfig(
+        name="object_storage_transfer",
+        path="/object-storage/transfer",
+        # One row: the account's Object Storage outbound transfer for the current month, replaced on
+        # every sync.
+        primary_keys=None,
+        single_object=True,
+        incremental_fields=[],
+    ),
+    "support_tickets": LinodeEndpointConfig(
+        name="support_tickets",
+        path="/support/tickets",
+        partition_key="opened",
+        # `updated` is documented as filterable, so X-Filter can bound and order an incremental read.
+        incremental_field="updated",
+        incremental_fields=[
+            {
+                "label": "updated",
+                "type": IncrementalFieldType.DateTime,
+                "field": "updated",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
+    "support_ticket_replies": LinodeEndpointConfig(
+        name="support_ticket_replies",
+        path="/support/tickets/{ticket_id}/replies",
+        primary_keys=["ticket_id", "id"],
+        partition_key="created",
+        incremental_fields=[],
+        fanout=DependentEndpointConfig(
+            parent_name="support_tickets",
+            resolve_param="ticket_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "ticket_id"},
+        ),
+    ),
+    "maintenances": LinodeEndpointConfig(
+        name="maintenances",
+        path="/account/maintenance",
+        # Maintenance records have no id, and one entity can have several. The API drops canceled
+        # records, so a full refresh keeps the table current.
+        primary_keys=None,
+        incremental_fields=[],
     ),
 }
 
