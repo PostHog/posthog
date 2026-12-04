@@ -1,7 +1,7 @@
 from dataclasses import replace
 from typing import Any
 
-from postmono.config import KINDS, UNITS_GROUP, Config, ConfigError, DeferRow, Stage, Suite
+from postmono.config import KINDS, UNITS_GROUP, Config, ConfigError, DeferRow, RowContext, Stage, Suite
 from postmono.globs import GlobSet
 from postmono.inputs import ChangeSet, EvidenceSet, Facts, InputError, Inventory, SelectorEvidence
 
@@ -77,8 +77,29 @@ class ObligationBuilder:
         self._deleted()
         self._reach()
         self._selected()
+        self._cascade_selects_nothing()
         self._trust()
         return self.obligations
+
+    def models_changed(self) -> bool:
+        """Whether any changed file of the diff, admitted or not, is a model file that `[units] models` names."""
+        return any(self._is_model_file(file) for file in self.changes.files)
+
+    def outside_units_changed(self) -> bool:
+        """Whether the diff changed a file that belongs to no unit and matches neither `[units] data` nor
+        `[units] tests_beside`, admitted or not. Such a file can reach any target by a path no evidence names."""
+        for file in self.changes.files:
+            if self.inventory.owner_of(file) is not None:
+                continue
+            if self.config.data.match(file) or self.config.tests_beside.match(file):
+                continue
+            return True
+        return False
+
+    def _is_model_file(self, file: str) -> bool:
+        if not self.config.models.match(file):
+            return False
+        return not (self.config.data.match(file) or self.config.tests_beside.match(file))
 
     def _place(self, file: str, unit_files: dict[str, list[str]], shared_files: list[str], data_applies: bool) -> None:
         claimed = self._claim_by_rules(file)
@@ -355,6 +376,24 @@ class ObligationBuilder:
             if self.obligations.kinds(unit) & set(NARROWABLE_KINDS):
                 self.obligations.add(unit, "selected", [f"{self.config.units_subset_from} names {unit}"])
 
+    def _cascade_selects_nothing(self) -> None:
+        """Turns every `unit_cascade` into `uncertain` when a trusted selector selects no test for a suite the cascade
+        reaches.
+
+        A stage that defers `unit_cascade` lets the selector's subset stand in for the cascade. An empty subset says
+        nothing about the cascade: the selector can answer `ok` without having followed any import, for example when
+        no changed file is one it reads. The planner this policy replaced falls back to its full run then.
+        """
+        for suite in self.config.suites:
+            if "unit_cascade" not in self.obligations.kinds(suite.id):
+                continue
+            selector = self._selector(suite.subset_from)
+            if selector is None or not selector.trusted() or selector.files(suite.variants):
+                continue
+            reason = f"{suite.subset_from} selects no {suite.id} test for a unit cascade"
+            for target in self.obligations.targets:
+                self.obligations.convert(target, ("unit_cascade",), "uncertain", (reason,))
+
     def _trust(self) -> None:
         for suite in self.config.suites:
             self._trust_target(suite.id, self._selector(suite.subset_from))
@@ -375,6 +414,11 @@ class ObligationBuilder:
             reason = "selector is blind to cascades"
             self.obligations.convert(target, ("test_cascade", "unit_cascade", "model_cascade"), "uncertain", (reason,))
         if selector.full_run:
+            # A stage can defer `unit_cascade` so that the subset stands in for the cascade. A full-run request says the
+            # subset cannot, so the target also gets `selector_full`, which only a row for that kind waives. The
+            # `unit_cascade` stays, so a stage that keeps the cascade still runs it after a full pass.
+            if "unit_cascade" in self.obligations.kinds(target):
+                self.obligations.add(target, "selector_full", selector.full_run)
             self.obligations.convert(target, ("outside_selector", "test_cascade"), "selector_full", selector.full_run)
 
 
@@ -387,15 +431,13 @@ class StageApplier:
         stage: Stage,
         facts: Facts,
         evidence: EvidenceSet,
-        shared_changed: bool,
-        triggered: frozenset[str],
+        context: RowContext,
     ) -> None:
         self.config = config
         self.stage = stage
         self.facts = facts
         self.evidence = evidence
-        self.shared_changed = shared_changed
-        self.triggered = triggered
+        self.context = context
         self.used_rows: dict[str, DeferRow] = {}
 
     def unit(self, unit: str, obligations: Obligations) -> dict[str, Any]:
@@ -449,6 +491,10 @@ class StageApplier:
                 decision["unless_shared"] = True
             if row.unless_triggered:
                 decision["unless_triggered"] = list(row.unless_triggered)
+            if row.unless_models:
+                decision["unless_models"] = True
+            if row.unless_outside_units:
+                decision["unless_outside_units"] = True
             listed[row_id] = decision
         if self.stage.everything:
             listed[f"{self.stage.name}.everything"] = {"why": "the stage runs every unit and every variant"}
@@ -464,7 +510,7 @@ class StageApplier:
         kept: set[str] = set()
         rows: dict[str, DeferRow] = {}
         for kind in kinds:
-            row = self.stage.row_removing(group, kind, self.facts.full_pass, self.shared_changed, self.triggered)
+            row = self.stage.row_removing(group, kind, self.context)
             if row is None:
                 kept.add(kind)
                 continue
@@ -521,8 +567,14 @@ class Planner:
         builder = ObligationBuilder(self.config, self.inventory, self.changes, self.evidence)
         obligations = builder.build()
         started = stage.everything or builder.started
-        triggered = frozenset(builder.triggered)
-        applier = StageApplier(self.config, stage, self.facts, self.evidence, builder.shared_changed, triggered)
+        context = RowContext(
+            full_pass=self.facts.full_pass,
+            shared_changed=builder.shared_changed,
+            triggered=frozenset(builder.triggered),
+            models_changed=builder.models_changed(),
+            outside_units_changed=builder.outside_units_changed(),
+        )
+        applier = StageApplier(self.config, stage, self.facts, self.evidence, context)
         targets: dict[str, Any] = {}
         for unit in self.inventory.ids:
             targets[unit] = applier.unit(unit, obligations) if started else {"verdict": "unaffected"}

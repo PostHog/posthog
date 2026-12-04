@@ -86,6 +86,16 @@ later = "gate"
 unless_triggered = ["schema"]
 why = "the chooser's subset runs, unless a schema change reaches past it"
 
+[[stages.defer]]
+# A unit cascade waits for the gate while the chooser's subset can stand in for it: no model changed, and no file
+# outside a unit can reach a target the chooser does not see.
+groups = ["units", "core"]
+kinds = ["unit_cascade"]
+later = "gate"
+unless_models = true
+unless_outside_units = true
+why = "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+
 [[stages.after_full_pass]]
 groups = ["units", "core"]
 kinds = ["selector_full", "unit_cascade", "model_cascade"]

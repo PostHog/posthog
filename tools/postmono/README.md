@@ -54,12 +54,15 @@ The caller then runs everything.
 
 3. **Trust.** A selector that failed, or whose file is missing, turns `selected` and every kind its subset narrows into `uncertain`.
    A selector blind to cascades turns the three cascade kinds into `uncertain`.
-   A full-run request turns `outside_selector` and `test_cascade` into `selector_full`.
+   A trusted selector that selects no test for a suite with a `unit_cascade` turns every `unit_cascade` into `uncertain`, since an empty subset cannot stand in for the cascade.
+   A full-run request turns `outside_selector` and `test_cascade` into `selector_full`, and adds `selector_full` beside every `unit_cascade`.
    `selected` stays, so only a stage row can drop the subset.
 4. **Stage.** The stage's rows remove kinds per group (`units` or a suite id) and send them to a `later` stage.
    `after_full_pass` rows apply only when the facts say a full run passed.
    A row with `unless_shared = true` applies only when no admitted `[shared]` file outside a unit changed.
    A row with `unless_triggered = [...]` applies only when none of the named reach sources was triggered.
+   A row with `unless_models = true` applies only when no changed file of the diff, admitted or not, matches `[units] models` without matching `[units] data` or `tests_beside`.
+   A row with `unless_outside_units = true` applies only when every changed file of the diff, admitted or not, belongs to a unit or matches `[units] data` or `tests_beside`.
    `"*"` is every kind that no other row of the stage lists for that group.
    A target whose obligations are all removed is `deferred`.
    A target the facts skip is `skipped`, whatever its obligations, unless the stage runs everything.

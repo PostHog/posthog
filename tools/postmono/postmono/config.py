@@ -1,5 +1,6 @@
 import hashlib
 import tomllib
+import itertools
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,11 +35,31 @@ PATHS_KEYS = ("paths",)
 INPUT_KEYS = ("path", "units")
 EVIDENCE_KEYS = ("kind", "file", "triggers")
 STAGE_KEYS = ("name", "defer", "after_full_pass", "everything")
-ROW_KEYS = ("groups", "kinds", "later", "why", "unless_shared", "unless_triggered")
+ROW_KEYS = (
+    "groups",
+    "kinds",
+    "later",
+    "why",
+    "unless_shared",
+    "unless_triggered",
+    "unless_models",
+    "unless_outside_units",
+)
 
 
 class ConfigError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class RowContext:
+    """What a row's conditions read: the facts and the shape of the diff."""
+
+    full_pass: bool
+    shared_changed: bool
+    triggered: frozenset[str]
+    models_changed: bool
+    outside_units_changed: bool
 
 
 @dataclass(frozen=True)
@@ -52,13 +73,19 @@ class DeferRow:
     fact: str | None
     unless_shared: bool
     unless_triggered: tuple[str, ...]
+    unless_models: bool
+    unless_outside_units: bool
 
-    def applies(self, full_pass: bool, shared_changed: bool, triggered: frozenset[str]) -> bool:
-        if self.fact is not None and not full_pass:
+    def applies(self, context: RowContext) -> bool:
+        if self.fact is not None and not context.full_pass:
             return False
-        if self.unless_shared and shared_changed:
+        if self.unless_shared and context.shared_changed:
             return False
-        return not set(self.unless_triggered) & triggered
+        if self.unless_models and context.models_changed:
+            return False
+        if self.unless_outside_units and context.outside_units_changed:
+            return False
+        return not set(self.unless_triggered) & context.triggered
 
 
 @dataclass(frozen=True)
@@ -67,8 +94,8 @@ class Stage:
     rows: tuple[DeferRow, ...]
     everything: bool
 
-    def rows_for(self, group: str, full_pass: bool, shared_changed: bool, triggered: frozenset[str]) -> list[DeferRow]:
-        return [row for row in self.rows if group in row.groups and row.applies(full_pass, shared_changed, triggered)]
+    def rows_for(self, group: str, context: RowContext) -> list[DeferRow]:
+        return [row for row in self.rows if group in row.groups and row.applies(context)]
 
     def kinds_listed(self, group: str, skip: DeferRow) -> set[str]:
         listed: set[str] = set()
@@ -78,11 +105,9 @@ class Stage:
             listed.update(kind for kind in row.kinds if kind != ALL_OTHER_KINDS)
         return listed
 
-    def row_removing(
-        self, group: str, kind: str, full_pass: bool, shared_changed: bool, triggered: frozenset[str]
-    ) -> DeferRow | None:
+    def row_removing(self, group: str, kind: str, context: RowContext) -> DeferRow | None:
         """The row that defers `kind` for `group` in this stage, or None when the stage keeps it."""
-        for row in self.rows_for(group, full_pass, shared_changed, triggered):
+        for row in self.rows_for(group, context):
             if kind in row.kinds:
                 return row
             if ALL_OTHER_KINDS in row.kinds and kind not in self.kinds_listed(group, skip=row):
@@ -359,6 +384,8 @@ class ConfigReader:
             fact=fact,
             unless_shared=self._flag(table, "unless_shared", row_id),
             unless_triggered=tuple(self._strings(table, "unless_triggered", row_id)),
+            unless_models=self._flag(table, "unless_models", row_id),
+            unless_outside_units=self._flag(table, "unless_outside_units", row_id),
         )
 
 
@@ -450,17 +477,21 @@ class ConfigChecker:
     def _check_later_runs(self, stage: Stage, row: DeferRow) -> None:
         later = self.config.stage(row.later)
         every_trigger = frozenset(self._reach_names())
+        flags = (False, True)
+        # `unless_models` and `unless_outside_units` can only stop a row, so a diff with neither is where a later row
+        # applies most. The other conditions still take both values, since a fact row applies only after a full pass.
+        contexts = [
+            RowContext(full_pass, shared_changed, triggered, models_changed=False, outside_units_changed=False)
+            for full_pass, shared_changed, triggered in itertools.product(flags, flags, (frozenset(), every_trigger))
+        ]
         for group in row.groups:
             for kind in self._row_kinds(stage, row, group):
-                for full_pass in (False, True):
-                    for shared_changed in (False, True):
-                        for triggered in (frozenset(), every_trigger):
-                            blocker = later.row_removing(group, kind, full_pass, shared_changed, triggered)
-                            if blocker is not None:
-                                raise ConfigError(
-                                    f"{row.id} defers {kind} for {group} to {later.name!r}, "
-                                    f"but {blocker.id} defers it again"
-                                )
+                for context in contexts:
+                    blocker = later.row_removing(group, kind, context)
+                    if blocker is not None:
+                        raise ConfigError(
+                            f"{row.id} defers {kind} for {group} to {later.name!r}, but {blocker.id} defers it again"
+                        )
 
     def _row_kinds(self, stage: Stage, row: DeferRow, group: str) -> list[str]:
         if ALL_OTHER_KINDS not in row.kinds:

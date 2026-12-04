@@ -1,327 +1,5 @@
 {
-    "alpha_code_chooser_disabled_full_pass_review": {
-        "admission": {
-            "started": true,
-            "uncertain": []
-        },
-        "decisions": {},
-        "evidence": {
-            "chooser": {
-                "full_run": [],
-                "reason": "switched off for this run",
-                "sees_cascades": false,
-                "sha256": "06a95d795e3c96306b408565edf239b2fabeb8e6c8ed2f9fb1361818f3b3a204",
-                "status": "disabled"
-            },
-            "imports": {
-                "complete": true,
-                "present": true,
-                "reason": "",
-                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
-            },
-            "links": {
-                "present": true,
-                "reason": "",
-                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
-            },
-            "schema": {
-                "complete": false,
-                "present": false,
-                "reason": "not read: no trigger changed",
-                "triggered": false
-            }
-        },
-        "format": 1,
-        "full_pass": true,
-        "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
-            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
-        },
-        "reached": ["alpha", "beta"],
-        "stage": "review",
-        "stage_source": "history",
-        "targets": {
-            "alpha": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "changed",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "beta": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "dependent",
-                        "witness": ["apps/alpha/api.py"]
-                    },
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "core": {
-                "decisions": [],
-                "full": true,
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
-                    }
-                ],
-                "variants": {
-                    "fast": {
-                        "run": "full"
-                    },
-                    "slow": {
-                        "run": "full"
-                    }
-                },
-                "verdict": "run"
-            },
-            "delta": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "gamma": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
-                    }
-                ],
-                "verdict": "run"
-            }
-        }
-    },
-    "alpha_code_chooser_failed_full_pass_review": {
-        "admission": {
-            "started": true,
-            "uncertain": []
-        },
-        "decisions": {},
-        "evidence": {
-            "chooser": {
-                "full_run": [],
-                "reason": "durations missing",
-                "sees_cascades": false,
-                "sha256": "5dad159fe0e2fa150ec65dd635cd25bbcb1b0749a2de1238231f61e166d7f248",
-                "status": "failed"
-            },
-            "imports": {
-                "complete": true,
-                "present": true,
-                "reason": "",
-                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
-            },
-            "links": {
-                "present": true,
-                "reason": "",
-                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
-            },
-            "schema": {
-                "complete": false,
-                "present": false,
-                "reason": "not read: no trigger changed",
-                "triggered": false
-            }
-        },
-        "format": 1,
-        "full_pass": true,
-        "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
-            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
-        },
-        "reached": ["alpha", "beta"],
-        "stage": "review",
-        "stage_source": "history",
-        "targets": {
-            "alpha": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "changed",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "beta": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "dependent",
-                        "witness": ["apps/alpha/api.py"]
-                    },
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "core": {
-                "decisions": [],
-                "full": true,
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
-                    }
-                ],
-                "variants": {
-                    "fast": {
-                        "run": "full"
-                    },
-                    "slow": {
-                        "run": "full"
-                    }
-                },
-                "verdict": "run"
-            },
-            "delta": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "gamma": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "uncertain",
-                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
-                    }
-                ],
-                "verdict": "run"
-            }
-        }
-    },
-    "alpha_code_chooser_not_run_full_pass_review": {
-        "admission": {
-            "started": true,
-            "uncertain": []
-        },
-        "decisions": {
-            "review.after_full_pass[0]": {
-                "fact": "full_pass",
-                "later": "gate",
-                "unless_triggered": ["schema"],
-                "why": "a full run already passed, unless a schema change reaches past it"
-            }
-        },
-        "evidence": {
-            "chooser": {
-                "full_run": [],
-                "reason": "no file the chooser reads changed",
-                "sees_cascades": true,
-                "sha256": "5e9b59323f6f74be66ed70d2ff054cadf029a3582dc47e02035890e1844b37cc",
-                "status": "not_run"
-            },
-            "imports": {
-                "complete": true,
-                "present": true,
-                "reason": "",
-                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
-            },
-            "links": {
-                "present": true,
-                "reason": "",
-                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
-            },
-            "schema": {
-                "complete": false,
-                "present": false,
-                "reason": "not read: no trigger changed",
-                "triggered": false
-            }
-        },
-        "format": 1,
-        "full_pass": true,
-        "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
-            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
-        },
-        "reached": ["alpha", "beta"],
-        "stage": "review",
-        "stage_source": "history",
-        "targets": {
-            "alpha": {
-                "decisions": [],
-                "obligations": [
-                    {
-                        "kind": "changed",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "beta": {
-                "decisions": ["review.after_full_pass[0]"],
-                "obligations": [
-                    {
-                        "kind": "dependent",
-                        "witness": ["apps/alpha/api.py"]
-                    },
-                    {
-                        "kind": "unit_cascade",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "run"
-            },
-            "core": {
-                "decisions": ["review.after_full_pass[0]"],
-                "later": ["gate"],
-                "obligations": [
-                    {
-                        "kind": "unit_cascade",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "deferred"
-            },
-            "delta": {
-                "decisions": ["review.after_full_pass[0]"],
-                "later": ["gate"],
-                "obligations": [
-                    {
-                        "kind": "unit_cascade",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "deferred"
-            },
-            "gamma": {
-                "decisions": ["review.after_full_pass[0]"],
-                "later": ["gate"],
-                "obligations": [
-                    {
-                        "kind": "unit_cascade",
-                        "witness": ["apps/alpha/api.py"]
-                    }
-                ],
-                "verdict": "deferred"
-            }
-        }
-    },
-    "alpha_code_review": {
+    "alpha_code_beside_file_outside_units_review": {
         "admission": {
             "started": true,
             "uncertain": []
@@ -356,7 +34,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -432,6 +110,951 @@
             }
         }
     },
+    "alpha_code_beside_gamma_model_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {},
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "",
+                "sees_cascades": true,
+                "sha256": "3541ca8d9f6ddd0d6fc0a7c0d9fd24b1a90e3f44f66137baba1846fcdf9c2dae",
+                "status": "ok"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": false,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
+        },
+        "reached": ["alpha", "beta", "gamma"],
+        "stage": "review",
+        "stage_source": "test",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": [],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "selected",
+                        "witness": ["shared/test_core.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/gamma/models.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_chooser_disabled_full_pass_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {},
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "switched off for this run",
+                "sees_cascades": false,
+                "sha256": "06a95d795e3c96306b408565edf239b2fabeb8e6c8ed2f9fb1361818f3b3a204",
+                "status": "disabled"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": true,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "history",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": [],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector disabled: switched off for this run"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_chooser_empty_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {},
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "",
+                "sees_cascades": true,
+                "sha256": "39629f3bf09828b7a3bb887055d254a38dec60047382eadd007ef7a625e212bd",
+                "status": "ok"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": false,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "test",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": [],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_chooser_failed_full_pass_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {},
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "durations missing",
+                "sees_cascades": false,
+                "sha256": "5dad159fe0e2fa150ec65dd635cd25bbcb1b0749a2de1238231f61e166d7f248",
+                "status": "failed"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": true,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "history",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": [],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_chooser_full_run_full_pass_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {
+            "review.after_full_pass[0]": {
+                "fact": "full_pass",
+                "later": "gate",
+                "unless_triggered": ["schema"],
+                "why": "a full run already passed, unless a schema change reaches past it"
+            },
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
+        "evidence": {
+            "chooser": {
+                "full_run": ["apps/alpha/api.py is read by path"],
+                "reason": "",
+                "sees_cascades": true,
+                "sha256": "9a647e3edd620cab2586de5bc97ae0a671151902b72752ad0e7fa1d5876a4ea3",
+                "status": "ok"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": true,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "history",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": ["review.after_full_pass[0]", "review.defer[3]"],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": ["review.after_full_pass[0]", "review.defer[3]"],
+                "full": false,
+                "obligations": [
+                    {
+                        "kind": "selected",
+                        "witness": ["shared/test_core.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
+                    },
+                    "slow": {
+                        "later": ["gate"],
+                        "run": "deferred"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": ["review.after_full_pass[0]", "review.defer[3]"],
+                "later": ["gate"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "deferred"
+            },
+            "gamma": {
+                "decisions": ["review.after_full_pass[0]", "review.defer[3]"],
+                "later": ["gate"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "deferred"
+            }
+        }
+    },
+    "alpha_code_chooser_full_run_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
+        "evidence": {
+            "chooser": {
+                "full_run": ["apps/alpha/api.py is read by path"],
+                "reason": "",
+                "sees_cascades": true,
+                "sha256": "9a647e3edd620cab2586de5bc97ae0a671151902b72752ad0e7fa1d5876a4ea3",
+                "status": "ok"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": false,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "test",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": ["review.defer[3]"],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": ["review.defer[3]"],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "selected",
+                        "witness": ["shared/test_core.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": ["review.defer[3]"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": ["review.defer[3]"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "selector_full",
+                        "witness": ["apps/alpha/api.py is read by path"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_chooser_not_run_full_pass_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {},
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "no file the chooser reads changed",
+                "sees_cascades": true,
+                "sha256": "5e9b59323f6f74be66ed70d2ff054cadf029a3582dc47e02035890e1844b37cc",
+                "status": "not_run"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": true,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "history",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": [],
+                "full": true,
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "run": "full"
+                    },
+                    "slow": {
+                        "run": "full"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "gamma": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "uncertain",
+                        "witness": ["apps/alpha/api.py", "chooser selects no core test for a unit cascade"]
+                    }
+                ],
+                "verdict": "run"
+            }
+        }
+    },
+    "alpha_code_review": {
+        "admission": {
+            "started": true,
+            "uncertain": []
+        },
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
+        "evidence": {
+            "chooser": {
+                "full_run": [],
+                "reason": "",
+                "sees_cascades": true,
+                "sha256": "3541ca8d9f6ddd0d6fc0a7c0d9fd24b1a90e3f44f66137baba1846fcdf9c2dae",
+                "status": "ok"
+            },
+            "imports": {
+                "complete": true,
+                "present": true,
+                "reason": "",
+                "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
+            },
+            "links": {
+                "present": true,
+                "reason": "",
+                "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
+            },
+            "schema": {
+                "complete": false,
+                "present": false,
+                "reason": "not read: no trigger changed",
+                "triggered": false
+            }
+        },
+        "format": 1,
+        "full_pass": false,
+        "inputs": {
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
+            "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
+        },
+        "reached": ["alpha", "beta"],
+        "stage": "review",
+        "stage_source": "test",
+        "targets": {
+            "alpha": {
+                "decisions": [],
+                "obligations": [
+                    {
+                        "kind": "changed",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "beta": {
+                "decisions": ["review.defer[3]"],
+                "obligations": [
+                    {
+                        "kind": "dependent",
+                        "witness": ["apps/alpha/api.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "run"
+            },
+            "core": {
+                "decisions": ["review.defer[3]"],
+                "full": false,
+                "obligations": [
+                    {
+                        "kind": "selected",
+                        "witness": ["shared/test_core.py"]
+                    },
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "variants": {
+                    "fast": {
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
+                    },
+                    "slow": {
+                        "later": ["gate"],
+                        "run": "deferred"
+                    }
+                },
+                "verdict": "run"
+            },
+            "delta": {
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "deferred"
+            },
+            "gamma": {
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
+                "obligations": [
+                    {
+                        "kind": "unit_cascade",
+                        "witness": ["apps/alpha/api.py"]
+                    }
+                ],
+                "verdict": "deferred"
+            }
+        }
+    },
     "alpha_model_local": {
         "admission": {
             "started": true,
@@ -476,7 +1099,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:6049219aaa6c702fde2361f5b028108c6824abaa54c218c77ac1afebd72a85c5"
         },
         "reached": ["alpha", "beta"],
@@ -600,7 +1223,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -686,7 +1309,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -716,7 +1346,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "gamma"],
@@ -734,7 +1364,7 @@
                 "verdict": "run"
             },
             "beta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "dependent",
@@ -748,8 +1378,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -762,26 +1392,30 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
             },
             "delta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/alpha/test_api.py"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             },
             "gamma": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "changed",
@@ -801,7 +1435,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -831,7 +1472,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -849,7 +1490,7 @@
                 "verdict": "run"
             },
             "beta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "dependent",
@@ -863,8 +1504,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -877,33 +1518,38 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
             },
             "delta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/alpha/test_api.py"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             },
             "gamma": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/alpha/test_api.py"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             }
         }
     },
@@ -948,7 +1594,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -1034,7 +1680,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -1064,7 +1717,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -1096,8 +1749,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -1110,10 +1763,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -1179,7 +1835,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -1215,7 +1871,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -1245,7 +1908,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "gamma"],
@@ -1253,7 +1916,7 @@
         "stage_source": "test",
         "targets": {
             "alpha": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "changed",
@@ -1277,8 +1940,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -1291,26 +1954,30 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
             },
             "delta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/beta/GUIDE.md"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             },
             "gamma": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
@@ -1370,7 +2037,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta"],
@@ -1503,7 +2170,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -1614,7 +2281,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -1717,7 +2384,7 @@
         "format": 1,
         "full_pass": true,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
         },
         "reached": ["alpha", "beta"],
@@ -1836,7 +2503,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -1954,7 +2621,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2072,7 +2739,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2190,7 +2857,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2308,7 +2975,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -2415,7 +3082,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2533,7 +3200,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2636,7 +3303,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -2755,7 +3422,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -2878,7 +3545,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:165a23364ddddf614c05b40a5d43e10ddb04d9890e14a6363e6e9374d036afcd"
         },
         "reached": [],
@@ -2980,7 +3647,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "gamma"],
@@ -3028,6 +3695,12 @@
                 "later": "gate",
                 "unless_shared": true,
                 "why": "reviews test direct dependents, and every dependent when a shared file changed"
+            },
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
             }
         },
         "evidence": {
@@ -3059,7 +3732,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "delta"],
@@ -3088,8 +3761,8 @@
                 "verdict": "deferred"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -3102,10 +3775,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -3165,7 +3841,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "delta"],
@@ -3264,6 +3940,12 @@
                 "later": "gate",
                 "unless_shared": true,
                 "why": "reviews test direct dependents, and every dependent when a shared file changed"
+            },
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
             }
         },
         "evidence": {
@@ -3295,7 +3977,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "delta"],
@@ -3331,8 +4013,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -3345,10 +4027,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -3419,7 +4104,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "delta"],
@@ -3542,7 +4227,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -3571,7 +4256,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -3601,7 +4293,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:4ae4ca66f1c9fc8edb721f763da6406f356176cca691724ffdfcc827699ef62a"
         },
         "reached": ["beta", "gamma"],
@@ -3622,8 +4314,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -3636,10 +4328,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -3664,7 +4359,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -3694,7 +4396,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -3726,8 +4428,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -3740,10 +4442,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -3809,7 +4514,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -3850,6 +4555,12 @@
                 "later": "gate",
                 "unless_triggered": ["schema"],
                 "why": "the chooser's subset runs, unless a schema change reaches past it"
+            },
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
             }
         },
         "evidence": {
@@ -3881,7 +4592,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "gamma"],
@@ -3913,8 +4624,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": ["review.defer[2]"],
-                "full": true,
+                "decisions": ["review.defer[2]", "review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -3931,10 +4642,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -4006,7 +4720,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -4125,7 +4839,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -4256,7 +4970,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -4377,7 +5091,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -4441,7 +5155,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -4528,7 +5242,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -4559,7 +5280,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -4567,14 +5288,15 @@
         "stage_source": "test",
         "targets": {
             "alpha": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/beta/views.py"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             },
             "beta": {
                 "decisions": [],
@@ -4591,8 +5313,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -4605,16 +5327,19 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
             },
             "delta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
@@ -4628,7 +5353,7 @@
                 "verdict": "run"
             },
             "gamma": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "changed",
@@ -4648,7 +5373,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -4678,7 +5410,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -4699,8 +5431,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -4713,10 +5445,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -4771,7 +5506,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -4837,7 +5572,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha"],
@@ -4944,7 +5679,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -5051,7 +5786,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:c064366af514e7f1e15e87db0cf891f86ff48e2b2dd5b8229b325ed22d9d8115"
         },
         "reached": ["gamma"],
@@ -5158,7 +5893,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["delta", "gamma"],
@@ -5269,7 +6004,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -5376,7 +6111,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -5482,7 +6217,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta"],
@@ -5589,7 +6324,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -5696,7 +6431,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["delta"],
@@ -5809,7 +6544,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -5940,7 +6675,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -6047,7 +6782,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["delta", "gamma"],
@@ -6090,7 +6825,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -6120,7 +6862,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta", "gamma"],
@@ -6138,7 +6880,7 @@
                 "verdict": "run"
             },
             "beta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "dependent",
@@ -6152,8 +6894,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -6166,26 +6908,30 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
             },
             "delta": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
+                "later": ["gate"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
                         "witness": ["apps/alpha/catalog/current.json"]
                     }
                 ],
-                "verdict": "run"
+                "verdict": "deferred"
             },
             "gamma": {
-                "decisions": [],
+                "decisions": ["review.defer[3]"],
                 "obligations": [
                     {
                         "kind": "unit_cascade",
@@ -6234,7 +6980,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "gamma"],
@@ -6345,7 +7091,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["delta"],
@@ -6456,7 +7202,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:f26717b5f43d4d0a8f10d8ae9a66b0536b1e77417066fc91781e347ed1594fd5"
         },
         "reached": [],
@@ -6534,7 +7280,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["gamma"],
@@ -6600,7 +7346,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -6668,7 +7414,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:6049219aaa6c702fde2361f5b028108c6824abaa54c218c77ac1afebd72a85c5"
         },
         "reached": [],
@@ -6737,7 +7483,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -6767,7 +7520,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -6788,8 +7541,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -6802,10 +7555,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"
@@ -6865,7 +7621,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -6985,7 +7741,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -7118,7 +7874,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -7250,7 +8006,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -7383,7 +8139,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -7507,7 +8263,7 @@
         "format": 1,
         "full_pass": true,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
         },
         "reached": ["alpha", "beta"],
@@ -7648,7 +8404,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["alpha", "beta"],
@@ -7783,7 +8539,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -7894,7 +8650,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:6049219aaa6c702fde2361f5b028108c6824abaa54c218c77ac1afebd72a85c5"
         },
         "reached": [],
@@ -7998,7 +8754,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8126,7 +8882,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8254,7 +9010,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "gamma"],
@@ -8364,7 +9120,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8494,7 +9250,7 @@
         "format": 1,
         "full_pass": true,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
         },
         "reached": [],
@@ -8613,7 +9369,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8744,7 +9500,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8861,7 +9617,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": [],
@@ -8934,7 +9690,14 @@
             "started": true,
             "uncertain": []
         },
-        "decisions": {},
+        "decisions": {
+            "review.defer[3]": {
+                "later": "gate",
+                "unless_models": true,
+                "unless_outside_units": true,
+                "why": "the gate runs every cascade before a change lands, so a review runs the chooser's subset"
+            }
+        },
         "evidence": {
             "chooser": {
                 "full_run": [],
@@ -8964,7 +9727,7 @@
         "format": 1,
         "full_pass": false,
         "inputs": {
-            "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+            "config": "sha256:ebdcc9744fcb6c71fe9aa26847d426dc85820e43e7f0ff18d9f3d934fbcb3311",
             "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
         },
         "reached": ["beta", "delta", "gamma"],
@@ -8985,8 +9748,8 @@
                 "verdict": "run"
             },
             "core": {
-                "decisions": [],
-                "full": true,
+                "decisions": ["review.defer[3]"],
+                "full": false,
                 "obligations": [
                     {
                         "kind": "selected",
@@ -8999,10 +9762,13 @@
                 ],
                 "variants": {
                     "fast": {
-                        "run": "full"
+                        "files": ["shared/test_core.py"],
+                        "rest_later": ["gate"],
+                        "run": "subset"
                     },
                     "slow": {
-                        "run": "full"
+                        "later": ["gate"],
+                        "run": "deferred"
                     }
                 },
                 "verdict": "run"

@@ -220,6 +220,11 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
             r"gate\.defer\[0\] defers it again",
         ),
         (
+            'name = "gate"\n',
+            'name = "gate"\n\n[[stages.defer]]\ngroups = ["core"]\nkinds = ["unit_cascade"]\nlater = "nightly"\nunless_models = true\nunless_outside_units = true\n',
+            r"gate\.defer\[0\] defers it again",
+        ),
+        (
             'unless_triggered = ["schema"]\nwhy = "the chooser',
             'unless_triggered = ["imports"]\nwhy = "the chooser',
             "unless_triggered names imports, no reach evidence",
@@ -264,6 +269,7 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "later-defers-again-after-full-pass",
         "later-defers-again-unless-shared",
         "later-defers-again-unless-triggered",
+        "later-defers-again-unless-models-or-outside-units",
         "unless-triggered-names-no-reach-source",
         "run-all-file-never-admitted",
         "inputs-glob-never-admitted",
