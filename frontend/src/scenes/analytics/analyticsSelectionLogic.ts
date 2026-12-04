@@ -4,6 +4,7 @@ import posthog from 'posthog-js'
 
 import { toast } from '@posthog/quill'
 
+import { ConcurrencyController } from 'lib/utils/concurrencyController'
 import { pluralize } from 'lib/utils/strings'
 import { projectLogic } from 'scenes/projectLogic'
 
@@ -23,6 +24,8 @@ export type AnalyticsBulkTagAction = 'add' | 'remove'
 // and at most this many changes (ids × distinct tags).
 const BULK_TAGS_MAX_IDS = 500
 const BULK_TAGS_MAX_OPERATIONS = 10_000
+// Each selected insight costs one lookup, so a large selection is capped rather than fired at once.
+const BULK_TAGS_LOOKUP_CONCURRENCY = 10
 
 /** The row id of an item in the list, which is also the key of its selection. */
 export function analyticsItemRowId(item: Pick<AnalyticsItem, 'type' | 'id'>): string {
@@ -149,7 +152,6 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
                 applyBulkTags: () => true,
                 bulkTagsDone: () => false,
                 bulkTagsFailed: () => false,
-                closeBulkTags: () => false,
             },
         ],
     }),
@@ -184,6 +186,9 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
         },
         itemsMoved: () => actions.clearSelection(),
         applyBulkTags: async ({ tags }) => {
+            if (cache.bulkTagsInFlight) {
+                return
+            }
             const action = values.bulkTagsAction
             const items = values.taggableSelectedItems
             if (!action || !tags.length || !items.length) {
@@ -192,21 +197,26 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
             }
             const projectId = String(values.currentProjectId)
             const tagCount = new Set(tags).size
+            cache.bulkTagsInFlight = true
             try {
                 const dashboardIds = items.filter((item) => item.type === 'dashboard').map((item) => Number(item.id))
                 // The list knows an insight by its short id, and the bulk endpoint takes the numeric one.
+                const lookups = new ConcurrencyController(BULK_TAGS_LOOKUP_CONCURRENCY)
                 const insightIds = (
                     await Promise.all(
                         items
                             .filter((item) => item.type === 'insight')
-                            .map(
-                                async (item) =>
-                                    (await insightsList(projectId, { short_id: item.id, basic: true, limit: 1 }))
-                                        .results[0]?.id
+                            .map((item) =>
+                                lookups.run({
+                                    fn: async () =>
+                                        (await insightsList(projectId, { short_id: item.id, basic: true, limit: 1 }))
+                                            .results[0]?.id,
+                                })
                             )
                     )
                 ).filter((id): id is number => typeof id === 'number')
-                const responses = await Promise.all([
+                // One failed batch must not hide what the others changed, so every batch settles first.
+                const settled = await Promise.allSettled([
                     ...chunk(dashboardIds, tagCount).map((ids) =>
                         dashboardsBulkUpdateTagsCreate(projectId, { ids, action, tags })
                     ),
@@ -214,14 +224,23 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
                         insightsBulkUpdateTagsCreate(projectId, { ids, action, tags })
                     ),
                 ])
-                const updated = responses.reduce((sum, response) => sum + response.updated.length, 0)
-                const skipped = items.length - updated
+                const updated = settled.reduce(
+                    (sum, outcome) => (outcome.status === 'fulfilled' ? sum + outcome.value.updated.length : sum),
+                    0
+                )
+                const failedBatches = settled.filter((outcome) => outcome.status === 'rejected').length
+                if (failedBatches && !updated) {
+                    throw new Error('Every tag request failed')
+                }
                 const tagLabel = tags.length === 1 ? `"${tags[0]}"` : pluralize(tags.length, 'tag')
                 const title =
                     action === 'add'
                         ? `Added ${tagLabel} to ${pluralize(updated, 'item')}`
                         : `Removed ${tagLabel} from ${pluralize(updated, 'item')}`
-                if (skipped) {
+                const skipped = items.length - updated
+                if (failedBatches) {
+                    toast.warning({ title, description: 'Some items didn’t change. Try again to finish them.' })
+                } else if (skipped) {
                     toast.warning({
                         title,
                         description: `${pluralize(skipped, 'item')} didn’t change because you can’t edit ${
@@ -237,15 +256,21 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
                     tag_count: tags.length,
                     item_count: items.length,
                     updated_count: updated,
+                    failed_batch_count: failedBatches,
                 })
                 actions.bulkTagsDone()
-                actions.clearSelection()
+                // A partial run keeps the selection, so the person can retry the items that did not change.
+                if (!failedBatches) {
+                    actions.clearSelection()
+                }
                 actions.loadList()
             } catch {
                 toast.error({
                     title: 'Couldn’t update the tags. Try again, and if it keeps happening contact support.',
                 })
                 actions.bulkTagsFailed()
+            } finally {
+                cache.bulkTagsInFlight = false
             }
         },
     })),

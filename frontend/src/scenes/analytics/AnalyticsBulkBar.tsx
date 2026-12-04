@@ -8,13 +8,15 @@ import { analyticsShareLogic } from './analyticsShareLogic'
 
 /** Acts on every row picked in the Analytics list at once. Sits in the search row, and only while something is picked. */
 export function AnalyticsBulkBar(): JSX.Element | null {
-    const { selectedItems, taggableSelectedItems, selectedTags } = useValues(analyticsSelectionLogic)
+    const { selectedItems, taggableSelectedItems, selectedTags, bulkTagsSaving } = useValues(analyticsSelectionLogic)
     const { clearSelection, openBulkTags } = useActions(analyticsSelectionLogic)
     const { openBulkShareToSpace } = useActions(analyticsShareLogic)
     if (!selectedItems.length) {
         return null
     }
     const noTaggable = taggableSelectedItems.length ? undefined : 'Only dashboards and insights have tags'
+    // A tag change already running owns the selection, so a second one cannot start on top of it.
+    const tagsDisabledReason = bulkTagsSaving ? 'Still saving the last tag change' : noTaggable
     return (
         <div
             role="toolbar"
@@ -39,7 +41,9 @@ export function AnalyticsBulkBar(): JSX.Element | null {
             </Button>
             <DropdownMenu>
                 <DropdownMenuTrigger
-                    render={<Button variant="outline" disabledReason={noTaggable} data-attr="analytics-bulk-tags" />}
+                    render={
+                        <Button variant="outline" disabledReason={tagsDisabledReason} data-attr="analytics-bulk-tags" />
+                    }
                 >
                     Tags
                     <IconChevronDown />

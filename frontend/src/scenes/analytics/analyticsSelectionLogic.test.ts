@@ -90,4 +90,49 @@ describe('analyticsSelectionLogic', () => {
         )
         expect(tagRequests).toHaveLength(2)
     })
+
+    // A rejected batch used to discard what the other batches had already changed, and clear the selection with it.
+    it('keeps the selection and reports the batches that did change when another batch fails', async () => {
+        useMocks({
+            post: {
+                '/api/projects/:team_id/dashboards/bulk_update_tags/': () => [500, { detail: 'nope' }],
+            },
+        })
+        const list = analyticsListLogic()
+        list.mount()
+        const logic = analyticsSelectionLogic()
+        logic.mount()
+        router.actions.push(urls.analyticsList({ folder: 'Growth' }))
+        await expectLogic(list).toDispatchActions(['loadFolderContentsSuccess'])
+        logic.actions.setRowSelection({ 'dashboard:7': true, 'insight:abc123': true })
+
+        logic.actions.openBulkTags('add')
+        await expectLogic(logic, () => logic.actions.applyBulkTags(['q4']))
+            .toDispatchActions(['bulkTagsDone', 'loadList'])
+            .toNotHaveDispatchedActions(['bulkTagsFailed', 'clearSelection'])
+            .toMatchValues({ rowSelection: { 'dashboard:7': true, 'insight:abc123': true } })
+
+        expect(tagRequests).toEqual([{ type: 'insight', ids: [42], action: 'add', tags: ['q4'] }])
+    })
+
+    // Closing the dialog used to clear the saving guard, so a second submit could race the first over the same rows.
+    it('ignores a second tag submission while the first is still running', async () => {
+        const list = analyticsListLogic()
+        list.mount()
+        const logic = analyticsSelectionLogic()
+        logic.mount()
+        router.actions.push(urls.analyticsList({ folder: 'Growth' }))
+        await expectLogic(list).toDispatchActions(['loadFolderContentsSuccess'])
+        logic.actions.setRowSelection({ 'dashboard:7': true, 'insight:abc123': true })
+
+        logic.actions.openBulkTags('add')
+        logic.actions.applyBulkTags(['q4'])
+        logic.actions.closeBulkTags()
+        expect(logic.values.bulkTagsSaving).toBe(true)
+        logic.actions.openBulkTags('add')
+        logic.actions.applyBulkTags(['q5'])
+        await expectLogic(logic).toDispatchActions(['bulkTagsDone'])
+
+        expect(tagRequests.map((request) => (request as { tags: string[] }).tags)).toEqual([['q4'], ['q4']])
+    })
 })
