@@ -5,7 +5,6 @@ import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/consta
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
-import { InstructionsFormatter } from '@/lib/instructions-formatter'
 import { createExecTool } from '@/tools/exec'
 import { getToolDefinition, getToolDefinitions } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
@@ -185,10 +184,15 @@ describe('exec tool annotations on tools/list', () => {
 })
 
 describe('the cli command reference', () => {
-    // These guides' descriptions name the task their tool-gated text covers, so an agent doing that task loads them.
-    const GUIDES_THAT_CARRY_ROUTING = new Set(['artifacts', 'activity'])
+    // Each guide's description names the task of these categories' tool-gated text, so an agent doing that task loads it.
+    const GUIDES_FOR_CATEGORY: Record<string, string[]> = {
+        'Insights & analytics': ['artifacts'],
+        Notebooks: ['artifacts'],
+        'Platform Features': ['activity'],
+        SQL: ['activity', 'artifacts'],
+    }
 
-    it("keeps every product's tool-gated text from the full reference, or puts it in a guide named for its task", () => {
+    it("keeps every product's tool-gated text from the full reference, or puts it in the guide named for its task", async () => {
         const builder = new InstructionsBuilder('some guidelines')
         const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
         const state = (tools: { name: string }[], mcpConsumer?: string): ResolvedState =>
@@ -200,9 +204,11 @@ describe('the cli command reference', () => {
         const fullReference = (tools: { name: string }[]): string =>
             builder.buildExecCommandReference(state(tools, 'posthog-code'))
         const cliReference = builder.buildExecCommandReference(state(roster))
-        const routingGuides = new InstructionsFormatter()
-            .buildExecLearnGuides({ ...builder.buildContext(state(roster)), cliLearnLayout: true })
-            .filter(({ id }) => GUIDES_THAT_CARRY_ROUTING.has(id))
+        const learn = builder.buildExecLearnCatalog(state(roster), undefined)!
+        const guides = new Map<string, string>()
+        for (const guide of new Set(Object.values(GUIDES_FOR_CATEGORY).flat())) {
+            guides.set(guide, await learn.execute(guide))
+        }
         // A paragraph that only lists tools is a catalog, which cli clients read through `search` and `info` instead.
         const isToolList = (paragraph: string): boolean =>
             paragraph.split('\n').every((line) => /^- `[a-z0-9-]+` — /.test(line))
@@ -216,10 +222,10 @@ describe('the cli command reference', () => {
             const withoutCategory = fullReference(
                 roster.filter(({ name }) => getToolDefinition(name).category !== category)
             )
+            const guideText = (GUIDES_FOR_CATEGORY[category] ?? []).map((guide) => guides.get(guide)).join('\n\n')
             return paragraphs
                 .filter((paragraph) => !withoutCategory.includes(paragraph))
-                .filter((paragraph) => !cliReference.includes(paragraph))
-                .filter((paragraph) => !routingGuides.some(({ content }) => content.includes(paragraph)))
+                .filter((paragraph) => !cliReference.includes(paragraph) && !guideText.includes(paragraph))
                 .map((paragraph) => `${category}: ${paragraph.slice(0, 80)}`)
         })
 

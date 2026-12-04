@@ -711,12 +711,12 @@ export class InstructionsFormatter {
             tool_domains: ctx.tools ? renderToolDomains(ctx.tools) : '',
             query_tools: ctx.queryTools ? buildQueryToolsBlock(ctx.queryTools) : '',
             entity_schema_discovery: ctx.cliLearnLayout ? '' : ENTITY_SCHEMA_DISCOVERY.trim(),
-            replay_vision: !ctx.cliLearnLayout && replayVisionAvailable(ctx) ? REPLAY_VISION : '',
+            replay_vision: replayVisionAvailable(ctx) ? REPLAY_VISION : '',
             query_tool_routing: ctx.cliLearnLayout ? '' : formatPrompt(QUERY_TOOL_ROUTING, metricVars),
             sql_trust_pointer: ctx.cliLearnLayout
                 ? '`info execute-sql` and `learn sql` cover certified tables/views and verified joins'
                 : 'Run `learn analytics` before writing SQL or joins — it covers certified tables/views and verified joins',
-            endpoints_routing: !ctx.cliLearnLayout && endpointsAvailable(ctx) ? ENDPOINTS_ROUTING : '',
+            endpoints_routing: endpointsAvailable(ctx) ? ENDPOINTS_ROUTING : '',
             extra_commands: opts.extraCommands ?? '',
             whats_new_check: docsSearchAvailable(ctx) ? WHATS_NEW_WITH_DOCS_SEARCH : WHATS_NEW_CHANGELOG_ONLY,
             ...metricVars,
