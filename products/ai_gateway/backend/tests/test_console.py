@@ -300,6 +300,11 @@ class TestAIGatewayConsole(BaseTest):
                 OrgLedgerPage(rows=[_ledger_row("debit", "r", when="yesterday")], next_cursor=None),
                 "when is not a timestamp, got &#x27;yesterday&#x27;",
             ),
+            (
+                "when_is_out_of_range",
+                OrgLedgerPage(rows=[_ledger_row("debit", "r", when="0001-01-01T00:00:00+01:00")], next_cursor=None),
+                "when is out of range, got &#x27;0001-01-01T00:00:00+01:00&#x27;",
+            ),
         ]
     )
     def test_the_organization_wallet_shows_the_balance_when_the_ledger_is_unavailable(

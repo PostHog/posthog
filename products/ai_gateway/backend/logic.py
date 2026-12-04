@@ -12,7 +12,7 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
@@ -966,9 +966,13 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
 
 def _gateway_time(value: str, field: str) -> datetime:
     try:
-        return datetime.fromisoformat(value)
+        at = datetime.fromisoformat(value)
     except ValueError as exc:
         raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a timestamp, got {value!r}") from exc
+    try:
+        return at.astimezone(UTC)
+    except OverflowError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is out of range, got {value!r}") from exc
 
 
 def organization_ledger(org_id: str, limit: int, cursor: str | None) -> OrganizationLedgerPage:
