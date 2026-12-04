@@ -470,6 +470,7 @@ class TestIssueTagRuleAPI(APIBaseTest):
                 {"filters": ENTERPRISE_PLAN},
                 201,
             ),
+            ("of_question_rules_does_not_count_property_rules", "property", MAX_JEV_RULES_PER_TEAM, STOCK_RULE, 201),
         ]
     )
     def test_create_holds_a_project_to_its_rule_limits(

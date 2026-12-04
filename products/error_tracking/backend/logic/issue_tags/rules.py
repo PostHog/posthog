@@ -203,7 +203,7 @@ def update_issue_tag_rule(
     visibility = _rule_visibility(team_id, user)
     with transaction.atomic():
         # The row lock holds off a concurrent edit and the tagger's auto-disable from the read to the save, so the
-        # version goes up exactly when the stored filters change.
+        # version goes up exactly when the stored filters or the stored question change.
         rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
         if rule is None or not visibility.shows(rule):
             return None
