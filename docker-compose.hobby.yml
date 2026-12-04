@@ -739,7 +739,8 @@ services:
         # Only the S3 gateway listens on the network. The master, volume server and filer bind to
         # loopback, because their HTTP and gRPC ports have no authentication and would let any
         # container read every object or change the stored identities. The Iceberg and Lance
-        # catalogs are off, because nothing in PostHog uses them.
+        # catalogs are off, because nothing in PostHog uses them. SeaweedFS creates a missing
+        # bucket when an Admin key writes to it, which S3 never does, so that is off too.
         command:
             [
                 'server',
@@ -754,6 +755,7 @@ services:
                 '-s3.ip.bind=0.0.0.0',
                 '-s3.port.iceberg=0',
                 '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
             ]
         restart: unless-stopped
         logging: *default-logging
