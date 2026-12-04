@@ -11,6 +11,7 @@ import { createCanceledInvocationResult, createInvocationResult } from '../../ut
 import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { HogFlowExecutorService } from './hogflow-executor.service'
+import { applyPendingWake } from './pending-wake'
 
 export function unreadableStateResult(
     invocation: CyclotronJobInvocation,
@@ -107,6 +108,13 @@ export class HogFlowInvocationRunner {
                 'Run canceled',
                 invocation.hogFlow
             ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+        } else if (!invocation.state) {
+            logger.error('⚠️', 'Hog flow invocation has no readable state', { id: invocation.id })
+            result = createInvocationResult<CyclotronJobInvocationHogFlow>(
+                invocation,
+                {},
+                { error: 'Hog flow invocation has no readable state' }
+            )
         } else {
             const unreadableResult = unreadableStateResult(invocation, invocation.hogFlow)
             const inactiveResult = unreadableResult ? null : cancelInactiveHogFlowResult(invocation, invocation.hogFlow)
@@ -117,6 +125,7 @@ export class HogFlowInvocationRunner {
             } else if (filesOf(invocation) !== null) {
                 throw new Error('Emails with attachments must run through the email worker admission path')
             } else {
+                applyPendingWake(invocation.state, invocation.pendingWake)
                 result = await this.hogFlowExecutor.execute(invocation)
             }
         }

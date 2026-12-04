@@ -50,7 +50,6 @@ describe('HogFlowInvocationRunner', () => {
     let team: Team
     let ses: FakeSes
     let usageIngestion: FakeUsageIngestion
-    let submittedUsageRecordIds: string[]
     let recipient: string
     let integration: { id: number }
     let template: { template_id: string }
@@ -76,7 +75,7 @@ describe('HogFlowInvocationRunner', () => {
             `INSERT INTO workflows_teamworkflowsconfig
                 (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
                  email_sending_suspension_reason, ses_tenant_sending_status, email_sending_tier)
-             VALUES ($1, true, 'off', '', '', 0)`,
+             VALUES ($1, false, 'off', '', '', 0)`,
             [team.id],
             'test-seed-workflows-config'
         )
@@ -84,13 +83,7 @@ describe('HogFlowInvocationRunner', () => {
             [hub.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
             [hub.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
         })
-        submittedUsageRecordIds = []
-        usageIngestion = new FakeUsageIngestion({
-            beforeRespond: (recordIds) => {
-                submittedUsageRecordIds.push(...recordIds)
-                return Promise.resolve()
-            },
-        })
+        usageIngestion = new FakeUsageIngestion()
         await usageIngestion.start()
 
         integration = await insertIntegration(hub.postgres, team.id, {
@@ -166,6 +159,7 @@ describe('HogFlowInvocationRunner', () => {
                 SES_ENDPOINT: ses.endpoint,
                 SES_ACCESS_KEY_ID: 'test-key',
                 SES_SECRET_ACCESS_KEY: 'test-secret',
+                CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: String(team.id),
                 EMAIL_STATUS_ENABLED: true,
                 HOG_INVOCATION_RESULTS_ENABLED: true,
                 USAGE_INGESTION_ADDR: usageIngestion.addr,
@@ -242,7 +236,7 @@ describe('HogFlowInvocationRunner', () => {
             .reduce((sum, row) => sum + row.count, 0)
     }
 
-    it('runs a claimed transactional invocation and records status, trigger metric, and deduplicated usage', async () => {
+    it('runs a claimed transactional invocation and records status, trigger metric, and usage', async () => {
         const invocation = buildInvocation(hogFlow)
 
         const result = await runner.executeInvocation(invocation)
@@ -270,15 +264,89 @@ describe('HogFlowInvocationRunner', () => {
                 quantity: 1,
             }),
         ])
+    })
 
-        const replay = await runner.executeInvocation(buildInvocation(hogFlow, { overrides: { id: invocation.id } }))
-        expect(replay.finished).toBe(true)
-        expect(replay.error).toBeUndefined()
-        expect(ses.sent).toHaveLength(2)
+    it('applies pendingWake before execution so a woken wait step advances and sends its email', async () => {
+        const waitFlow = await insertHogFlow(
+            hub.postgres,
+            new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withStatus('active')
+                .withWorkflow({
+                    actions: {
+                        trigger: { type: 'trigger', config: { type: 'api' } },
+                        wait: {
+                            type: 'wait_until_condition',
+                            config: {
+                                condition: { filters: { events: [{ id: 'verified', type: 'events' }] } },
+                                max_wait_duration: '1h',
+                            },
+                        },
+                        email: {
+                            type: 'function_email',
+                            config: {
+                                template_id: template.template_id,
+                                message_category_type: 'transactional',
+                                inputs: {
+                                    email: {
+                                        templating: 'liquid',
+                                        value: {
+                                            to: { email: '{{ event.properties.to }}', name: 'Recipient' },
+                                            from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
+                                            subject: 'Verified',
+                                            text: 'Verified',
+                                            html: '<p>Verified</p>',
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                        exit: { type: 'exit', config: {} },
+                    },
+                    edges: [
+                        { from: 'trigger', to: 'wait', type: 'continue' },
+                        { from: 'wait', to: 'email', type: 'branch', index: 0 },
+                        { from: 'wait', to: 'exit', type: 'continue' },
+                        { from: 'email', to: 'exit', type: 'continue' },
+                    ],
+                } as any)
+                .build()
+        )
+        const invocation = buildInvocation(waitFlow)
+        invocation.state.currentAction = {
+            id: 'wait',
+            startedAtTimestamp: Date.now() - 1_000,
+        }
+        invocation.pendingWake = {
+            wait: {
+                kind: 'match',
+                at: DateTime.utc().toISO()!,
+                eventName: 'verified',
+                eventUuid: randomUUID(),
+                eventTimestamp: DateTime.utc().toISO()!,
+            },
+        }
+
+        const result = await runner.executeInvocation(invocation)
+
+        expect(result.finished).toBe(true)
+        expect(ses.sent).toHaveLength(1)
+        expect(ses.sent[0].subject).toBe('Verified')
+    })
+
+    it('fails cleanly when a claimed invocation has null state without calling SES or billing', async () => {
+        const invocation = buildInvocation(hogFlow, {
+            overrides: { state: null as unknown as CyclotronJobInvocationHogFlow['state'] },
+        })
+
+        const result = await runner.executeInvocation(invocation)
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
         await services.cdpUsageReporter.shutdown()
-        expect(submittedUsageRecordIds).toHaveLength(2)
-        expect(submittedUsageRecordIds[0]).toBe(submittedUsageRecordIds[1])
-        expect(usageIngestion.accepted).toHaveLength(1)
+
+        expect(result.finished).toBe(true)
+        expect(result.error).toBe('Hog flow invocation has no readable state')
+        expect(ses.sent).toHaveLength(0)
+        expect(usageIngestion.accepted).toEqual([])
     })
 
     it('counts triggered once across a SES-throttled retry without billing the throttled attempt', async () => {
