@@ -11,6 +11,7 @@ from posthog.models.team import Team
 
 from products.replay_vision.backend.models.replay_scanner import ScannerOrigin, ScannerType
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
+from products.replay_vision.backend.scout_template_sync import refresh_template_scout
 from products.replay_vision.backend.scout_templates import ScoutTemplateKey, render_template_body
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment
 from products.replay_vision.backend.variant_analysis import (
@@ -18,6 +19,7 @@ from products.replay_vision.backend.variant_analysis import (
     VARIANT_ANALYSIS_TAG,
     pause_variant_analysis_scouts,
 )
+from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.source_scouts import refresh_source_scout
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.model_selection import scout_model_pin_catalog
@@ -131,6 +133,44 @@ class TestScannerScoutCreate(_VisionAPITestCase):
             url, data=self._payload(name="signals-scout-variant-analysis", variant_analysis=True), format="json"
         )
         assert created.status_code == 201, created.json()
+
+    def test_a_scoped_scanner_keeps_its_variant_analysis_scout_in_sync(self) -> None:
+        # The sync re-renders the body to compare it. Rendered without the scanner's experiment the
+        # template reads as "no such template", and the scout silently stops following edits.
+        experiment = create_experiment(self.team, "sync-flag", launched=True, variants=["control", "test"])
+        scoped = self._create_scanner(
+            name="scoped-sync",
+            scanner_type=ScannerType.MONITOR,
+            scope={"kind": "experiment", "experiment_id": experiment.id, "variants": ["control", "test"]},
+        )
+        skill_name = "signals-scout-variant-analysis-sync"
+        url = self._scouts_url(str(scoped.id))
+        templates = self.client.get(f"{url}templates/")
+        body = next(t["body"] for t in templates.json() if t["key"] == "variant-analysis")
+        created = self.client.post(
+            url,
+            data=self._payload(name=skill_name, body=body, template_key="variant-analysis", variant_analysis=True),
+            format="json",
+        )
+        assert created.status_code == 201, created.json()
+
+        # Editing the body and asserting the sync restores it is what catches a dropped kwarg: the
+        # refresh returns early on a None render, leaving the scout's text untouched either way.
+        edited = signals_facade.source_scout_skill(self.team.id, skill_name)
+        assert edited is not None
+        signals_facade.publish_source_scout_body(
+            team_id=self.team.id,
+            skill_name=skill_name,
+            base_version=edited.version,
+            body="stale text the template no longer renders",
+            template="replay_vision_scanner_scout:variant-analysis",
+        )
+
+        refresh_template_scout(self.team.id, skill_name, str(scoped.id))
+
+        skill = signals_facade.source_scout_skill(self.team.id, skill_name)
+        assert skill is not None
+        assert skill.body == body
 
     def test_templates_are_rendered_for_the_scanner_in_the_url(self) -> None:
         response = self.client.get(f"{self._scouts_url(str(self.scanner.id))}templates/")

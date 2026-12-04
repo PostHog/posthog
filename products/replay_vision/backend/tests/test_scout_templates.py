@@ -78,15 +78,15 @@ class TestScoutTemplates(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("monitor", "scanner_output_reasoning"),
-            ("classifier", "scanner_output_reasoning"),
-            ("scorer", "scanner_output_reasoning"),
-            ("summarizer", "scanner_output_title"),
-            ("experiment", "scanner_output_title"),
+            ("monitor", "scanner_output_reasoning", "scanner_output_verdict"),
+            ("classifier", "scanner_output_reasoning", "scanner_output_tags"),
+            ("scorer", "scanner_output_reasoning", "scanner_output_score"),
+            ("summarizer", "scanner_output_title", "scanner_output_summary"),
+            ("experiment", "scanner_output_title", "scanner_output_summary"),
         ]
     )
     def test_variant_analysis_reads_the_behavior_from_the_column_the_format_writes(
-        self, scanner_type: str, column: str
+        self, scanner_type: str, column: str, answer: str
     ) -> None:
         # The wrong column returns empty strings, so every variant reads the same and nothing differs.
         body = render_template_body(
@@ -95,6 +95,7 @@ class TestScoutTemplates(SimpleTestCase):
         assert body is not None
         select = next(line for line in body.splitlines() if "Select `properties.experiment_variant`" in line)
         assert column in select
+        assert answer in select
         other = "scanner_output_title" if column == "scanner_output_reasoning" else "scanner_output_reasoning"
         assert other not in select
 

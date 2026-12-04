@@ -263,18 +263,45 @@ _TITLE_VARIANT_LENS = _VariantLens(
     reading="The title names the behavior and the summary describes it.",
 )
 
-_REASONING_VARIANT_LENS = _VariantLens(
-    summary_select="`properties.scanner_output_reasoning`",
+# Each reasoning format also writes the answer it was asked for, so a theme can be counted on it.
+_MONITOR_VARIANT_LENS = _VariantLens(
+    summary_select="`properties.scanner_output_reasoning` and `properties.scanner_output_verdict`",
     reading=(
         "The reasoning is the scanner's own account of what it saw on screen, so it is the behavioral "
-        "text here. This format writes no title, so name each theme yourself from the reasoning."
+        "text here; this format writes no title, so name each theme yourself from it. The verdict is "
+        "the scanner's own answer: compare its `yes` rate per variant as a theme of its own, using "
+        "the counts rather than your reading."
+    ),
+)
+
+_SCORER_VARIANT_LENS = _VariantLens(
+    summary_select="`properties.scanner_output_reasoning` and `properties.scanner_output_score`",
+    reading=(
+        "The reasoning is the scanner's own account of what it saw on screen, so it is the behavioral "
+        "text here; this format writes no title, so name each theme yourself from it. The score is the "
+        "scanner's own answer: compare its mean per variant as a theme of its own, and say whether a "
+        "move is better or worse for the people in those sessions, since the scale is the scanner's."
+    ),
+)
+
+_CLASSIFIER_VARIANT_LENS = _VariantLens(
+    summary_select=(
+        "`properties.scanner_output_reasoning`, `properties.scanner_output_tags` and "
+        "`properties.scanner_output_tags_freeform`"
+    ),
+    reading=(
+        "The reasoning is the scanner's own account of what it saw on screen, so it is the behavioral "
+        "text here; this format writes no title, so name each theme yourself from it. The tags are the "
+        "scanner's own answer: `JSONExtract(..., 'Array(String)')` both arrays, and compare each tag's "
+        "share of a variant's sessions as a theme of its own. A tag's raw count rises with volume, so "
+        "only its share compares across variants."
     ),
 )
 
 _VARIANT_LENSES: dict[ScannerType, _VariantLens] = {
-    ScannerType.MONITOR: _REASONING_VARIANT_LENS,
-    ScannerType.CLASSIFIER: _REASONING_VARIANT_LENS,
-    ScannerType.SCORER: _REASONING_VARIANT_LENS,
+    ScannerType.MONITOR: _MONITOR_VARIANT_LENS,
+    ScannerType.CLASSIFIER: _CLASSIFIER_VARIANT_LENS,
+    ScannerType.SCORER: _SCORER_VARIANT_LENS,
     ScannerType.SUMMARIZER: _TITLE_VARIANT_LENS,
     ScannerType.EXPERIMENT: _TITLE_VARIANT_LENS,
 }
