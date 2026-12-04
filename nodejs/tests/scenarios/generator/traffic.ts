@@ -329,8 +329,10 @@ const UploadsAnswerSchema = z.object({
 async function uploadAttachment(
     teamId: number,
     attachmentBytes: number,
-    cdpApi: NonNullable<OfferContext['cdpApi']>
+    cdpApi: NonNullable<OfferContext['cdpApi']>,
+    signal: AbortSignal
 ): Promise<UploadedAttachment> {
+    signal.throwIfAborted()
     const bytes = Buffer.alloc(attachmentBytes, 'a')
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     try {
@@ -349,6 +351,7 @@ async function uploadAttachment(
         }
         const slot = UploadsAnswerSchema.parse(parseJSON(text)).files[0]
         if (slot.status === 'upload') {
+            signal.throwIfAborted()
             const put = await internalFetch(slot.url, { method: slot.method, headers: slot.headers, body: bytes })
             if (put.status < 200 || put.status >= 300) {
                 return { accepted: false, status: put.status, outcome: 'attachment_upload_failed' }
@@ -356,6 +359,9 @@ async function uploadAttachment(
         }
         return { sha256 }
     } catch (error) {
+        if (signal.aborted) {
+            throw error
+        }
         return { accepted: false, transportError: String(error) }
     }
 }
@@ -363,8 +369,10 @@ async function uploadAttachment(
 function ensureAttachmentUploaded(
     teamId: number,
     attachmentBytes: number,
-    cdpApi: NonNullable<OfferContext['cdpApi']>
+    cdpApi: NonNullable<OfferContext['cdpApi']>,
+    signal: AbortSignal
 ): Promise<UploadedAttachment> {
+    signal.throwIfAborted()
     const byKey = UPLOADED_ATTACHMENTS.get(cdpApi) ?? new Map<string, Promise<UploadedAttachment>>()
     UPLOADED_ATTACHMENTS.set(cdpApi, byKey)
     const key = `${teamId}:${attachmentBytes}`
@@ -372,12 +380,17 @@ function ensureAttachmentUploaded(
     if (existing) {
         return existing
     }
-    const pending = uploadAttachment(teamId, attachmentBytes, cdpApi).then((result) => {
-        if ('accepted' in result) {
+    const pending = uploadAttachment(teamId, attachmentBytes, cdpApi, signal)
+        .then((result) => {
+            if ('accepted' in result) {
+                byKey.delete(key)
+            }
+            return result
+        })
+        .catch((error) => {
             byKey.delete(key)
-        }
-        return result
-    })
+            throw error
+        })
     byKey.set(key, pending)
     return pending
 }
@@ -388,7 +401,7 @@ async function sendTransactionalAttachment(
     signal: AbortSignal
 ): Promise<JournalEntry['answer']> {
     const { attachmentBytes } = AttachmentParams.parse(unit.params ?? {})
-    const uploaded = await ensureAttachmentUploaded(unit.teamId, attachmentBytes, cdpApi)
+    const uploaded = await ensureAttachmentUploaded(unit.teamId, attachmentBytes, cdpApi, signal)
     signal.throwIfAborted()
     if ('accepted' in uploaded) {
         return uploaded

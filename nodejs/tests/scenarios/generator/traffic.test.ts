@@ -6,23 +6,24 @@ import http, { Server } from 'http'
 import { AddressInfo } from 'net'
 import express from 'ultimate-express'
 
-import { insertHogFunctionTemplate } from '~/cdp/_tests/fixtures'
+import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { CdpApi } from '~/cdp/cdp-api'
 import { HogFlowSchema } from '~/cdp/schema/hogflow'
+import { openSealedState } from '~/cdp/services/cyclotron-v2/job-codec'
 import { filesWorkflowShape } from '~/cdp/services/hogflows/files-workflow-shape'
 import {
-    ATTACHMENT_UPLOAD_TOKEN_CLAIMS,
     AcceptedSendRequestSchema,
-    CODE_SEND_TOKEN_CLAIMS,
     TEMPLATE_SEND_TOKEN_CLAIMS,
     TransactionalEmailRequestSchema,
 } from '~/cdp/services/hogflows/transactional-email'
+import { createEmailAttachmentsValkeyPool } from '~/cdp/services/messaging/attachment-uploads'
 import { template as incomingWebhookTemplate } from '~/cdp/templates/_sources/webhook/incoming_webhook.template'
+import { EncryptedFields } from '~/cdp/utils/encryption-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { setupExpressApp } from '~/common/api/router'
-import { KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK } from '~/common/config/kafka-topics'
+import { KAFKA_CDP_INTAKE_TRANSACTIONAL_EMAIL, KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { parseJSON } from '~/common/utils/json-parse'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -402,13 +403,134 @@ describe('traffic', () => {
             expect(filesWorkflowShape(flow)).toEqual({ emailStep: expect.objectContaining({ id: 'email' }) })
         })
 
-        it('uploads synthetic attachment bytes once per team, sends through code_send, and retries after an upload failure', async () => {
-            const verifier = new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_EMAIL, SECRET)
-            const uploads: object[] = []
+        describe('against CdpApi and local object storage', () => {
+            let hub: Hub
+            let api: CdpApi
+            let server: Server
+            let url: string
+            let teamId: number
+            let emailIntegrationId: number
+            let uploadRequests: number
+
+            beforeEach(async () => {
+                uploadRequests = 0
+                hub = await createHub({
+                    CDP_EMAIL_ATTACHMENTS_TEAMS: '*',
+                    CDP_EMAIL_ATTACHMENTS_S3_PREFIX: `scenario-traffic-test/${Date.now()}`,
+                    WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: SECRET,
+                })
+                teamId = (await createTestTeamFixture(hub.postgres)).team.id
+                emailIntegrationId = (
+                    await insertIntegration(hub.postgres, teamId, {
+                        kind: 'email',
+                        config: { domain: 'example.com', verified: true },
+                    })
+                ).id
+                api = new CdpApi(
+                    hub,
+                    { ...createCdpConsumerDeps(hub), emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub) },
+                    { hogQueue: createMockJobQueue(), hogflowQueue: createInMemoryJobQueue() }
+                )
+                await api.start()
+                const app: express.Application = setupExpressApp()
+                app.use((req, _res, next) => {
+                    if (req.url.endsWith('/transactional_email/attachments/uploads')) {
+                        uploadRequests += 1
+                    }
+                    next()
+                })
+                app.use('/', api.router())
+                await new Promise<void>((resolve) => {
+                    server = app.listen(0, '127.0.0.1', resolve)
+                })
+                url = `http://127.0.0.1:${(app as unknown as { port: number }).port}`
+            })
+
+            afterEach(async () => {
+                server.close()
+                await api.stop()
+                await closeHub(hub)
+            })
+
+            it('uploads synthetic bytes once per team to local object storage and queues both code_send offers', async () => {
+                const flow = await insertHogFlow(
+                    hub.postgres,
+                    await transactionalEmailAttachment.flow(teamId, emailIntegrationId, 0)
+                )
+                const context = contextFor(url)
+                const expectedSha = createHash('sha256').update(Buffer.alloc(128, 'a')).digest('hex')
+
+                const first = await transactionalEmailAttachment.offer(
+                    { unitId: 'run-a-1', teamId, flowId: flow.id, params: { attachmentBytes: 128 } },
+                    context,
+                    NEVER_ABORTED
+                )
+                const second = await transactionalEmailAttachment.offer(
+                    { unitId: 'run-a-2', teamId, flowId: flow.id, params: { attachmentBytes: 128 } },
+                    context,
+                    NEVER_ABORTED
+                )
+
+                expect(first).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
+                expect(second).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
+                expect(uploadRequests).toBe(1)
+                const opener = new EncryptedFields(
+                    [hub.CDP_SEALED_STATE_KEYS, hub.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
+                )
+                const queued = mockProducerObserver
+                    .getProducedKafkaMessagesForTopic(KAFKA_CDP_INTAKE_TRANSACTIONAL_EMAIL)
+                    .map((message) => {
+                        const { job } = message.value as {
+                            job: { id: string; state: Record<string, any> }
+                        }
+                        return openSealedState(
+                            job.state as { state: Record<string, any>; sealed?: string },
+                            {
+                                id: job.id,
+                                teamId,
+                            },
+                            opener
+                        )
+                    })
+                expect(queued).toHaveLength(2)
+                expect(
+                    queued.map(({ state }) => ({ to: state.event.properties.to, attachments: state.send.attachments }))
+                ).toEqual([
+                    {
+                        to: `run-a-1@${UNIT_EMAIL_DOMAIN}`,
+                        attachments: [
+                            {
+                                sha256: expectedSha,
+                                filename: 'scenario-attachment.txt',
+                                contentType: 'text/plain',
+                                sizeBytes: 128,
+                            },
+                        ],
+                    },
+                    {
+                        to: `run-a-2@${UNIT_EMAIL_DOMAIN}`,
+                        attachments: [
+                            {
+                                sha256: expectedSha,
+                                filename: 'scenario-attachment.txt',
+                                contentType: 'text/plain',
+                                sizeBytes: 128,
+                            },
+                        ],
+                    },
+                ])
+            })
+        })
+
+        it('evicts the cached upload after a 503 failure and skips the PUT if the run aborts while presigning', async () => {
             const puts: Buffer[] = []
-            const sends: object[] = []
-            let failFirstUpload = true
+            let phase: 'fail' | 'abort' | 'ok' = 'fail'
             let baseUrl = ''
+            let releasePresign: (() => void) | undefined
+            const presignArrived = new Promise<void>((resolve) => {
+                releasePresign = resolve
+            })
+            let finishPresign: (() => void) | undefined
             const server = http.createServer((req, res) => {
                 const chunks: Buffer[] = []
                 req.on('data', (chunk) => chunks.push(chunk))
@@ -419,35 +541,41 @@ describe('traffic', () => {
                         res.writeHead(200).end()
                         return
                     }
-                    const claims = verifier.verify(String(req.headers.authorization).replace(/^Bearer /, ''))
                     if (req.url === `/api/projects/${UNIT.teamId}/transactional_email/attachments/uploads`) {
-                        if (failFirstUpload) {
-                            failFirstUpload = false
+                        const parsed = parseJSON(body.toString('utf8')) as { files: { sha256: string; size: number }[] }
+                        const respondSlot = (): void => {
+                            res.writeHead(200, { 'content-type': 'application/json' }).end(
+                                JSON.stringify({
+                                    files: [
+                                        {
+                                            sha256: parsed.files[0].sha256,
+                                            status: 'upload',
+                                            url: `${baseUrl}/bucket/blob`,
+                                            method: 'PUT',
+                                            headers: { 'content-length': String(parsed.files[0].size) },
+                                        },
+                                    ],
+                                })
+                            )
+                        }
+                        if (phase === 'fail') {
+                            phase = 'abort'
                             res.writeHead(503, { 'content-type': 'application/json' }).end(
                                 JSON.stringify({ error: 'delivery_unavailable' })
                             )
                             return
                         }
-                        const parsed = parseJSON(body.toString('utf8')) as { files: { sha256: string; size: number }[] }
-                        uploads.push({ kind: claims.kind, files: parsed.files })
-                        res.writeHead(200, { 'content-type': 'application/json' }).end(
-                            JSON.stringify({
-                                files: [
-                                    {
-                                        sha256: parsed.files[0].sha256,
-                                        status: 'upload',
-                                        url: `${baseUrl}/bucket/blob`,
-                                        method: 'PUT',
-                                        headers: { 'content-length': String(parsed.files[0].size) },
-                                    },
-                                ],
-                            })
-                        )
+                        if (phase === 'abort') {
+                            phase = 'ok'
+                            finishPresign = respondSlot
+                            releasePresign?.()
+                            return
+                        }
+                        respondSlot()
                         return
                     }
                     if (req.url === `${ROUTE}/send`) {
-                        const parsed = AcceptedSendRequestSchema.strict().parse(parseJSON(body.toString('utf8')))
-                        sends.push({ kind: claims.kind, body: parsed })
+                        AcceptedSendRequestSchema.strict().parse(parseJSON(body.toString('utf8')))
                         res.writeHead(202, { 'content-type': 'application/json' }).end(
                             JSON.stringify({ status: 'queued' })
                         )
@@ -469,66 +597,27 @@ describe('traffic', () => {
                     context,
                     NEVER_ABORTED
                 )
-                const first = await transactionalEmailAttachment.offer(
+                expect(failed).toEqual({ accepted: false, status: 503, outcome: 'delivery_unavailable' })
+
+                const abort = new AbortController()
+                const abortedOffer = transactionalEmailAttachment.offer(
                     { ...UNIT, unitId: 'run-a-2', params: { attachmentBytes: 128 } },
                     context,
-                    NEVER_ABORTED
+                    abort.signal
                 )
-                const second = await transactionalEmailAttachment.offer(
+                await presignArrived
+                abort.abort()
+                finishPresign?.()
+                await expect(abortedOffer).rejects.toMatchObject({ name: 'AbortError' })
+                expect(puts).toHaveLength(0)
+
+                const recovered = await transactionalEmailAttachment.offer(
                     { ...UNIT, unitId: 'run-a-3', params: { attachmentBytes: 128 } },
                     context,
                     NEVER_ABORTED
                 )
-
-                const expectedSha = createHash('sha256').update(Buffer.alloc(128, 'a')).digest('hex')
-                expect(failed).toEqual({ accepted: false, status: 503, outcome: 'delivery_unavailable' })
-                expect(first).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
-                expect(second).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
-                expect(uploads).toEqual([
-                    { kind: ATTACHMENT_UPLOAD_TOKEN_CLAIMS.kind, files: [{ sha256: expectedSha, size: 128 }] },
-                ])
+                expect(recovered).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
                 expect(puts).toHaveLength(1)
-                expect(puts[0].length).toBe(128)
-                expect(sends).toEqual([
-                    {
-                        kind: CODE_SEND_TOKEN_CLAIMS.kind,
-                        body: {
-                            to: `run-a-2@${UNIT_EMAIL_DOMAIN}`,
-                            distinct_id: 'run-a-2',
-                            variables: {},
-                            idempotency_key: 'run-a-2',
-                            send: {
-                                tracking: { captureEngagement: false },
-                                attachments: [
-                                    {
-                                        sha256: expectedSha,
-                                        filename: 'scenario-attachment.txt',
-                                        content_type: 'text/plain',
-                                    },
-                                ],
-                            },
-                        },
-                    },
-                    {
-                        kind: CODE_SEND_TOKEN_CLAIMS.kind,
-                        body: {
-                            to: `run-a-3@${UNIT_EMAIL_DOMAIN}`,
-                            distinct_id: 'run-a-3',
-                            variables: {},
-                            idempotency_key: 'run-a-3',
-                            send: {
-                                tracking: { captureEngagement: false },
-                                attachments: [
-                                    {
-                                        sha256: expectedSha,
-                                        filename: 'scenario-attachment.txt',
-                                        content_type: 'text/plain',
-                                    },
-                                ],
-                            },
-                        },
-                    },
-                ])
             } finally {
                 await new Promise<void>((closed) => server.close(() => closed()))
             }

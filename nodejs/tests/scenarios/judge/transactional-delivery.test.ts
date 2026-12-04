@@ -9,12 +9,12 @@ const send = (
     unitId: string,
     offeredAtMs: number,
     answer: IntakeAnswer = { accepted: true },
-    traffic: string | undefined = 'transactional_email',
+    traffic: string | null = 'transactional_email',
     kind: JournalEntry['kind'] = 'transactional'
 ): JournalEntry => ({
     unitId,
     kind,
-    ...(traffic === undefined ? {} : { traffic }),
+    ...(traffic === null ? {} : { traffic }),
     teamId: 7,
     offeredAt: FROM + offeredAtMs,
     answer,
@@ -68,7 +68,7 @@ describe('transactional delivery measurements', () => {
             send('run-a-attach-1', 0, { accepted: true }, 'transactional_email_attachment'),
             send('run-a-event-1', 0, { accepted: true }, 'event_email', 'event'),
             send('run-a-refused', 0, { accepted: false, status: 503, retries: 1, retryStatuses: [503] }),
-            send('run-a-legacy', 0, { accepted: true }, undefined),
+            send('run-a-legacy', 0, { accepted: true }, null),
         ]
         const truth = [
             ...plainLatencies.map((ms, i) => sesAttempt(i + 1, `run-a-plain-${i + 1}`, ms)),
@@ -200,5 +200,83 @@ describe('transactional delivery measurements', () => {
                 unit: 'sends',
             },
         ])
+    })
+
+    it('counts SES accepts on refused sends without adding them to accepted latency', () => {
+        const journal = [
+            send('run-a-ok', 0),
+            send('run-a-refused-once', 0, { accepted: false, status: 503 }),
+            send('run-a-refused-dup', 0, { accepted: false, status: 503 }),
+        ]
+        const truth = [
+            sesAttempt(1, 'run-a-ok', 150),
+            sesAttempt(2, 'run-a-refused-once', 5000),
+            sesAttempt(3, 'run-a-refused-dup', 6000),
+            sesAttempt(4, 'run-a-refused-dup', 7000),
+        ]
+
+        expect(measure(LATENCY, evidence({ journal, truth }))).toEqual([
+            { name: 'transactional_delivery_latency_ms', key: 'p50', value: 150, unit: 'ms' },
+            { name: 'transactional_delivery_latency_ms', key: 'p95', value: 150, unit: 'ms' },
+            { name: 'transactional_delivery_latency_ms', key: 'max', value: 150, unit: 'ms' },
+        ])
+        expect(
+            Object.fromEntries(measure(OUTCOMES, evidence({ journal, truth })).map(({ key, value }) => [key, value]))
+        ).toEqual({
+            offered: 3,
+            accepted: 1,
+            retried: 0,
+            intake_503: 2,
+            refused: 2,
+            delivered: 3,
+            duplicates: 1,
+            unknown: 0,
+            undelivered: 0,
+        })
+    })
+
+    it('censors latency when no plain transactional send was accepted and marks historical 503 counts incomplete without retryStatuses', () => {
+        const journal = [send('run-a-legacy-retried', 0, { accepted: false, status: 500, retries: 2 }, null)]
+
+        expect(measure(LATENCY, evidence({ journal, truth: [] }))).toEqual([
+            {
+                name: 'transactional_delivery_latency_ms',
+                key: 'p50',
+                value: null,
+                censored: true,
+                unmeasured: 'no accepted plain transactional sends',
+                unit: 'ms',
+            },
+            {
+                name: 'transactional_delivery_latency_ms',
+                key: 'p95',
+                value: null,
+                censored: true,
+                unmeasured: 'no accepted plain transactional sends',
+                unit: 'ms',
+            },
+            {
+                name: 'transactional_delivery_latency_ms',
+                key: 'max',
+                value: null,
+                censored: true,
+                unmeasured: 'no accepted plain transactional sends',
+                unit: 'ms',
+            },
+        ])
+        const outcomes = measure(OUTCOMES, evidence({ journal, truth: [] }))
+        expect(outcomes.find((row) => row.key === 'intake_503')).toEqual({
+            name: 'transactional_delivery_outcomes',
+            key: 'intake_503',
+            value: 0,
+            unit: 'sends',
+            incomplete: true,
+        })
+        expect(outcomes.find((row) => row.key === 'retried')).toEqual({
+            name: 'transactional_delivery_outcomes',
+            key: 'retried',
+            value: 1,
+            unit: 'sends',
+        })
     })
 })
