@@ -189,6 +189,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/warehouse/connect': ['WarehouseConnect', 'warehouseConnect'],
     '/warehouse/settings': ['WarehouseSettings', 'warehouseSettings'],
     '/data-ops': ['DataOps', 'dataOps'],
+    '/data-management/health': ['DataHealth', 'dataHealth'],
     '/data-management/sources': ['Sources', 'sources'],
     '/data-management/sources/:sourceId/schemas/:schemaId': ['DataWarehouseSourceSchema', 'dataWarehouseSourceSchema'],
     '/data-management/sources/:sourceId/schemas/:schemaId/:tab': [
@@ -986,6 +987,12 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'data_warehouse',
         docsHref: 'https://posthog.com/docs/data-warehouse',
     },
+    DataHealth: {
+        name: 'Data health',
+        projectBased: true,
+        description: 'Syncs, materialized views, endpoints and destinations that need attention.',
+        iconType: 'health',
+    },
     SQLEditor: {
         projectBased: true,
         name: 'SQL editor',
@@ -1757,6 +1764,7 @@ export const productUrls = {
         const query = params.toString()
         return query ? `/data-ops?${query}` : '/data-ops'
     },
+    dataHealth: (): string => '/data-management/health',
     sources: (): string => '/data-management/sources',
     dataWarehouseSource: (id: string, tab?: SourceSceneTab): string =>
         `/data-management/sources/${id}/${tab ?? 'schemas'}`,
@@ -3742,6 +3750,16 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         searchKeywords: ['key events', 'conversion events'],
         flag: FEATURE_FLAGS.NEW_TEAM_CORE_EVENTS,
         sceneKeys: [],
+    },
+    {
+        path: 'Data health',
+        category: 'Unreleased',
+        iconType: 'health',
+        href: urls.dataHealth(),
+        searchKeywords: ['failing syncs', 'pipeline health', 'mission control'],
+        flag: FEATURE_FLAGS.DATA_HEALTH,
+        sceneKey: 'DataHealth',
+        sceneKeys: ['DataHealth'],
     },
     {
         path: `Destinations`,

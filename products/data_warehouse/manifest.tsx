@@ -33,6 +33,13 @@ export const manifest: ProductManifest = {
             iconType: 'data_warehouse',
             docsHref: 'https://posthog.com/docs/data-warehouse',
         },
+        DataHealth: {
+            name: 'Data health',
+            import: () => import('./frontend/scenes/DataHealthScene/DataHealthScene'),
+            projectBased: true,
+            description: 'Syncs, materialized views, endpoints and destinations that need attention.',
+            iconType: 'health',
+        },
         SQLEditor: {
             projectBased: true,
             name: 'SQL editor',
@@ -172,6 +179,7 @@ export const manifest: ProductManifest = {
         '/warehouse/connect': ['WarehouseConnect', 'warehouseConnect'],
         '/warehouse/settings': ['WarehouseSettings', 'warehouseSettings'],
         '/data-ops': ['DataOps', 'dataOps'],
+        '/data-management/health': ['DataHealth', 'dataHealth'],
         '/data-management/sources': ['Sources', 'sources'],
         '/data-management/sources/:sourceId/schemas/:schemaId': [
             'DataWarehouseSourceSchema',
@@ -228,6 +236,7 @@ export const manifest: ProductManifest = {
             const query = params.toString()
             return query ? `/data-ops?${query}` : '/data-ops'
         },
+        dataHealth: (): string => '/data-management/health',
         sources: (): string => '/data-management/sources',
         dataWarehouseSource: (id: string, tab?: SourceSceneTab): string =>
             `/data-management/sources/${id}/${tab ?? 'schemas'}`,
@@ -324,6 +333,16 @@ export const manifest: ProductManifest = {
         },
     ],
     treeItemsMetadata: [
+        {
+            path: 'Data health',
+            category: 'Unreleased',
+            iconType: 'health',
+            href: urls.dataHealth(),
+            searchKeywords: ['failing syncs', 'pipeline health', 'mission control'],
+            flag: FEATURE_FLAGS.DATA_HEALTH,
+            sceneKey: 'DataHealth',
+            sceneKeys: ['DataHealth'],
+        },
         {
             path: `Sources`,
             category: 'CDP',

@@ -141,6 +141,7 @@ const examples: Record<string, string> = {
     Actions: 'Combine related clicks into a single event for analysis.',
     Annotations: 'Mark a release date to help explain a change in a chart.',
     'Core events': 'Define the events that represent meaningful product usage.',
+    'Data health': 'Check which syncs, views and endpoints failed overnight.',
     Destinations: 'Send captured events to another tool your team uses.',
     'Event definitions': 'Check what an event means before adding it to an insight.',
     'Event ingestion filtering': 'Filter unwanted events before they enter your project.',

@@ -322,6 +322,7 @@
             "type": null,
             "intents": []
         },
+        { "path": "Data health", "category": "Unreleased", "iconType": "health", "type": null, "intents": [] },
         {
             "path": "Sources",
             "category": "CDP",

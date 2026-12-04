@@ -8,6 +8,7 @@ import type { TodayPaneProductSpec, TodayProductPaneConfig } from './todayPanePr
 
 function dataPipelineSpecs(): TodayPaneProductSpec[] {
     return [
+        { href: urls.dataHealth() },
         // The new-source and connect pages live under /data-warehouse, apart from the Sources list.
         { href: urls.sources(), section: '/data-warehouse' },
         { href: urls.etlOverview() },

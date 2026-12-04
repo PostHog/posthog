@@ -47,6 +47,7 @@ export enum Scene {
     Dashboards = 'Dashboards',
     DashboardTemplateCopy = 'DashboardTemplateCopy',
     DataDeletionRequestNew = 'DataDeletionRequestNew',
+    DataHealth = 'DataHealth',
     DataManagement = 'DataManagement',
     DataPipelinesNew = 'DataPipelinesNew',
     DataOps = 'DataOps',
