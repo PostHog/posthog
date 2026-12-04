@@ -40,6 +40,7 @@ from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDe
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
 from products.error_tracking.backend.logic.issue_tags.sync import sync_issue_tag_to_clickhouse
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
+from products.error_tracking.backend.logic.issue_tags.writer import set_issue_tag
 from products.error_tracking.backend.logic.rules import MAX_SEVERITY_RULE_BYTECODE_OPS, compile_filter_bytecode
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
@@ -540,6 +541,32 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
             call(tagger="rule", outcome="answered"),
             call(tagger="jev", outcome="model_busy"),
         ]
+
+    def test_a_new_issue_skips_its_questions_while_another_issue_stores_its_model_answers(self) -> None:
+        storing = ErrorTrackingIssue.objects.create(team=self.team)
+        arriving = ErrorTrackingIssue.objects.create(team=self.team)
+        jev_slots = threading.BoundedSemaphore(1)
+
+        def tag_the_arriving_issue_then_store(*args: Any) -> bool:
+            issue_id, source = args[1], args[4]
+            if issue_id == storing.id and source == Source.JEV:
+                tag_issue_created_activity(_issue_created_inputs(self.team.id, str(arriving.id)))
+            return set_issue_tag(*args)
+
+        with (
+            patch(f"{ACTIVITIES}.JEV_CALL_WORKER_SLOTS", jev_slots),
+            patch(FETCH_EVENT_PROPERTIES, return_value=BIG_UNHANDLED_ORDER_WITH_TRACE),
+            patch(DECIDE, return_value=self._answer(0.95)) as decide,
+            patch.object(runner, "set_issue_tag", side_effect=tag_the_arriving_issue_then_store),
+            patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
+        ):
+            tag_issue_created_activity(_issue_created_inputs(self.team.id, str(storing.id)))
+
+        decide.assert_called_once()
+        assert call(tagger="jev", outcome="model_busy") in outcomes.labels.call_args_list
+        arriving_tags = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=arriving)
+        assert set(arriving_tags.values_list("key", flat=True)) == {self.big_order.key, self.unhandled.key}
+        assert jev_slots.acquire(blocking=False)
 
     def _answer(self, probability: float) -> DecisionResult:
         return DecisionResult(

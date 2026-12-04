@@ -1,7 +1,7 @@
 import json
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC
 from typing import TYPE_CHECKING
 
@@ -395,18 +395,16 @@ class _HeldSlot:
 
 
 @contextmanager
-def _jev_call_slot(tag_slot: _HeldSlot) -> Iterator[None]:
-    """Give back the tag slot for the rest of the run, not only for the model call.
+def _jev_call_slot(tag_slot: _HeldSlot, run_end: ExitStack) -> Iterator[None]:
+    """Trade the tag slot for a Jev slot for the rest of the run, not only for the model call.
 
-    The Jev tag writes then run without a slot, and the release in `_tag_issue_created` does nothing.
+    The writes of the Jev answers can wait on row locks, so they stay under the Jev bound until the run ends.
     """
     tag_slot.release()
     if not JEV_CALL_WORKER_SLOTS.acquire(blocking=False):
         raise ModelCallBusyError
-    try:
-        yield
-    finally:
-        JEV_CALL_WORKER_SLOTS.release()
+    run_end.callback(JEV_CALL_WORKER_SLOTS.release)
+    yield
 
 
 def _tag_issue_created(
@@ -423,14 +421,13 @@ def _tag_issue_created(
         logger.warning("error_tracking_issue_tags_worker_busy", team_id=inputs.team_id, issue_id=inputs.issue_id)
         outcomes.labels(tagger="none", outcome=IssueTaggerOutcome.WORKER_BUSY).inc()
         return
-    try:
+    with ExitStack() as run_end:
+        run_end.callback(tag_slot.release)
         _run_taggers(
             inputs,
             outcomes,
-            lambda load_event_properties: run_taggers(load_event_properties, lambda: _jev_call_slot(tag_slot)),
+            lambda load_event_properties: run_taggers(load_event_properties, lambda: _jev_call_slot(tag_slot, run_end)),
         )
-    finally:
-        tag_slot.release()
 
 
 def _run_taggers(
