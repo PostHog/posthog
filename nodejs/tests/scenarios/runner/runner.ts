@@ -217,6 +217,8 @@ async function startProbes(
     )
     // The edge stamps a count when it reads it, since the call to it can take longer than a sample's spacing.
     const readSample = async (): Promise<ReadSample | undefined> => readBytes?.().catch(() => undefined)
+    // A step's read volume counts from the last sample before it, so the first one has to come before the drive.
+    const firstRead = readBytes && (await readSample())
     const reads: Sampling<ReadSample | undefined> | undefined =
         readBytes && sampleEvery(QUEUE_PROBE_EVERY_MS, readSample)
     let stopping: Promise<Probed> | undefined
@@ -230,7 +232,7 @@ async function startProbes(
                     queue.stop(),
                     activity.stop(),
                     vacuum.stop().then(async (taken) => [...taken, await readVacuum()]),
-                    reads?.stop().then(async (taken) => [...taken, await readSample()]),
+                    reads?.stop().then(async (taken) => [firstRead, ...taken, await readSample()]),
                 ])
                 await writerProbe.end()
                 return {
