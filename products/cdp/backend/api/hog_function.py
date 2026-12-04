@@ -711,7 +711,11 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if len(hog.encode("utf-8")) > MAX_HOG_CODE_SIZE_BYTES:
             return
         inputs = attrs.get("inputs") or {}
-        url_keys = fetch_url_input_keys(hog)
+        template = instance.template
+        # The tracer misses paths that edited code can take, such as a dict changed through a second name, so it
+        # only decides for code the template wrote. In any other code, every changed input could move the address.
+        is_template_code = template is not None and hog.strip() == (template.code or "").strip()
+        url_keys = fetch_url_input_keys(hog) if is_template_code else None
         # A templated URL input can read any other input, so any change could move the address.
         if url_keys is not None and any("{" in json.dumps((inputs.get(key) or {}).get("value")) for key in url_keys):
             url_keys = None

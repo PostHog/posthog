@@ -722,11 +722,15 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(mock_invocation.call_args.kwargs["hog_function_id"], str(managed.id))
 
-    def _create_alert_destination_from(self, template: Any, inputs: dict, encrypted_inputs: dict) -> HogFunction:
+    def _create_alert_destination_from(
+        self, template: Any, inputs: dict, encrypted_inputs: dict, hog: str | None = None
+    ) -> HogFunction:
+        sync_template_to_db(template)
         return HogFunction.objects.create(
             team=self.team,
             name="Alert destination",
-            hog=template.code,
+            hog=hog or template.code,
+            template_id=template.id,
             type="internal_destination",
             enabled=True,
             inputs_schema=template.inputs_schema,
@@ -792,6 +796,28 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
             self.assertEqual(response.json()["attr"], "inputs")
             self.assertEqual((webhook.inputs or {})["url"]["value"], "https://hooks.example.com/alerts")
+
+    def test_generic_api_treats_any_input_of_edited_alert_code_as_reaching_its_address(self):
+        # The tracer can't see the URL change through `alias`, so edited code isn't traced at all
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://hooks.example.com/alerts"}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+            hog="""
+let request := {'url': 'https://hooks.example.com/alerts'}
+let alias := request
+alias['url'] := inputs.url
+fetch(request.url, {'headers': inputs.secret_headers})
+""".strip(),
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "url": {"value": "https://other.example.com"}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
 
     @parameterized.expand(
         [
