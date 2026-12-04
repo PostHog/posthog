@@ -29,16 +29,17 @@ export function watchLiveness(
         let failedInARow = 0
         const periodMs = durationMs(liveness.period)
         const firstAt = performance.now()
+        let tick = 0
         while (!stopped.signal.aborted) {
-            const startedAt = performance.now()
             const alive = await answers(healthUrl, durationMs(liveness.timeout))
             failedInARow = alive ? 0 : failedInARow + 1
             if (failedInARow >= liveness.failures && !stopped.signal.aborted) {
                 kill()
                 return
             }
-            const nextTickAt = firstAt + (Math.floor((startedAt - firstAt) / periodMs) + 1) * periodMs
-            await pause(Math.max(0, nextTickAt - performance.now()), stopped.signal)
+            // A timer can wake just before its tick, so the loop counts ticks rather than reading which one is due.
+            tick = Math.max(tick + 1, Math.floor((performance.now() - firstAt) / periodMs))
+            await pause(Math.max(0, firstAt + tick * periodMs - performance.now()), stopped.signal)
         }
     }
     void watching()
