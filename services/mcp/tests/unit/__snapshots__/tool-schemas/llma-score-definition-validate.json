@@ -174,15 +174,8 @@
                             "type": "string"
                         },
                         "true_is_failure": {
-                            "anyOf": [
-                                {
-                                    "type": "boolean"
-                                },
-                                {
-                                    "type": "null"
-                                }
-                            ],
-                            "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations."
+                            "description": "Whether true means failure. False, omitted, or null means true passes in offline evaluations.",
+                            "type": ["boolean", "null"]
                         },
                         "true_label": {
                             "description": "Optional label shown for the true branch (e.g. \"Yes\").",

@@ -7,26 +7,12 @@
                     "items": {
                         "properties": {
                             "breakdownProperty": {
-                                "anyOf": [
-                                    {
-                                        "type": "string"
-                                    },
-                                    {
-                                        "type": "null"
-                                    }
-                                ],
-                                "description": "Breakdown property the color is scoped to, so the color applies only to tiles that break down by that property. Omit to apply it under every property."
+                                "description": "Breakdown property the color is scoped to, so the color applies only to tiles that break down by that property. Omit to apply it under every property.",
+                                "type": ["string", "null"]
                             },
                             "breakdownType": {
-                                "anyOf": [
-                                    {
-                                        "type": "string"
-                                    },
-                                    {
-                                        "type": "null"
-                                    }
-                                ],
-                                "description": "Breakdown type the value came from, such as `event`, `person`, `session`, or `cohort`."
+                                "description": "Breakdown type the value came from, such as `event`, `person`, `session`, or `cohort`.",
+                                "type": ["string", "null"]
                             },
                             "breakdownValue": {
                                 "description": "The breakdown value this color applies to, as it appears in the chart legend.",
@@ -70,15 +56,8 @@
             "description": "Colors pinned to specific breakdown values across the dashboard's tiles. A list of entries, not an object keyed by breakdown value. Send an empty list to clear them."
         },
         "data_color_theme_id": {
-            "anyOf": [
-                {
-                    "type": "number"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "ID of the color theme used for chart visualizations."
+            "description": "ID of the color theme used for chart visualizations.",
+            "type": ["number", "null"]
         },
         "delete_insights": {
             "description": "When deleting, also delete insights that are only on this dashboard.",
@@ -101,14 +80,7 @@
                                         },
                                         {
                                             "items": {
-                                                "anyOf": [
-                                                    {
-                                                        "type": "string"
-                                                    },
-                                                    {
-                                                        "type": "number"
-                                                    }
-                                                ]
+                                                "type": ["string", "number"]
                                             },
                                             "type": "array"
                                         },
@@ -121,64 +93,22 @@
                                     ]
                                 },
                                 "breakdown_group_type_index": {
-                                    "anyOf": [
-                                        {
-                                            "type": "number"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["number", "null"]
                                 },
                                 "breakdown_hide_other_aggregation": {
-                                    "anyOf": [
-                                        {
-                                            "type": "boolean"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["boolean", "null"]
                                 },
                                 "breakdown_histogram_bin_count": {
-                                    "anyOf": [
-                                        {
-                                            "type": "number"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["number", "null"]
                                 },
                                 "breakdown_limit": {
-                                    "anyOf": [
-                                        {
-                                            "type": "number"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["number", "null"]
                                 },
                                 "breakdown_normalize_url": {
-                                    "anyOf": [
-                                        {
-                                            "type": "boolean"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["boolean", "null"]
                                 },
                                 "breakdown_path_cleaning": {
-                                    "anyOf": [
-                                        {
-                                            "type": "boolean"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ]
+                                    "type": ["boolean", "null"]
                                 },
                                 "breakdown_type": {
                                     "anyOf": [
@@ -210,44 +140,16 @@
                                             "items": {
                                                 "properties": {
                                                     "group_type_index": {
-                                                        "anyOf": [
-                                                            {
-                                                                "type": "number"
-                                                            },
-                                                            {
-                                                                "type": "null"
-                                                            }
-                                                        ]
+                                                        "type": ["number", "null"]
                                                     },
                                                     "histogram_bin_count": {
-                                                        "anyOf": [
-                                                            {
-                                                                "type": "number"
-                                                            },
-                                                            {
-                                                                "type": "null"
-                                                            }
-                                                        ]
+                                                        "type": ["number", "null"]
                                                     },
                                                     "normalize_url": {
-                                                        "anyOf": [
-                                                            {
-                                                                "type": "boolean"
-                                                            },
-                                                            {
-                                                                "type": "null"
-                                                            }
-                                                        ]
+                                                        "type": ["boolean", "null"]
                                                     },
                                                     "property": {
-                                                        "anyOf": [
-                                                            {
-                                                                "type": "string"
-                                                            },
-                                                            {
-                                                                "type": "number"
-                                                            }
-                                                        ]
+                                                        "type": ["string", "number"]
                                                     },
                                                     "type": {
                                                         "anyOf": [
@@ -298,27 +200,13 @@
                         {
                             "properties": {
                                 "compare": {
-                                    "anyOf": [
-                                        {
-                                            "type": "boolean"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ],
                                     "default": false,
-                                    "description": "Whether to compare the current date range to a previous date range."
+                                    "description": "Whether to compare the current date range to a previous date range.",
+                                    "type": ["boolean", "null"]
                                 },
                                 "compare_to": {
-                                    "anyOf": [
-                                        {
-                                            "type": "string"
-                                        },
-                                        {
-                                            "type": "null"
-                                        }
-                                    ],
-                                    "description": "The date range to compare to. The value is a relative date. Examples of relative dates are: `-1y` for 1 year ago, `-14m` for 14 months ago, `-100w` for 100 weeks ago, `-14d` for 14 days ago, `-30h` for 30 hours ago."
+                                    "description": "The date range to compare to. The value is a relative date. Examples of relative dates are: `-1y` for 1 year ago, `-14m` for 14 months ago, `-100w` for 100 weeks ago, `-14d` for 14 days ago, `-30h` for 30 hours ago.",
+                                    "type": ["string", "null"]
                                 }
                             },
                             "type": "object"
@@ -330,37 +218,16 @@
                     "description": "Period comparison forced onto every tile that supports one. Null means each tile keeps its own."
                 },
                 "date_from": {
-                    "anyOf": [
-                        {
-                            "type": "string"
-                        },
-                        {
-                            "type": "null"
-                        }
-                    ],
-                    "description": "Dashboard-level start of the date range, e.g. '-30d', '-7d', or an ISO date. Applies to all tiles."
+                    "description": "Dashboard-level start of the date range, e.g. '-30d', '-7d', or an ISO date. Applies to all tiles.",
+                    "type": ["string", "null"]
                 },
                 "date_to": {
-                    "anyOf": [
-                        {
-                            "type": "string"
-                        },
-                        {
-                            "type": "null"
-                        }
-                    ],
-                    "description": "Dashboard-level end of the date range, e.g. '-1d' or an ISO date. Null/omitted means up to now."
+                    "description": "Dashboard-level end of the date range, e.g. '-1d' or an ISO date. Null/omitted means up to now.",
+                    "type": ["string", "null"]
                 },
                 "filterTestAccounts": {
-                    "anyOf": [
-                        {
-                            "type": "boolean"
-                        },
-                        {
-                            "type": "null"
-                        }
-                    ],
-                    "description": "True forces test accounts out of every tile, false forces them in, null keeps each tile's setting."
+                    "description": "True forces test accounts out of every tile, false forces them in, null keeps each tile's setting.",
+                    "type": ["boolean", "null"]
                 },
                 "interval": {
                     "anyOf": [
@@ -587,15 +454,8 @@
             "type": "array"
         },
         "use_dashboard": {
-            "anyOf": [
-                {
-                    "type": "number"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "ID of an existing dashboard to duplicate."
+            "description": "ID of an existing dashboard to duplicate.",
+            "type": ["number", "null"]
         },
         "use_template": {
             "description": "Template key to create the dashboard from a predefined template.",

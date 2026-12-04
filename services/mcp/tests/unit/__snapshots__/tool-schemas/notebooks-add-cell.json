@@ -63,15 +63,8 @@
                     "description": "Axes and chart options. Omit an axis to let the chart pick it: the first date column for X, and every numeric column for Y. Every column named here must be a column the query returns, and a Y column must be numeric.",
                     "properties": {
                         "seriesBreakdownColumn": {
-                            "anyOf": [
-                                {
-                                    "type": "string"
-                                },
-                                {
-                                    "type": "null"
-                                }
-                            ],
-                            "description": "Column that splits a single Y metric into multiple colored series."
+                            "description": "Column that splits a single Y metric into multiple colored series.",
+                            "type": ["string", "null"]
                         },
                         "showLegend": {
                             "type": "boolean"

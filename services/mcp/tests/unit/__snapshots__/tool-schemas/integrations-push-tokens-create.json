@@ -16,15 +16,8 @@
             "type": "number"
         },
         "import_id": {
-            "anyOf": [
-                {
-                    "type": "string"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "A new UUID for each batch. Send the same value when you retry that batch, so a retried batch can be recognized as a repeat."
+            "description": "A new UUID for each batch. Send the same value when you retry that batch, so a retried batch can be recognized as a repeat.",
+            "type": ["string", "null"]
         },
         "subscriptions": {
             "description": "Up to 1000 devices to register on this push channel. List a person once per device.",

@@ -78,15 +78,8 @@
             "type": "string"
         },
         "owner_id": {
-            "anyOf": [
-                {
-                    "type": "number"
-                },
-                {
-                    "type": "null"
-                }
-            ],
-            "description": "ID of the user who owns the release. Must be a member of the project's organization."
+            "description": "ID of the user who owns the release. Must be a member of the project's organization.",
+            "type": ["number", "null"]
         },
         "survey_ids": {
             "description": "IDs of the surveys that collect feedback on the release, at most 100.",
