@@ -18,7 +18,7 @@ class DependencyConfigFormatError(ConfigFormatError):
         self.flag_id = flag_id
 
 
-def dependency_references(filters: Mapping[str, JsonValue]) -> Iterator[JsonValue]:
+def dependency_references(filters: object) -> Iterator[JsonValue]:
     # Unlike facade.references.flag_dependency_properties, this walk skips malformed
     # stored groups and properties so format checks do not change their validation policy.
     if not isinstance(filters, Mapping):

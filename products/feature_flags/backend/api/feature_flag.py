@@ -2441,7 +2441,9 @@ class FeatureFlagSerializer(
     def _visible_flags(self, flags: list[FeatureFlag]) -> list[FeatureFlag]:
         readable_ids = set(
             self._readable_flags(
-                FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(id__in=[flag.id for flag in flags])
+                FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(
+                    id__in=[flag.id for flag in flags], team__project_id=self.context["project_id"]
+                )
             ).values_list("id", flat=True)
         )
         return [flag for flag in flags if flag.id in readable_ids]
@@ -6370,7 +6372,8 @@ class FeatureFlagViewSet(
         """The flags the caller can read, in the order given."""
         readable_ids = set(
             self.user_access_control.filter_queryset_by_access_level(
-                FeatureFlag.objects.filter(id__in=[flag.id for flag in flags]), include_all_if_admin=True
+                FeatureFlag.objects.filter(id__in=[flag.id for flag in flags], team__project_id=self.project_id),
+                include_all_if_admin=True,
             ).values_list("id", flat=True)
         )
         return [flag for flag in flags if flag.id in readable_ids]

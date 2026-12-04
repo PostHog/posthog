@@ -31,7 +31,9 @@ def _depends_on(*flag_ids: int, rollout_percentage: int = 100) -> dict:
 
 
 class TestFeatureFlagDependencyRuntime(APIBaseTest):
-    def _flag(self, key: str, runtime: str | None, filters: dict | None = None, active: bool = True) -> FeatureFlag:
+    def _flag(
+        self, key: str, runtime: str | None, filters: dict | list | None = None, active: bool = True
+    ) -> FeatureFlag:
         return FeatureFlag.objects.create(
             team=self.team,
             key=key,
@@ -217,7 +219,7 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
 
     def _hidden_flag_as_member(
-        self, key: str, runtime: str, filters: dict | None = None, active: bool = True
+        self, key: str, runtime: str, filters: dict | list | None = None, active: bool = True
     ) -> FeatureFlag:
         from posthog.models.organization import OrganizationMembership
 
