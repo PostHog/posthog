@@ -30,6 +30,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import BaseThrottle
 
+from posthog.hogql.database.database import credential_denied_scopes
 from posthog.hogql.direct_connection import (
     get_direct_connection_source,
     raw_query_uses_organization_grant,
@@ -53,7 +54,11 @@ from posthog.models.activity_logging.activity_log import Change, changes_between
 from posthog.models.activity_logging.activity_page import activity_page_response, parse_activity_page_params
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
-from posthog.query_status_access import assert_read_scopes_readable
+from posthog.query_status_access import (
+    assert_read_scopes_readable,
+    read_scopes_readable,
+    request_credential_denied_scopes,
+)
 from posthog.renderers import ServerSentEventRenderer
 from posthog.settings import SERVER_GATEWAY_INTERFACE
 from posthog.utils import relative_date_parse
@@ -200,7 +205,12 @@ from products.notebooks.backend.sql_v2 import (
     sql_v2_page_lock_key,
 )
 from products.notebooks.backend.sql_v2_direct import cancel_direct_run, stored_run_read_scopes, sync_direct_run
-from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run, finish_node_run
+from products.notebooks.backend.sql_v2_runs import (
+    expire_stale_kernel_run,
+    finish_node_run,
+    kernel_read_scopes,
+    running_kernel_read_scopes,
+)
 from products.notebooks.backend.sql_v2_serializers import (
     MAX_VARIABLES_PER_NOTEBOOK,
     NotebookComputeOptionsResponseSerializer,
@@ -1908,7 +1918,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["GET"], url_path="kernel/status", detail=True, required_scopes=["notebook:read"])
-    def kernel_status(self, request: Request, **kwargs):
+    def kernel_status(self, request: Request, **kwargs) -> Response:
         notebook = self._get_notebook_for_kernel()
         user = self._current_user()
         runtime = (
@@ -1990,7 +2000,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             # that line already; this keeps the endpoint's existing surface ungated.
             "frames": (
                 (runtime.frames or [])
-                if runtime and status == KernelRuntime.Status.RUNNING and self._has_query_access()
+                if runtime
+                and status == KernelRuntime.Status.RUNNING
+                and self._has_query_access()
+                and read_scopes_readable(kernel_read_scopes(self.team_id, runtime.id), self.team, user, request)
                 else []
             ),
             "cpu_cores": cpu_cores,
@@ -2207,22 +2220,33 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         user = self._current_user()
         notebook = self._get_notebook_for_kernel()
         self._require_query_access()
+        self._require_kernel_readable(notebook, user)
         return introspect_in_kernel(notebook, user, route, payload)
 
+    def _require_kernel_readable(self, notebook: Notebook, user: User | None) -> None:
+        # Inspection and execution read the kernel's namespace directly, which holds every frame it fetched.
+        assert_read_scopes_readable(running_kernel_read_scopes(notebook, user), self.team, user, self.request)
+
     @action(methods=["POST"], url_path="kernel/execute", detail=True)
-    def kernel_execute(self, request: Request, **kwargs):
+    def kernel_execute(self, request: Request, **kwargs) -> Response:
         serializer = NotebookKernelExecuteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self._get_notebook_for_kernel()
+        user = self._current_user()
+
+        def authorize(runtime: KernelRuntime) -> None:
+            # Execution reads the namespace of whichever kernel the service reaches, so check that one.
+            assert_read_scopes_readable(kernel_read_scopes(self.team_id, runtime.id), self.team, user, self.request)
 
         try:
             analysis = analyze_python_globals(serializer.validated_data["code"])
             variable_names = [entry["name"] for entry in analysis.exported_with_types]
-            execution = get_kernel_runtime(notebook, self._current_user()).execute(
+            execution = get_kernel_runtime(notebook, user).execute(
                 serializer.validated_data["code"],
                 capture_variables=serializer.validated_data.get("return_variables", True),
                 variable_names=variable_names,
                 timeout=serializer.validated_data.get("timeout"),
+                authorize=authorize,
             )
         except KernelSandboxLimitExceeded as err:
             return Response({"detail": str(err)}, status=429)
@@ -2245,7 +2269,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["GET"], url_path="sql_v2/state", detail=True, required_scopes=["notebook:read", "query:read"])
-    def sql_v2_state(self, request: Request, **kwargs):
+    def sql_v2_state(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
         notebook = self._get_notebook_for_kernel()
         # Cell code and result metadata derive from the user's data, so the same query
@@ -2253,6 +2277,11 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         self._require_query_access()
 
         cells = build_notebook_cell_state(self.team_id, notebook)
+        for cell in cells:
+            if cell.last_run and not read_scopes_readable(
+                cell.last_run.get("read_scopes") or [], self.team, user, self.request
+            ):
+                cell.last_run.update(row_count=None, columns=None, error=None)
         runtime = (
             KernelRuntime.objects.filter(
                 team_id=self.team_id,
@@ -2308,7 +2337,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["POST"], url_path="sql_v2/run", detail=True, required_scopes=["notebook:write", "query:read"])
-    def sql_v2_run(self, request: Request, **kwargs):
+    def sql_v2_run(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
         serializer = NotebookSQLV2RunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -2332,12 +2361,13 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             reuse_results=serializer.validated_data["reuse_results"],
         )
         try:
-            dispatch = dispatch_cell_run(
-                team_id=self.team_id,
-                notebook_short_id=notebook.short_id,
-                user_id=user.id if isinstance(user, User) else None,
-                request=run_request,
-            )
+            with credential_denied_scopes(request_credential_denied_scopes(request)):
+                dispatch = dispatch_cell_run(
+                    team_id=self.team_id,
+                    notebook_short_id=notebook.short_id,
+                    user_id=user.id if isinstance(user, User) else None,
+                    request=run_request,
+                )
         except NodeRunInvalid as e:
             return Response({"detail": str(e)}, status=400)
         except NotebookRunBusy as e:
@@ -2371,7 +2401,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         ),
     )
     @action(methods=["POST"], url_path="runs", detail=True, required_scopes=["notebook:write", "query:read"])
-    def notebook_runs(self, request: Request, **kwargs):
+    def notebook_runs(self, request: Request, **kwargs) -> Response:
         user = self._current_user()
 
         serializer = NotebookRunStartRequestSerializer(data=request.data)
@@ -2395,14 +2425,15 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                     variables_update.is_valid(raise_exception=True)
                     notebook = variables_update.save()
 
-                start = start_notebook_run(
-                    team_id=self.team_id,
-                    notebook_short_id=notebook.short_id,
-                    user_id=user.id if isinstance(user, User) else None,
-                    # A session cookie is the editor; anything else is a programmatic client.
-                    trigger=classify_request_source(request)[0],
-                    include_prepared_insights=include_prepared_insights,
-                )
+                with credential_denied_scopes(request_credential_denied_scopes(request)):
+                    start = start_notebook_run(
+                        team_id=self.team_id,
+                        notebook_short_id=notebook.short_id,
+                        user_id=user.id if isinstance(user, User) else None,
+                        # A session cookie is the editor; anything else is a programmatic client.
+                        trigger=classify_request_source(request)[0],
+                        include_prepared_insights=include_prepared_insights,
+                    )
         except (NotebookRunNothingToRun, NotebookCellLimitExceeded, ExposedHogQLError) as e:
             return Response({"detail": str(e)}, status=400)
         except NotebookRunAlreadyRunning as e:
@@ -2477,7 +2508,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         return Response(NotebookRunStatusResponseSerializer(status).data)
 
     def _redact_inaccessible_cell_errors(self, cells: list[dict[str, Any]], user: User | None) -> None:
-        """Blank the error of any cell that ran on a data source this caller cannot reach.
+        """Blank the error of any cell that ran on a data source, or read a gated resource, this caller cannot reach.
 
         The cell-result endpoint gates the whole read on `_require_run_connection_access`,
         because notebook plus query access does not imply source access. This endpoint serves
@@ -2485,8 +2516,26 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         carry the engine's own message — rather than refusing the run. Sources are resolved
         once each, not once per cell.
         """
+        # Only failed cells need their scopes, and only those envelopes are read: this endpoint is
+        # polled and the envelopes run to megabytes.
+        errored_run_ids = [cell["run_id"] for cell in cells if cell.get("error") and cell.get("run_id")]
+        read_scopes_by_run = (
+            {
+                str(run.id): stored_run_read_scopes(run, self.team)
+                for run in NotebookNodeRun.objects.for_team(self.team_id)
+                .filter(id__in=errored_run_ids)
+                .only("id", "node_type", "envelope", "code")
+            }
+            if errored_run_ids
+            else {}
+        )
         access_by_source: dict[tuple[str, bool], bool] = {}
         for cell in cells:
+            if cell.get("error") and not read_scopes_readable(
+                read_scopes_by_run.get(cell.get("run_id") or "", []), self.team, user, self.request
+            ):
+                cell["error"] = None
+                continue
             connection_id = cell.get("connection_id")
             if not connection_id or not cell.get("error"):
                 continue

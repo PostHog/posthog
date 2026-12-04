@@ -9,7 +9,7 @@ import json
 
 from django.core import signing
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
 
 import structlog
@@ -19,6 +19,7 @@ from products.notebooks.backend.models import KernelRuntime, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import verify_callback_token
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots
 from products.notebooks.backend.sql_v2_metrics import outcome_for_status, record_node_run_terminal
+from products.notebooks.backend.sql_v2_runs import kernel_read_scopes
 from products.notebooks.backend.sql_v2_serializers import NotebookSQLV2CallbackRequestSerializer
 
 logger = structlog.get_logger(__name__)
@@ -45,7 +46,7 @@ MAX_ENVELOPE_BYTES = 8_000_000
         "Idempotent: re-delivery of the same run_id upserts the same row."
     ),
 )
-def notebook_sql_v2_callback(request, run_id: str) -> JsonResponse:
+def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
@@ -92,6 +93,9 @@ def notebook_sql_v2_callback(request, run_id: str) -> JsonResponse:
         run = NotebookNodeRun.objects.for_team(team_id).select_related("user", "notebook").get(id=run_id)
     except NotebookNodeRun.DoesNotExist:
         return JsonResponse({"error": "Run not found"}, status=404)
+
+    # Set by the server, never taken from the sandbox: readers of this run are checked against it.
+    envelope["read_scopes"] = kernel_read_scopes(team_id, run.kernel_runtime_id)
 
     status_by_envelope = {
         "ok": NotebookNodeRun.Status.DONE,
