@@ -196,7 +196,7 @@ export function nodesOf(topology: Wiring, edgeHosts: readonly string[]): string[
     const databases = topology.databases.map(({ database }) => database)
     return [
         ...topology.processes.map(({ role }) => role),
-        ...(databases.length > 0 ? ['postgres'] : []),
+        ...(databases.length > 0 ? ['postgres', 'reader'] : []),
         ...(databases.some((database) => database.includes('cyclotron')) ? ['cyclotron'] : []),
         ...edgeHosts,
     ]

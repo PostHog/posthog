@@ -64,7 +64,7 @@ import { Provenance, provenanceOf } from '../scorecard/provenance'
 import { ScorecardProperties, scorecardOf } from '../scorecard/scorecard'
 import { publish } from '../scorecard/write'
 import { reportToStore } from '../store/client'
-import { ValveTimelineEntry, createValves, cyclotronThroughEdge } from '../valves/valves'
+import { Routing, ValveTimelineEntry, createValves, routingOf } from '../valves/valves'
 import { DependencyLoss, watchDependencies } from './dependency-watch'
 import { writeJson } from './evidence-file'
 import { type RunStop, openLiveLog } from './live'
@@ -586,7 +586,7 @@ export function createRunner(
             loaded: LoadedCard,
             signal: AbortSignal,
             role?: PairRole,
-            throughEdge = cyclotronThroughEdge(loaded.card.valves)
+            routing: Routing = routingOf(loaded.card.valves)
         ): Promise<Judged> {
             if (restartRequired !== undefined) {
                 throw restartRequired
@@ -647,9 +647,7 @@ export function createRunner(
                 await opened.connect()
                 enter('reset')
                 await environment
-                    .reset(profile.settings, profile.replicas, {
-                        cyclotronThroughEdge: throughEdge,
-                    })
+                    .reset(profile.settings, profile.replicas, { ...routing, liveness: card.liveness })
                     .catch((error: unknown) => {
                         restartRequired = new Error(
                             `The reset before run ${runId} failed and stopped the environment: ${messageOf(error)}. Restart the runner, then run the card again.`
@@ -826,6 +824,7 @@ export function createRunner(
                     steps,
                     timeline: valves.timeline(),
                     unobserved,
+                    exits: environment.exits().slice(exitsBefore),
                     ...(units.interrupted && { interrupted: true as const }),
                 }
                 const measurements = measure(card.measure, evidence)
@@ -1034,12 +1033,7 @@ export function createRunner(
         },
 
         async runPair(loaded, signal) {
-            const control = await stage.judge(
-                controlOf(loaded),
-                signal,
-                'control',
-                cyclotronThroughEdge(loaded.card.valves)
-            )
+            const control = await stage.judge(controlOf(loaded), signal, 'control', routingOf(loaded.card.valves))
             const faulted = signal.aborted
                 ? { missing: 'the run was interrupted before the faulted run' }
                 : await stage.judge(loaded, signal).catch((error: unknown) => ({ missing: messageOf(error) }))

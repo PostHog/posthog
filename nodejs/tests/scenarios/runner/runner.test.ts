@@ -299,7 +299,10 @@ describe('runner', () => {
             await pairing.down()
         }
 
-        expect(routings).toEqual([{ cyclotronThroughEdge: true }, { cyclotronThroughEdge: true }])
+        expect(routings).toEqual([
+            { cyclotronThroughEdge: true, readerThroughEdge: false },
+            { cyclotronThroughEdge: true, readerThroughEdge: false },
+        ])
     })
 
     it('runs one card under the run id of its run manifest', async () => {

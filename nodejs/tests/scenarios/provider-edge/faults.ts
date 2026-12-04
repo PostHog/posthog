@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 
 import { Duration, durationMs } from '../duration'
+import type { HeldThrottle } from './postgres'
 
 const RecipientMatch = z.object({ recipient: z.string().optional() }).strict()
 const HostMatch = z.object({ host: z.string().optional() }).strict()
@@ -11,6 +12,10 @@ export const SesThrottleParams = z.object({ rate: z.number().int().min(1) }).str
 export const SesRejectParams = z.object({ type: z.enum(['rejected', 'bounce']) }).strict()
 
 export const AmbiguousParams = z.object({ accepted: z.boolean() }).strict()
+
+export const ReadThrottleParams = z
+    .object({ bytesPerSecond: z.number().int().min(1), latency: Duration.optional() })
+    .strict()
 
 const Dose = z.union([
     z.object({ count: z.number().int().min(1) }).strict(),
@@ -82,6 +87,13 @@ export const CardFault = z.discriminatedUnion('name', [
             for: Duration.optional(),
         })
         .strict(),
+    z
+        .object({
+            name: z.literal('pg.read_throttle'),
+            params: ReadThrottleParams,
+            for: Duration.optional(),
+        })
+        .strict(),
 ])
 export type CardFault = z.infer<typeof CardFault>
 
@@ -105,7 +117,9 @@ export type WebhookAnswer =
 // are the server's own.
 export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' } | { kind: 'pg-writer-down' }
 
-type Answer = SesAnswer | WebhookAnswer | PgAnswer
+export type ReadThrottle = { kind: 'pg-read-throttle'; bytesPerSecond: number; latencyMs: number }
+
+type Answer = SesAnswer | WebhookAnswer | PgAnswer | ReadThrottle
 
 export type FaultRule = {
     name: string
@@ -152,6 +166,11 @@ export function ruleOf(fault: CardFault): FaultRule {
             return { ...fault, answer: { kind: 'pg-commit-reply-lost' } }
         case 'pg.writer_down':
             return { ...fault, dose: { share: 1 }, answer: { kind: 'pg-writer-down' } }
+        case 'pg.read_throttle': {
+            const { bytesPerSecond, latency } = fault.params
+            const latencyMs = latency === undefined ? 0 : durationMs(latency)
+            return { ...fault, dose: { share: 1 }, answer: { kind: 'pg-read-throttle', bytesPerSecond, latencyMs } }
+        }
     }
 }
 
@@ -205,7 +224,10 @@ const PG_ANSWER_AT = {
 
 const isPgAnswer = (answer: Answer): answer is PgAnswer => Object.values<string>(PG_ANSWER_AT).includes(answer.kind)
 
-const isSesAnswer = (answer: Answer): answer is SesAnswer => !isWebhookAnswer(answer) && !isPgAnswer(answer)
+export const isReadThrottle = (answer: Answer): answer is ReadThrottle => answer.kind === 'pg-read-throttle'
+
+const isSesAnswer = (answer: Answer): answer is SesAnswer =>
+    !isWebhookAnswer(answer) && !isPgAnswer(answer) && !isReadThrottle(answer)
 
 const reachesSes = (answer: Answer): boolean =>
     answer.kind === 'bounce' ||
@@ -324,6 +346,21 @@ export class FaultList {
 
     pgWriterDown(): boolean {
         return this.take({ channel: 'pg', at: 'message' }, PG_HIT) !== undefined
+    }
+
+    // A throttle shapes the reads that pass while it holds, so it applies once it first holds bytes back.
+    pgReadThrottle(): HeldThrottle | undefined {
+        const now = Date.now()
+        const fault = this.faults.find(({ rule, until }) => until > now && isReadThrottle(rule.answer))
+        if (fault === undefined || !isReadThrottle(fault.rule.answer)) {
+            return undefined
+        }
+        const heldBack = (): void => {
+            if (!this.firstApplied.has(fault.id)) {
+                this.firstApplied.set(fault.id, Date.now())
+            }
+        }
+        return { throttle: fault.rule.answer, heldBack }
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {

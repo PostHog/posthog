@@ -64,6 +64,27 @@ export const ValveEntry = z
     })
 export type ValveEntry = z.infer<typeof ValveEntry>
 
+// The kubelet's liveness probe: it polls /_health every period, and kills a role whose answers failed that many
+// times in a row. A role answers once its initial delay after each start has passed.
+const ProbeTimer = Duration.refine(
+    (duration) => durationMs(duration) <= MAX_TIMER_MS,
+    `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+)
+const ProbeInterval = ProbeTimer.refine(
+    (duration) => durationMs(duration) >= 1000,
+    'at least 1s, as the kubelet requires'
+)
+
+export const Liveness = z
+    .object({
+        period: ProbeInterval,
+        timeout: ProbeInterval,
+        failures: z.number().int().min(1),
+        initialDelay: ProbeTimer.default('0s'),
+    })
+    .strict()
+export type Liveness = z.infer<typeof Liveness>
+
 export const RampStep = z.object({ scale: z.number().positive(), for: Duration }).strict()
 export type RampStep = z.infer<typeof RampStep>
 
@@ -116,6 +137,7 @@ export const Card = z
                 path: ['stopOnBreak'],
             }),
         valves: z.array(ValveEntry).default([]),
+        liveness: Liveness.optional(),
         convergeWithin: Duration,
         invariants: z.array(Named).min(1),
         measure: z.array(Named).default([]),

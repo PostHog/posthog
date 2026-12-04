@@ -124,7 +124,7 @@ export type Verdict = {
     ramp?: Ramp
 }
 
-const DATABASE_TARGETS = new Set(['postgres', 'cyclotron'])
+const DATABASE_TARGETS = new Set(['postgres', 'cyclotron', 'reader'])
 const SUSTAINED_FAILURES = 5
 const CONNECTION_LOST = /^(08...|57P01)$/
 
@@ -144,23 +144,26 @@ const appliedWithin = (
 }
 
 const exitedByValve = (exit: RoleExit, timeline: ValveTimelineEntry[]): boolean =>
-    exit.byValve ||
-    (exit.code !== null &&
-        exit.code < 128 &&
-        exit.signal === null &&
-        timeline.some((entry) => {
-            const valve = VALVES.find(({ name }) => name === entry.valve)
-            return (
-                valve?.roleExitGraceMs !== undefined &&
-                (valve.restarts?.includes(exit.role) ?? true) &&
-                appliedWithin(entry, exit.at, valve.roleExitGraceMs)
-            )
-        }))
+    !exit.byLiveness &&
+    (exit.byValve ||
+        (exit.code !== null &&
+            exit.code < 128 &&
+            exit.signal === null &&
+            timeline.some((entry) => {
+                const valve = VALVES.find(({ name }) => name === entry.valve)
+                return (
+                    valve?.roleExitGraceMs !== undefined &&
+                    (valve.restarts?.includes(exit.role) ?? true) &&
+                    appliedWithin(entry, exit.at, valve.roleExitGraceMs)
+                )
+            })))
 
 function unexpectedExit(exit: RoleExit, timeline: ValveTimelineEntry[]): string {
     const applied = timeline.filter((entry) => DATABASE_TARGETS.has(entry.target) && appliedWithin(entry, exit.at, 0))
     return [
-        `${nameOf(exit)} exited (${exit.signal ?? `code ${exit.code}`}) without a valve causing it`,
+        exit.byLiveness
+            ? `${nameOf(exit)} was killed by its liveness probe`
+            : `${nameOf(exit)} exited (${exit.signal ?? `code ${exit.code}`}) without a valve causing it`,
         ...applied.map(({ valve, target }) => `while ${valve} on ${target} was applied`),
     ].join(', ')
 }

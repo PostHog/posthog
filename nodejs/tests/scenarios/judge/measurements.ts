@@ -8,6 +8,7 @@ import type { CdpRole, Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
 import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
+import type { RoleExit } from '../environment/supervisor'
 import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
 import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
@@ -88,6 +89,7 @@ export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> 
         feedbackInFlight?: number
         unobserved: readonly string[]
         interrupted?: true
+        exits?: readonly RoleExit[]
     }
 
 export type MeasurementDefinition = Definition & {
@@ -147,6 +149,17 @@ export const roleCpuSeconds: MeasurementDefinition = {
                 ...(replicas.some((ofReplica) => lostCpu(ofReplica, missed)) ? { incomplete: true as const } : {}),
             }
         }),
+}
+
+export const roleRestarts: MeasurementDefinition = {
+    name: 'role_restarts',
+    params: z.object({}).strict(),
+    unit: 'restarts',
+    measure: ({ samples, exits = [] }) =>
+        [...byRole(samples).keys()].map((role) => ({
+            key: role,
+            value: exits.filter((exit) => exit.role === role).length,
+        })),
 }
 
 export const maxOf = (values: readonly number[]): number =>
@@ -1382,6 +1395,7 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
 export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
+    roleRestarts,
     deliveryLatencyMs,
     sesFeedbackMs,
     sesFeedbackPosts,

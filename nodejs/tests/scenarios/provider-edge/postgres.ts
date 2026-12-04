@@ -1,4 +1,7 @@
 import net, { AddressInfo } from 'net'
+import { setTimeout as sleep } from 'timers/promises'
+
+import type { ReadThrottle } from './faults'
 
 // The edge answers an encryption request "no", so the client speaks the plain wire protocol it can read.
 const SSL_REQUEST = 80877103
@@ -34,6 +37,22 @@ export type PgFaults = {
     losePgCommitReply(): boolean
     pgWriterDown(): boolean
 }
+
+export const NO_PG_FAULTS: PgFaults = {
+    refusePg: () => undefined,
+    pgRefusalAnswered: () => undefined,
+    losePgCommitReply: () => false,
+    pgWriterDown: () => false,
+}
+
+export type HeldThrottle = { throttle: ReadThrottle; heldBack(): void }
+
+// The answers the proxy holds back for a moment: one wait in milliseconds per chunk the server sends.
+type Shaper = { waitMs(bytes: number): number; heldBy(): object | undefined }
+
+const UNSHAPED: Shaper = { waitMs: () => 0, heldBy: () => undefined }
+
+const HOLD_RECHECK_MS = 1000
 
 export type PgProxy = { url: string; close(): Promise<void> }
 
@@ -151,8 +170,13 @@ function committed(replies: Buffer[]): boolean {
 const insertedRows = (reply: Buffer): boolean =>
     reply[0] === COMMAND_COMPLETE && ROWS_INSERTED.test(reply.toString('latin1', TYPED_HEADER_BYTES))
 
-function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void): void {
-    from.on('data', (chunk: Buffer) => {
+function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void, shape: Shaper = UNSHAPED): void {
+    let delivered = Promise.resolve()
+    let waiting = 0
+    const gone = new AbortController()
+    to.once('end', () => gone.abort())
+    to.once('close', () => gone.abort())
+    const pass = (chunk: Buffer): void => {
         try {
             frames(chunk)
         } catch (error) {
@@ -161,16 +185,78 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
         }
         if (to.writableNeedDrain) {
             from.pause()
-            to.once('drain', () => from.resume())
+            to.once('drain', () => waiting === 0 && from.resume())
+        } else if (waiting === 0) {
+            from.resume()
         }
+    }
+    // Chunks that wait keep their order, and the server meets backpressure while they wait.
+    const after = (then: () => void): void => {
+        delivered = delivered.then(then)
+    }
+    from.on('data', (chunk: Buffer) => {
+        const waitMs = shape.waitMs(chunk.length)
+        if (waitMs === 0 && waiting === 0) {
+            pass(chunk)
+            return
+        }
+        waiting += 1
+        from.pause()
+        const dueAt = performance.now() + waitMs
+        const heldBy = shape.heldBy()
+        after(async () => {
+            // A timer counts from the time its event loop iteration started, so on a busy loop it fires early.
+            while (
+                performance.now() < dueAt &&
+                heldBy !== undefined &&
+                shape.heldBy() === heldBy &&
+                !gone.signal.aborted
+            ) {
+                await sleep(Math.min(dueAt - performance.now(), HOLD_RECHECK_MS), undefined, {
+                    signal: gone.signal,
+                }).catch(() => undefined)
+            }
+            waiting -= 1
+            if (gone.signal.aborted) {
+                // The server blocks on a full socket while the edge holds its answer, so it never reads the end.
+                from.destroy()
+            } else {
+                pass(chunk)
+            }
+        })
     })
     // Both sockets stay half open, so a side that finished writing still receives what the other sends it.
-    from.on('end', () => to.end())
+    from.on('end', () => after(() => to.end()))
     from.on('error', () => to.destroy())
-    from.on('close', (hadError) => (hadError ? to.destroy() : to.end()))
+    from.on('close', (hadError) => (hadError ? to.destroy() : after(() => to.end())))
 }
 
-function connect(client: net.Socket, server: net.Socket, faults: PgFaults): void {
+// One link carries every connection of a proxy, so the throttle's rate holds across all of them.
+function shaperOf(throttle: () => HeldThrottle | undefined): Shaper {
+    let linkFreeAt = 0
+    let shapedBy: ReadThrottle | undefined
+    const waitMs = (bytes: number): number => {
+        const held = throttle()
+        if (held?.throttle !== shapedBy) {
+            linkFreeAt = 0
+            shapedBy = held?.throttle
+        }
+        if (held === undefined) {
+            return 0
+        }
+        const { bytesPerSecond, latencyMs } = held.throttle
+        const now = Date.now()
+        linkFreeAt = Math.max(linkFreeAt, now) + (bytes / bytesPerSecond) * 1000
+        const wait = Math.ceil(linkFreeAt - now) + latencyMs
+        if (wait > 0) {
+            held.heldBack()
+        }
+        return wait
+    }
+    return { waitMs, heldBy: () => throttle()?.throttle }
+}
+
+function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape: Shaper): void {
     let started = false
     // Postgres answers each simple query and each sync with one ReadyForQuery, in the order the client sent them, so
     // the edge pairs every answer with the cycle it closes and holds only the answers of a cycle that may commit an
@@ -260,10 +346,18 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults): void
         }
     )
     relay(client, server, fromClient)
-    relay(server, client, fromServer)
+    // A pooler answers a login itself, so only the answers after the first ReadyForQuery cross the throttled link.
+    relay(server, client, fromServer, {
+        waitMs: (bytes) => (ready ? shape.waitMs(bytes) : 0),
+        heldBy: () => shape.heldBy(),
+    })
 }
 
-export async function startPgProxy(upstream: string, faults: PgFaults): Promise<PgProxy> {
+export async function startPgProxy(
+    upstream: string,
+    faults: PgFaults,
+    throttle: () => HeldThrottle | undefined = () => undefined
+): Promise<PgProxy> {
     const target = new URL(upstream)
     const overrides = ENDPOINT_PARAMETERS.filter((name) => target.searchParams.has(name))
     if (overrides.length > 0) {
@@ -272,6 +366,7 @@ export async function startPgProxy(upstream: string, faults: PgFaults): Promise<
         )
     }
     const sockets = new Set<net.Socket>()
+    const shape = shaperOf(throttle)
     const track = (socket: net.Socket): net.Socket => {
         sockets.add(socket)
         socket.once('close', () => sockets.delete(socket))
@@ -287,7 +382,7 @@ export async function startPgProxy(upstream: string, faults: PgFaults): Promise<
             allowHalfOpen: true,
             noDelay: true,
         })
-        connect(track(client), track(server), faults)
+        connect(track(client), track(server), faults, shape)
     })
     await new Promise<void>((resolve, reject) => {
         proxy.once('error', reject)

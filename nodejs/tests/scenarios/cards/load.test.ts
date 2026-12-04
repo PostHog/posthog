@@ -124,6 +124,12 @@ describe('load', () => {
         ],
         ['a blank reason the card runs unpaired', { ...card, unpaired: ' ' }, undefined, 'unpaired: '],
         [
+            'a liveness probe with no timeout',
+            { ...card, liveness: { period: '10s', timeout: '0s', failures: 3 } },
+            undefined,
+            'liveness.timeout: at least 1s, as the kubelet requires',
+        ],
+        [
             'an unknown traffic kind',
             { ...card, drive: { ...card.drive, traffic: [{ name: 'event_sms' }] } },
             undefined,
@@ -775,6 +781,12 @@ describe('load', () => {
             'profile: dev does not run parks',
         ],
         ['a second project', { ...devCard, setup: { teams: 2 } }, devProfile, 'setup.teams: '],
+        [
+            'a liveness probe, which only the local edge runs',
+            { ...devCard, liveness: { period: '10s', timeout: '5s', failures: 3 } },
+            devProfile,
+            'liveness: dev does not run the roles it would probe',
+        ],
         [
             'the same traffic twice, whose first offers would start together',
             {
