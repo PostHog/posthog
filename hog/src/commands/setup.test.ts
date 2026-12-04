@@ -16,7 +16,7 @@ import { join } from 'node:path'
 
 import type { CatalogSkill, SkillReadResult, SkillsLibrary, SkillsResult } from '@posthog/mcp/src/cli/library-types'
 
-import { EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import { EXIT_CANCELLED, EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { escapeControls } from '@/core/output'
 import { processRuntime } from '@/core/runtime'
 import { LOGIN_SCOPES } from '@/posthog/device-auth'
@@ -94,7 +94,14 @@ function fakeSkills(catalog: CatalogSkill[] = CATALOG): SkillsLibrary {
 interface World {
     run(
         argv: string[],
-        extra?: { cwd?: string; telemetry?: boolean; person?: string[]; env?: Record<string, string> }
+        extra?: {
+            cwd?: string
+            telemetry?: boolean
+            person?: string[]
+            env?: Record<string, string>
+            commandExitCode?: number
+            commandError?: Error
+        }
     ): Promise<HogRun>
     files: Record<string, string>
     // When PostHog received each event, as epoch milliseconds.
@@ -244,6 +251,8 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                 respond,
                 skills: () => fakeSkills(state.catalog),
                 telemetryToken: extra.telemetry ? 'phc_telemetry' : undefined,
+                commandExitCode: extra.commandExitCode,
+                commandError: extra.commandError,
             })
             state.files = result.files
             keychain = result.keychain
@@ -545,8 +554,52 @@ describe('hog setup', () => {
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {
         const result = await world().run(['setup', 'status'], { person: [] })
 
-        expect(result.stdout).toContain('Next: Run hog setup to say what you want to use PostHog for.')
+        expect(result.stdout).toContain('Next: Run hog setup to set up PostHog.')
         expect(result.stdout).not.toContain("Don't ask the user")
+        expect(result.commands).toEqual([])
+    })
+
+    test.each<[string, Record<string, string>, string[]]>([
+        ['with telemetry on', {}, []],
+        ['with telemetry off', { HOG_NO_TELEMETRY: '1' }, ['--no-telemetry']],
+    ])('a person who runs hog setup gets the Wizard for this folder, %s', async (_name, env, flags) => {
+        const result = await world().run(['setup'], { person: [], env })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.commands).toEqual([['npx', '-y', '@posthog/wizard@latest', '--install-dir', '/work', ...flags]])
+        expect(result.requests).toEqual([])
+    })
+
+    test.each<[string, { commandExitCode?: number; commandError?: Error }, number, string]>([
+        ['the Wizard fails', { commandExitCode: 2 }, EXIT_FAILURE, 'The Wizard exited with code 2.'],
+        ['they cancel in the Wizard', { commandExitCode: 130 }, EXIT_CANCELLED, 'Cancelled.'],
+        ['npx is missing', { commandError: new Error('Executable not found') }, EXIT_FAILURE, "hog couldn't start npx"],
+    ])('a person is told why the Wizard did not finish when %s', async (_name, outcome, exitCode, message) => {
+        const result = await world().run(['setup'], { person: [], ...outcome })
+
+        expect(result.exitCode).toBe(exitCode)
+        expect(result.stderr).toContain(message)
+    })
+
+    test.each<[string, Record<string, string>, string[], string[]]>([
+        ['in a folder that is already set up', setUpFolder(), ['setup'], []],
+        [
+            'for a self-hosted PostHog',
+            {},
+            ['setup', '--host', 'https://ph.example.com'],
+            ['Track signups', 'product-analytics'],
+        ],
+        [
+            'when posthog.json names a self-hosted PostHog',
+            { '/work/posthog.json': JSON.stringify({ host: 'https://ph.example.com' }) },
+            ['setup'],
+            ['Track signups', 'product-analytics', 'us'],
+        ],
+    ])('a person gets no Wizard %s', async (_name, files, argv, answers) => {
+        const result = await world(files).run(argv, { person: answers })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.commands).toEqual([])
     })
 
     test('a person answers at the terminal, and options they pass are not asked again', async () => {

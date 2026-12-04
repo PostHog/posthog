@@ -30,6 +30,8 @@ export interface FakeRuntimeOptions {
     noHome?: boolean
     musl?: boolean
     commandExitCode?: number
+    // Makes `runCommand` throw, as it does when the program isn't installed.
+    commandError?: Error
     stdoutIsTTY?: boolean
     // Defaults to `stdoutIsTTY`.
     stdinIsTTY?: boolean
@@ -194,6 +196,9 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
         isMusl: async () => options.musl ?? false,
         runCommand: async (argv) => {
             commands.push(argv)
+            if (options.commandError) {
+                throw options.commandError
+            }
             return options.commandExitCode ?? 0
         },
         replaceExecutables: async (replaced) => {
