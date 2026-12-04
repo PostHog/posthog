@@ -149,7 +149,7 @@ This keeps endpoint behavior declarative and easy to extend.
 
 ### Source behaviour goes in the source, never in the API layer
 
-The `warehouse_sources` presentation layer (`products/warehouse_sources/backend/presentation/views/external_data_source.py`, `external_data_schema.py`) must stay source-agnostic.
+The `warehouse_sources` presentation layer (`products/warehouse_sources/backend/presentation/views/external_data_source/`, `external_data_schema.py`) must stay source-agnostic.
 Do **not** add `if source_type == ExternalDataSourceType.X` / `source.is_direct_<engine>` branches there — a CI guard (`.github/scripts/check-dwh-source-agnostic.py`) blocks new ones.
 
 When a source needs behaviour the API must invoke, expose it on the source instead:
@@ -389,7 +389,7 @@ Guidelines:
 
 ### Connection fields vs sync settings
 
-Each top-level key in a source's `job_inputs` has one kind. The kind decides where the value is stored. `products/warehouse_sources/sources/common/job_input_classification.py` resolves it. `split_job_inputs` returns the five parts, and `merge_job_inputs` joins them again without loss.
+Each top-level key in a source's `job_inputs` has one kind. The kind decides where the value is stored. `products/warehouse_sources/backend/temporal/data_imports/sources/common/job_input_classification.py` resolves it. `split_job_inputs` returns the five parts, and `merge_job_inputs` joins them again without loss.
 
 - **Connection** (the default): a value needed to authenticate or reach the third party. Examples are API keys, tokens, passwords, credential IDs (`aws_access_key_id`, `key_id`), host, port, user, database name, account, tenant or project ids, region, base URLs, the SSH tunnel, TLS certificates and keys, auth-method selects and OAuth `*_integration_id` pointers. Connection values move to an `Integration` row for the source, so do not read them from the model field directly. Use `SourceInputsStore` (below).
 - **Reference**: a pointer to an existing `Integration` row, such as `bing_ads_integration_id`. Every `SourceFieldOauthConfig` field is a reference, so you set no flag. The value stays in `job_inputs`.
@@ -423,7 +423,7 @@ A subclass inherits the override of its parent, so a subclass of an overriding s
 
 The result is frozen in the generated file `facade/credential_kinds.py` (`CREDENTIAL_KINDS`), because a kind is stored data. Never change the kind of a released source. A test fails when the file is out of date, when a kind is longer than 32 characters, or when two source types share a kind.
 
-Each credential kind also has a default auth type: the `credential_auth_type` property on the source class. The default on `BaseSource` (`derive_credential_auth_type` in `products/warehouse_sources/sources/common/credential_auth_type.py`) reads the connection fields:
+Each credential kind also has a default auth type: the `credential_auth_type` property on the source class. The default on `BaseSource` (`derive_credential_auth_type` in `products/warehouse_sources/backend/temporal/data_imports/sources/common/credential_auth_type.py`) reads the connection fields:
 
 - `oauth`: the source has an OAuth field and no typed-in connection field.
 - `token`: the source has exactly one typed-in field, and it is a secret.
@@ -914,7 +914,7 @@ If new:
      fail-closed message, so code and charts can ship before the secret values exist.
      This settings and `oauth_config_for_kind()` wiring is still required for the OAuth connect flow in the web app.
      Source code that runs during a sync must read PostHog-owned credentials (client ids, client secrets, developer tokens,
-     service-account keys) with `credentials_service.get_secret(s)` from `products/warehouse_sources/sources/common/credentials_service.py`, not `settings.X`.
+     service-account keys) with `credentials_service.get_secret(s)` from `products/warehouse_sources/backend/temporal/data_imports/sources/common/credentials_service.py`, not `settings.X`.
      Resolve them inside the function that needs them, never at import time.
    - If the provider's token response has **no account identifier** (e.g. Resend), decode the
      access-token JWT and set `id_path` / `name_path` from a claim (`sub`), mirroring the reddit/bing

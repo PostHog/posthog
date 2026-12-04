@@ -49,6 +49,7 @@ MAX_DEFINITIONS_FOR_USAGE_ORDERING = 250_000
 
 class DefinitionInclude(TextChoices):
     QUERY_USAGE = "query_usage", "Query usage"
+    EXAMPLE_VALUES = "example_values", "Example values"
 
 
 INCLUDE_PARAMETER = OpenApiParameter(
@@ -57,7 +58,7 @@ INCLUDE_PARAMETER = OpenApiParameter(
     location=OpenApiParameter.QUERY,
     required=False,
     many=True,
-    enum=DefinitionInclude.values,
+    enum=[DefinitionInclude.QUERY_USAGE.value],
     description=(
         "Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the "
         "last 30 days. Pass values as repeated or comma-separated parameters."
@@ -125,24 +126,32 @@ class UsagePagePlan:
 
 
 def plan_usage_page(
-    ordering: QueryUsageOrdering, used: Sequence[UsedDefinition], total: int, offset: int, limit: int
+    ordering: QueryUsageOrdering, used: Sequence[UsedDefinition], total: int | None, offset: int, limit: int
 ) -> UsagePagePlan:
     """Splits one page of a list sorted by query usage between definitions with queries and those without.
 
     Definitions with queries are few, so they are sorted here by count. Definitions without queries are most of a large
     project, so the database pages them by name. `total` counts every matching definition, so `total - len(used)` of
     them have no queries. Ties sort by name and then id, so each row has one stable position across pages.
+
+    `total` is None when the list stopped counting at a cap. The database page then ends where the rows end. Sorted
+    least queried first, the caller plans the page again with a total once a page runs out of definitions without
+    queries.
     """
-    unused_total = max(0, total - len(used))
+    unused_total = None if total is None else max(0, total - len(used))
     if ordering == QueryUsageOrdering.MOST_QUERIED:
         ranked = sorted(used, key=lambda row: (-row.count, row.name, str(row.id)))
         page_used = ranked[offset : offset + limit]
         unused_offset = max(0, offset - len(ranked))
-        unused_limit = max(0, min(limit - len(page_used), unused_total - unused_offset))
+        unused_limit = limit - len(page_used)
+        if unused_total is not None:
+            unused_limit = min(unused_limit, unused_total - unused_offset)
         return UsagePagePlan(
-            used=tuple(page_used), unused_offset=unused_offset, unused_limit=unused_limit, unused_first=False
+            used=tuple(page_used), unused_offset=unused_offset, unused_limit=max(0, unused_limit), unused_first=False
         )
 
+    if unused_total is None:
+        return UsagePagePlan(used=(), unused_offset=offset, unused_limit=limit, unused_first=True)
     ranked = sorted(used, key=lambda row: (row.count, row.name, str(row.id)))
     unused_limit = max(0, min(limit, unused_total - offset))
     used_offset = max(0, offset - unused_total)

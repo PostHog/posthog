@@ -39,7 +39,6 @@ const TOP_LEVEL_DESTINATIONS: [DestinationList, string, string][] = [
     ['productsItems', 'Actions', urls.actions()],
     ['productsItems', 'Destinations', urls.destinations()],
     ['productsItems', 'Transformations', urls.transformations()],
-    ['productsItems', 'Models', urls.models()],
     ['dataManagementItems', 'Property definitions', urls.propertyDefinitions()],
     ['peopleItems', 'Persons', urls.persons()],
     ['peopleItems', 'Cohorts', urls.cohorts()],
@@ -80,18 +79,6 @@ describe('searchListsLogic', () => {
         expect(items.filter((item) => item.href === href).map((item) => item.displayName)).toEqual([name])
     })
 
-    it.each<[string, string[], string[]]>([
-        ['the catalog restructure hides Models', [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE], []],
-        ['the rail nav alone keeps Models', [FEATURE_FLAGS.TODAY_RAIL_NAV], [urls.models()]],
-    ])('lists a starred product by its visibility when %s', (_case, enabledFlags, expectedHrefs) => {
-        featureFlagLogic.actions.setFeatureFlags([], Object.fromEntries(enabledFlags.map((flag) => [flag, true])))
-        projectTreeDataLogic.actions.loadShortcutsSuccess([
-            { id: 'star-models', path: 'Models', type: 'product', href: urls.models() },
-        ])
-
-        expect(logic.values.starredItems.map((item) => item.href)).toEqual(expectedHrefs)
-    })
-
     it.each<[OrganizationMembershipLevel | null, boolean, boolean]>([
         [OrganizationMembershipLevel.Member, true, false],
         [OrganizationMembershipLevel.Admin, true, true],
@@ -111,19 +98,11 @@ describe('searchListsLogic', () => {
         expect(logic.values.starredItems.some((item) => item.href === urls.tagDefinitions())).toBe(visible)
     })
 
-    it.each<[string, string, string[], string[]]>([
-        ['models', 'the catalog restructure', [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE], [urls.dataCatalog('tables')]],
-        ['views', 'the catalog restructure', [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE], [urls.dataCatalog('tables')]],
-        [
-            'data quality',
-            'the catalog restructure',
-            [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
-            [urls.dataCatalog('data-quality')],
-        ],
-        ['data quality', 'only the rail nav', [FEATURE_FLAGS.TODAY_RAIL_NAV], []],
-    ])('finds Data catalog sections for "%s" with %s on', (query, _case, enabledFlags, expectedHrefs) => {
-        featureFlagLogic.actions.setFeatureFlags([], Object.fromEntries(enabledFlags.map((flag) => [flag, true])))
-
+    it.each<[string, string[]]>([
+        ['models', [urls.dataCatalog('tables')]],
+        ['views', [urls.dataCatalog('tables')]],
+        ['data quality', [urls.dataCatalog('data-quality')]],
+    ])('finds Data catalog sections for "%s"', (query, expectedHrefs) => {
         const catalogSectionHrefs = filterSearchItems(logic.values.productsItems, query)
             .filter((item) => item.parentName === 'Data catalog')
             .map((item) => item.href)
@@ -138,10 +117,10 @@ describe('searchListsLogic', () => {
         expect(new Set(hrefs).size).toBe(hrefs.length)
     })
 
-    it.each([false, true])('shows Models Usage when its feature flag is enabled=%s', (enabled) => {
+    it.each([false, true])('shows the Data catalog usage section when its feature flag is enabled=%s', (enabled) => {
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_MODELING_USAGE]: enabled })
 
-        expect(logic.values.productsItems.some((item) => item.href === urls.models('usage'))).toBe(enabled)
+        expect(logic.values.productsItems.some((item) => item.href === urls.dataCatalog('usage'))).toBe(enabled)
     })
 
     it.each(['support', 'tickets', 'contact support', 'help'])('finds Your tickets when searching "%s"', (query) => {

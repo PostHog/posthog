@@ -13,8 +13,8 @@ import { EventHeaders, IncomingEvent, PipelineEvent } from '~/types'
 
 export const v1OptionsAppliedTotal = new Counter({
     name: 'ingestion_v1_options_applied_total',
-    help: 'Capture v1 outbound options applied to event properties, by option key, outcome, and whether capture also spliced them into the properties',
-    labelNames: ['key', 'outcome', 'splice'],
+    help: 'Capture v1 outbound options applied to event properties, by option key and outcome',
+    labelNames: ['key', 'outcome'],
 })
 
 export const v1GatewayProvenanceTotal = new Counter({
@@ -24,9 +24,6 @@ export const v1GatewayProvenanceTotal = new Counter({
 })
 
 const GATEWAY_PROPERTY_PREFIX = '$ai_gateway'
-
-/** Capture v1 sets this Kafka header only while it also splices the option values into the properties. */
-const LEGACY_PROPERTY_SPLICE_HEADER = 'legacy_property_splice'
 
 /** Capture v1 option keys that always override the matching client property. The key names are the capture contract. */
 const CAPTURE_OPTION_OVERRIDES: ReadonlyArray<[key: string, property: string, type: 'string' | 'boolean']> = [
@@ -106,7 +103,7 @@ export function createParseKafkaMessageStep<T extends { message: Message }>(
             // Use sanitize-only normalization here. Full normalization (including
             // personInitialAndUTMProperties) happens after transformations in normalizeEventStep.
             const parsed = parsePipelineEvent(combinedEvent)
-            applyCaptureOptions(options, parsed.properties!, message.headers)
+            applyCaptureOptions(options, parsed.properties!)
             const event: PipelineEvent = sanitizeEvent(parsed)
 
             const measured = parseOptions?.measureEventBytes ? { eventBytes: Buffer.byteLength(eventJson, 'utf8') } : {}
@@ -124,15 +121,12 @@ export function createParseKafkaMessageStep<T extends { message: Message }>(
  * Applies the server-side values that capture v1 publishes in the outer message's `options`.
  * Only the outer message is read: `data` is client-controlled, and `/i/v0/ai` puts the whole client event there.
  */
-function applyCaptureOptions(options: unknown, properties: Properties, headers: Message['headers']): void {
+function applyCaptureOptions(options: unknown, properties: Properties): void {
     if (options === undefined) {
         return
     }
-    const splice = headers?.some((header) => header[LEGACY_PROPERTY_SPLICE_HEADER]?.toString() === 'true')
-        ? 'on'
-        : 'off'
     const count = (key: string, outcome: string): void => {
-        v1OptionsAppliedTotal.labels({ key, outcome, splice }).inc()
+        v1OptionsAppliedTotal.labels({ key, outcome }).inc()
     }
     if (typeof options !== 'object' || options === null || Array.isArray(options)) {
         count('options', 'invalid_type')

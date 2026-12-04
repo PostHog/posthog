@@ -12,7 +12,7 @@ import {
     displayConventionalCommitTitle,
 } from 'products/signals/frontend/inbox/utils/reportPresentation'
 
-import type { TimelineExtra } from '../../components/Chat/MessageList'
+import type { TimelineExtra } from '../../components/Chat/messageTimeline'
 import { TeamOnlyBadge } from '../../components/Chat/TeamOnlyBadge'
 
 /**

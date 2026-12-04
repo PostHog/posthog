@@ -26,8 +26,13 @@ import { isErrorTrackingIssuePath } from './todayMonitor'
 import { isTodayHomePaneEnabled, isTodayPaneEnabled } from './todayPaneFlags'
 import { paneConfigProductForPath } from './todayPaneProducts'
 import { isPeopleDetailPath, isPeopleListPath } from './todayPeople'
-import { TODAY_PRODUCT_PANES, isProductPane } from './todayProductPanes'
-import { TODAY_PHONE_MAX_WIDTH, TODAY_RAIL_WIDTH } from './todayShellSizes'
+import { TODAY_PRODUCT_PANES, isProductPane, productPaneConfig } from './todayProductPanes'
+import {
+    TODAY_PHONE_MAX_WIDTH,
+    TODAY_RAIL_ICON_ONLY_WIDTH,
+    TODAY_RAIL_WIDTH,
+    TodayRailDisplay,
+} from './todayShellSizes'
 
 export type TodayRailPane =
     | 'home'
@@ -49,13 +54,7 @@ export interface TodayView {
 }
 
 /** What showed or hid the sidebar. `navigation` is a page change that hides the unpinned sidebar. */
-export type TodaySidebarToggleSource =
-    | 'rail'
-    | 'shortcut'
-    | 'resizer'
-    | 'pane_header'
-    | 'scene_breadcrumb'
-    | 'navigation'
+export type TodaySidebarToggleSource = 'rail' | 'shortcut' | 'pane_header' | 'scene_breadcrumb' | 'navigation'
 
 export const TODAY_SIDEBAR_DEFAULT_WIDTH: number = 312
 export const TODAY_SIDEBAR_MIN_WIDTH = 240
@@ -237,6 +236,15 @@ function analyticsPaneKeepsPath(path: string, routePane: TodayRailPane | null): 
     )
 }
 
+/** Whether a shown product pane stays open on a page it lists, even one Analytics lists too, like MCP analytics. */
+function productPaneKeepsPath(pane: TodayRailPane | null, path: string, featureFlags: FeatureFlagsSet): boolean {
+    return (
+        isProductPane(pane) &&
+        isTodayPaneEnabled(pane, featureFlags) &&
+        !!paneConfigProductForPath(productPaneConfig(pane), path)
+    )
+}
+
 /**
  * The pane to show after a page change. `shownPane` is the pane on screen before the change, which is the
  * route's pane when nothing was picked.
@@ -259,6 +267,9 @@ function paneAfterNavigation(
         return shownPane
     }
     if (shownPane === 'analytics' && analyticsPaneKeepsPath(path, routePane)) {
+        return shownPane
+    }
+    if (productPaneKeepsPath(shownPane, path, featureFlags)) {
         return shownPane
     }
     return routePane ?? openPane
@@ -289,6 +300,7 @@ export interface todayShellLogicValues {
     onAiPage: boolean
     onHomePage: boolean
     paneHasSidebar: boolean
+    paneSidebarless: boolean
     peoplePaneLinksTabs: boolean
     phoneCanGoBack: boolean
     phoneHeaderHasProjectMenu: boolean
@@ -297,7 +309,10 @@ export interface todayShellLogicValues {
     phoneLayout: boolean
     phonePages: TodayPhonePage[]
     pickedPane: TodayRailPane | null
+    railDisplay: TodayRailDisplay
+    railIconOnly: boolean
     railPanes: TodayRailPane[]
+    railWidth: number
     routePane: TodayRailPane | null
     sidebarBreadcrumbShown: boolean
     sidebarOpen: boolean
@@ -352,11 +367,17 @@ export interface todayShellLogicActions {
     setMobileSidebarOpen: (open: boolean) => {
         open: boolean
     }
+    setPaneSidebarless: (sidebarless: boolean) => {
+        sidebarless: boolean
+    }
     setPhonePages: (pages: TodayPhonePage[]) => {
         pages: TodayPhonePage[]
     }
     setPickedPane: (pane: TodayRailPane | null) => {
         pane: TodayRailPane | null
+    }
+    setRailDisplay: (display: TodayRailDisplay) => {
+        display: TodayRailDisplay
     }
     setSidebarOpen: (open: boolean) => {
         open: boolean
@@ -391,7 +412,7 @@ export interface todayShellLogicMeta {
             routePane: TodayRailPane | null,
             featureFlags: FeatureFlagsSet
         ) => TodayRailPane
-        paneHasSidebar: (activePane: TodayRailPane, featureFlags: FeatureFlagsSet) => boolean
+        paneHasSidebar: (activePane: TodayRailPane, featureFlags: FeatureFlagsSet, paneSidebarless: boolean) => boolean
         currentView: (
             location: {
                 hash: string
@@ -408,7 +429,9 @@ export interface todayShellLogicMeta {
             paneHasSidebar: boolean
         ) => boolean
         dockedSidebarWidth: (sidebarVisible: boolean, mobileLayout: boolean, sidebarWidth: number) => number
-        leftNavWidth: (phoneLayout: boolean, dockedSidebarWidth: number) => number
+        railIconOnly: (railDisplay: TodayRailDisplay, featureFlags: FeatureFlagsSet) => boolean
+        railWidth: (railIconOnly: boolean) => number
+        leftNavWidth: (phoneLayout: boolean, railWidth: number, dockedSidebarWidth: number) => number
         framedLayoutEnabled: (todayRailEnabled: boolean, phoneLayout: boolean) => boolean
         todayRailEnabled: (featureFlags: FeatureFlagsSet) => boolean
         railPanes: (featureFlags: FeatureFlagsSet) => TodayRailPane[]
@@ -476,9 +499,11 @@ export const todayShellLogic = kea<todayShellLogicType>([
         setPhonePages: (pages: TodayPhonePage[]) => ({ pages }),
         setMobileSidebarOpen: (open: boolean) => ({ open }),
         setSidebarOpen: (open: boolean) => ({ open }),
+        setPaneSidebarless: (sidebarless: boolean) => ({ sidebarless }),
         setSidebarWidth: (width: number) => ({ width }),
         toggleSidebar: (source: TodaySidebarToggleSource) => ({ source }),
         toggleSidebarPinned: true,
+        setRailDisplay: (display: TodayRailDisplay) => ({ display }),
         clickRailPane: (pane: TodayRailPane) => ({ pane }),
     }),
     windowValues(() => ({
@@ -500,6 +525,18 @@ export const todayShellLogic = kea<todayShellLogicType>([
             { persist: true },
             {
                 setSidebarOpen: (_, { open }) => open,
+            },
+        ],
+        paneSidebarless: [
+            false,
+            {
+                setPaneSidebarless: (_, { sidebarless }) => sidebarless,
+            },
+        ],
+        railDisplay: [
+            'icons-labels' as TodayRailDisplay,
+            {
+                setRailDisplay: (_, { display }) => display,
             },
         ],
         sidebarPinned: [
@@ -559,9 +596,12 @@ export const todayShellLogic = kea<todayShellLogicType>([
             },
         ],
         paneHasSidebar: [
-            (s) => [s.activePane, s.featureFlags],
-            (activePane: TodayRailPane, featureFlags: FeatureFlagsSet): boolean =>
-                activePane !== 'home' || isTodayHomePaneEnabled(featureFlags),
+            (s) => [s.activePane, s.featureFlags, s.paneSidebarless],
+            (activePane: TodayRailPane, featureFlags: FeatureFlagsSet, paneSidebarless: boolean): boolean =>
+                !paneSidebarless &&
+                (activePane !== 'home' ||
+                    isTodayHomePaneEnabled(featureFlags) ||
+                    !!featureFlags[FEATURE_FLAGS.TODAY_CUSTOM_PLACES]),
         ],
         currentView: [
             (s) => [router.selectors.location, s.activePane, s.sidebarOpen],
@@ -589,10 +629,19 @@ export const todayShellLogic = kea<todayShellLogicType>([
             (sidebarVisible: boolean, mobileLayout: boolean, sidebarWidth: number): number =>
                 sidebarVisible && !mobileLayout ? sidebarWidth : 0,
         ],
+        railIconOnly: [
+            (s) => [s.railDisplay, s.featureFlags],
+            (railDisplay: TodayRailDisplay, featureFlags: FeatureFlagsSet): boolean =>
+                railDisplay === 'icons' && !!featureFlags[FEATURE_FLAGS.TODAY_CUSTOM_PLACES],
+        ],
+        railWidth: [
+            (s) => [s.railIconOnly],
+            (railIconOnly: boolean): number => (railIconOnly ? TODAY_RAIL_ICON_ONLY_WIDTH : TODAY_RAIL_WIDTH),
+        ],
         leftNavWidth: [
-            (s) => [s.phoneLayout, s.dockedSidebarWidth],
-            (phoneLayout: boolean, dockedSidebarWidth: number): number =>
-                phoneLayout ? 0 : TODAY_RAIL_WIDTH + dockedSidebarWidth,
+            (s) => [s.phoneLayout, s.railWidth, s.dockedSidebarWidth],
+            (phoneLayout: boolean, railWidth: number, dockedSidebarWidth: number): number =>
+                phoneLayout ? 0 : railWidth + dockedSidebarWidth,
         ],
         framedLayoutEnabled: [
             (s) => [s.todayRailEnabled, s.phoneLayout],

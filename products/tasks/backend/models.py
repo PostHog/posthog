@@ -124,18 +124,6 @@ def execute_after_commit(callback: Callable[[], object]) -> None:
 LIVE_RUN_STALE_AFTER = timedelta(hours=24)
 
 
-def fail_stale_live_runs(run_ids: list[uuid.UUID], stale_before: datetime) -> None:
-    from products.tasks.backend.facade.api import claim_and_fail_stale_run  # noqa: PLC0415 -- the facade imports models
-
-    for run_id in run_ids:
-        claim_and_fail_stale_run(
-            run_id,
-            "This run stopped responding, so a new run replaced it.",
-            error_type="stale_live_run",
-            not_updated_since=stale_before,
-        )
-
-
 def log_run_started_beside_live_run(task_run: "TaskRun", live_run_ids: list[uuid.UUID]) -> None:
     observe_task_run_started_beside_live_run(task_run)
     state = task_run.state or {}
@@ -1114,10 +1102,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             state["initial_permission_mode"] = permission_mode
         state["ai_defaults_source"] = resolved.source
 
-    def _cloud_run_ids_holding_the_task(
-        self, runs: models.QuerySet["TaskRun"], exclude_run_id: uuid.UUID | None
-    ) -> list[uuid.UUID]:
-        unfinished = runs.filter(
+    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
+        unfinished = self.runs.filter(
             team_id=self.team_id,
             environment=TaskRun.Environment.CLOUD,
             status__in=[TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS],
@@ -1131,11 +1117,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             and (not (state or {}).get("await_user_message") or (state or {}).get("warm_activation_started"))
         ]
 
-    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
-        return self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__gte=django_timezone.now() - LIVE_RUN_STALE_AFTER), exclude_run_id
-        )
-
     def refuse_run_beside_live_run(self, *, source: str, exclude_run_id: uuid.UUID | None = None) -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id)
         if live_run_ids:
@@ -1148,12 +1129,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 source=source,
             )
             raise TaskRunAlreadyLiveError()
-        stale_before = django_timezone.now() - LIVE_RUN_STALE_AFTER
-        stale_run_ids = self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__lt=stale_before), exclude_run_id
-        )
-        if stale_run_ids:
-            execute_after_commit(lambda: fail_stale_live_runs(stale_run_ids, stale_before))
 
     def observe_run_started_beside_live_runs(self, task_run: "TaskRun") -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id=task_run.id)
@@ -1219,9 +1194,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         dedicated_stream = (extra_state or {}).get("use_dedicated_stream")
         if dedicated_stream is None:
             dedicated_stream = dedicated_stream_configured()
-        from products.tasks.backend.task_done import check_wake, warm_done_mode
+        from products.tasks.backend.task_done import check_wake
 
-        warm_done_mode(self)
         with transaction.atomic():
             if trial_admission is not None:
                 trial_admission.lock_report(self.signal_report_source_id)
@@ -1592,7 +1566,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     @staticmethod
     def _github_resolution_allowed(origin_product: str, *, has_repository: bool) -> bool:
         # Repo-less tokens are unscoped. Scouts are listed so their read-only token keeps refreshing.
-        if origin_product == Task.OriginProduct.ACCOUNT_AUDIT:
+        if origin_product in (Task.OriginProduct.ACCOUNT_AUDIT, Task.OriginProduct.AUTORESEARCH):
             return False
         return has_repository or origin_product in (
             Task.OriginProduct.USER_CREATED,
@@ -3391,22 +3365,13 @@ class TaskRun(models.Model):
         depth and a seen-set guard against cycles. The walk is scoped to this
         task — a stale cross-task `resume_from_run_id` is silently dropped.
 
-        Loads sibling runs in a single query and walks in-memory so chain depth
-        doesn't translate to per-hop database round trips.
+        Loads one row per ancestor, so the cost follows the chain depth and not
+        the number of runs on the task.
         """
         chain: list[TaskRun] = [self]
-        if max_depth <= 0:
-            return chain
-
-        # Walking the chain only needs id/state/artifacts and the bits that
-        # `log_url` derives from (team_id, task_id). Fetching the full row would
-        # pull every column for every historical run on the task.
-        siblings_qs = self.task.runs.only("id", "team_id", "task_id", "state", "artifacts")
-        siblings_by_id: dict[str, TaskRun] = {str(run.id): run for run in siblings_qs}
         seen: set[str] = {str(self.id)}
-        current: TaskRun | None = self
-        depth = 0
-        while current is not None and depth < max_depth:
+        current = self
+        while len(chain) <= max_depth:
             prior_id_raw = (current.state or {}).get("resume_from_run_id")
             if not prior_id_raw:
                 break
@@ -3417,11 +3382,18 @@ class TaskRun(models.Model):
             if prior_id in seen:
                 break
             seen.add(prior_id)
-            current = siblings_by_id.get(prior_id)
-            if current is None:
+            # Walking the chain only needs id/state/artifacts, the bits that
+            # `log_url` derives from (team_id, task_id), and created_at for the
+            # Pi run markers. Fetching the full row would pull every column.
+            prior = (
+                self.task.runs.only("id", "team_id", "task_id", "state", "artifacts", "created_at")
+                .filter(id=prior_id)
+                .first()
+            )
+            if prior is None:
                 break
-            chain.append(current)
-            depth += 1
+            chain.append(prior)
+            current = prior
         chain.reverse()
         return chain
 
@@ -3443,7 +3415,7 @@ class TaskRun(models.Model):
 
     def _task_session_chain(self, max_depth: int) -> list["TaskRun"]:
         earlier = list(
-            self.task.runs.only("id", "team_id", "task_id", "created_at")
+            self.task.runs.only("id", "team_id", "task_id", "state", "created_at")
             .filter(active_task_session_id=self.active_task_session_id, created_at__lt=self.created_at)
             .order_by("-created_at")[:max_depth]
         )

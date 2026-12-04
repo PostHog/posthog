@@ -506,7 +506,7 @@ class CupedAdjustment:
     relative_effect_baseline: RelativeEffectBaseline | None
 
 
-def _apply_cuped_adjustment_if_enabled(
+def apply_cuped_adjustment_if_enabled(
     metric: AnyExperimentMetric,
     cuped_config: CupedQueryConfig,
     test_stat: ExperimentStatistic,
@@ -619,7 +619,7 @@ def _run_variant_test(
         return None
     try:
         test_stat = metric_variant_to_statistic(metric, test_variant)
-        cuped_adjustment = _apply_cuped_adjustment_if_enabled(
+        cuped_adjustment = apply_cuped_adjustment_if_enabled(
             metric,
             cuped_config,
             test_stat,

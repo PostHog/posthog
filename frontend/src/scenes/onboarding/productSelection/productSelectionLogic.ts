@@ -15,6 +15,7 @@ import { OnboardingStepKey } from '~/types'
 
 import type { ProductIntentProperties } from '../../../lib/utils/product-intents'
 import type { TeamPublicType, TeamType } from '../../../types'
+import { parseProductsParam } from '../onboardingFlowUtils'
 import type { UseCaseDefinition } from '../productRecommendations'
 import {
     getBrowsingHistoryFromPostHog,
@@ -396,7 +397,8 @@ export const productSelectionLogic = kea<productSelectionLogicType>([
                     productKey: values.firstProductOnboarding,
                     stepKey,
                     withProducts: secondaryProducts,
-                })
+                }),
+                isFromWizard ? { source: 'wizard' } : undefined
             )
 
             values.selectedProducts.forEach((productKey) => {
@@ -420,6 +422,14 @@ export const productSelectionLogic = kea<productSelectionLogicType>([
     })),
 
     afterMount(({ actions }) => {
+        const previousProducts = parseProductsParam(router.values.searchParams.with)
+        if (previousProducts.length > 0) {
+            actions.setSelectedProducts(previousProducts)
+            actions.setRecommendationSource('manual')
+            actions.setShowAllProducts(true)
+            actions.setStep('product_selection')
+            return
+        }
         const browsingHistory = getBrowsingHistoryFromPostHog()
         if (browsingHistory.length > 0) {
             actions.setBrowsingHistory(browsingHistory)

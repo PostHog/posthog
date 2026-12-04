@@ -43,9 +43,10 @@ describe('KpiTile', () => {
     beforeEach(() => initKeaTests())
     afterEach(cleanup)
 
-    it('shows Not set up and links its setup label to the docs in a new tab', () => {
+    it('offers its setup label as a button to the docs in a new tab, and shows no example number', () => {
         const { container } = render(
             <KpiTile
+                lastBucketPartial={false}
                 tile={tileOf({
                     key: TraceMetricKeyApi.Sessions,
                     label: 'Sessions',
@@ -59,7 +60,8 @@ describe('KpiTile', () => {
         )
 
         const link = container.querySelector('[data-attr="home-tile-sessions-not-set-up"]')
-        expect(container.textContent).toContain('Not set up')
+        expect(container.textContent).not.toContain('Not set up')
+        expect(shownNumbers(container, 'home-tile-sessions')).toEqual([])
         expect(link?.textContent).toBe('Add session IDs')
         expect(link?.getAttribute('href')).toBe(DOCS_URL)
         expect(link?.getAttribute('target')).toBe('_blank')
@@ -80,19 +82,21 @@ describe('KpiTile', () => {
         ['no previous period', { change: null }, ['$1,204.00']],
     ])('formats value and change by unit: %s', (_name, overrides, shown) => {
         const tile = tileOf(overrides)
-        const { container } = render(<KpiTile tile={tile} />)
+        const { container } = render(<KpiTile lastBucketPartial={false} tile={tile} />)
 
         expect(shownNumbers(container, `home-tile-${tile.key.replaceAll('_', '-')}`)).toEqual(shown)
     })
 
     it('toggles its chart from a button that shows whether the chart is open', () => {
         const onToggleChart = jest.fn()
-        const { container, rerender } = render(<KpiTile tile={tileOf({})} onToggleChart={onToggleChart} />)
+        const { container, rerender } = render(
+            <KpiTile lastBucketPartial={false} tile={tileOf({})} onToggleChart={onToggleChart} />
+        )
         const button = (): Element | null => container.querySelector('[data-attr="home-chart-cost-toggle"]')
 
         expect(button()?.getAttribute('aria-pressed')).toBe('false')
         fireEvent.click(button()!)
-        rerender(<KpiTile tile={tileOf({})} onToggleChart={onToggleChart} chartOpen />)
+        rerender(<KpiTile lastBucketPartial={false} tile={tileOf({})} onToggleChart={onToggleChart} chartOpen />)
 
         expect(onToggleChart).toHaveBeenCalledTimes(1)
         expect(button()?.getAttribute('aria-pressed')).toBe('true')
@@ -100,7 +104,11 @@ describe('KpiTile', () => {
 
     it('has no chart button when the tile is not set up', () => {
         const { container } = render(
-            <KpiTile tile={tileOf({ status: TraceMetricStatusApi.NotSetUp })} onToggleChart={() => {}} />
+            <KpiTile
+                lastBucketPartial={false}
+                tile={tileOf({ status: TraceMetricStatusApi.NotSetUp })}
+                onToggleChart={() => {}}
+            />
         )
 
         expect(container.querySelector('[data-attr="home-chart-cost-toggle"]')).toBeNull()
@@ -111,7 +119,7 @@ describe('KpiTile', () => {
         [TraceMetricChangeToneApi.Bad, 'LemonTag--danger'],
         [TraceMetricChangeToneApi.Neutral, 'LemonTag--muted'],
     ])('colors a %s change as %s', (changeTone, tagClass) => {
-        const { container } = render(<KpiTile tile={tileOf({ changeTone })} />)
+        const { container } = render(<KpiTile lastBucketPartial={false} tile={tileOf({ changeTone })} />)
 
         expect(container.querySelector('.LemonTag')?.classList).toContain(tagClass)
     })

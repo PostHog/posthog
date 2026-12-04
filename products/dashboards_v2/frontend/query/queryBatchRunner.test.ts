@@ -75,7 +75,7 @@ describe('createQueryBatchRunner', () => {
     it('sends the queries asked in one tick as one stream and settles each as its line arrives', async () => {
         const runQuery = createQueryBatchRunner(7)
         const first = runQuery(SQL)
-        const second = runQuery(TRENDS)
+        const second = runQuery({ ...TRENDS, time: undefined })
         void runQuery(LATENCY).catch(() => {})
         await flush()
 
@@ -86,7 +86,8 @@ describe('createQueryBatchRunner', () => {
             format: 'frames',
             queries: [
                 { target: { refId: '0', language: 'hogql', query: 'select 1 as total' }, time: TIME },
-                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' }, time: TIME },
+                // Without a time the query keeps its own saved range, so none is sent.
+                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' } },
                 {
                     target: { refId: '2', language: 'promql', query: LATENCY.query.query, legend: 'p95 {{service}}' },
                     time: TIME,
@@ -126,6 +127,23 @@ describe('createQueryBatchRunner', () => {
 
         streams[0].push(`${JSON.stringify({ i: 0, error: 'Query timed out' })}\n`)
         await expect(first).rejects.toThrow('Query timed out')
+    })
+
+    it("sends the compare filter as the target's compareFilter", async () => {
+        const runQuery = createQueryBatchRunner(7)
+        void runQuery(TRENDS).catch(() => {})
+        void runQuery({ ...TRENDS, filters: [{ id: 'compare', type: 'compare', config: {}, value: '-1w' }] }).catch(
+            () => {}
+        )
+        await flush()
+
+        expect(streams[0].body.queries.map((query: any) => JSON.parse(query.target.query))).toEqual([
+            { kind: 'TrendsQuery', series: [] },
+            {
+                query: { kind: 'TrendsQuery', series: [] },
+                filters: { compareFilter: { compare: true, compare_to: '-1w' } },
+            },
+        ])
     })
 
     it("sends a query that names another project to that project's endpoint, in its own stream", async () => {
@@ -367,16 +385,6 @@ describe('createQueryBatchRunner', () => {
         await flush()
 
         expect(streams.map((stream) => stream.body.queries.length)).toEqual([500, 500, 100])
-    })
-
-    it('sends two charts as one stream', async () => {
-        const runQuery = createQueryBatchRunner(7)
-        void runQuery(SQL).catch(() => {})
-        void runQuery(TRENDS).catch(() => {})
-        await flush()
-
-        expect(streams).toHaveLength(1)
-        expect(streams[0].body.queries).toHaveLength(2)
     })
 
     it('asks once more for a query answered busy, a second after the stream ends, even when another stream is free', async () => {

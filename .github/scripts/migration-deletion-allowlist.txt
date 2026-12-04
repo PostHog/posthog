@@ -15,3 +15,7 @@
 # agent_platform product database, which is destroyed wholesale rather than
 # migrated down, so there is no table left behind and no fresh-DB divergence.
 products/agent_platform/backend/migrations/
+
+# products/replay moved to products/session_replay byte-for-byte; the Django app label stays
+# `replay`, so every migration keeps its name and recorded history.
+products/replay/backend/migrations/

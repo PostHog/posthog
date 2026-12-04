@@ -3,7 +3,7 @@ from temporalio import activity
 from products.replay_vision.backend.capacity import count_in_flight_rows, in_flight_headroom
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import advance_scanner_watermark
 from products.replay_vision.backend.temporal.activities.check_scanner_budget import check_scanner_budget
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
@@ -106,9 +106,9 @@ def _claim_dispatch_slots(
     fast = found.candidates[:admitted]
     deep = found.deep_candidates[: admitted - len(fast)]
     priming = found.priming_candidates[: admitted - len(fast) - len(deep)]
-    if found.priming_candidates and not priming:
-        # The candidate query marked priming done, so re-arm it when the claim refused every priming candidate.
-        ReplayScanner.objects.filter(pk=inputs.scanner_id).update(primed_at=None)
+    if len(priming) < len(found.priming_candidates):
+        # The candidate query marked priming done, so re-arm it when the claim refused any priming candidate.
+        ReplayScannerSweepState.objects.unscoped().filter(pk=inputs.scanner_id).update(primed_at=None)
     if admitted == 0:
         return None
 
