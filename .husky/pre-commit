@@ -18,6 +18,8 @@ fi
 
 # Auto-invoked formatter/linter calls during commit are not explicit user
 # commands -- skip telemetry so the dashboard reflects intentional usage only.
+# The developer's own value is kept for hoglint's `hoglint_run` event, which is no command event.
+hoglint_telemetry_opt_out="${POSTHOG_TELEMETRY_OPT_OUT:-}"
 export POSTHOG_TELEMETRY_OPT_OUT=1
 
 # Fixture-provenance warning. Runs here rather than as a lint-staged task because
@@ -66,7 +68,8 @@ fi
 # script decides from the staged diff: a finding blocks only on a line this commit adds or edits,
 # and CI's `hoglint compare` judges the rest. stderr goes to its own file, so that
 # no stray line ends up inside the report the script reads. The script prints its `hoglint explain`
-# hints with the command the hook ran, because the venv fallback is not on PATH.
+# hints with the command the hook ran, because the venv fallback is not on PATH. The script also
+# sends one `hoglint_run` event through hogli's telemetry, from a detached process.
 hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
 hoglint_command=hoglint
 if [ -z "$hoglint_bin" ] && [ -x .flox/cache/venv/bin/hoglint ]; then
@@ -80,11 +83,13 @@ else
     hoglint_out="$(mktemp)"
     hoglint_err="$(mktemp)"
     hoglint_status=0
-    "$hoglint_bin" check --index --all > "$hoglint_out" 2> "$hoglint_err" || hoglint_status=$?
     hoglint_python="$(dirname "$hoglint_bin")/python"
     [ -x "$hoglint_python" ] || hoglint_python=python3
+    # The run's duration for hogli's telemetry. POSIX sh has no millisecond clock, and macOS `date` has no %N.
+    hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
+    "$hoglint_bin" check --index --all > "$hoglint_out" 2> "$hoglint_err" || hoglint_status=$?
     hoglint_filter=0
-    "$hoglint_python" .github/scripts/hoglint_shadow.py "$hoglint_out" --stderr "$hoglint_err" --status "$hoglint_status" --hook --hoglint "$hoglint_command" || hoglint_filter=$?
+    "$hoglint_python" .github/scripts/hoglint_shadow.py "$hoglint_out" --stderr "$hoglint_err" --status "$hoglint_status" --hook --hoglint "$hoglint_command" --started-ns "$hoglint_started_ns" --telemetry-opt-out "$hoglint_telemetry_opt_out" || hoglint_filter=$?
     rm -f "$hoglint_out" "$hoglint_err"
     case "$hoglint_filter" in
         0) ;;

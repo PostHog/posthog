@@ -446,6 +446,10 @@ def _parse_chart_date(label: Any, end: date) -> date:
         return date.fromisoformat(label)
     except ValueError:
         pass
+    try:
+        return datetime.strptime(label, "%b %d, %Y").date()
+    except ValueError:
+        pass
     # The retention chart labels its dates as "Aug 14", with no year. Every date in the window is
     # on or before `end`, and the window is shorter than a year, so the year is the latest one
     # that does not put the date after `end`.
@@ -551,14 +555,20 @@ def _get_composition_rows(
     session = make_tracked_session()
 
     for prop in COMPOSITION_PROPERTIES:
-        data = _fetch_chart(
-            session,
-            host,
-            headers,
-            config,
-            logger,
-            params={**window.params, "p": prop},
-        )
+        try:
+            data = _fetch_chart(
+                session,
+                host,
+                headers,
+                config,
+                logger,
+                params={**window.params, "p": prop},
+            )
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 400:
+                logger.warning(f"Amplitude {config.name}: skipping p={prop} (Amplitude returned 400)")
+                continue
+            raise
         series = data.get("series")
         counts = series[0] if isinstance(series, list) and series and isinstance(series[0], list) else []
         x_values = data.get("xValues")

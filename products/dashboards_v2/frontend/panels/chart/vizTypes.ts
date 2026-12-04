@@ -60,6 +60,8 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
     ChartStates<Options> & {
         /** Draws a query result that has rows. Loading, errors and empty results come from `ChartStates`. */
         Component: ComponentType<VizProps<Options>>
+        /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
+        sampleFrames?: DataFrame[]
     }
 
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */
