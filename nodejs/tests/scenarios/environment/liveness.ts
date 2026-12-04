@@ -17,19 +17,25 @@ async function answersAlive(healthUrl: string, timeoutMs: number): Promise<boole
 }
 
 // Probes one started role the way the kubelet does, and calls kill once its answers failed `failures` times in a row.
-export function watchLiveness(healthUrl: string, liveness: Liveness, kill: () => void): { stop(): void } {
+export function watchLiveness(
+    healthUrl: string,
+    liveness: Liveness,
+    kill: () => void,
+    answers: (healthUrl: string, timeoutMs: number) => Promise<boolean> = answersAlive
+): { stop(): void } {
     const stopped = new AbortController()
     const watching = async (): Promise<void> => {
         await pause(durationMs(liveness.initialDelay), stopped.signal)
         let failedInARow = 0
         while (!stopped.signal.aborted) {
-            const alive = await answersAlive(healthUrl, durationMs(liveness.timeout))
+            const startedAt = performance.now()
+            const alive = await answers(healthUrl, durationMs(liveness.timeout))
             failedInARow = alive ? 0 : failedInARow + 1
             if (failedInARow >= liveness.failures && !stopped.signal.aborted) {
                 kill()
                 return
             }
-            await pause(durationMs(liveness.period), stopped.signal)
+            await pause(Math.max(0, durationMs(liveness.period) - (performance.now() - startedAt)), stopped.signal)
         }
     }
     void watching()

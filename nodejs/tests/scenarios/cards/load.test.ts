@@ -124,6 +124,12 @@ describe('load', () => {
         ],
         ['a blank reason the card runs unpaired', { ...card, unpaired: ' ' }, undefined, 'unpaired: '],
         [
+            'a liveness probe with no timeout',
+            { ...card, liveness: { period: '10s', timeout: '0s', failures: 3 } },
+            undefined,
+            'liveness.timeout: at least 1s, as the kubelet requires',
+        ],
+        [
             'an unknown traffic kind',
             { ...card, drive: { ...card.drive, traffic: [{ name: 'event_sms' }] } },
             undefined,

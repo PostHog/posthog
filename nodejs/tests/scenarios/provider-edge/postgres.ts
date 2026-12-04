@@ -48,7 +48,11 @@ export const NO_PG_FAULTS: PgFaults = {
 export type HeldThrottle = { throttle: ReadThrottle; heldBack(): void }
 
 // The answers the proxy holds back for a moment: one wait in milliseconds per chunk the server sends.
-type Shaper = (bytes: number) => number
+type Shaper = { waitMs(bytes: number): number; holding(): boolean }
+
+const UNSHAPED: Shaper = { waitMs: () => 0, holding: () => false }
+
+const HOLD_RECHECK_MS = 1000
 
 export type PgProxy = { url: string; close(): Promise<void> }
 
@@ -166,9 +170,12 @@ function committed(replies: Buffer[]): boolean {
 const insertedRows = (reply: Buffer): boolean =>
     reply[0] === COMMAND_COMPLETE && ROWS_INSERTED.test(reply.toString('latin1', TYPED_HEADER_BYTES))
 
-function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void, shape: Shaper = () => 0): void {
+function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void, shape: Shaper = UNSHAPED): void {
     let delivered = Promise.resolve()
     let waiting = 0
+    const gone = new AbortController()
+    to.once('end', () => gone.abort())
+    to.once('close', () => gone.abort())
     const pass = (chunk: Buffer): void => {
         try {
             frames(chunk)
@@ -188,7 +195,7 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
         delivered = delivered.then(then)
     }
     from.on('data', (chunk: Buffer) => {
-        const waitMs = shape(chunk.length)
+        const waitMs = shape.waitMs(chunk.length)
         if (waitMs === 0 && waiting === 0) {
             pass(chunk)
             return
@@ -198,11 +205,15 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
         const dueAt = performance.now() + waitMs
         after(async () => {
             // A timer counts from the time its event loop iteration started, so on a busy loop it fires early.
-            while (performance.now() < dueAt) {
-                await sleep(dueAt - performance.now())
+            while (performance.now() < dueAt && shape.holding() && !gone.signal.aborted) {
+                await sleep(Math.min(dueAt - performance.now(), HOLD_RECHECK_MS), undefined, {
+                    signal: gone.signal,
+                }).catch(() => undefined)
             }
             waiting -= 1
-            pass(chunk)
+            if (!gone.signal.aborted) {
+                pass(chunk)
+            }
         })
     })
     // Both sockets stay half open, so a side that finished writing still receives what the other sends it.
@@ -214,20 +225,22 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
 // One link carries every connection of a proxy, so the throttle's rate holds across all of them.
 function shaperOf(throttle: () => HeldThrottle | undefined): Shaper {
     let linkFreeAt = 0
-    return (bytes) => {
+    const waitMs = (bytes: number): number => {
         const held = throttle()
         if (held === undefined) {
+            linkFreeAt = 0
             return 0
         }
         const { bytesPerSecond, latencyMs } = held.throttle
         const now = Date.now()
         linkFreeAt = Math.max(linkFreeAt, now) + (bytes / bytesPerSecond) * 1000
-        const waitMs = Math.ceil(linkFreeAt - now) + latencyMs
-        if (waitMs > 0) {
+        const wait = Math.ceil(linkFreeAt - now) + latencyMs
+        if (wait > 0) {
             held.heldBack()
         }
-        return waitMs
+        return wait
     }
+    return { waitMs, holding: () => throttle() !== undefined }
 }
 
 function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape: Shaper): void {
@@ -321,7 +334,10 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
     )
     relay(client, server, fromClient)
     // A pooler answers a login itself, so only the answers after the first ReadyForQuery cross the throttled link.
-    relay(server, client, fromServer, (bytes) => (ready ? shape(bytes) : 0))
+    relay(server, client, fromServer, {
+        waitMs: (bytes) => (ready ? shape.waitMs(bytes) : 0),
+        holding: () => shape.holding(),
+    })
 }
 
 export async function startPgProxy(

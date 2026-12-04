@@ -437,13 +437,26 @@ describe('the edge in front of the main read database', () => {
         }
     })
 
-    test('holds every answer back by the latency', async () => {
-        throttle({ bytesPerSecond: 10 ** 9, latency: '400ms' })
+    test('holds an answer back for the latency, and lets it pass once the throttle is released', async () => {
+        const held = throttle({ bytesPerSecond: 10 ** 9, latency: '60m' })
+        let answered = false
+        const query = reader.query('SELECT 1').then(() => {
+            answered = true
+        })
 
-        const startedAt = performance.now()
-        await reader.query('SELECT 1')
+        expect(await held.observed()).toBe(true)
+        expect(answered).toBe(false)
+        await held.release()
+        await query
+    })
 
-        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(400)
+    test('stops observing a throttle once it is released, though no read reached it', async () => {
+        const held = throttle({ bytesPerSecond: 10 ** 9 })
+        const observed = held.observed()
+
+        await held.release()
+
+        expect(await observed).toBe(false)
     })
 
     test('lets a client log in unthrottled, as a pooler answers a login itself', async () => {

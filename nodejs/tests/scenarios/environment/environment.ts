@@ -366,19 +366,18 @@ export function createEnvironment({
         const reader = direct.find(({ role }) => role === READS_THROUGH_EDGE)
         const specs =
             cyclotronThroughEdge || readerThroughEdge
-                ? roleSpecs(
-                      env,
-                      edge,
-                      secrets,
-                      stateDir,
-                      settings,
-                      sesRateLimiterValkey,
-                      replicas,
-                      cyclotronThroughEdge
+                ? roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas, {
+                      cyclotron: cyclotronThroughEdge
                           ? { urls: await proxiesOf(edge.pgProxyOf, direct), fallback: STACK.cyclotronNodeUrl }
                           : undefined,
-                      readerThroughEdge && reader ? await edge.pgReaderOf(readUrlOf(reader)) : undefined
-                  )
+                      reader:
+                          readerThroughEdge && reader
+                              ? {
+                                    proxy: await edge.pgReaderOf(readUrlOf(reader)),
+                                    upstream: readUrlOf(reader),
+                                }
+                              : undefined,
+                  })
                 : direct
         running = specs
         launched = specs

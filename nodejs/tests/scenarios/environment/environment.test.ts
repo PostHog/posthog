@@ -428,8 +428,10 @@ describe('scenario environment', () => {
                 undefined,
                 {},
                 {
-                    urls: { [cyclotron]: 'postgres://posthog:posthog@127.0.0.1:7001/cyclotron_node' },
-                    fallback: cyclotron,
+                    cyclotron: {
+                        urls: { [cyclotron]: 'postgres://posthog:posthog@127.0.0.1:7001/cyclotron_node' },
+                        fallback: cyclotron,
+                    },
                 }
             )
 
@@ -590,7 +592,7 @@ describe('scenario environment', () => {
             return {
                 direct,
                 through: (proxies: Record<string, string>) =>
-                    roleSpecs(...args, { urls: proxies, fallback: POOLERS[0] }),
+                    roleSpecs(...args, { cyclotron: { urls: proxies, fallback: POOLERS[0] } }),
             }
         }
 
@@ -609,13 +611,27 @@ describe('scenario environment', () => {
             }
         )
 
-        it("sends only the events consumer's reads through the edge's read proxy", () => {
+        it("sends only the events consumer's reads through the edge's read proxy, while the runner reads the database behind it", () => {
             const reader = 'postgres://a@127.0.0.1:7001/reader-proxy'
-            const specs = roleSpecs(base, EDGE, secretsOf({}), STATE_DIR, {}, undefined, {}, undefined, reader)
+            const upstream = 'postgres://a@127.0.0.1:5433/posthog'
+            const specs = roleSpecs(
+                base,
+                EDGE,
+                secretsOf({}),
+                STATE_DIR,
+                {},
+                undefined,
+                {},
+                {
+                    reader: { proxy: reader, upstream },
+                }
+            )
+            const consumer = specs.find(({ role }) => role === 'cdp-processed-events')!
 
             expect(specs.filter(({ env }) => env.DATABASE_READONLY_URL === reader).map(({ role }) => role)).toEqual([
                 'cdp-processed-events',
             ])
+            expect(postgresServersOf(consumer, upstream)).not.toContain(reader)
         })
 
         it('refuses to route a role to a database the edge has no proxy for', () => {

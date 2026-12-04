@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'timers/promises'
 import { EmailTrackingCodeSigner } from '~/cdp/services/messaging/helpers/tracking-code'
 import { parseJSON } from '~/common/utils/json-parse'
 
+import { durationMs } from '../duration'
 import { createCertificates } from './certificates'
 import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, isReadThrottle, ruleOf } from './faults'
 import {
@@ -90,15 +91,21 @@ async function appliedBefore(
 
 // A throttle shapes reads that a role makes on its own schedule, so it counts as observed anywhere in its hold.
 export const observedWithinMsOf = (rule: FaultRule): number =>
-    isReadThrottle(rule.answer) ? Infinity : FAULT_OBSERVED_WITHIN_MS
+    isReadThrottle(rule.answer) ? (rule.for === undefined ? Infinity : durationMs(rule.for)) : FAULT_OBSERVED_WITHIN_MS
 
 export function holdOf(fault: HeldFault, observedWithinMs = FAULT_OBSERVED_WITHIN_MS): FaultHold {
+    const released = new AbortController()
     return {
-        observed: async (holdEnds) =>
-            !holdEnds?.aborted && (await appliedBefore(fault, holdEnds, Date.now() + observedWithinMs)),
+        observed: async (holdEnds) => {
+            const ends = holdEnds ? AbortSignal.any([holdEnds, released.signal]) : released.signal
+            return !ends.aborted && (await appliedBefore(fault, ends, Date.now() + observedWithinMs))
+        },
         accepted: (until) => appliedBefore(fault, until, Infinity),
         hits: () => fault.hits?.() ?? Promise.resolve([]),
-        release: () => fault.remove(),
+        release: () => {
+            released.abort()
+            return fault.remove()
+        },
     }
 }
 
