@@ -973,7 +973,7 @@ tools:
             first. Each window has the flag config before and after the edit. Judge the windows it returns, and leave
             the rest for a later run.
         feature_flag: flag-rollback-windows
-    flag-windows-record-verdict:
+    flag-windows-verdict-create:
         operation: flag_windows_record_verdict_create
         enabled: true
         annotations:

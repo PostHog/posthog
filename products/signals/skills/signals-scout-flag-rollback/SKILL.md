@@ -44,9 +44,9 @@ On every run, whatever `triggered_by` says:
 
 1. Call `flag-windows-list`. It returns at most 5 suspicious windows, oldest first. When it returns none, end the run: there is nothing to judge.
 2. Judge each window in order, as "Judging a window" describes.
-3. Call `flag-windows-record-verdict` for a window as soon as its verdict is ready, before you start the next one. A run has about 15 minutes, and a verdict that you don't record is lost. A window you don't reach stays suspicious for the next run.
+3. Call `flag-windows-verdict-create` for a window as soon as its verdict is ready, before you start the next one. A run has about 15 minutes, and a verdict that you don't record is lost. A window you don't reach stays suspicious for the next run.
 
-A window takes a verdict once. When `flag-windows-record-verdict` answers 409, another run judged it, so move on.
+A window takes a verdict once. When `flag-windows-verdict-create` answers 409, another run judged it, so move on.
 
 ## Judging a window
 

@@ -60704,7 +60704,7 @@ export namespace Schemas {
     }
 
     export interface FlagWindow {
-      /** The window ID, to pass to `scout-flag-window-record-verdict`. */
+      /** The window ID, to pass to `flag-windows-verdict-create`. */
       id: string;
       /** The ID of the feature flag. */
       flag_id: number;

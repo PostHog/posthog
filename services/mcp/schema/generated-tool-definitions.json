@@ -9135,7 +9135,7 @@
         },
         "feature_flag": "flag-rollback-windows"
     },
-    "flag-windows-record-verdict": {
+    "flag-windows-verdict-create": {
         "description": "Record whether the edit of a suspicious flag window explains its errors, and whether turning the edit back is safe for the code it gates. Record each verdict as soon as it is ready. Only the flag rollback scout can call it.",
         "category": "Feature flags",
         "feature": "flags",
