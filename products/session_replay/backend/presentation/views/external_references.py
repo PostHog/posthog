@@ -2,14 +2,18 @@ from typing import Any
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_serializer
 from rest_framework import serializers, status, viewsets
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.integrations import IntegrationKind
+from posthog.integrations import IntegrationKind, IntegrationRecord
 from posthog.integrations.fields import IntegrationReferenceField
+from posthog.permissions import is_service_auth, request_subject
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.facade import api, contracts
 
 
@@ -66,6 +70,8 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
         responses={
             201: OpenApiResponse(response=SessionRecordingExternalReferenceSerializer),
             400: OpenApiResponse(description="The integration or the tracker refused the issue."),
+            403: OpenApiResponse(description="The caller may not view the recording or use the integration."),
+            404: OpenApiResponse(description="This project has no recording with that session id."),
         },
     )
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -74,13 +80,34 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
         )
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
+        session_id: str = data["session_recording_id"]
+        integration: IntegrationRecord = data["integration_id"]
+        self._check_access(request, session_id, integration)
         try:
             reference = api.create_external_reference(
                 team_id=self.team_id,
-                session_id=data["session_recording_id"],
-                integration_id=data["integration_id"].id,
+                session_id=session_id,
+                integration_id=integration.id,
                 config=data["config"],
             )
         except contracts.ExternalReferenceRejectedError as rejected:
             raise ValidationError(str(rejected))
         return Response(SessionRecordingExternalReferenceSerializer(reference).data, status=status.HTTP_201_CREATED)
+
+    def _check_access(self, request: Request, session_id: str, integration: IntegrationRecord) -> None:
+        # Project access says nothing about one recording or one integration, and a member can be denied either.
+        if not api.recording_access_satisfied(self.team_id, session_id, None, "viewer"):
+            raise PermissionDenied("You do not have access to this recording.")
+        resource = Resource(
+            type=ResourceType.INTEGRATION,
+            id=str(integration.id),
+            project_id=integration.team_id,
+            created_by_id=integration.created_by_id,
+        )
+        if not is_service_auth(request) and not authorization.check(
+            resource=resource, action=Action.VIEW, subject=request_subject(request)
+        ):
+            raise PermissionDenied("You do not have access to this integration.")
+        # Session ids are unique across projects, so linking one this project never recorded would claim its row.
+        if not api.batch_session_exists(self.team, [session_id]).get(session_id, False):
+            raise NotFound("Recording not found.")
