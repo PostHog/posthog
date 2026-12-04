@@ -27,7 +27,7 @@ from products.feature_flags.backend.flag_windows.query import ConditionMatch
 from products.feature_flags.backend.flag_windows.scoring import SCORE_BUDGET, SETTLE, score_team
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
-from products.feature_flags.backend.flag_windows.window_data import WindowData
+from products.feature_flags.backend.flag_windows.window_data import WindowData, start_of_hour
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
 from products.feature_flags.backend.temporal.flag_windows.types import TickFlagWindowsInputs, TickTeamFlagWindowsInputs
@@ -278,10 +278,13 @@ class TestScoreTeam(_FlagEdits):
         assert (score.failed, window.state, window.scored_until) == (1, "open", None)
         assert self._window().scored_until == EDITED_AT + 13 * HOUR
 
-    def test_a_window_whose_queries_run_out_of_time_leaves_the_other_windows_of_its_chunk(self) -> None:
+    @parameterized.expand([("in_its_chunk", timedelta(minutes=90)), ("on_a_later_day", timedelta(days=1))])
+    def test_a_window_whose_queries_run_out_of_time_leaves_the_other_windows(
+        self, _name: str, later: timedelta
+    ) -> None:
         other = self._flag(10, key="new-search")
-        self._edit(other, 10, 25, EDITED_AT + timedelta(minutes=90))
-        tick_team(self.team.pk, EDITED_AT + 2 * HOUR)
+        self._edit(other, 10, 25, EDITED_AT + later)
+        tick_team(self.team.pk, EDITED_AT + later + HOUR)
         slow = str(
             FlagObservationWindow.objects.for_team(self.team.pk).get(feature_flag_id=self.flag.pk).activity_log_id
         )
@@ -291,14 +294,15 @@ class TestScoreTeam(_FlagEdits):
                 raise ClickHouseQueryTimeOut("timeout")
             return {edit.id: _window_data(0) for edit in edits}
 
+        now = SCORED_AT + later
         with patch("products.feature_flags.backend.flag_windows.scoring.read_window_data", side_effect=read):
-            score_team(self.team.pk, SCORED_AT)
+            score = score_team(self.team.pk, now)
 
         scored = {
             window.feature_flag_id: window.scored_until
             for window in FlagObservationWindow.objects.for_team(self.team.pk)
         }
-        assert scored == {self.flag.pk: None, other.pk: EDITED_AT + 13 * HOUR}
+        assert (score.failed, scored) == (1, {self.flag.pk: None, other.pk: start_of_hour(now - SETTLE)})
 
     def test_starts_no_query_after_its_budget(self) -> None:
         clock = [0.0]
