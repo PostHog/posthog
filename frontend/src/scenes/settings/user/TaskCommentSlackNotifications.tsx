@@ -24,7 +24,7 @@ export function TaskCommentSlackNotifications(): JSX.Element {
 
     const handleChange = (next: boolean): void => {
         if (user?.notification_settings) {
-            updateUser({ notification_settings: { ...user.notification_settings, [SETTING]: next } })
+            updateUser({ notification_settings: { [SETTING]: next } })
         }
     }
 

@@ -21,5 +21,7 @@ export const APPROVALS_TOOLTIP = 'These switches apply to approval emails from a
 export const SECURITY_ALERTS_DESCRIPTION =
     'Account security notifications including password changes, 2FA, login activity, and personal API key exposure. These notifications cannot be disabled.'
 
+export const WORKFLOW_FAILURES_MUTE_CAP_REASON = 'You can turn off workflow failure emails for at most 1,000 projects.'
+
 export const WORKFLOW_FAILURES_DESCRIPTION =
     'A daily email that lists the failing workflows you manage. Uncheck a project to stop its email.'

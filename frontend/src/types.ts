@@ -419,6 +419,14 @@ export type OnboardingSkippedReason =
     | 'device_login'
     | null
 
+/**
+ * The body of a user PATCH. The server merges `notification_settings` key by key, so a save sends only the keys
+ * it changes: a full copy of the map would also resend values another save has already changed.
+ */
+export type UserUpdateType = Omit<Partial<UserType>, 'notification_settings'> & {
+    notification_settings?: Partial<NotificationSettings>
+}
+
 /** Full User model. */
 export interface UserType extends UserBaseType {
     date_joined: string

@@ -7,7 +7,7 @@ import { wordPluralize } from 'lib/utils/strings'
 import { projectLogic } from 'scenes/projectLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { GroupType, GroupTypeIndex, UserType } from '~/types'
+import { GroupType, GroupTypeIndex, UserType, UserUpdateType } from '~/types'
 
 import {
     groupsTypesCreateDetailDashboardUpdate,
@@ -66,14 +66,14 @@ export interface groupsModelActions {
             | {
                   failureCallback: (() => void) | undefined
                   successCallback: (() => void) | undefined
-                  user: Partial<UserType>
+                  user: UserUpdateType
               }
             | undefined
     ) => {
         payload?: {
             failureCallback: (() => void) | undefined
             successCallback: (() => void) | undefined
-            user: Partial<UserType>
+            user: UserUpdateType
         }
         user: UserType
     } // userLogic

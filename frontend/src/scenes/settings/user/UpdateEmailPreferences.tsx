@@ -31,6 +31,7 @@ import {
     SECURITY_ALERTS_DESCRIPTION,
     WA_DIGEST_AUTO_PICK_NOTICE,
     WORKFLOW_FAILURES_DESCRIPTION,
+    WORKFLOW_FAILURES_MUTE_CAP_REASON,
 } from './emailPreferencesCopy'
 import { NotificationCard } from './NotificationCard'
 import { PIPELINE_KIND_LABELS, pipelineNotificationsLogic } from './pipelineNotificationsLogic'
@@ -65,6 +66,9 @@ enum NotificationBlock {
 }
 
 const NOTIFICATION_BLOCK_ORDER = Object.values(NotificationBlock)
+
+// Keep in sync with MAX_MESSAGING_FAILURE_PROJECTS in posthog/api/notification_settings.py, which rejects a save over it.
+const MAX_WORKFLOW_FAILURE_MUTES = 1000
 
 type BooleanNotificationSettings = Omit<
     NotificationSettings,
@@ -102,6 +106,7 @@ function ProjectDigestSelector({
     onToggleAllTeams,
     hint,
     projectsOnly = false,
+    disableAllDisabledReason,
 }: {
     keyPrefix: string
     dataAttrPrefix: string
@@ -113,8 +118,8 @@ function ProjectDigestSelector({
     onToggleTeam: (teamId: number, enabled: boolean) => void
     onToggleAllTeams: (teamIds: number[], enabled: boolean) => void
     hint?: string
-    /** True when the setting keys on the project, so the organization's visible projects are listed, not its environments. */
     projectsOnly?: boolean
+    disableAllDisabledReason?: string
 }): JSX.Element {
     const { user, userLoading } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -145,6 +150,7 @@ function ProjectDigestSelector({
                 onEnableAll={() => onToggleAllTeams(ownTeamIds, true)}
                 onDisableAll={() => onToggleAllTeams(ownTeamIds, false)}
                 bulkDisabledReason={ownTeamIds.length === 0 ? LOCKED_BY_ORGANIZATION : undefined}
+                disableAllDisabledReason={disableAllDisabledReason}
             />
         )
     }
@@ -178,7 +184,9 @@ function ProjectDigestSelector({
                                 size="xsmall"
                                 type="secondary"
                                 onClick={() => onToggleAllTeams(ownTeamIds, false)}
-                                disabledReason={ownTeamIds.length === 0 ? LOCKED_BY_ORGANIZATION : undefined}
+                                disabledReason={
+                                    ownTeamIds.length === 0 ? LOCKED_BY_ORGANIZATION : disableAllDisabledReason
+                                }
                             >
                                 Disable for all projects
                             </LemonButton>
@@ -457,6 +465,11 @@ export function UpdateEmailPreferences(): JSX.Element {
     )
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const messagingFailureNotices = useFeatureFlag('MESSAGING_FAILURE_NOTICES')
+    const workflowFailureMutes = user?.notification_settings.messaging_failures_disabled ?? {}
+    const workflowFailureMutesAfterDisableAll = new Set([
+        ...Object.keys(workflowFailureMutes).filter((projectId) => workflowFailureMutes[projectId]),
+        ...(currentOrganization?.projects ?? []).map((project) => String(project.id)),
+    ]).size
 
     const handleDataPipelineErrorThresholdChange = (value: number | undefined): void => {
         const numValue = value != null && !isNaN(value) ? value : 0
@@ -736,6 +749,11 @@ export function UpdateEmailPreferences(): JSX.Element {
                     isTeamDisabled={(teamId) => !!user?.notification_settings.messaging_failures_disabled?.[teamId]}
                     onToggleTeam={updateMessagingFailuresForTeam}
                     onToggleAllTeams={updateMessagingFailuresForAllTeams}
+                    disableAllDisabledReason={
+                        workflowFailureMutesAfterDisableAll > MAX_WORKFLOW_FAILURE_MUTES
+                            ? WORKFLOW_FAILURES_MUTE_CAP_REASON
+                            : undefined
+                    }
                 />
             </NotificationCard>
         ),
@@ -850,10 +868,7 @@ const SimpleSwitch = ({
     const handleChange = (newChecked: boolean): void => {
         user?.notification_settings &&
             updateUser({
-                notification_settings: {
-                    ...user?.notification_settings,
-                    [setting]: inverse ? !newChecked : newChecked,
-                },
+                notification_settings: { [setting]: inverse ? !newChecked : newChecked },
             })
     }
 

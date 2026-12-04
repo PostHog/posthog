@@ -8,6 +8,7 @@ export interface QuillNotificationBulkActions {
     onEnableAll: () => void
     onDisableAll: () => void
     disabledReason?: string
+    disableAllDisabledReason?: string
 }
 
 export function QuillNotificationSelector({
@@ -48,7 +49,7 @@ export function QuillNotificationSelector({
                         <Button
                             variant="outline"
                             onClick={bulkActions.onDisableAll}
-                            disabledReason={bulkActions.disabledReason}
+                            disabledReason={bulkActions.disabledReason ?? bulkActions.disableAllDisabledReason}
                         >
                             {bulkActions.disableLabel}
                         </Button>

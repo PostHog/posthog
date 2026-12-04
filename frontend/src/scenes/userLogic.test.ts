@@ -308,6 +308,31 @@ describe('userLogic', () => {
 
             expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: changed } }])
         })
+
+        it.each([
+            [
+                'error tracking',
+                () => userLogic.actions.updateETWeeklyDigestForAllTeams([3], true),
+                'error_tracking_weekly_digest_project_enabled',
+            ],
+            [
+                'web analytics',
+                () => userLogic.actions.updateWAWeeklyDigestForAllTeams([3], true),
+                'web_analytics_weekly_digest_project_enabled',
+            ],
+        ])(
+            'saving the %s digest before an unmute lands leaves the project unmuted',
+            async (_, toggleDigest, digestKey) => {
+                userLogic.actions.updateMessagingFailuresForTeam(3, true)
+                toggleDigest()
+                await expectLogic(userLogic).toFinishAllListeners()
+
+                expect(patched).toEqual([
+                    { notification_settings: { messaging_failures_disabled: { '3': false } } },
+                    { notification_settings: { [digestKey]: { '3': true } } },
+                ])
+            }
+        )
     })
 
     describe('updateUser failure handling', () => {
