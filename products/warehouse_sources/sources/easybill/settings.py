@@ -34,6 +34,7 @@ class EasybillEndpointConfig:
     incremental_param: Optional[str] = None
     # Set for child tables that are read once per row of a parent table.
     fanout: Optional[DependentEndpointConfig] = None
+    should_sync_default: bool = True
 
 
 # A customer deleted between the customer listing and its contacts request answers 404.
@@ -108,6 +109,8 @@ EASYBILL_ENDPOINTS: dict[str, EasybillEndpointConfig] = {
         table_name="customer_contacts",
         primary_keys=["customer_id", "id"],
         partition_key="created_at",
+        # One request per customer under a 10/min rate limit on PLUS plans, so users opt in.
+        should_sync_default=False,
         fanout=DependentEndpointConfig(
             parent_name="Customers",
             resolve_param="customer_id",
@@ -140,6 +143,10 @@ EASYBILL_ENDPOINTS: dict[str, EasybillEndpointConfig] = {
 }
 
 ENDPOINTS = tuple(EASYBILL_ENDPOINTS.keys())
+
+SHOULD_SYNC_DEFAULTS: dict[str, bool] = {
+    name: config.should_sync_default for name, config in EASYBILL_ENDPOINTS.items()
+}
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in EASYBILL_ENDPOINTS.items()
