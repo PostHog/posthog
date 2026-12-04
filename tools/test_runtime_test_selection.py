@@ -5,6 +5,7 @@ import sys
 import gzip
 import json
 import argparse
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from _pytest.pathlib import visit
 from parameterized import parameterized
 
-from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record
+from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record, write_record
 from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
 from tools.runtime_test_selection import (
     SUBPROCESS_TESTS,
@@ -25,6 +26,7 @@ from tools.runtime_test_selection import (
     SnobSelection,
     hybrid_tests,
     selection_output,
+    stamped_selection_output,
 )
 
 UNITS = [
@@ -255,6 +257,31 @@ def test_unread_file_output_follows_snob(
     assert output["runtime"]["used_snob"] is used_snob
 
 
+@pytest.mark.parametrize(
+    "source_commit, recorded_at",
+    [
+        pytest.param("0123abcd", "2026-01-02T03:04:05Z", id="stamped map"),
+        pytest.param(None, None, id="map from before the stamp"),
+    ],
+)
+def test_selection_output_carries_the_map_source(
+    tmp_path: Path, source_commit: str | None, recorded_at: str | None
+) -> None:
+    map_path = tmp_path / "map.json.gz"
+    write_record(
+        map_path,
+        units=UNITS,
+        global_units={1},
+        units_by_test_file={"posthog/test/test_report.py": {0}},
+        source_commit=source_commit,
+        recorded_at=recorded_at,
+    )
+    assert ("source_commit" in read_record(map_path)) is (source_commit is not None)
+    output = stamped_selection_output(RuntimeSelection(), None, map_path, RuntimeTestMap.load(map_path))
+    assert output["runtime"]["map_source_commit"] == source_commit
+    assert output["runtime"]["map_recorded_at"] == recorded_at
+
+
 @parameterized.expand(
     [
         (
@@ -316,7 +343,13 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
     durations.write_text(json.dumps({f"{test_file}::test_a": 1.0 for test_file in timed_files}))
     output = tmp_path / "map.json.gz"
     merge_command(
-        argparse.Namespace(input=str(records_dir), output=str(output), durations=str(durations), min_coverage=0.95)
+        argparse.Namespace(
+            input=str(records_dir),
+            output=str(output),
+            durations=str(durations),
+            min_coverage=0.95,
+            source_commit="0123abcd",
+        )
     )
     return output
 
@@ -331,6 +364,9 @@ def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
         "t2.py": {"a.py::f"},
     }
     assert {units[unit] for unit in merged["global"]} == {"b.py::g"}
+    test_map = RuntimeTestMap.load(tmp_path / "map.json.gz")
+    assert test_map.source_commit == "0123abcd"
+    assert test_map.recorded_at is not None and datetime.strptime(test_map.recorded_at, "%Y-%m-%dT%H:%M:%SZ")
 
 
 @pytest.mark.parametrize(

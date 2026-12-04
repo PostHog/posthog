@@ -39,6 +39,8 @@ export const MODES_WITHOUT_A_ROLE: Partial<Record<PluginServerMode, string>> = {
     [PluginServerMode.cdp_dlq_replay]: 'an operator runs it to drain the events dead-letter topic',
     [PluginServerMode.cdp_hogflow_scheduler]: 'no card runs a scheduled workflow',
     [PluginServerMode.cdp_intake_transactional_push]: 'no card sends a transactional push',
+    [PluginServerMode.cdp_api_transactional]:
+        'dedicated transactional API mode; scenarios still route sends through cdp-api until cutover',
 }
 
 // The role whose reads a card can route through the edge: the events consumer loads its workflows there.

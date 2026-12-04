@@ -31,6 +31,7 @@ class DixaEndpointConfig:
     # Stable creation-time field used for datetime partitioning (Unix ms).
     partition_key: Optional[str] = None
     fanout: Optional[DixaFanoutConfig] = None
+    channels: tuple[str, ...] = ()
     # Main-surface query param carrying the incremental watermark, when the
     # endpoint has a server-side time filter of its own.
     incremental_param: Optional[str] = None
@@ -58,6 +59,19 @@ CONVERSATION_FANOUT_INCREMENTAL_FIELDS: list[IncrementalField] = [
         "field_type": IncrementalFieldType.Integer,
     },
 ]
+
+# Dixa defaults to PstnPhone when the request omits the channel.
+DIXA_FLOW_CHANNELS = (
+    "WhatsApp",
+    "Voicemail",
+    "WidgetChat",
+    "FacebookMessenger",
+    "Email",
+    "ContactForm",
+    "Callback",
+    "PstnPhone",
+    "Messenger",
+)
 
 
 DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
@@ -94,6 +108,21 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         fanout=CONVERSATION_FANOUT,
         incremental_fields=CONVERSATION_FANOUT_INCREMENTAL_FIELDS,
     ),
+    "conversation_notes": DixaEndpointConfig(
+        name="conversation_notes",
+        path="/conversations/{}/notes",
+        surface="main",
+        primary_key=["conversation_id", "id"],
+        # Dixa does not specify whether adding a note changes the conversation's update time.
+        fanout=DixaFanoutConfig(parent="conversations", parent_id_field="id", child_key="conversation_id"),
+        datetime_fields=("createdAt",),
+    ),
+    "conversation_flows": DixaEndpointConfig(
+        name="conversation_flows",
+        path="/conversations/flows",
+        surface="main",
+        channels=DIXA_FLOW_CHANNELS,
+    ),
     "conversation_activity_log": DixaEndpointConfig(
         name="conversation_activity_log",
         path="/conversations/activitylog",
@@ -128,6 +157,12 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         name="tags",
         path="/tags",
         surface="main",
+    ),
+    "custom_attributes": DixaEndpointConfig(
+        name="custom_attributes",
+        path="/custom-attributes",
+        surface="main",
+        datetime_fields=("createdAt", "updatedAt"),
     ),
     "teams": DixaEndpointConfig(
         name="teams",

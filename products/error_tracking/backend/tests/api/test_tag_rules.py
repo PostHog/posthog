@@ -139,6 +139,31 @@ class TestIssueTagRuleAPI(APIBaseTest):
             (rule.id, ENTERPRISE_PLAN)
         ]
 
+    def test_a_filter_edit_of_a_decision_model_rule_is_refused_and_keeps_its_tags(self) -> None:
+        rule = ErrorTrackingIssueTagRule.objects.for_team(self.team.id).create(
+            team=self.team,
+            label="Card declined",
+            kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL,
+            question="Did the payment provider decline the card?",
+            filters={"type": "AND", "values": []},
+            bytecode=[],
+            order_key=0,
+        )
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+        ErrorTrackingIssueTag.objects.for_team(self.team.id).create(
+            team=self.team, issue=issue, key=rule.key, value=True, source="jev", question_version=1
+        )
+
+        edited = self.client.patch(self._url(str(rule.id)), data={"filters": ENTERPRISE_PLAN}, format="json")
+        renamed = self.client.patch(self._url(str(rule.id)), data={"label": "Declined card"}, format="json")
+
+        assert (edited.status_code, edited.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, "filters")
+        assert renamed.status_code == status.HTTP_204_NO_CONTENT
+        stored = ErrorTrackingIssueTagRule.objects.for_team(self.team.id).get(id=rule.id)
+        assert (stored.key, stored.version, stored.filters) == (rule.key, 1, {"type": "AND", "values": []})
+        assert stored.label == "Declined card"
+        assert ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(key=rule.key).exists()
+
     @parameterized.expand(
         [
             ("label", {"label": "Big customer"}, "Big customer", "", 1, DISABLED, True, []),

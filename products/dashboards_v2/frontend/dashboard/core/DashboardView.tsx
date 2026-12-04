@@ -16,6 +16,7 @@ import { useContainerWidth } from 'react-grid-layout'
 
 import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
+import { ChartHoverSync } from '@posthog/quill-charts'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
@@ -42,6 +43,7 @@ import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
+import { TileEditor } from '../../tiles/TileEditor'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
@@ -255,6 +257,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [editingTileId, showEditor] = useState<string | null>(null)
     const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
@@ -287,6 +290,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            showEditor,
             lockingFilters,
             showLockFilters,
             refresh: refresh.button,
@@ -362,7 +366,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
+    const syncTooltips = props.dashboard.hoverTooltips === 'all'
+    const panelHost = useMemo(
+        () => ({ refresh: refresh.count, timing, timezone, syncTooltips }),
+        [refresh.count, timing, timezone, syncTooltips]
+    )
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
@@ -507,14 +515,16 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 fallback={<DashboardFailed history={history} />}
                                             >
                                                 {mounted && width > 0 && (
-                                                    <DashboardTileGrid
-                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                        gridId={activeTab.id}
-                                                        tiles={tiles}
-                                                        cols={GRID.columns}
-                                                        width={width}
-                                                        editable={isAbleTo('placeTiles')}
-                                                    />
+                                                    <ChartHoverSync enabled={syncTooltips}>
+                                                        <DashboardTileGrid
+                                                            key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                            gridId={activeTab.id}
+                                                            tiles={tiles}
+                                                            cols={GRID.columns}
+                                                            width={width}
+                                                            editable={isAbleTo('placeTiles')}
+                                                        />
+                                                    </ChartHoverSync>
                                                 )}
                                                 {activeTab.tiles.length === 0 && (
                                                     <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
@@ -523,6 +533,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         </div>
                                     </div>
                                     <TileSlideshow />
+                                    <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
                                     <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>
