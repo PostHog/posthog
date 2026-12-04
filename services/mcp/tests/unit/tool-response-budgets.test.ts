@@ -818,38 +818,44 @@ describe('tool response budgets', () => {
             }
         )
 
+        async function execLogs(
+            response: Record<string, unknown>,
+            format: 'json' | 'toon',
+            maxTokens: number,
+            customColumns: string[] = []
+        ): Promise<ReturnType<typeof capLogs>> {
+            const definition = getToolDefinition('query-logs')
+            const queryLogsDefinition = {
+                title: definition.title,
+                description: definition.description,
+                scopes: definition.required_scopes ?? [],
+                annotations: definition.annotations,
+            }
+            const context = createMockContext(response)
+            const exec = createExecTool(
+                [{ ...tool, ...queryLogsDefinition }],
+                context,
+                '',
+                '',
+                undefined,
+                undefined,
+                [],
+                { toolResultTokenLimit: maxTokens }
+            )
+            const args = { query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' }, customColumns } }
+
+            const text = (await exec.handler(context, {
+                command: `call ${format === 'json' ? '--json ' : ''}query-logs ${JSON.stringify(args)}`,
+            })) as string
+            expect(byteLength(text)).toBeLessThanOrEqual(maxResponseBytes(maxTokens))
+            return (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
+        }
+
         it.each(['json', 'toon'] as const)(
             'a capped exec call keeps each row with its full resource (%s)',
             async (format) => {
-                const definition = getToolDefinition('query-logs')
-                const queryLogsDefinition = {
-                    title: definition.title,
-                    description: definition.description,
-                    scopes: definition.required_scopes ?? [],
-                    annotations: definition.annotations,
-                }
-                const response = createLogsQueryResponse(POD_COUNT)
-                const context = createMockContext(response)
-                const exec = createExecTool(
-                    [{ ...tool, ...queryLogsDefinition }],
-                    context,
-                    '',
-                    '',
-                    undefined,
-                    undefined,
-                    [],
-                    {
-                        toolResultTokenLimit: 4_000,
-                    }
-                )
-                const args = { query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' } } }
+                const capped = await execLogs(createLogsQueryResponse(POD_COUNT), format, 4_000)
 
-                const text = (await exec.handler(context, {
-                    command: `call ${format === 'json' ? '--json ' : ''}query-logs ${JSON.stringify(args)}`,
-                })) as string
-                const capped = (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
-
-                expect(byteLength(text)).toBeLessThanOrEqual(maxResponseBytes(4_000))
                 expect(capped.results.length).toBeGreaterThan(0)
                 expect(capped.results.length).toBeLessThan(LOG_ROW_COUNT)
                 for (const row of capped.results) {
@@ -922,16 +928,46 @@ describe('tool response budgets', () => {
             }
         })
 
-        it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
-            const response = createLogsQueryResponse(POD_COUNT)
-            const { fingerprint, ...resource } = giveRowsNewResource(response, 300)
-            const expressions = addCustomColumns(response, 400)
+        it.each([
+            { customColumnWidth: 300, longBody: false, format: 'json', via: 'cap' },
+            { customColumnWidth: 305, longBody: false, format: 'json', via: 'cap' },
+            { customColumnWidth: 400, longBody: false, format: 'json', via: 'cap' },
+            { customColumnWidth: 300, longBody: false, format: 'toon', via: 'cap' },
+            { customColumnWidth: 305, longBody: false, format: 'toon', via: 'cap' },
+            { customColumnWidth: 305, longBody: true, format: 'json', via: 'cap' },
+            { customColumnWidth: 305, longBody: false, format: 'json', via: 'exec' },
+            { customColumnWidth: 305, longBody: false, format: 'toon', via: 'exec' },
+        ] as const)(
+            'keeps the identifying fields, fingerprint and full resource of a first row with $customColumnWidth-byte custom columns (long body: $longBody, $via, $format)',
+            async ({ customColumnWidth, longBody, format, via }) => {
+                const response = createLogsQueryResponse(POD_COUNT)
+                const { fingerprint, ...resource } = giveRowsNewResource(response, 300)
+                const expressions = addCustomColumns(response, customColumnWidth)
+                const sent = (response.results as Record<string, any>[])[0]!
+                if (longBody) {
+                    sent.body = 'Error: widget 0 could not be rendered\n'.repeat(1_000)
+                }
 
-            const capped = capLogs(await shapeLogs(response, expressions), 'json', 4_000)
+                const capped =
+                    via === 'exec'
+                        ? await execLogs(response, format, 4_000, expressions)
+                        : capLogs(await shapeLogs(response, expressions), format, 4_000)
 
-            expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([fingerprint])
-            expect(capped.resources).toEqual({ [fingerprint]: resource })
-        })
+                expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([fingerprint])
+                expect(capped.resources).toEqual({ [fingerprint]: resource })
+                expect(capped.results[0]).toMatchObject({
+                    uuid: sent.uuid,
+                    timestamp: sent.timestamp,
+                    severity_text: sent.severity_text,
+                    body: expect.stringMatching(/^Error: widget 0 could not be rendered/),
+                })
+                if (!longBody) {
+                    expect(
+                        Object.keys(capped.results[0]!).filter((key) => (response.columns as string[]).includes(key))
+                    ).not.toEqual([])
+                }
+            }
+        )
 
         it.each([
             { page: 'wide rows', customColumnWidth: 400, rowCount: LOG_ROW_COUNT, minRows: 1 },

@@ -17,7 +17,7 @@ export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
     'featureFlags/updateFeatureFlagHooks': ['f668908fbf86', '95b78e4811e6'],
     'groups/findGroupHooks': ['73a2295afd75'],
     'logs/groupByRedactionHooks': ['8758a390e643'],
-    'logs/queryLogsHooks': ['859c79c16211', '522c35ef2701'],
+    'logs/queryLogsHooks': ['859c79c16211', '522c35ef2701', 'a356cf0c57a4'],
     'logs/redactCredentialsHooks': ['c9ad8c9e56a8', '95e6513df5ad'],
     'replay/sessionRecordingGetHooks': ['c6c44d594f83'],
     'signals/errorTrackingIssueReportsHooks': ['5e735dc1a250'],

@@ -34,6 +34,7 @@ export interface ResponseReferences {
     rows: string
     referenceField: string
     entries: string
+    leadingFields?: readonly string[]
 }
 
 /** The key is enumerable so the spreads that later wrap the result carry it along. */
@@ -253,28 +254,40 @@ function linkedRowsOf(value: Record<string, unknown>): LinkedRows | undefined {
     return Array.isArray(rows) && isRecord(entries) ? { references, rows, entries } : undefined
 }
 
-function projectRowKeepingReference(
+function projectLinkedRow(
     row: unknown,
-    field: string,
+    references: ResponseReferences,
     reference: string | undefined,
     budget: number,
     path: string,
     cuts: string[],
     depth: number
 ): unknown {
-    if (reference === undefined || !isRecord(row)) {
+    const field = references.referenceField
+    const leading = new Set(references.leadingFields)
+    if (!isRecord(row) || (reference === undefined && leading.size === 0)) {
         return project(row, budget, path, cuts, depth)
     }
-    const { [field]: _reference, ...rest } = row
-    const referenceBytes = byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
-    const projected = project(rest, budget - referenceBytes, path, cuts, depth)
-    if (!isRecord(projected)) {
-        return projected
+    const lead: Record<string, unknown> = {}
+    const tail: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(row)) {
+        if (key !== field || reference === undefined) {
+            assignKey(leading.has(key) ? lead : tail, key, value)
+        }
     }
+    const referenceBytes = reference === undefined ? 0 : byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
+    const projectedLead = project(lead, budget - referenceBytes, path, cuts, depth)
+    if (!isRecord(projectedLead)) {
+        return projectedLead
+    }
+    // The tail joins the lead's object, so it saves the lead's closing brace and pays for one comma.
+    const tailBudget = budget - referenceBytes - jsonBytes(projectedLead) + 1
+    const projectedTail = project(tail, tailBudget, path, cuts, depth)
+    const kept = isRecord(projectedTail) ? { ...projectedLead, ...projectedTail } : projectedLead
     return Object.fromEntries(
         Object.keys(row)
-            .filter((key) => key === field || hasKey(projected, key))
-            .map((key) => [key, key === field ? reference : projected[key]])
+            .filter((key) => (key === field && reference !== undefined) || hasKey(kept, key))
+            .map((key) => [key, key === field && reference !== undefined ? reference : kept[key]])
     )
 }
 
@@ -325,9 +338,9 @@ function projectLinkedRows(
         const rowBudget = budget - spent - linkedCost
         const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
         const cutsBeforeRow = cuts.length
-        const projected = projectRowKeepingReference(
+        const projected = projectLinkedRow(
             row,
-            references.referenceField,
+            references,
             reference,
             withEntry ? rowBudget : budget - spent,
             `${rowsPath}[0]`,
