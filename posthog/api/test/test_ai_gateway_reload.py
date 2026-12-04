@@ -68,7 +68,7 @@ class TestAIGatewayReload(BaseTest):
 
     @parameterized.expand(
         [
-            ("another_message_type", {"type": "ai_reload_outcome"}, {}),
+            ("another_message_type", {"type": "ai_withdrawal_answered"}, {}),
             ("signature_not_a_string", {}, {"signature": 5}),
         ]
     )

@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 # usage-spike events resolve against. Billing emits these spike messages to the US queue.
 POSTHOG_SELF_TEAM_ID = 2
 
+AI_WITHDRAWAL_REQUESTED = "ai_withdrawal_requested"
+
 
 class AIGatewayMessageNotDelivered(Exception):
     """A message for the AI gateway that can never succeed. PostHog has already captured it, and it stays on the queue."""
@@ -224,8 +226,37 @@ class BillingConsumer(SQSConsumer):
             "organization_id": message.organization_id,
             "key_id": message.envelope["key_id"],
         }
-        _post_to_gateway(message, context)
-        logger.info("ai_gateway_message.relayed", extra=context)
+        if message.type == AI_WITHDRAWAL_REQUESTED:
+            self._relay_ai_withdrawal(message, context)
+            return
+
+        answer = _post_to_gateway(message, context)
+        logger.info("ai_gateway_message.relayed", extra={**context, **_ledger_entry(answer)})
+
+    def _relay_ai_withdrawal(self, message: SignedMessage, context: dict[str, Any]) -> None:
+        """
+        Ask the AI gateway to withdraw credit for a refund, and pass its signed answer to billing unchanged.
+
+        The gateway keeps its answer for each operation ID and sends that answer again on a repeat. So when
+        either call fails, the message stays on the queue, and the next delivery withdraws nothing new.
+        """
+        # Billing's headers need the organization, so a missing one stops the message before the gateway
+        # takes any credit.
+        organization = Organization.objects.filter(id=message.organization_id).first()
+        if organization is None:
+            _not_delivered(Exception("The withdrawal's organization doesn't exist"), context)
+
+        answer = _post_to_gateway(message, context)
+        try:
+            signed_answer = read_signed_message(answer)
+        except MalformedSignedMessage as e:
+            _not_delivered(e, context)
+
+        try:
+            BillingManager(get_cached_instance_license()).send_ai_withdrawal_answer(organization, signed_answer)
+        except MalformedSignedMessage as e:
+            _not_delivered(e, context)
+        logger.info("ai_withdrawal.answer_relayed", extra=context)
 
     def _process_billing_activity(self, body: dict[str, Any]) -> None:
         """
@@ -337,3 +368,10 @@ def _not_delivered(error: Exception, context: dict[str, Any]) -> NoReturn:
     logger.error("ai_gateway_message.not_delivered", extra={**context, "error": str(error)})
     capture_exception(error, context)
     raise AIGatewayMessageNotDelivered(str(error)) from error
+
+
+def _ledger_entry(answer: object) -> dict[str, Any]:
+    """The gateway's ledger entry for funding or a reversal, to log. Other answers have none."""
+    if not isinstance(answer, dict):
+        return {}
+    return {key: answer[key] for key in ("entry_id", "duplicate") if key in answer}

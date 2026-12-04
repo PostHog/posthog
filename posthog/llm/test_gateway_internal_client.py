@@ -296,7 +296,7 @@ class TestNotConfigured:
             add_credit(42, ORG_ID, "10", "x", "key")
 
 
-def _body(message_type: str = "ai_reload_outcome", **fields: object) -> str:
+def _body(message_type: str = "ai_funding_added", **fields: object) -> str:
     # Spaced unlike json.dumps, so a relay that serializes the body again changes it.
     return (
         "{"
@@ -310,7 +310,7 @@ def _body(message_type: str = "ai_reload_outcome", **fields: object) -> str:
 
 def _envelope(**fields: object) -> dict:
     return {
-        "body": _body(reload_key="low-balance-1"),
+        "body": _body(),
         "signed_at": "2026-11-23T18:04:05Z",
         "key_id": "billing-us-1",
         "signature": "5f0c1e",
@@ -324,7 +324,7 @@ class TestReadSignedMessage:
 
         message = read_signed_message(envelope)
 
-        assert (message.type, message.organization_id) == ("ai_reload_outcome", ORG_ID)
+        assert (message.type, message.organization_id) == ("ai_funding_added", ORG_ID)
         assert message.envelope is envelope
 
     @pytest.mark.parametrize(
@@ -336,9 +336,9 @@ class TestReadSignedMessage:
             pytest.param(_envelope(body="not json"), id="body_not_json"),
             pytest.param(_envelope(body="[]"), id="body_not_an_object"),
             pytest.param(_envelope(body=json.dumps({"organization_id": ORG_ID})), id="no_type"),
-            pytest.param(_envelope(body=json.dumps({"type": "ai_reload_outcome"})), id="no_organization"),
+            pytest.param(_envelope(body=json.dumps({"type": "ai_funding_added"})), id="no_organization"),
             pytest.param(
-                _envelope(body=json.dumps({"type": "ai_reload_outcome", "organization_id": "../../admin"})),
+                _envelope(body=json.dumps({"type": "ai_funding_added", "organization_id": "../../admin"})),
                 id="organization_not_a_uuid",
             ),
         ],
@@ -352,6 +352,9 @@ class TestPostSignedMessage:
     @pytest.mark.parametrize(
         "message_type, method, path",
         [
+            ("ai_funding_added", "POST", f"/internal/accounts/{ORG_ID}/credits"),
+            ("ai_funding_reversed", "POST", f"/internal/accounts/{ORG_ID}/reversals"),
+            ("ai_withdrawal_requested", "POST", f"/internal/accounts/{ORG_ID}/withdrawals"),
             ("ai_reload_outcome", "PUT", f"/internal/accounts/{ORG_ID}/reloads/low-balance-1"),
         ],
     )
@@ -359,7 +362,7 @@ class TestPostSignedMessage:
     def test_sends_the_envelope_unchanged_to_the_route_for_its_type(self, mock_settings, message_type, method, path):
         _configured(mock_settings)
         envelope = _envelope(body=_body(message_type, reload_key="low-balance-1"))
-        answer: dict = {}
+        answer = {"entry_id": "entry-1", "duplicate": False}
         with patch(GATEWAY_REQUEST, return_value=_response(200, answer)) as mock_post:
             result = post_signed_message(read_signed_message(envelope))
 
@@ -376,7 +379,7 @@ class TestPostSignedMessage:
         "answer, rejected",
         [
             pytest.param(_response(400), True, id="bad_body"),
-            pytest.param(_response(409), True, id="reload_key_with_another_outcome"),
+            pytest.param(_response(409), True, id="operation_with_another_amount"),
             pytest.param(_response(204), False, id="no_content"),
             pytest.param(_response(401), False, id="unknown_key"),
             pytest.param(_response(429), False, id="rate_limited"),

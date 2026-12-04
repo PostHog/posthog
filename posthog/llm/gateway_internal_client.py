@@ -41,6 +41,11 @@ class SignedMessageRoute:
 
 
 SIGNED_MESSAGE_ROUTES = {
+    "ai_funding_added": SignedMessageRoute(method="POST", path="/internal/accounts/{organization_id}/credits"),
+    "ai_funding_reversed": SignedMessageRoute(method="POST", path="/internal/accounts/{organization_id}/reversals"),
+    "ai_withdrawal_requested": SignedMessageRoute(
+        method="POST", path="/internal/accounts/{organization_id}/withdrawals"
+    ),
     "ai_reload_outcome": SignedMessageRoute(
         method="PUT", path="/internal/accounts/{organization_id}/reloads/{key}", key_field="reload_key"
     ),
