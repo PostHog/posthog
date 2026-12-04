@@ -283,7 +283,11 @@ def create_from_suggestion(*, suggestion: MetricsDashboardSuggestion, team: Team
             MetricsDashboardSuggestion.objects.for_team(team.id)
             # Locks only the suggestion row. Other teams create from the same template at the same time.
             .select_for_update(of=("self",))
-            .filter(id=suggestion.id, template__status=MetricsDashboardTemplate.Status.APPROVED)
+            .filter(
+                id=suggestion.id,
+                template__source=MetricsDashboardTemplate.Source.CURATED,
+                template__status=MetricsDashboardTemplate.Status.APPROVED,
+            )
             .first()
         )
         if locked is None:

@@ -45,13 +45,15 @@ class AnalysisResult:
 
 
 def bank_revision() -> str:
-    """Changes whenever a template is approved, changed or withdrawn, so that every team gets analyzed again.
+    """Changes whenever a banked template is added, changed or withdrawn, so that every team gets analyzed again.
 
     It hashes what matching reads, not `updated_at`: a save that changes no panel, such as a review
     preview, must not start an analysis of every team.
     """
     approved = (
-        MetricsDashboardTemplate.objects.filter(status=MetricsDashboardTemplate.Status.APPROVED)
+        MetricsDashboardTemplate.objects.filter(
+            source=MetricsDashboardTemplate.Source.CURATED, status=MetricsDashboardTemplate.Status.APPROVED
+        )
         .order_by("id")
         .values_list("id", "metric_names", "panels")
     )
@@ -183,7 +185,12 @@ def analyze_team(team_id: int, *, force: bool = False, names_fingerprint: int | 
         _record_analysis(team, names, revision, names_fingerprint, started_at)
         return AnalysisResult(analyzed=True)
 
-    templates = list(MetricsDashboardTemplate.objects.filter(status=MetricsDashboardTemplate.Status.APPROVED))
+    # Only banked templates reach users. A generated template waits until someone banks it.
+    templates = list(
+        MetricsDashboardTemplate.objects.filter(
+            source=MetricsDashboardTemplate.Source.CURATED, status=MetricsDashboardTemplate.Status.APPROVED
+        )
+    )
     # The catalog holds at most CATALOG_LIMIT names. Look up the template metrics so that a team with more
     # names still matches the templates it fits.
     catalog.look_up(team, {name for template in templates for name in template.metric_names})
