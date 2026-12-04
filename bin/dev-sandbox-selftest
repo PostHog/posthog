@@ -280,6 +280,32 @@ if [[ -f "$dv_home/.config/other" ]]; then
 else
     die "write blocked, should be allowed: a file next to the direnv config folder"
 fi
+# The home folders above those denies cannot be renamed, in a throwaway HOME. Missing
+# ones can still be created.
+rn_home="$(cd "$(mktemp -d)" && pwd -P)"
+rn_empty="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$rn_home" "$rn_empty")
+mkdir -p "$rn_home/.config/direnv" "$rn_home/.local/share/direnv" "$rn_home/Library/LaunchAgents" "$rn_home/.cargo/bin"
+for rn_dir in .config .local/share .local Library .cargo; do
+    rm -f "$env_root/ran"
+    (cd "$env_root" && HOME="$rn_home" ./bin/dev-sandbox "touch '$env_root/ran'; mv '$rn_home/$rn_dir' '$rn_home/$rn_dir.swapped'") >/dev/null 2>&1
+    if [[ ! -e "$env_root/ran" ]]; then
+        die "launch did not run: rename of ~/$rn_dir"
+    elif [[ -d "$rn_home/$rn_dir" && ! -e "$rn_home/$rn_dir.swapped" ]]; then
+        pass "write blocked: rename of ~/$rn_dir"
+    else
+        die "writable, should be blocked: rename of ~/$rn_dir"
+        mv "$rn_home/$rn_dir.swapped" "$rn_home/$rn_dir"
+    fi
+done
+(cd "$env_root" && HOME="$rn_empty" ./bin/dev-sandbox \
+    "mkdir -p ~/.config/tool ~/.local/share/tool ~/Library/tool ~/.cargo/registry") >/dev/null 2>&1
+if [[ -d "$rn_empty/.config/tool" && -d "$rn_empty/.local/share/tool" && -d "$rn_empty/Library/tool" &&
+    -d "$rn_empty/.cargo/registry" ]]; then
+    pass "write allowed: creating the missing home folders"
+else
+    die "write blocked, should be allowed: creating the missing home folders"
+fi
 (cd "$env_root" && ./bin/dev-sandbox "echo x > .env.other") >/dev/null 2>&1
 if [[ -f "$env_root/.env.other" ]]; then
     pass "write allowed: another .env file (only the loaded ones are denied)"

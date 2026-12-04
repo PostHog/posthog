@@ -217,6 +217,16 @@
     (subpath "/usr/local/lib")
     (subpath (string-append (param "HOME") "/.cargo/bin")))       ; binaries on PATH
 
+;; The home folders above the denies in the list. Renaming one and putting a symlink in
+;; its place would move the denied paths out from under their rules. Only unlink (rename,
+;; delete) is denied, so a missing folder can still be created.
+(deny file-write-unlink
+    (literal (string-append (param "HOME") "/.config"))
+    (literal (string-append (param "HOME") "/.local"))
+    (literal (string-append (param "HOME") "/.local/share"))
+    (literal (string-append (param "HOME") "/Library"))
+    (literal (string-append (param "HOME") "/.cargo")))
+
 ;; husky's installer writes .husky/_/ (a gitignored husky.sh plus a .gitignore) on
 ;; every sandboxed `pnpm install`, and it throws when that write fails, which would
 ;; fail the install. Re-allow just that directory: last match wins, so this reopens
