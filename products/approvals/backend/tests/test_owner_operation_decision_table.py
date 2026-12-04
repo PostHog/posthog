@@ -100,16 +100,19 @@ NA = NOT_APPLICABLE
 #   REJECTED  the write is refused outright, so no approval question arises
 #   NA        not a function of owner; see the create note above
 #
+# Deleting an enabled flag turns it off, so the delete column follows the disable column. A delete
+# the flag's references block is refused before the gate, so those cells stay REJECTED.
+#
 # Narrowing a family to an owner changes cells here, and that diff is the coverage change.
 # fmt: off
 DECISION_TABLE: dict[str, dict[str, Optional[str]]] = {
     #                                   create  update   release   enable   disable   delete
-    "standalone":                  _row(ENABLE,  UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
-    "experiment":                  _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  UNGATED),
-    "survey_owned":                _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  UNGATED),
-    "survey_linked":               _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
-    "tour_owned":                  _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  UNGATED),
-    "tour_linked":                 _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
+    "standalone":                  _row(ENABLE,  UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
+    "experiment":                  _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  DISABLE),
+    "survey_owned":                _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  DISABLE),
+    "survey_linked":               _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
+    "tour_owned":                  _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  DISABLE),
+    "tour_linked":                 _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
     "early_access":                _row(NA,      UPDATE,  UNGATED,  ENABLE,  DISABLE,  REJECTED),
     "session_recording_reference": _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  REJECTED),
 }
@@ -127,12 +130,12 @@ DECISION_TABLE: dict[str, dict[str, Optional[str]]] = {
 # so it reads the same in both tables and contributes nothing to COVERAGE_CHANGE.
 DECISION_TABLE_NARROWED: dict[str, dict[str, Optional[str]]] = {
     #                                   create  update   release   enable   disable   delete
-    "standalone":                  _row(ENABLE,  UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
-    "experiment":                  _row(NA,      EXP_UPD, UNGATED,  LAUNCH,  PAUSE,    UNGATED),
+    "standalone":                  _row(ENABLE,  UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
+    "experiment":                  _row(NA,      EXP_UPD, UNGATED,  LAUNCH,  PAUSE,    PAUSE),
     "survey_owned":                _row(NA,      UNGATED, UNGATED,  UNGATED, UNGATED,  UNGATED),
-    "survey_linked":               _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
+    "survey_linked":               _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
     "tour_owned":                  _row(NA,      UNGATED, UNGATED,  UNGATED, UNGATED,  UNGATED),
-    "tour_linked":                 _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  UNGATED),
+    "tour_linked":                 _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  DISABLE),
     "early_access":                _row(NA,      UNGATED, UNGATED,  UNGATED, UNGATED,  REJECTED),
     "session_recording_reference": _row(NA,      UPDATE,  UPDATE,   ENABLE,  DISABLE,  REJECTED),
 }
@@ -145,12 +148,15 @@ COVERAGE_CHANGE: set[tuple[str, str, Optional[str], Optional[str]]] = {
     ("experiment", "update_gated_field", UPDATE, EXP_UPD),
     ("experiment", "enable", ENABLE, LAUNCH),
     ("experiment", "disable", DISABLE, PAUSE),
+    ("experiment", "delete", DISABLE, PAUSE),
     ("survey_owned", "update_gated_field", UPDATE, UNGATED),
     ("survey_owned", "enable", ENABLE, UNGATED),
     ("survey_owned", "disable", DISABLE, UNGATED),
+    ("survey_owned", "delete", DISABLE, UNGATED),
     ("tour_owned", "update_gated_field", UPDATE, UNGATED),
     ("tour_owned", "enable", ENABLE, UNGATED),
     ("tour_owned", "disable", DISABLE, UNGATED),
+    ("tour_owned", "delete", DISABLE, UNGATED),
     ("early_access", "update_gated_field", UPDATE, UNGATED),
     ("early_access", "enable", ENABLE, UNGATED),
     ("early_access", "disable", DISABLE, UNGATED),

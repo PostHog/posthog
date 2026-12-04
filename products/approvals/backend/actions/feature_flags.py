@@ -89,6 +89,21 @@ def _get_validated_change(request, view, *args, **kwargs) -> dict[str, Any]:
     return {key: _to_wire_form(value) for key, value in change.items()}
 
 
+def _deletes_flag(flag: Optional[FeatureFlag], change: dict[str, Any]) -> bool:
+    return flag is not None and not flag.deleted and change.get("deleted") is True
+
+
+def _desired_active(flag: FeatureFlag, change: dict[str, Any]) -> Optional[bool]:
+    """The `active` value the change leaves an existing flag with, or None when it leaves `active` alone.
+
+    A soft delete writes only `deleted`, but a deleted flag serves no one, so deleting an enabled
+    flag turns it off as surely as disabling it does.
+    """
+    if _deletes_flag(flag, change):
+        return False
+    return change.get("active")
+
+
 def _get_flag_instance(view, *args, **kwargs) -> Optional[FeatureFlag]:
     """Resolve the FeatureFlag being changed, or None on a create.
 
@@ -497,7 +512,7 @@ class FeatureFlagActionBase(BaseAction):
             if not cls.gate_on_create or desired_active is not True or cls.target_active_state is not True:
                 return False
         else:
-            desired_active = change.get("active")
+            desired_active = _desired_active(flag, change)
             current_active = flag.active
             if (
                 desired_active is None
@@ -521,6 +536,8 @@ class FeatureFlagActionBase(BaseAction):
         for field in cls.intent_fields:
             if field in change:
                 gated_changes[field] = change[field]
+        if _deletes_flag(flag, change):
+            gated_changes["active"] = False
 
         # A caller exempt from the serializer's opportunistic filter cleanup stays exempt when
         # the approved change replays, otherwise approving a lifecycle action strips the legacy
@@ -645,8 +662,9 @@ class DisableFeatureFlagAction(FeatureFlagActionBase):
 
     @classmethod
     def get_display_data(cls, intent_data: dict[str, Any]) -> dict[str, Any]:
+        verb = "Delete" if (intent_data.get("full_request_data") or {}).get("deleted") is True else "Disable"
         return {
-            "description": f"Disable feature flag '{intent_data.get('flag_key', 'unknown')}'",
+            "description": f"{verb} feature flag '{intent_data.get('flag_key', 'unknown')}'",
             "before": intent_data.get("current_state", {}),
             # The applied change, not just the gated subset. Archiving an enabled flag writes
             # `archived` alongside `active`, and only `active` is gated — showing `gated_changes`

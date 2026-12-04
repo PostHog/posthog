@@ -3,6 +3,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { isObject } from 'lib/utils/guards'
+import { showApprovalRequiredToast } from 'scenes/approvals/ApprovalRequiredBanner'
 
 import {
     FeatureFlagConfig,
@@ -78,6 +79,15 @@ export function reloadIfStaleRowVersion(token: { version?: number }, error: any,
     return true
 }
 
+// A disable approval policy gates deleting an enabled flag, because a deleted flag serves no one.
+function showDeleteApprovalRequired(error: any): boolean {
+    if (!isApprovalRequiredError(error)) {
+        return false
+    }
+    showApprovalRequiredToast(error.data.change_request_id, 'delete this flag', error.data.code)
+    return true
+}
+
 /**
  * The `deleteWithUndo` options for a flag. A row in another config version refuses `id`, so the body is `deleted`
  * and the row version only, and there is no Undo for a flag the server will not restore.
@@ -90,7 +100,7 @@ export function featureFlagDeleteOptions(
     return {
         payload: versioned,
         undoable: canRestoreFeatureFlag(flag.filters),
-        handleError: (error) => reloadIfStaleRowVersion(versioned, error, reload),
+        handleError: (error) => reloadIfStaleRowVersion(versioned, error, reload) || showDeleteApprovalRequired(error),
     }
 }
 
