@@ -5818,12 +5818,14 @@ export const workflowLogic = kea<workflowLogicType>([
                 return
             }
             const sourceSchema = values.hogFunctionTemplatesById[step.config.template_id]?.inputs_schema
-            if (!sourceSchema || !values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
+            const target = values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]
+            if (!sourceSchema || !target) {
                 return
             }
+            const targetSchema = target.inputs_schema ?? []
             const dropped = droppedSlackSettings(step, sourceSchema)
             if (dropped.length === 0) {
-                actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+                actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
                 return
             }
             LemonDialog.open({
@@ -5835,7 +5837,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         // A reload from another editor's save can still replace the step, so ask again after it.
                         const current = values.workflow.actions.find((action) => action.id === actionId)
                         if (!values.isSyncingExternalEdit && objectsEqual(current, step)) {
-                            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+                            actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
                         } else {
                             actions.switchSlackRecipientMode(actionId, mode)
                         }

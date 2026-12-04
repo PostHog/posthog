@@ -4844,24 +4844,24 @@ Note: `/admin/users/list/{flag}.json` is the same user records as `/admin/users.
 
 ## Dixa — gaps
 
-Today (10): `agents`, `conversation_activity_log`, `conversation_messages`, `conversation_ratings`, `conversations`, `endusers`, `queues`, `tags`, `team_members`, `teams`
+Today (13): `agents`, `conversation_activity_log`, `conversation_flows`, `conversation_messages`, `conversation_notes`, `conversation_ratings`, `conversations`, `custom_attributes`, `endusers`, `queues`, `tags`, `team_members`, `teams`
 
-Diffed against: <https://docs.dixa.io/_spec/openapi/dixa-api/@v1/v1.yaml>
+Diffed against: <https://docs.dixa.io/openapi-specs/dixa-v1.json>
 
 - [x] `GET /v1/conversations/{conversationId}/ratings` — CSAT ratings — Dixa's headline quality metric, absent entirely today (high)
 - [x] `GET /v1/conversations/{conversationId}/messages` — message-level fact table under each synced conversation; needed for response-time and volume analysis (high)
 - [x] `GET /v1/conversations/activitylog (and /v1/conversations/{id}/activitylog)` — state-transition history (assignment, status changes) driving handling-time metrics (high)
 - [x] `GET /v1/teams and /v1/teams/{teamId}/agents` — team lookup plus agent↔team membership; agents sync today with no team dimension (high)
-- [ ] `GET /v1/custom-attributes` — lookup resolving custom attribute IDs carried on conversations (medium)
-- [ ] `GET /v1/conversations/flows` — lookup resolving the flow/channel ID on each conversation (medium)
-- [ ] `GET /v1/conversations/{conversationId}/notes` — internal agent notes attached to synced conversations (medium)
-- [ ] `GET /v1/analytics/records/{recordId}` — Dixa's own metric record catalogue — pre-aggregated breakdown dimensions for reporting (medium)
+- [x] `GET /v1/custom-attributes` — lookup resolving custom attribute IDs carried on conversations (medium)
+- [x] `GET /v1/conversations/flows` — lookup resolving the flow/channel ID on each conversation (medium)
+- [x] `GET /v1/conversations/{conversationId}/notes` — internal agent notes attached to synced conversations (medium)
+- [ ] `GET /v1/analytics/records/{recordId}` — Dixa's own metric record catalogue — pre-aggregated breakdown dimensions for reporting (medium) Skipped: The records catalog already returns the same query metadata for each record.
 - [ ] `GET /v1/contact-endpoints` — lookup resolving the inbound email/phone endpoint a conversation arrived on (medium)
 - [ ] `GET /v1/queues/{queueId}/members` — queue↔agent membership; queues and agents both sync but are unlinked (medium)
 - [ ] `GET /v1/agents/presence` — agent availability state for staffing/occupancy analysis (low)
 - [ ] `GET /v1/business-hours/schedules` — schedule definitions needed to compute SLA within business hours (low)
 
-Note: Conversations are synced via /conversation_export rather than the paged conversation endpoints, so the sub-resources above (messages, ratings, activitylog) require per-conversation fan-out.
+Notes, messages, and ratings use one request per conversation from `/conversation_export`. The activity log uses the organization-wide endpoint.
 
 ## Dockerhub — gaps
 
@@ -6056,7 +6056,7 @@ Today (10): `companies`, `custom_objects`, `group_custom_fields`, `group_members
 Diffed against: <https://developer.folk.app/schemas/2025-06-09.json>
 
 - [x] `List deals and custom objects (GET /v1/groups/{groupId}/{objectType})` — resolve custom object IDs referenced by contacts and report sales pipeline records (high)
-- [ ] `List interactions (GET /v1/interactions)` — measure relationship engagement from email, meetings, calls, and logged contact activity (high)
+- [x] `List interactions (GET /v1/interactions)` — measure relationship engagement from email, meetings, calls, and logged contact activity (high)
 - [x] `List group custom fields (GET /v1/groups/{groupId}/custom-fields/{entityType})` — interpret custom field values with field types and select-option definitions (medium)
 - [x] `List group members (GET /v1/groups/{groupId}/members)` — join workspace users to their groups and membership roles (medium)
 
@@ -6499,7 +6499,7 @@ Note: Read-only content-search API with an inherently small analytical surface; 
 
 ## GitBook — gaps
 
-Today (12): `change_requests`, `collections`, `comments`, `members`, `organizations`, `pages`, `site_answers`, `site_questions`, `sites`, `spaces`, `team_members`, `teams`
+Today (14): `change_requests`, `collections`, `comments`, `members`, `organizations`, `pages`, `site_answers`, `site_findings`, `site_questions`, `site_spaces`, `sites`, `spaces`, `team_members`, `teams`
 
 Diffed against: <https://api.gitbook.com/openapi.json>
 
@@ -6507,10 +6507,10 @@ Diffed against: <https://api.gitbook.com/openapi.json>
 - [x] `/orgs/{organizationId}/sites/{siteId}/questions` — questions readers ask GitBook AI on published sites — the headline docs-effectiveness signal (high)
 - [x] `/orgs/{organizationId}/sites/{siteId}/answers` — the answers served for those questions, including whether the docs could answer (high)
 - [x] `/orgs/{organizationId}/teams/{teamId}/members` — join table resolving the members and teams we already sync (high)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/question-stats` — aggregated question volume and resolution rate per site (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/findings` — detected content gaps per site, the actionable output of site scans (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/insights/visitor-segments` — published-site visitor breakdown dimensions (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/site-spaces` — lookup joining sites to the spaces they publish, both of which are already synced (medium)
+- [ ] `/orgs/{organizationId}/sites/{siteId}/question-stats` — aggregated question volume and resolution rate per site (medium). Skipped: one aggregate object per site with no row identity, derivable from site_questions and site_answers.
+- [x] `/orgs/{organizationId}/sites/{siteId}/findings` — detected content gaps per site, the actionable output of site scans (medium)
+- [ ] `/orgs/{organizationId}/sites/{siteId}/insights/visitor-segments` — published-site visitor breakdown dimensions (medium). Skipped: aggregate counts with no identifier and no time window, not warehouse-table material.
+- [x] `/orgs/{organizationId}/sites/{siteId}/site-spaces` — lookup joining sites to the spaces they publish, both of which are already synced (medium)
 - [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/reviews` — review state and reviewer per change request for docs review-cycle analysis (medium)
 - [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/changes` — page-level changes inside a change request — the diff granularity of docs edits (medium)
 - [ ] `/orgs/{organizationId}/sites/{siteId}/scans` — scan history behind findings, giving a time dimension to site quality (low)
@@ -9297,10 +9297,10 @@ Note: Fetched llms.txt, then parsed the linked Returns, Orders, Products, Custom
 
 Re-audited 2026-11-19 against: <https://docs.loopreturns.com/llms.txt>
 
-- [ ] `Blocklist items (GET /blocklists)` — blocked customers, emails and addresses used for fraud rules, to review who is restricted from returns (medium)
-- [ ] `Allowlist items (GET /allowlists)` — trusted customers that skip return rules, to complete the fraud list picture (medium)
-- [ ] `Label requests (GET /label-requests)` — return label requests with status and carrier, to track label failures and shipping cost issues (medium)
-- [ ] `Happy Returns shipments (GET /happy-returns/shipments)` — drop-off shipments with from and to date filters and page paging, for the Happy Returns network (low)
+- [x] `Blocklist items (GET /blocklists)` — blocked customers, emails and addresses used for fraud rules, to review who is restricted from returns (medium)
+- [x] `Allowlist items (GET /allowlists)` — trusted customers that skip return rules, to complete the fraud list picture (medium)
+- [x] `Label requests (GET /label-requests)` — return label requests with status and carrier, to track label failures and shipping cost issues (medium)
+- [x] `Happy Returns shipments (GET /happy-returns/shipments)` — drop-off shipments with from and to date filters and page paging, for the Happy Returns network (low)
 
 Note (2026-11-19): Diffed llms.txt and the per-endpoint OpenAPI pages (served as .md) against the synced tables. Orders, products, variants, customers, locations and inventories are already built. Blocklist and allowlist need the Orders scope, label requests need Label Requests (Read), and Happy Returns shipments need Happy Returns Shipments (Read), so each may be missing for some keys. Excluded draft returns, carts, grading and action endpoints (writes), and the per-return notes already skipped.
 
