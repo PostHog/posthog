@@ -4,7 +4,7 @@ import { useId } from 'react'
 
 import { Field, FieldLabel, Switch } from '@posthog/quill'
 
-import type { ChartOptionField } from '../chartOptionFields'
+import type { ChartFormField } from '../chartOptionFields'
 import { ChartOptionChoice } from './ChartOptionChoice'
 
 export function ChartOptions({
@@ -12,7 +12,7 @@ export function ChartOptions({
     values,
     onChange,
 }: {
-    fields: ChartOptionField[]
+    fields: ChartFormField[]
     values: Record<string, unknown>
     onChange: (key: string, value: unknown) => void
 }): JSX.Element {

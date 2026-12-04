@@ -8,11 +8,14 @@ import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import { changeVizOption, changeVizType, vizOptionsOf } from './chartConfigEdits'
 import { chartOptionFields, choiceLabel } from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
-import { VIZ_SECTIONS, type VizSpec } from './vizTypes'
+import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
-/** A menu entry for each option a kind of chart declares: a checkbox for a boolean, a submenu of choices for an enum. */
+type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
+
+/** A menu entry for each option a kind of chart declares: the chart's own form when it has one, else a checkbox for a
+ * boolean and a submenu of choices for an enum. */
 function optionActions(
-    viz: VizSpec,
+    viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
     const options = vizOptionsOf(panel.config)
@@ -23,21 +26,26 @@ function optionActions(
             const checked = options[key] === true
             return { key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }
         }
-        return {
-            key,
-            label,
-            dataAttr,
-            disabledReason,
-            choice: true,
-            submenu: field.choices.map((value) => ({
-                key: value,
-                label: choiceLabel(value),
-                dataAttr: `${dataAttr}-${value}`,
+        if (field.control === 'choice') {
+            return {
+                key,
+                label,
+                dataAttr,
                 disabledReason,
-                checked: options[key] === value,
-                onSelect: () => setOption(value),
-            })),
+                choice: true,
+                submenu: field.choices.map((value) => ({
+                    key: value,
+                    label: choiceLabel(value),
+                    dataAttr: `${dataAttr}-${value}`,
+                    disabledReason,
+                    checked: options[key] === value,
+                    onSelect: () => setOption(value),
+                })),
+            }
         }
+        const Editor = viz.optionEditors?.[key]
+        const inlineForm = Editor && createElement(Editor, { value: options[key], onChange: setOption, disabledReason })
+        return { key, label, dataAttr, disabledReason, inlineForm }
     })
 }
 
@@ -79,7 +87,7 @@ function sectionRank(viz: VizSpec): number {
 }
 
 export function chartMenuActions(
-    vizTypes: VizSpec[],
+    vizTypes: MenuViz[],
     context: PanelMenuContext<ChartConfig>,
     clickActions: ChartClickAction[] = [],
     defaultClick?: string

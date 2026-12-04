@@ -1,17 +1,24 @@
 import { z } from 'zod'
 
-import type { VizSpec } from './vizTypes'
+import type { VizDefinition, VizSpec } from './vizTypes'
 
 export type ChartOptionField = { key: string; label: string } & (
     | { control: 'switch' }
     | { control: 'choice'; choices: string[] }
+    | { control: 'custom' }
 )
+
+export type ChartFormField = Exclude<ChartOptionField, { control: 'custom' }>
+
+export function isFormField(field: ChartOptionField): field is ChartFormField {
+    return field.control !== 'custom'
+}
 
 function optionLabel(key: string, field: z.ZodType): string {
     return field.meta()?.title ?? field.description ?? key.charAt(0).toUpperCase() + key.slice(1)
 }
 
-export function chartOptionFields(viz: VizSpec): ChartOptionField[] {
+export function chartOptionFields(viz: VizSpec & Pick<VizDefinition, 'optionEditors'>): ChartOptionField[] {
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
         return []
     }
@@ -19,6 +26,9 @@ export function chartOptionFields(viz: VizSpec): ChartOptionField[] {
         ([key, field]): ChartOptionField[] => {
             const inner = field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
             const label = optionLabel(key, field)
+            if (viz.optionEditors?.[key]) {
+                return [{ key, label, control: 'custom' }]
+            }
             if (inner instanceof z.ZodBoolean) {
                 return [{ key, label, control: 'switch' }]
             }
@@ -34,7 +44,7 @@ export function choiceLabel(choice: string): string {
     return choice.charAt(0).toUpperCase() + choice.slice(1)
 }
 
-export function chartOptionsSummary(fields: ChartOptionField[], values: Record<string, unknown>): string {
+export function chartOptionsSummary(fields: ChartFormField[], values: Record<string, unknown>): string {
     return fields
         .flatMap((field) => {
             const value = values[field.key]

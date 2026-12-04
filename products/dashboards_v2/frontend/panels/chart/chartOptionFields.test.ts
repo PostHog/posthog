@@ -1,12 +1,25 @@
+import { z } from 'zod'
+
 import { chartOptionFields } from './chartOptionFields'
 import { barSpec } from './viz/bar/barSpec'
-import { metricSpec } from './viz/metric/metricSpec'
+import { lineSpec } from './viz/line/lineSpec'
 
 describe('chartOptionFields', () => {
-    it('gives a control for each boolean and enum option, and none for the rest', () => {
-        expect(chartOptionFields(metricSpec)).toEqual([
-            { key: 'format', label: 'Format', control: 'choice', choices: ['number', 'currency', 'percentage'] },
-            { key: 'lowerIsBetter', label: 'Lower is better', control: 'switch' },
+    it('gives a control for a boolean, an enum and an option with its own form, and none for the rest', () => {
+        const viz = {
+            ...lineSpec,
+            optionsSchema: z.strictObject({
+                stack: z.boolean().optional().describe('Stack'),
+                format: z.enum(['number', 'currency']).optional(),
+                bands: z.array(z.number()).optional().describe('Bands'),
+                max: z.number().optional(),
+            }),
+            optionEditors: { bands: () => null },
+        }
+        expect(chartOptionFields(viz)).toEqual([
+            { key: 'stack', label: 'Stack', control: 'switch' },
+            { key: 'format', label: 'Format', control: 'choice', choices: ['number', 'currency'] },
+            { key: 'bands', label: 'Bands', control: 'custom' },
         ])
     })
 

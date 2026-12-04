@@ -4,7 +4,7 @@ import { Accordion } from '@posthog/quill'
 
 import type { PanelEditorProps } from '../../core/panelDefinition'
 import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
-import { chartOptionFields, chartOptionsSummary } from '../chartOptionFields'
+import { chartOptionFields, chartOptionsSummary, isFormField } from '../chartOptionFields'
 import type { ChartConfig } from '../chartSpec'
 import type { VizDefinition } from '../vizTypes'
 import { ChartOptions } from './ChartOptions'
@@ -20,7 +20,7 @@ export function ChartEditor({
     const { config } = panel
     const frames = useShownFrames(panel)
     const current = vizTypes.find((viz) => viz.type === config.viz.type)
-    const fields = current ? chartOptionFields(current) : []
+    const fields = (current ? chartOptionFields(current) : []).filter(isFormField)
     const options = vizOptionsOf(config)
     return (
         <Accordion multiple className="ChartEditor w-auto">

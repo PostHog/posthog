@@ -665,7 +665,10 @@ _MAX_SETUP_CONNECTION_DROP_ATTEMPTS = 3
 # error", the socket-level form of a TLS drop (handshake or read EOF). All are the same transient
 # class — a network blip or a cluster pause/resize — and recover by reconnecting. Mirrors the
 # equivalent Postgres source's `_CONNECTION_DROPPED_ERROR_SUBSTRINGS`. Keep this narrow so a
-# permanent failure such as "password authentication failed" is never retried in-process.
+# permanent failure such as "password authentication failed" is never retried in-process. The
+# SSL-exchange error response (`_SSL_EXCHANGE_ERROR` in `source.py`) stays out of this list on
+# purpose: Redshift always accepts SSL, so that response means the host and port point at
+# something else, and `get_non_retryable_errors` disables the sync instead of retrying it.
 _TRANSIENT_CONNECTION_DROP_SUBSTRINGS = (
     "the connection is lost",
     "server closed the connection unexpectedly",
