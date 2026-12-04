@@ -1501,7 +1501,8 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
         step = _sandbox_step_to_ada()
         step["config"].update(
-            message_category_id=str(self._category("marketing", key="claimed")), message_category_type="marketing"
+            message_category_id=str(self._category("transactional", key="claimed")),
+            message_category_type="transactional",
         )
         template_id = self._template(
             message_category_id=category_id,
@@ -1553,11 +1554,12 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         elif case == "transactional_in_marketing_category":
             category_id = self._category("transactional")
             template_id = self._template(message_category_id=category_id, transactional_hog_flow_id=uuid4())
-            self.client.patch(
+            turned_marketing = self.client.patch(
                 f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
                 {"category_type": "marketing"},
                 format="json",
             )
+            assert turned_marketing.status_code == 200, turned_marketing.json()
         elif case == "not_a_test_sender_step":
             template_id = self._template()
             step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
