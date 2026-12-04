@@ -16,6 +16,7 @@ import {
     PlatformAlertConfigurationApi,
     PlatformAlertDestinationApi,
     PlatformAlertEventApi,
+    PlatformAlertFacetsApi,
 } from './generated/api.schemas'
 import { routingUrl } from './routing/platformAlertRoutingFormat'
 
@@ -31,6 +32,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     state_timeline: [],
     destination_types: ['slack', 'pagerduty'],
     source_kind: 'logs',
+    alert_kind: 'threshold',
     source_config: {
         filters: { serviceNames: ['checkout'], severityLevels: ['error'] },
         condition: { threshold_count: 100, threshold_operator: 'above', window_minutes: 5 },
@@ -41,6 +43,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     evaluation_periods: 3,
     datapoints_to_alarm: 2,
     cooldown_minutes: 30,
+    send_resolved: true,
     schedule_restriction: { blocked_windows: [{ start: '22:00', end: '07:00' }] },
     next_check_at: '2026-10-05T12:01:00Z',
     consecutive_failures: 0,
@@ -87,6 +90,12 @@ const DISABLED_CONFIGURATION: PlatformAlertConfigurationApi = {
     legacy_configuration_id: null,
     owner: 'platform',
     alerts: [],
+}
+
+const DISABLED_LOGS_CONFIGURATION: PlatformAlertConfigurationApi = {
+    ...DISABLED_CONFIGURATION,
+    source_kind: 'logs',
+    source_config: CONFIGURATION.source_config,
 }
 
 const GROUPED_CONFIGURATION: PlatformAlertConfigurationApi = {
@@ -251,6 +260,13 @@ const ROUTES: AlertRouteApi[] = [
     },
 ]
 
+const FACETS: PlatformAlertFacetsApi = {
+    source_kinds: [
+        { value: 'logs', count: 3 },
+        { value: 'metrics', count: 1 },
+    ],
+}
+
 function drawerGroup(
     index: number,
     service: string,
@@ -366,7 +382,9 @@ const meta: Meta = {
                         ...SOURCE_KIND_CONFIGURATIONS,
                     ],
                 },
+                '/api/projects/:team_id/platform_alerts/facets/': FACETS,
                 [`/api/projects/:team_id/platform_alerts/${CONFIGURATION.id}/`]: CONFIGURATION,
+                [`/api/projects/:team_id/platform_alerts/${DISABLED_CONFIGURATION.id}/`]: DISABLED_CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${GROUPED_CONFIGURATION.id}/`]: GROUPED_CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${ROUTED_CONFIGURATION.id}/`]: ROUTED_CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${DRAWER_CONFIGURATION.id}/`]: DRAWER_CONFIGURATION,
@@ -469,14 +487,39 @@ export const ListPaginatedGroupsExpanded: Story = {
 // Native clicks rather than userEvent, for the reason in DetailGroupedSnoozeMenuOpen.
 export const ListRowMenuDisabledAlertOpen: Story = {
     parameters: { pageUrl: urls.platformAlerts() },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/platform_alerts/': {
+                    count: 2,
+                    next: null,
+                    previous: null,
+                    results: [CONFIGURATION, DISABLED_LOGS_CONFIGURATION],
+                },
+            },
+        }),
+    ],
     play: async ({ canvasElement }) => {
-        const name = await within(canvasElement).findByText(DISABLED_CONFIGURATION.name)
+        const name = await within(canvasElement).findByText(DISABLED_LOGS_CONFIGURATION.name)
         name.closest('tr')?.querySelector<HTMLElement>('[data-attr="platform-alerts-row-menu"]')?.click()
         await within(document.body).findByText('Enable alert')
         await userEvent.hover(
             document.body.querySelector<HTMLElement>('[data-attr="platform-alerts-row-snooze-1h"]') as HTMLElement
         )
         await within(document.body).findByText('Enable the alert first')
+    },
+}
+
+export const ListRowMenuInsightAlertOpen: Story = {
+    parameters: { pageUrl: urls.platformAlerts() },
+    play: async ({ canvasElement }) => {
+        const name = await within(canvasElement).findByText(DISABLED_CONFIGURATION.name)
+        name.closest('tr')?.querySelector<HTMLElement>('[data-attr="platform-alerts-row-menu"]')?.click()
+        await within(document.body).findByText('Enable alert')
+        await userEvent.hover(
+            document.body.querySelector<HTMLElement>('[data-attr="platform-alerts-row-toggle-enabled"]') as HTMLElement
+        )
+        await within(document.body).findByText('Change this alert in Insight')
     },
 }
 
@@ -573,6 +616,10 @@ export const Detail: Story = {
 
 export const DetailGrouped: Story = {
     parameters: { pageUrl: urls.platformAlert(GROUPED_CONFIGURATION.id) },
+}
+
+export const DetailInsightAlert: Story = {
+    parameters: { pageUrl: urls.platformAlert(DISABLED_CONFIGURATION.id) },
 }
 
 export const DetailGroupedSnoozeMenuOpen: Story = {

@@ -22,6 +22,7 @@ import { MetricSourceModal } from 'products/experiments/frontend/modals/MetricSo
 import { SharedMetricDetailsModal } from 'products/experiments/frontend/modals/SharedMetricDetailsModal/SharedMetricDetailsModal'
 import { SharedMetricModal } from 'products/experiments/frontend/modals/SharedMetricModal/SharedMetricModal'
 import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/SharedMetricModal/sharedMetricModalLogic'
+import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 
 import { EmptyMetricsPanel } from '../ExperimentForm/MetricsPanel/EmptyMetricsPanel'
 import { ExperimentImplementationDetails } from '../ExperimentImplementationDetails'
@@ -29,7 +30,6 @@ import { experimentLogic } from '../experimentLogic'
 import { DEFAULT_EXPERIMENT_TAB, type ExperimentTab, experimentSceneLogic } from '../experimentSceneLogic'
 import { Metrics } from '../MetricsView/new/Metrics'
 import { RecalculationStatus } from '../MetricsView/shared/RecalculationStatus'
-import { isLegacyExperiment, isSavedExperiment } from '../utils'
 import { DeletedFlagBanner } from './DeletedFlagBanner'
 import { DistributionModal, DistributionTable } from './DistributionTable'
 import { ExperimentDebugPanel } from './ExperimentExecutionPathComparison'
@@ -234,8 +234,10 @@ export function ExperimentView(): JSX.Element {
                         // Fall back to the default tab if the active one is conditionally hidden
                         activeKey={tabs.some((tab) => tab.key === activeTabKey) ? activeTabKey : DEFAULT_EXPERIMENT_TAB}
                         onChange={(key) => {
+                            // LemonTabs also calls onChange for a click on the active tab, which opens nothing.
+                            const opensHealth = key === 'health' && activeTabKey !== 'health'
                             setActiveTabKey(key)
-                            if (key === 'health') {
+                            if (opensHealth) {
                                 reportHealthChecksOpened('tab')
                             }
                         }}

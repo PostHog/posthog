@@ -25,6 +25,7 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience
+from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.settings import CDP_API_URL
 
@@ -40,6 +41,13 @@ from products.workflows.backend.utils.rrule_utils import compute_next_occurrence
 
 BATCH_AUDIENCE = [{"key": "$browser", "type": "person", "value": ["Chrome"], "operator": "exact"}]
 BATCH_TRIGGER = {"type": "batch", "filters": {"properties": BATCH_AUDIENCE}}
+
+
+def _cdp_response(status_code: int) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    return response
+
 
 SCHEDULE_DATA = {
     "rrule": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO",
@@ -408,6 +416,37 @@ class TestProcessDueSchedules(APIBaseTest):
         # The resolver may have been queued before the timeout, so the run and the cap that locks the rate limit stay.
         batch_job = HogFlowBatchJob.objects.get(hog_flow=hog_flow)
         assert batch_job.max_audience_size == mock_dispatch.call_args.kwargs["max_audience_size"]
+
+    @parameterized.expand(
+        [
+            ("rejected", {"return_value": _cdp_response(400)}, True),
+            ("never_connected", {"side_effect": requests.ConnectTimeout()}, True),
+            ("failed_after_the_enqueue", {"return_value": _cdp_response(500)}, False),
+            ("timed_out_after_sending", {"side_effect": requests.ReadTimeout()}, False),
+        ]
+    )
+    def test_failed_batch_dispatch_stays_due_only_when_it_queued_nothing(
+        self, mock_dispatch, _name, cdp_reply, stays_due
+    ):
+        mock_dispatch.configure_mock(**cdp_reply)
+        claimed_run_at = timezone.now() - timedelta(minutes=5)
+        _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
+
+        assert self._post().json()["failed"] == [str(schedule.id)]
+
+        schedule.refresh_from_db()
+        assert schedule.status == "active"
+        assert (schedule.next_run_at == claimed_run_at) == stays_due
+
+    def test_rejected_batch_dispatch_gives_up_on_a_run_past_its_retry_window(self, mock_dispatch):
+        mock_dispatch.side_effect = requests.ConnectTimeout()
+        claimed_run_at = timezone.now() - timedelta(hours=2)
+        _, schedule = self._create_workflow_with_schedule(next_run_at=claimed_run_at)
+
+        self._post()
+
+        schedule.refresh_from_db()
+        assert schedule.next_run_at > claimed_run_at
 
     def test_workflow_stopped_after_the_status_check_creates_no_batch_job(self, mock_dispatch):
         hog_flow, _ = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
@@ -1292,6 +1331,22 @@ class TestSendCalendarAPI(APIBaseTest):
         if ids is not None:
             params["ids"] = ids
         return self.client.get(f"/api/projects/{self.team.id}/hog_flows/send_calendar/", params)
+
+    def test_calendar_omits_workflow_the_member_cannot_view(self) -> None:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(self.organization, "reader@example.com", "testpass")
+        visible = self._flow("Visible broadcast", email=_email_step())
+        hidden = self._flow("Hidden broadcast", email=_email_step())
+        AccessControl.objects.create(
+            team=self.team, resource="hog_flow", resource_id=str(hidden.id), access_level="none"
+        )
+        self.client.force_login(member)
+
+        response = self._get()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["id"] for row in response.json()] == [str(visible.id)]
 
     def test_ids_return_only_the_requested_flows(self):
         wanted = self._flow("Launch email", email=_email_step())

@@ -125,6 +125,47 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "url_ui": "Link to the ticket in the DoiT console.",
         },
     },
+    "Commitments": {
+        "description": (
+            "A contractual cloud spend commitment tracked in DoiT, with its value, attainment so far, and "
+            "forecast spend across its periods."
+        ),
+        "docs_url": "https://developer.doit.com/reference/listcommitments",
+        "columns": {
+            "id": "Unique identifier of the commitment.",
+            "name": "Name of the commitment.",
+            "start_date": "Start date of the commitment.",
+            "end_date": "End date of the commitment.",
+            "currency": "Currency of the commitment amounts.",
+            "cloud_provider": "Cloud provider of the commitment: `google-cloud`, `amazon-web-services`, or `microsoft-azure`.",
+            "total_commitment_value": "Total value of the commitment across all periods.",
+            "total_current_attainment": "Total attained spend across all periods, on a cash basis, without rollover between periods.",
+            "total_marketplace_spend": "Total marketplace spend across all periods.",
+            "total_forecast_value": "Projected spend at the end of the commitment, summed across all periods. 0 when DoiT has too little history to forecast.",
+            "periods": "The commitment periods, each with its own commitment value, attainment, rollover, and forecast.",
+            "create_time": "Time the commitment was created, in milliseconds since the epoch.",
+            "update_time": "Time the commitment was last updated, in milliseconds since the epoch.",
+        },
+    },
+    "Allocations": {
+        "description": (
+            "A DoiT allocation: a set of rules that assigns cloud spend to a team, product, cost center, or other unit."
+        ),
+        "docs_url": "https://developer.doit.com/reference/listallocations",
+        "columns": {
+            "id": "Unique identifier of the allocation.",
+            "name": "Name of the allocation.",
+            "owner": "Owner of the allocation.",
+            "description": "Description of the allocation.",
+            "type": "Whether the allocation is `preset` or `custom`.",
+            "allocation_type": "Composition of the allocation: `single` or `group`.",
+            "create_time": "Time the allocation was created, as a UNIX timestamp.",
+            "update_time": "Time the allocation was last changed, as a UNIX timestamp.",
+            "url_ui": "Link to the allocation in the DoiT console.",
+            "folder_id": "Folder that holds the allocation, or `root` at the top level.",
+            "anomaly_detection": "Whether anomaly detection is on for the allocation. Applies only to single allocations.",
+        },
+    },
     "InsightResourceResults": {
         "description": "A cloud resource affected by a DoiT insight, with the savings or risk the insight finds for that resource.",
         "docs_url": "https://developer.doit.com/openapi/doit-api.yaml",

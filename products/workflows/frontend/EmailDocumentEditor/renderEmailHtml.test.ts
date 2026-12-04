@@ -87,6 +87,36 @@ describe('renderEmailHtml', () => {
         expect(withVariable).toContain('{{ person.name }}')
     })
 
+    it('renders a menu with escaped text and safe links, hides its separator on phones, and lists each link in the plain text', () => {
+        const menu = doc({
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'A <b>"quote"</b>', url: 'https://example.com/?a=1&b="x"' },
+                    { text: 'Blog', url: "{{ person.properties.blog | default: 'https://example.com' }}" },
+                    { text: 'Nope', url: 'javascript:alert(1)' },
+                ],
+                separator: '•',
+                emailStyle: { linkColor: '#e8590c' },
+            },
+        })
+
+        const html = renderEmailHtml(menu)
+
+        expect(html).toContain('href="https://example.com/?a=1&amp;b=&quot;x&quot;"')
+        expect(html).toContain('A &lt;b&gt;"quote"&lt;/b&gt;')
+        expect(html).toContain(`href="{{ person.properties.blog | default: 'https://example.com' }}"`)
+        expect(html).not.toContain('javascript:')
+        expect(html).toContain('color:#e8590c;text-decoration:none">Blog</a>')
+        expect(html).toContain('<span class="ph-menu-sep"')
+        expect(html).toMatch(/@media \(max-width: 480px\) \{\n\.ph-menu-sep \{ display: none !important; \}/)
+        expect(html).toContain('<!--[if mso]><td style="padding:6px 12px"><![endif]-->')
+        expect(renderEmailText(menu)).toEqual(
+            `A <b>"quote"</b> (https://example.com/?a=1&b="x")\nBlog ({{ person.properties.blog | default: 'https://example.com' }})\nNope`
+        )
+        expect(renderEmailHtml(doc({ type: 'emailMenu', attrs: { items: [] } }))).not.toContain('ph-menu-sep')
+    })
+
     it('colors a spacer, ignoring a color that could break out of the attribute', () => {
         const spacer = (backgroundColor: string): JSONContent => ({
             type: 'emailSpacer',
@@ -95,6 +125,49 @@ describe('renderEmailHtml', () => {
 
         expect(renderEmailHtml(doc(spacer('#ff0000'), paragraph('x')))).toContain('bgcolor="#ff0000"')
         expect(renderEmailHtml(doc(spacer('red"><script>'), paragraph('x')))).not.toContain('<script>')
+    })
+
+    it('links social icons we host, writes an email address as mailto, and drops a link or network it cannot trust', () => {
+        const social = (icons: Record<string, any>[]): JSONContent => ({
+            type: 'emailSocial',
+            // Below the field's minimum, as an old-editor email can be: it still sends at its saved size.
+            attrs: { icons, iconStyle: 'circle-white', iconSize: 15 },
+        })
+        const icons = social([
+            { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+            { network: 'email', url: 'hello@example.com' },
+            { network: 'email', url: '{{ person.properties.email }}' },
+            { network: 'x', url: 'javascript:alert(1)' },
+            { network: 'myspace', url: 'https://example.com/old' },
+            { network: 'youtube', url: '' },
+        ])
+        const html = renderEmailHtml(doc(icons))
+        const links = [...html.matchAll(/<a href="([^"]*)"[^>]*><img src="([^"]*)" alt="([^"]*)" width="(\d+)"/g)].map(
+            (match) => match.slice(1)
+        )
+
+        expect(links).toEqual([
+            [
+                'https://example.com/gh?a=1&amp;b=&quot;x&quot;',
+                'http://localhost/static/email/social/circle-white/github.png',
+                'GitHub',
+                '15',
+            ],
+            ['mailto:hello@example.com', 'http://localhost/static/email/social/circle-white/email.png', 'Email', '15'],
+            [
+                'mailto:{{ person.properties.email }}',
+                'http://localhost/static/email/social/circle-white/email.png',
+                'Email',
+                '15',
+            ],
+        ])
+        expect(html).toContain('<img src="http://localhost/static/email/social/circle-white/x.png" alt="X"')
+        expect(html).not.toContain('javascript:')
+        expect(html).not.toContain('myspace')
+        expect(renderEmailText(doc(icons))).toBe(
+            'GitHub (https://example.com/gh?a=1&b="x")\nEmail (mailto:hello@example.com)\nEmail (mailto:{{ person.properties.email }})'
+        )
+        expect(renderEmailHtml(doc(social([]), paragraph('x')))).not.toContain('inline-table')
     })
 
     it('drops block style values the editor could not have written, in the email and on the canvas', () => {

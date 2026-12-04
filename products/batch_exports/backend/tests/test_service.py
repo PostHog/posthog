@@ -5,6 +5,8 @@ import pytest
 
 from temporalio.converter import JSONPlainPayloadConverter
 
+from posthog.storage.customer_s3 import AWSCredentials
+
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
@@ -16,7 +18,6 @@ from products.batch_exports.backend.models.batch_export import (
 )
 from products.batch_exports.backend.service import (
     AnyBatchExportModel,
-    AWSCredentials,
     AzureBlobBatchExportInputs,
     BatchExportEventsCustomModel,
     BatchExportEventsModel,

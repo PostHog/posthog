@@ -68,6 +68,7 @@ from posthog.hogql.direct_sql import (
     get_adapter_for_source,
     get_raw_adapter_for_source,
 )
+from posthog.hogql.direct_sql.result_limit import execute_with_result_limit
 from posthog.hogql.errors import (
     FIELD_NOT_FOUND_MESSAGE,
     UNRESOLVED_FIELD_MESSAGE,
@@ -92,7 +93,6 @@ from posthog.hogql.resolver import Resolver, ResolverFactory, resolve_types
 from posthog.hogql.resolver_utils import extract_base_table_types, extract_lazy_table_types, extract_select_queries
 from posthog.hogql.team_first_prewhere import should_check_team_first_in_prewhere
 from posthog.hogql.timings import HogQLTimings
-from posthog.hogql.transforms.preaggregated_table_transformation import do_preaggregated_table_transforms
 from posthog.hogql.variables import replace_variables
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 from posthog.hogql.warehouse_warnings import record_warnings
@@ -120,12 +120,13 @@ from posthog.exceptions import (
     ClickHouseQueryTimeOut,
 )
 from posthog.exceptions_capture import capture_exception
-from posthog.models.event.new_events_schema import events_route_scope, use_new_events_schema
+from posthog.models.event.new_events_schema import events_route_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
 from products.data_modeling.backend.facade import api as data_modeling_api
 from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode
 
@@ -356,18 +357,7 @@ class HogQLQueryExecutor:
                     )
 
     @tracer.start_as_current_span("HogQLQueryExecutor._apply_optimizers")
-    def _apply_optimizers(self):
-        # The preaggregated tables are built from the legacy events table, so a read of events_json skips them.
-        if self.query_modifiers.usePreaggregatedTableTransforms and not use_new_events_schema(
-            self.team.pk, self.query_modifiers
-        ):
-            with self.timings.measure("preaggregated_table_transforms"):
-                assert self.hogql_context is not None
-                assert self.hogql_context.team is not None
-                transformed_node = do_preaggregated_table_transforms(self.select_query, self.hogql_context)
-                if isinstance(transformed_node, ast.SelectQuery) or isinstance(transformed_node, ast.SelectSetQuery):
-                    self.select_query = transformed_node
-
+    def _apply_optimizers(self) -> None:
         if self.query_modifiers.usePreaggregatedIntermediateResults:
             with self.timings.measure("daily_unique_persons_pageviews_transform"):
                 assert self.hogql_context is not None
@@ -822,7 +812,8 @@ class HogQLQueryExecutor:
         )
 
         query_stats.notify_query_started()
-        result = adapter.execute(
+        result = execute_with_result_limit(
+            adapter,
             DirectQueryRequest(
                 source=source,
                 team=self.team,
@@ -841,7 +832,7 @@ class HogQLQueryExecutor:
                     else None
                 ),
                 cancellation_token=cancellation_token,
-            )
+            ),
         )
 
         self.results = result.results
@@ -1010,6 +1001,7 @@ class HogQLQueryExecutor:
         return self.select_query, self._prompt_jev_tables
 
     @bounded_compilation
+    @authorization.authorization_session()
     def _prepare_execution(self, *, embedded_select: bool = False) -> _PreparedExecution:
         self.context.clear_reads()
         self._parse_query()

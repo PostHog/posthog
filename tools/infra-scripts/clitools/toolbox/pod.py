@@ -10,9 +10,10 @@ from datetime import datetime, timedelta
 
 from toolbox.kubernetes import kubectl_cmd
 
-# Labels a claim keeps. The WarpStream agents accept Kafka traffic only from pods with
+# Labels a claim keeps. The name and instance labels keep the release identity that other
+# tooling selects on. The WarpStream agents accept Kafka traffic only from pods with
 # posthog.com/warpstream-client, so a claimed pod without it cannot produce to Kafka.
-KEPT_LABELS = frozenset({"app.kubernetes.io/name", "posthog.com/warpstream-client"})
+KEPT_LABELS = frozenset({"app.kubernetes.io/name", "app.kubernetes.io/instance", "posthog.com/warpstream-client"})
 
 
 class ClaimRaceError(Exception):
@@ -160,9 +161,10 @@ def claim_pod(
     successful write; once the first mutation has won, no other writer can
     sneak in mid-claim.
 
-    Strips every label except those in ``KEPT_LABELS`` (which orphans the pod from
-    its ReplicaSet by removing pod-template-hash), annotates karpenter to skip
-    disruption, then applies user_labels + a terminate-after timestamp.
+    Strips every label except those in ``KEPT_LABELS``. Removing pod-template-hash
+    orphans the pod from its ReplicaSet, and removing the component label takes it
+    out of the pool. Then annotates karpenter to skip disruption and applies
+    user_labels + a terminate-after timestamp.
     """
     human_readable = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S %Z")
     print(f"Claiming pod {pod_name} until {human_readable}")  # noqa: T201

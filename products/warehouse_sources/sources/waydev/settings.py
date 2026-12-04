@@ -12,6 +12,8 @@ ENDPOINTS = (
     "TeamMembers",
     "PullRequests",
     "Commits",
+    "TicketProjects",
+    "Tickets",
 )
 
 # No endpoint documents a server-side timestamp filter (the list endpoints only take
@@ -51,11 +53,23 @@ _SELECTED_REPOSITORIES = DependentEndpointConfig(
     child_response_actions=[{"status_code": 404, "action": "ignore"}],
 )
 
+# Ticket projects mirror repositories: only selected ones are processed for tickets.
+_SELECTED_TICKET_PROJECTS = DependentEndpointConfig(
+    parent_name="TicketProjects",
+    resolve_param="ticket_project_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "ticket_project_id"},
+    parent_params={"state": "selected"},
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
+
 # Parents are listed here only so the fan-out helper can read their paths; they sync through
 # `get_resource` like the other top-level endpoints.
 FANOUT_ENDPOINTS: dict[str, WaydevFanoutEndpointConfig] = {
     "Repositories": WaydevFanoutEndpointConfig(name="Repositories", path="/repositories"),
     "Teams": WaydevFanoutEndpointConfig(name="Teams", path="/teams"),
+    "TicketProjects": WaydevFanoutEndpointConfig(name="TicketProjects", path="/ticket-projects"),
     # A developer can belong to several teams, so the team id is part of the key.
     "TeamMembers": WaydevFanoutEndpointConfig(
         name="TeamMembers",
@@ -85,5 +99,12 @@ FANOUT_ENDPOINTS: dict[str, WaydevFanoutEndpointConfig] = {
         primary_keys=["repository_id", "id"],
         partition_key="date",
         fanout=_SELECTED_REPOSITORIES,
+    ),
+    "Tickets": WaydevFanoutEndpointConfig(
+        name="Tickets",
+        path="/ticket-projects/{ticket_project_id}/tickets",
+        primary_keys=["ticket_project_id", "id"],
+        partition_key="created_date",
+        fanout=_SELECTED_TICKET_PROJECTS,
     ),
 }

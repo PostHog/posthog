@@ -334,6 +334,7 @@ export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOp
             excludeBoxPlotOutliers: undefined,
             showAnnotations: undefined,
             annotationsScope: undefined,
+            annotationsStyle: undefined,
             showFullUrls: undefined,
             selectedInterval: undefined,
             funnelStepReference: undefined,

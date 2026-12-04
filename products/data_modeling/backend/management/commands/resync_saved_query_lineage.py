@@ -1,6 +1,6 @@
 from typing import Any
 
-from django.core.management.base import BaseCommand, CommandParser
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from products.data_modeling.backend.facade.api import resync_team_lineage, teams_with_saved_query_nodes
 from products.data_modeling.backend.facade.contracts import LineageResyncOutcome, TeamLineageResync
@@ -19,14 +19,32 @@ class Command(BaseCommand):
             "--resume-after-team-id", type=int, default=None, help="Skip teams up to and including this id."
         )
         parser.add_argument("--apply", action="store_true", default=False, help="Write the edges.")
+        parser.add_argument(
+            "--shards", type=int, default=1, help="Split teams by id into this many shards, one process per shard."
+        )
+        parser.add_argument("--shard", type=int, default=0, help="The shard this process runs, from 0 to --shards - 1.")
 
-    def handle(self, *args: Any, team_ids: list[int] | None, resume_after_team_id: int | None, apply: bool, **options):
+    def handle(
+        self,
+        *args: Any,
+        team_ids: list[int] | None,
+        resume_after_team_id: int | None,
+        apply: bool,
+        shards: int,
+        shard: int,
+        **options,
+    ):
+        if shards < 1 or not 0 <= shard < shards:
+            raise CommandError("--shards must be at least 1, and --shard at least 0 and below --shards")
+
         results = [
             self._report(resync_team_lineage(team_id, apply=apply))
-            for team_id in teams_with_saved_query_nodes(team_ids, resume_after_team_id)
+            for team_id in teams_with_saved_query_nodes(team_ids, resume_after_team_id, shards=shards, shard=shard)
         ]
 
         mode = "applied" if apply else "dry run"
+        if shards > 1:
+            mode = f"{mode} shard {shard}/{shards}"
         totals = ", ".join(
             f"{outcome.label.lower()} {sum(result.count(outcome) for result in results)}"
             for outcome in LineageResyncOutcome

@@ -44,7 +44,8 @@ from posthog.dags.common.staged_dictionary import (
 from posthog.dags.deletes import _mutation_reuse_floor
 from posthog.dataclasses import frozen
 from posthog.models.deletion_targets import DeletionTarget
-from posthog.session_recordings.sql.session_replay_event_sql import SESSION_REPLAY_EVENTS_DATA_TABLE
+
+from products.session_replay.backend.facade.clickhouse import SESSION_REPLAY_EVENTS_DATA_TABLE
 
 SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE = "session_replay_events"
 
@@ -496,8 +497,7 @@ def replay_metadata_purge_job():
     job=replay_metadata_purge_job,
     cron_schedule="0 3 * * *",
     execution_timezone="UTC",
-    # The job's ClickHouse user needs ALTER DELETE on sharded_session_replay_events before this can run.
-    default_status=dagster.DefaultScheduleStatus.STOPPED,
+    default_status=dagster.DefaultScheduleStatus.RUNNING,
 )
 @skip_if_already_running
 def replay_metadata_purge_schedule(
@@ -553,8 +553,7 @@ def apply_replay_deleted_mask_job():
     # The 2nd of the month at noon, after that night's purge has finished.
     cron_schedule="0 12 2 * *",
     execution_timezone="UTC",
-    # The job's ClickHouse user needs ALTER DELETE on sharded_session_replay_events before this can run.
-    default_status=dagster.DefaultScheduleStatus.STOPPED,
+    default_status=dagster.DefaultScheduleStatus.RUNNING,
 )
 @skip_if_already_running
 def apply_replay_deleted_mask_schedule(context: dagster.ScheduleEvaluationContext) -> dagster.RunRequest:

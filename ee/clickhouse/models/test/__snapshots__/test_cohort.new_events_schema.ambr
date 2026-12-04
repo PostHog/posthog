@@ -43,8 +43,9 @@
                       FROM cohortpeople
                       WHERE and(equals(cohortpeople.team_id, 99999), in(tuple(cohortpeople.cohort_id, cohortpeople.version), [(99999, 0)]))) AS cohort_people
                    WHERE and(equals(cohort_people.cohort_id, 99999), equals(cohort_people.team_id, 99999))
-                   LIMIT 1000000000))) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                          join_algorithm = 'auto'
+                   LIMIT 1000000000))) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---
 # name: TestCohort.test_cohortpeople_with_not_in_cohort_operator[new_events_schema]
@@ -91,8 +92,9 @@
                       FROM cohortpeople
                       WHERE and(equals(cohortpeople.team_id, 99999), in(tuple(cohortpeople.cohort_id, cohortpeople.version), [(99999, 0)]))) AS cohort_people
                    WHERE and(equals(cohort_people.cohort_id, 99999), equals(cohort_people.team_id, 99999))
-                   LIMIT 1000000000))) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                          join_algorithm = 'auto'
+                   LIMIT 1000000000))) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---
 # name: TestCohort.test_cohortpeople_with_not_in_cohort_operator_for_behavioural_cohorts[new_events_schema.1]
@@ -131,8 +133,9 @@
               GROUP BY actor_id) AS source
            ORDER BY source.id ASC
            LIMIT 1000000000 SETTINGS optimize_aggregation_in_order=1,
-                                     join_algorithm='auto')) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                                                join_algorithm = 'auto'
+                                     join_algorithm='auto')) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---
 # name: TestCohort.test_cohortpeople_with_not_in_cohort_operator_for_behavioural_cohorts[new_events_schema.2]
@@ -179,8 +182,9 @@
                       FROM cohortpeople
                       WHERE and(equals(cohortpeople.team_id, 99999), in(tuple(cohortpeople.cohort_id, cohortpeople.version), [(99999, 0)]))) AS cohort_people
                    WHERE and(equals(cohort_people.cohort_id, 99999), equals(cohort_people.team_id, 99999))
-                   LIMIT 1000000000))) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                          join_algorithm = 'auto'
+                   LIMIT 1000000000))) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---
 # name: TestCohort.test_cohortpeople_with_not_in_cohort_operator_for_behavioural_cohorts[new_events_schema.3]
@@ -227,8 +231,9 @@
                       FROM cohortpeople
                       WHERE and(equals(cohortpeople.team_id, 99999), in(tuple(cohortpeople.cohort_id, cohortpeople.version), [(99999, 0)]))) AS cohort_people
                    WHERE and(equals(cohort_people.cohort_id, 99999), equals(cohort_people.team_id, 99999))
-                   LIMIT 1000000000))) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                          join_algorithm = 'auto'
+                   LIMIT 1000000000))) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---
 # name: TestCohort.test_cohortpeople_with_not_in_cohort_operator_for_behavioural_cohorts[new_events_schema]
@@ -267,7 +272,8 @@
               GROUP BY actor_id) AS source
            ORDER BY source.id ASC
            LIMIT 1000000000 SETTINGS optimize_aggregation_in_order=1,
-                                     join_algorithm='auto')) as person SETTINGS optimize_aggregation_in_order = 1,
-                                                                                join_algorithm = 'auto'
+                                     join_algorithm='auto')) as person
+  GROUP BY id SETTINGS optimize_aggregation_in_order = 1,
+                       join_algorithm = 'auto'
   '''
 # ---

@@ -60,13 +60,14 @@ def _tool_page(_team: object, _user: object, _selection: object, **_kwargs: obje
         page=Page(results=[ITEM], count=3),
         counts=ToolListCounts(total=3, failing=1, max_calls=12),
         bucket_starts=STARTS,
+        last_bucket_partial=False,
         nothing_captured=False,
         order=diagnostics.ToolOrder.TRACES,
     )
 
 
 def _tool_detail(*_args: object) -> Callable[[], ToolGroupDetail]:
-    return lambda: ToolGroupDetail(item=ITEM, bucket_starts=STARTS, previous_series=[1, 2])
+    return lambda: ToolGroupDetail(item=ITEM, bucket_starts=STARTS, last_bucket_partial=False, previous_series=[1, 2])
 
 
 def _trace_shares(*_args: object) -> ToolTraceShareList:
@@ -156,6 +157,7 @@ class TestToolViews(APIBaseTest):
             "results": [ITEM.model_dump(mode="json", by_alias=True)],
             "counts": {"total": 3, "failing": 1, "maxCalls": 12},
             "bucketStarts": ["2026-09-01T09:00:00Z", "2026-09-01T10:00:00Z"],
+            "lastBucketPartial": False,
             "nothingCaptured": False,
             "order": "traces",
         }
@@ -179,9 +181,9 @@ class TestToolViews(APIBaseTest):
             )
 
         assert response.status_code == 200, response.json()
-        assert response.json() == ToolGroupDetail(item=ITEM, bucket_starts=STARTS, previous_series=[1, 2]).model_dump(
-            mode="json", by_alias=True
-        )
+        assert response.json() == ToolGroupDetail(
+            item=ITEM, bucket_starts=STARTS, last_bucket_partial=False, previous_series=[1, 2]
+        ).model_dump(mode="json", by_alias=True)
         team, _user, selection, key = facade["retrieve"].call_args.args
         assert (team, selection.window.start, selection.group, key) == (
             self.team,

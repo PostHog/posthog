@@ -1,8 +1,7 @@
-import { useContext } from 'react'
 
 import { Button, Text } from '@posthog/quill'
 
-import { FilterControlsContext } from '../../filters/filtersContext'
+import { useTimeFilter } from '../../filters/time/timeFilterSpec'
 
 const DAYS = 7
 const HOURS = 24
@@ -35,7 +34,7 @@ const SHADES = [
 ]
 
 export function ActivityHeatmap(): JSX.Element {
-    const { timeRange } = useContext(FilterControlsContext)
+    const timeRange = useTimeFilter()
     const max = Math.max(...Array.from({ length: HOURS }, (_, hour) => eventsAt(0, hour)), 1)
     return (
         <div className="flex h-full flex-col gap-1">

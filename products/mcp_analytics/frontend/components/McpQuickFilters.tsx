@@ -19,6 +19,7 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill-primitives'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { cn } from 'lib/utils/css-classes'
 
 import { DEFAULT_FACET_FILTERS, type McpFacetFilters, mcpAnalyticsFiltersLogic } from '../mcpAnalyticsFiltersLogic'
@@ -145,6 +146,8 @@ export function McpQuickFilters({
     const { facetFilters } = useValues(mcpAnalyticsFiltersLogic)
     const { setFacetFilters } = useActions(mcpAnalyticsFiltersLogic)
     const { facets } = useValues(mcpFacetsLogic)
+    // Large filter sets can break queries, so the menu is gated; the chips stay so a linked filter can be removed.
+    const quickFiltersMenu = useFeatureFlag('MCP_ANALYTICS_QUICK_FILTERS')
 
     const lists: McpQuickFilterList[] = [
         ...FACET_LISTS.filter(
@@ -186,90 +189,98 @@ export function McpQuickFilters({
 
     return (
         <>
-            <DropdownMenu>
-                <DropdownMenuTrigger
-                    render={
-                        <Button
-                            variant="outline"
-                            className={cn('gap-1.5', activeCount > 0 && MCP_FILTER_ACTIVE_CLASS)}
-                            data-attr={`${dataAttrPrefix}-quick-filters`}
-                        />
-                    }
-                >
-                    <IconFilter />
-                    Quick filters
-                    {activeCount > 0 ? <span className="tabular-nums">({activeCount})</span> : null}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-56">
-                    {lists.map((list) => {
-                        // A selected value that dropped out of the window still shows, so it can be cleared.
-                        const items = [...list.value.filter((value) => !list.options.includes(value)), ...list.options]
-                        return (
-                            <DropdownMenuFilterProvider key={list.key} autoHighlight>
-                                <DropdownMenuSub>
-                                    <DropdownMenuSubTrigger
-                                        data-attr={`${dataAttrPrefix}-quick-filter-${list.dataAttr}`}
-                                    >
-                                        {list.label}
-                                        {list.value.length > 0 ? (
-                                            <span className="ml-auto tabular-nums text-secondary">
-                                                {list.value.length}
-                                            </span>
-                                        ) : null}
-                                    </DropdownMenuSubTrigger>
-                                    <DropdownMenuSubContent className="w-64" flush>
-                                        <DropdownMenuInput
-                                            placeholder={`Search ${list.searchLabel}`}
-                                            aria-label={`Search ${list.searchLabel}`}
-                                        />
-                                        <DropdownMenuEmpty>No matches</DropdownMenuEmpty>
-                                        <DropdownMenuList className="max-h-80 overflow-y-auto">
-                                            {items.map((item) => (
-                                                <DropdownMenuCheckboxItem
-                                                    key={item}
-                                                    // Values are raw event data, so keep them out of autocapture and replay.
-                                                    className="ph-no-capture"
-                                                    checked={list.value.includes(item)}
-                                                    onCheckedChange={(checked: boolean) =>
-                                                        list.onChange(
-                                                            checked
-                                                                ? [...list.value, item]
-                                                                : list.value.filter((v) => v !== item)
-                                                        )
-                                                    }
-                                                >
-                                                    <span className="truncate">{item}</span>
-                                                </DropdownMenuCheckboxItem>
-                                            ))}
-                                        </DropdownMenuList>
-                                    </DropdownMenuSubContent>
-                                </DropdownMenuSub>
-                            </DropdownMenuFilterProvider>
-                        )
-                    })}
-                    {lists.length > 0 && toggles.length > 0 ? <DropdownMenuSeparator /> : null}
-                    {toggles.map((toggle) => (
-                        <DropdownMenuCheckboxItem
-                            key={toggle.key}
-                            checked={toggle.value}
-                            onCheckedChange={(checked: boolean) => toggle.onChange(checked)}
-                            tooltip={toggle.disabledReason ? undefined : toggle.tooltip}
-                            disabledReason={toggle.disabledReason}
-                            data-attr={`${dataAttrPrefix}-filter-${toggle.dataAttr}`}
-                        >
-                            {toggle.label}
-                        </DropdownMenuCheckboxItem>
-                    ))}
-                    {activeCount > 0 ? (
-                        <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem onClick={clearAll} data-attr={`${dataAttrPrefix}-clear-quick-filters`}>
-                                Clear quick filters
-                            </DropdownMenuItem>
-                        </>
-                    ) : null}
-                </DropdownMenuContent>
-            </DropdownMenu>
+            {quickFiltersMenu && (
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <Button
+                                variant="outline"
+                                className={cn('gap-1.5', activeCount > 0 && MCP_FILTER_ACTIVE_CLASS)}
+                                data-attr={`${dataAttrPrefix}-quick-filters`}
+                            />
+                        }
+                    >
+                        <IconFilter />
+                        Quick filters
+                        {activeCount > 0 ? <span className="tabular-nums">({activeCount})</span> : null}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-56">
+                        {lists.map((list) => {
+                            // A selected value that dropped out of the window still shows, so it can be cleared.
+                            const items = [
+                                ...list.value.filter((value) => !list.options.includes(value)),
+                                ...list.options,
+                            ]
+                            return (
+                                <DropdownMenuFilterProvider key={list.key} autoHighlight>
+                                    <DropdownMenuSub>
+                                        <DropdownMenuSubTrigger
+                                            data-attr={`${dataAttrPrefix}-quick-filter-${list.dataAttr}`}
+                                        >
+                                            {list.label}
+                                            {list.value.length > 0 ? (
+                                                <span className="ml-auto tabular-nums text-secondary">
+                                                    {list.value.length}
+                                                </span>
+                                            ) : null}
+                                        </DropdownMenuSubTrigger>
+                                        <DropdownMenuSubContent className="w-64" flush>
+                                            <DropdownMenuInput
+                                                placeholder={`Search ${list.searchLabel}`}
+                                                aria-label={`Search ${list.searchLabel}`}
+                                            />
+                                            <DropdownMenuEmpty>No matches</DropdownMenuEmpty>
+                                            <DropdownMenuList className="max-h-80 overflow-y-auto">
+                                                {items.map((item) => (
+                                                    <DropdownMenuCheckboxItem
+                                                        key={item}
+                                                        // Values are raw event data, so keep them out of autocapture and replay.
+                                                        className="ph-no-capture"
+                                                        checked={list.value.includes(item)}
+                                                        onCheckedChange={(checked: boolean) =>
+                                                            list.onChange(
+                                                                checked
+                                                                    ? [...list.value, item]
+                                                                    : list.value.filter((v) => v !== item)
+                                                            )
+                                                        }
+                                                    >
+                                                        <span className="truncate">{item}</span>
+                                                    </DropdownMenuCheckboxItem>
+                                                ))}
+                                            </DropdownMenuList>
+                                        </DropdownMenuSubContent>
+                                    </DropdownMenuSub>
+                                </DropdownMenuFilterProvider>
+                            )
+                        })}
+                        {lists.length > 0 && toggles.length > 0 ? <DropdownMenuSeparator /> : null}
+                        {toggles.map((toggle) => (
+                            <DropdownMenuCheckboxItem
+                                key={toggle.key}
+                                checked={toggle.value}
+                                onCheckedChange={(checked: boolean) => toggle.onChange(checked)}
+                                tooltip={toggle.disabledReason ? undefined : toggle.tooltip}
+                                disabledReason={toggle.disabledReason}
+                                data-attr={`${dataAttrPrefix}-filter-${toggle.dataAttr}`}
+                            >
+                                {toggle.label}
+                            </DropdownMenuCheckboxItem>
+                        ))}
+                        {activeCount > 0 ? (
+                            <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                    onClick={clearAll}
+                                    data-attr={`${dataAttrPrefix}-clear-quick-filters`}
+                                >
+                                    Clear quick filters
+                                </DropdownMenuItem>
+                            </>
+                        ) : null}
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            )}
             {activeLists.map((list) => (
                 <McpFacetSelect
                     key={list.key}

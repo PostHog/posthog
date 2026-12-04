@@ -26,6 +26,7 @@ from products.marketing_analytics.backend.services.marketing_diagnostic import (
     _diagnose_one,
     get_marketing_diagnostic,
 )
+from products.marketing_analytics.backend.services.native_integrations import NATIVE_SOURCE_FEATURE_FLAGS
 
 
 def _ds_entry(**kwargs: Any) -> DataSourceHealthEntry:
@@ -159,6 +160,9 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
         )
         self.mock_flag = flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
+        gate_patcher = patch.dict(NATIVE_SOURCE_FEATURE_FLAGS, {"AppleSearchAds": "test-source-rollout"}, clear=True)
+        gate_patcher.start()
+        self.addCleanup(gate_patcher.stop)
         ds_patcher = patch(
             "products.marketing_analytics.backend.services.marketing_diagnostic.get_data_source_health",
             new_callable=AsyncMock,
@@ -244,8 +248,8 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
             integrations=[
                 _attr_entry(),
                 _attr_entry(
-                    integration_key="twitter_ads",
-                    display_name="X Ads",
+                    integration_key="apple_ads",
+                    display_name="Apple Ads",
                     events_matched_paid_last_7d=100,
                 ),
             ],
@@ -253,9 +257,9 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
 
         response = await get_marketing_diagnostic(self.team, include_conversion_goals=False)
 
-        assert any(i.integration_key == "twitter_ads" for i in response.integrations) is enabled
+        assert any(i.integration_key == "apple_ads" for i in response.integrations) is enabled
         assert any(i.integration_key == "google_ads" for i in response.integrations)
-        assert any("Connect X Ads" in a.title for a in response.recommended_actions) is enabled
+        assert any("Connect Apple Ads" in a.title for a in response.recommended_actions) is enabled
         assert response.overall_status == ("degraded" if enabled else "healthy")
 
     @pytest.mark.asyncio

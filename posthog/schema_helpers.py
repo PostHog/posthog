@@ -145,6 +145,7 @@ def to_dict(query: BaseModel) -> dict:
                         "excludeBoxPlotOutliers",
                         "showAnnotations",
                         "annotationsScope",
+                        "annotationsStyle",
                         "showFullUrls",
                         "selectedInterval",
                         "funnelStepReference",

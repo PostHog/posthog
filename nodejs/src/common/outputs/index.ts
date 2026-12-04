@@ -1,7 +1,5 @@
 // Output names shared across pipelines
 
-export * from './persons'
-
 export const EVENTS_OUTPUT = 'events' as const
 export type EventOutput = typeof EVENTS_OUTPUT
 

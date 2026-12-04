@@ -762,8 +762,8 @@ class ReviewRunSerializer(DataclassSerializer):
         read_only=True,
         help_text=(
             "What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean "
-            "PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo "
-            "reviewing every PR event."
+            "PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review "
+            "someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event."
         ),
     )
     status = serializers.ChoiceField(
@@ -1413,7 +1413,7 @@ class RoutingPullRequestSerializer(DataclassSerializer):
             },
             "auto_approved": {
                 "help_text": (
-                    "Whether a standing stamphog approval (posted at the head, or kept there because the diff did "
+                    "Whether a standing auto-approval (posted at the head, or kept there because the diff did "
                     "not change) covers the head this routing run decided on. That is the head routing last "
                     "decided on with latest_per_pr, which is usually but not always the merged head."
                 )

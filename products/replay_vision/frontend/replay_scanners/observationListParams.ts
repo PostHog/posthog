@@ -28,8 +28,8 @@ interface ObservationListParams {
     triggered_by?: string
     backfill_id?: string
     variant?: string
-    watch_group?: string
-    watch_category?: string
+    highlight_group?: string
+    highlight_category?: string
     verdict?: string
     tags?: string
     min_score?: number
@@ -73,8 +73,8 @@ export interface ObservationTableFilters {
     dateTo: string | null
     backfillId: string | null
     variant: string | null
-    watchGroup: string | null
-    watchCategory: string | null
+    highlightGroup: string | null
+    highlightCategory: string | null
 }
 
 export const DEFAULT_OBSERVATION_TABLE_FILTERS: ObservationTableFilters = {
@@ -89,8 +89,8 @@ export const DEFAULT_OBSERVATION_TABLE_FILTERS: ObservationTableFilters = {
     dateTo: null,
     backfillId: null,
     variant: null,
-    watchGroup: null,
-    watchCategory: null,
+    highlightGroup: null,
+    highlightCategory: null,
 }
 
 export interface ObservationTableState {
@@ -119,8 +119,8 @@ type ObservationFilterParamKeys =
     | 'date_to'
     | 'backfill_id'
     | 'variant'
-    | 'watch_group'
-    | 'watch_category'
+    | 'highlight_group'
+    | 'highlight_category'
 
 type ObservationFilterParams = Pick<ObservationListParams, ObservationFilterParamKeys>
 
@@ -160,11 +160,11 @@ export function observationFilterParams(filters: ObservationTableFilters): Obser
     if (filters.variant) {
         params.variant = filters.variant
     }
-    if (filters.watchGroup) {
-        params.watch_group = filters.watchGroup
+    if (filters.highlightGroup) {
+        params.highlight_group = filters.highlightGroup
     }
-    if (filters.watchCategory) {
-        params.watch_category = filters.watchCategory
+    if (filters.highlightCategory) {
+        params.highlight_category = filters.highlightCategory
     }
     return params
 }
@@ -237,9 +237,9 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
     // filter only runs on a saved scanner's page. String() so a numeric key survives the router.
     const variantRaw = searchParams.variant
     const variant = typeof variantRaw === 'string' || typeof variantRaw === 'number' ? String(variantRaw) || null : null
-    const watchGroup = typeof searchParams.watch_group === 'string' ? searchParams.watch_group : null
-    const watchCategory =
-        watchGroup && typeof searchParams.watch_category === 'string' ? searchParams.watch_category : null
+    const highlightGroup = typeof searchParams.highlight_group === 'string' ? searchParams.highlight_group : null
+    const highlightCategory =
+        highlightGroup && typeof searchParams.highlight_category === 'string' ? searchParams.highlight_category : null
     return {
         page,
         sort,
@@ -255,8 +255,8 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
             dateTo,
             backfillId,
             variant,
-            watchGroup,
-            watchCategory,
+            highlightGroup,
+            highlightCategory,
         },
     }
 }

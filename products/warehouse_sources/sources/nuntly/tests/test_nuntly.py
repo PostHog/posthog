@@ -21,7 +21,18 @@ class TestNuntlySourceResumeBehavior:
         return ScriptedResponse(json={"data": rows, "nextCursor": next_cursor})
 
     @parameterized.expand(
-        [("Emails",), ("Messages",), ("Inboxes",), ("Domains",), ("Webhooks",), ("Namespaces",), ("Contacts",)]
+        [
+            ("Emails",),
+            ("Messages",),
+            ("Inboxes",),
+            ("Domains",),
+            ("Webhooks",),
+            ("Namespaces",),
+            ("Contacts",),
+            ("Broadcasts",),
+            ("Segments",),
+            ("Topics",),
+        ]
     )
     def test_fresh_run_walks_pages_and_saves_cursor_after_each_non_terminal_page(self, endpoint: str) -> None:
         result = self._driver().run(
@@ -129,6 +140,77 @@ class TestNuntlyFanout:
         assert [(row["emailId"], row["id"]) for row in result.rows] == [("em_1", "evt_1"), ("em_2", "evt_2")]
         assert result.saved_states == []
         assert result.response is not None and result.response.supports_resume is False
+
+    @parameterized.expand(
+        [
+            (
+                "BroadcastRecipients",
+                "broadcasts",
+                "recipients",
+                "broadcastId",
+                {"id": "rcp_1", "contactId": "ct_1", "email": "a@example.com", "outcome": "delivered"},
+                {"id": "rcp_2", "contactId": None, "email": "b@example.com", "outcome": "bounced"},
+                ("id",),
+            ),
+            (
+                "SegmentMembers",
+                "segments",
+                "members",
+                "segmentId",
+                {"contactId": "ct_1", "createdAt": "2026-03-29T12:00:00.000Z"},
+                {"contactId": "ct_2", "createdAt": "2026-03-30T12:00:00.000Z"},
+                ("contactId",),
+            ),
+            (
+                "TopicMemberships",
+                "topics",
+                "memberships",
+                "topicId",
+                {"contactId": "ct_1", "state": "unsubscribed"},
+                {"contactId": "ct_2", "state": "subscribed"},
+                ("contactId",),
+            ),
+        ]
+    )
+    def test_parent_id_fanout_pages_children_skips_missing_parents_and_stamps_parent_id(
+        self,
+        endpoint: str,
+        parent_path: str,
+        child_suffix: str,
+        parent_key: str,
+        first_row: dict[str, Any],
+        second_row: dict[str, Any],
+        child_key: tuple[str, ...],
+    ) -> None:
+        result = self._driver().run(
+            endpoint,
+            [
+                self._page([{"id": "p_1"}, {"id": "p_gone"}], "parent-cursor"),
+                self._page([first_row], "child-cursor"),
+                self._page([second_row]),
+                ScriptedResponse(status=404, json={"error": {"status": 404, "code": "not_found", "title": "x"}}),
+                self._page([{"id": "p_2"}]),
+                self._page([]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            f"/{parent_path}",
+            f"/{parent_path}/p_1/{child_suffix}",
+            f"/{parent_path}/p_1/{child_suffix}",
+            f"/{parent_path}/p_gone/{child_suffix}",
+            f"/{parent_path}",
+            f"/{parent_path}/p_2/{child_suffix}",
+        ]
+        assert result.params("cursor") == [None, None, "child-cursor", None, "parent-cursor", None]
+        assert result.params("limit") == ["30"] * 6
+        assert ENDPOINTS[endpoint].primary_keys == [parent_key, *child_key]
+        assert [tuple(row[key] for key in ENDPOINTS[endpoint].primary_keys) for row in result.rows] == [
+            ("p_1", *(first_row[key] for key in child_key)),
+            ("p_1", *(second_row[key] for key in child_key)),
+        ]
+        assert result.response is not None and result.response.supports_resume is True
 
     def test_fanout_resume_skips_inboxes_whose_threads_already_synced(self) -> None:
         first = self._driver().run(

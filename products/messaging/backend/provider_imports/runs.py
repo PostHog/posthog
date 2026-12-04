@@ -180,6 +180,8 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
     if claim.completed:
         return _people_imports(team_id, run_id, step)
 
+    # Grows with each saved page, so a later page sees the categories this step already matched.
+    category_matches = saved_category_matches(team_id, run.provider)
     context = ImportContext(
         team_id=team_id,
         created_by_id=run.created_by_id,
@@ -192,6 +194,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
             key for key in run.steps if run.progress.get(key, {}).get("status") == ImportStepStatus.COMPLETED.value
         ),
         images=_template_images(provider, run, step),
+        category_matches=category_matches,
     )
     try:
         _check_required_steps(provider, run, step)
@@ -199,7 +202,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         try:
             for page in pages:
                 _check_creator_access(team_id, run.created_by_id)
-                _save_page(team_id, run_id, step, attempt, page)
+                category_matches.update(_save_page(team_id, run_id, step, attempt, page))
                 if page.checkpoint is None:
                     return _people_imports(team_id, run_id, step)
         finally:
@@ -226,6 +229,18 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         except (StaleImportAttempt, ImportRunClosed):
             pass
         raise
+
+
+def saved_category_matches(team_id: int, provider: str) -> dict[str, str]:
+    """The category each imported key was matched to by this team's imports from `provider`. The newest match wins."""
+    matches: dict[str, str] = {}
+    runs = _runs(team_id).filter(provider=provider).order_by("-created_at").values_list("progress", flat=True)
+    for progress in runs.iterator(chunk_size=100):
+        for step_progress in (progress or {}).values():
+            if isinstance(step_progress, dict) and isinstance(step_progress.get("category_matches"), dict):
+                for key, category_id in step_progress["category_matches"].items():
+                    matches.setdefault(key, category_id)
+    return matches
 
 
 def _template_images(provider: ImportProvider, run: ProviderImportRun, step: str) -> TemplateImages:
@@ -402,7 +417,8 @@ def _order_steps(provider: ImportProvider, steps: list[str]) -> list[str]:
         missing = [labels[key] for key in spec.needs if key not in steps]
         if spec.key in steps and missing:
             raise InvalidImportSteps(f"{spec.label} needs {', '.join(missing)} selected too.")
-    return [key for key in known if key in steps]
+    replaced = {spec.replaces for spec in provider.steps if spec.key in steps and spec.replaces}
+    return [key for key in known if key in steps and key not in replaced]
 
 
 def _resolve_settings(provider: ImportProvider, settings: Mapping[str, str]) -> dict[str, str]:
@@ -525,7 +541,7 @@ def _claim_step(team_id: int, run_id: UUID, step: str, attempt: int) -> _StepCla
         return _StepClaim(completed=False, checkpoint=progress.get("checkpoint"))
 
 
-def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> None:
+def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> Mapping[str, str]:
     with transaction.atomic():
         run, progress = _lock_owned_step(team_id, run_id, step, attempt)
         saved = page.save()
@@ -537,6 +553,8 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             _add_items(progress, saved.items)
             if saved.skipped:
                 progress["skipped"] = True
+            if saved.category_matches:
+                progress["category_matches"] = {**progress.get("category_matches", {}), **saved.category_matches}
             if saved.people_imports:
                 progress["people_imports"] = progress.get("people_imports", []) + [
                     _stored_plan(replace(plan, created_by_id=run.created_by_id)) for plan in saved.people_imports
@@ -547,6 +565,7 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             run.save(update_fields=["progress"])
     if saved.error is not None:
         raise ImportStepError(saved.error)
+    return saved.category_matches
 
 
 def _update_owned_step(
