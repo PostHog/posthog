@@ -123,6 +123,10 @@ class LiquidConverter:
     def _convert(self, source: str, conversion: _Conversion, including: tuple[str, ...]) -> str:
         def replace(match: re.Match[str]) -> str:
             span = match.group(0)
+            # A second opening inside the span means the first never closed.
+            if "{{" in span[2:] or "{%" in span[2:]:
+                conversion.unsupported.append("a {{ or {% that never closes")
+                return literal_liquid(span)
             if include := _BLOCK_INCLUDE.fullmatch(span):
                 return self._include(include.group(1).strip(), span, conversion, including)
             if (tag := _TAG_NAME.match(span)) and tag.group(1) in _BRAZE_TAGS:

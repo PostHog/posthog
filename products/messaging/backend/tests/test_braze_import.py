@@ -299,6 +299,11 @@ class TestBrazeLiquid(SimpleTestCase):
             ("plain_liquid_untouched", "{{ 'now' | date: '%Y' }}", "{{ 'now' | date: '%Y' }}"),
             ("block_including_itself", "{{content_blocks.${loop}}}", '{{ "{{" }}content_blocks.${loop}}}'),
             ("unclosed_run_of_values", "{{" + "${a}" * 60, '{{ "{{" }}' + "${a}" * 60),
+            (
+                "opening_inside_a_span",
+                "{{ ${first_name} {{ ${last_name} }}",
+                '{{ "{{" }} ${first_name} {{ "{{" }} ${last_name} }}',
+            ),
             ("value_that_never_closes", "{% abort_message('${') %}", "{{ \"{%\" }} abort_message('${') %}"),
         ]
     )
