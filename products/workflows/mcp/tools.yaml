@@ -396,7 +396,7 @@ tools:
             preview, a workflow_id means the import replaces that existing draft. Pass sender identities and segment
             ids, names and types too, never segment members. For each dynamic segment an automation checks, read its
             rules with GET /v1/environments/{environment_id}/segments/{segment_id} and pass them as that segment's
-            `conditions`: a real import then turns the segment into a realtime cohort when every rule has an exact
+            `conditions`: a real import then turns the segment into a real-time cohort when every rule has an exact
             cohort condition, reuses that cohort on later imports, and reports each segment in `segment_cohorts`.
             Creating cohorts needs the cohort:write scope. Run once with dry_run=true and show the user each
             automation's notes and the cohorts it would create, then import for real. Drafts never send until a person
@@ -432,9 +432,9 @@ tools:
             (draft/active/archived), version, trigger configuration, tags, and timestamps. Pass search=<text> to find a
             workflow by its name, description or a tag, or, when none of those match, by a step name or the subject,
             preheader or body text of an email it sends (live or pending draft), and read its id. Most workflows-* tools
-            take that value as 'id'; workflows-blast-radius, workflows-run-batch and workflows-schedule-create take it
-            as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return only workflows that carry at least
-            one of those tags.
+            take that value as 'id'; workflows-blast-radius, workflows-emails-list, workflows-run-batch and
+            workflows-schedule-create take it as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return
+            only workflows that carry at least one of those tags.
         ui_app: workflow-list
     workflows-list-batch-jobs:
         operation: hog_flows_batch_jobs_list
@@ -800,6 +800,7 @@ tools:
             workflow with nothing staged, omit it.
         exclude_params:
             - configuration
+            - message_template_id
     workflows-update:
         operation: hog_flows_partial_update
         enabled: true

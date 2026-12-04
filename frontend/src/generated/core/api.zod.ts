@@ -938,11 +938,19 @@ export const FileSystemLinkCreateBody = /* @__PURE__ */ zod.object({
     shortcut: zod.boolean().nullish(),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = /* @__PURE__ */ zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
         ),
 })
 
@@ -1981,9 +1989,16 @@ export const UsersIntegrationsGithubPrepareCallbackCreateBody = /* @__PURE__ */ 
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
+export const usersIntegrationsGithubStartCreateBodyDiscoverDefault = false
+export const usersIntegrationsGithubStartCreateBodyNextMax = 2048
+
 export const UsersIntegrationsGithubStartCreateBody = /* @__PURE__ */ zod.object({
     team_id: zod
         .number()
@@ -1993,6 +2008,17 @@ export const UsersIntegrationsGithubStartCreateBody = /* @__PURE__ */ zod.object
         .string()
         .optional()
         .describe('Optional client hint (e.g. posthog_code) for return routing after OAuth.'),
+    discover: zod
+        .boolean()
+        .default(usersIntegrationsGithubStartCreateBodyDiscoverDefault)
+        .describe(
+            "Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page."
+        ),
+    next: zod
+        .string()
+        .max(usersIntegrationsGithubStartCreateBodyNextMax)
+        .optional()
+        .describe('Relative path on this site to return to after linking. Only used with `discover`.'),
 })
 
 /**

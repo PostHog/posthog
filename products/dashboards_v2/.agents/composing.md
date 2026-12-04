@@ -6,12 +6,12 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 
 ## The parts a host supplies
 
-| Part                | What it is                                                         | Where it comes from                                              |
-| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                 |
-| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-panel-types` |
-| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`         |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                       |
+| Part                | What it is                                                         | Where it comes from                                          |
+| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL             |
+| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content` |
+| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`     |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                   |
 
 Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
@@ -120,6 +120,9 @@ function MyEditableDashboard({ initial }: { initial: Dashboard }): JSX.Element {
 
 To save, write `dashboard` wherever your product keeps it. `dashboard/saved/savedDashboardLogic.ts` is one way to save it as a board, not a requirement.
 
+When your product's backend stores the document, check it first with `prepare` from `products.board_specs.backend.facade.api`. It runs the checks in the order that is safe and raises `BoardSpecInvalid` for a document a board would refuse.
+Import these from `board_specs`, never from `dashboards`. `board_specs` is a foundation product, so it imports no feature product and closes no package cycle.
+
 ## Filters and the time range
 
 `useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.
@@ -174,11 +177,11 @@ const errorRate = {
 
 A chart's query and its drawing are separate: `config.viz.type` picks a kind of chart, and every kind draws the same `DataFrame`s.
 Add a kind when your product needs a chart no built-in kind draws, such as a heatmap with its own latency buckets. `DEFAULT_VIZ_TYPES` in `panels/chart/createChartPanel.tsx` lists the built-in kinds.
-Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-panel-types` for that.
+Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-content` for that.
 
 ## Your own component in a tile
 
-Use `/adding-dashboard-v2-custom-content` to add one or to migrate an existing component.
+Use `/adding-dashboard-v2-content` to add one or to migrate an existing component.
 
 To show your product's own React components in tiles, put them in a content package in your product's own folder, pass `createCustomPanel({ packages })` in the panel list, and name a content in the tile's `config.content` as `<namespace>/<name>`:
 
@@ -232,9 +235,10 @@ const APM_PANELS = [
 ```
 
 - `Component` gets `{ frames, options }` and only runs when there are rows to draw. Loading, empty and error come from the chart states.
+- With `editor` on, the Edit panel also draws each kind as a small preview, from the frames of the chart being edited. So `Component` can get the result of a query written for another kind. Set `isEmpty` to say when the kind has nothing to draw from a result, and its preview then shows sample data.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
-- `.describe('Label')` on an option sets its label in the chart options menu. Without it, the menu shows the capitalized key.
+- A boolean or enum option gets an entry in the chart options menu and a control in the tile's Edit panel. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
@@ -263,6 +267,8 @@ createChartPanel({
   ],
 })
 ```
+
+Pass `editor: true` to give every chart tile an Edit button beside its menu button. It opens the panel beside the dashboard where a person changes the kind of chart and its options. It is not a menu entry, so `tileActions` cannot remove it, and removing `chart-type` from the menu does not stop a person switching the kind there. It is disabled when `disabledReasonFor('setPanelConfig')` gives a reason, and left out for a tile whose settings are not valid.
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 

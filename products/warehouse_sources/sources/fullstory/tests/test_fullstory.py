@@ -84,6 +84,17 @@ class TestPagination:
         assert result.saved_states == []
 
 
+class TestDatasets:
+    def test_reads_the_unpaginated_beta_listing(self) -> None:
+        datasets = [{"id": "ds1", "name": "Mobile", "description": "Mobile users"}, {"id": "ds2", "name": "Web"}]
+        result = _driver().run("datasets", [_response(datasets, next_token="ignored", list_key="datasets")])
+
+        assert result.raised is None
+        assert result.rows == datasets
+        assert result.paths == ["/v2beta/datasets"]
+        assert result.saved_states == []
+
+
 class TestSessionsFanout:
     def test_queries_sessions_per_identified_user(self) -> None:
         result = _driver().run(

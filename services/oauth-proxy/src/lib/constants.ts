@@ -15,6 +15,10 @@ export function toRegion(value: string | undefined | null): Region {
     return value?.toLowerCase() === 'eu' ? 'eu' : 'us'
 }
 
+export function isRegion(value: unknown): value is Region {
+    return value === 'us' || value === 'eu'
+}
+
 export function baseUrlForRegion(region: Region): string {
     return REGION_BASE_URLS[region]
 }

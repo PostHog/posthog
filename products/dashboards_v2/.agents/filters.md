@@ -30,11 +30,12 @@ Rules:
 
 A breakdown splits a chart into one series per value of a property. It is a filter kind (`filters/breakdown/`), not a chart option:
 
-- A dashboard holds at most one breakdown (`fieldOf` returns a constant), because a query splits by one property.
+- A dashboard holds at most one breakdown (`fieldOf` returns a constant). Its value lists up to three properties in order; a single `{ type, key }` is the older saved shape, which `breakdownPicks` still reads.
+- Trends splits by every picked property (`breakdowns`). Funnels and Retention take only the first.
 - A chart's own breakdown in `filterOverrides` wins over the dashboard's (`chartFilters` in `panels/chart/chartSpec.ts`).
 - A kind of chart that cannot split, such as a metric or gauge, lists `breakdown` in its `VizSpec.ignoredFilterTypes`. A chart can also list it in its own `config.ignoredFilterTypes`.
 - `analyticsBreakdownFilter` turns it into a `breakdownFilter` for Trends, Funnels and Retention queries. Other query kinds ignore it.
-- The `/dashboard-v2` scene offers the breakdown only with sample data, because the query batch request does not carry it yet.
+- The batch runner sends it as the target's `filters.breakdown_filter`, which the endpoint applies as a v1 dashboard filter.
 
 ## Variables
 
@@ -49,6 +50,16 @@ A variable is a kind of filter (`filters/variable/`) whose value goes into a que
 - All over a fixed list sends every option, because SQL can't match everything.
 - `config.default` is the value until a viewer picks one, through the spec's `defaultValue`. Any kind can set a default the same way.
 - The Grafana importer turns custom, interval, text box and query variables into variable filters with their saved value as the default, and leaves `$name` in PromQL. LogQL and constants still get the saved value written in.
+
+## Presets
+
+A preset is a named set of filter values, such as "Paid traffic", that a viewer applies in one pick (`filters/presets/filterPresets.ts`).
+
+- The host supplies them as `presets` on its `FiltersController`. With none, the bar has no Presets menu.
+- Each entry is a filter and its value. A board filter on the same field (`findFilterOn`) gets the value.
+- A field the board has no filter on gets a filter for this viewer only, with an id starting `preset:`. It is never saved, so the bar offers no edit, remove or move for it.
+- Applying a preset replaces every value: filters it doesn't name are cleared, except the date range, which stays unless the preset sets it. Locked filters keep theirs unless the person can change locked filters.
+- The menu names the preset whose values match the current ones.
 
 ## Per-chart overrides
 

@@ -139,6 +139,7 @@ from products.signals.backend.briefing_reports import reports_for_person, report
 from products.signals.backend.contracts import alert_patterns_problem
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
+from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
 from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.facade.source_configs import AlertNamePatterns, evaluate_alert_filter
 from products.signals.backend.feedback_notes import forward_feedback_note
@@ -360,6 +361,8 @@ from products.signals.backend.serializers import (
     SignalReportCheckReplacementSerializer,
     SignalReportCheckSerializer,
     SignalReportClaimSerializer,
+    SignalReportErrorTrackingIssueQuerySerializer,
+    SignalReportErrorTrackingIssueResponseSerializer,
     SignalReportFilterQuerySerializer,
     SignalReportForYouCountSerializer,
     SignalReportLeaveReviewersSerializer,
@@ -440,6 +443,7 @@ from products.signals.backend.temporal.types import (
     SignalReportReingestionWorkflowInputs,
 )
 from products.signals.backend.throttles import (
+    ReportErrorTrackingIssueThrottle,
     ReportMetricRefreshThrottle,
     ReportSearchThrottle,
     ReportTaskActionRunBurstThrottle,
@@ -2364,6 +2368,35 @@ class SignalReportViewSet(
         except SemanticSearchUnavailable:
             raise _SemanticSearchUnavailable()
         return Response(SignalReportSearchResponseSerializer(result).data)
+
+    @validated_request(
+        query_serializer=SignalReportErrorTrackingIssueQuerySerializer,
+        responses={
+            200: OpenApiResponse(response=SignalReportErrorTrackingIssueResponseSerializer),
+            504: OpenApiResponse(description="The lookup did not finish in time."),
+        },
+        summary="List the inbox reports that reference an error tracking issue",
+        description=(
+            "Ids of the inbox reports that reference an error tracking issue, most recently updated first, at "
+            "most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out."
+        ),
+        operation_id="signals_reports_for_error_tracking_issue",
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="for_error_tracking_issue",
+        required_scopes=["inbox:read"],
+        pagination_class=None,
+        throttle_classes=[ReportErrorTrackingIssueThrottle],
+    )
+    def for_error_tracking_issue(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        if trial_store_for_request(request, self.team_id) is not None:
+            raise exceptions.PermissionDenied("Private scout trials cannot read inbox reports by error tracking issue.")
+        report_ids = inbox_report_ids_for_error_tracking_issue(
+            team=self.team, issue_id=request.validated_query_data["issue_id"]
+        )
+        return Response(SignalReportErrorTrackingIssueResponseSerializer({"report_ids": report_ids}).data)
 
     @extend_schema(
         responses={200: RankingOutcomesResponseSerializer},

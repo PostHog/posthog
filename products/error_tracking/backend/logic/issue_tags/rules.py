@@ -13,7 +13,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 
 from products.error_tracking.backend.logic.ids import parse_uuid
-from products.error_tracking.backend.logic.issue_tags.enabled import _rule_visibility
+from products.error_tracking.backend.logic.issue_tags.enabled import _VISIBILITY_FIELDS, _rule_visibility
 from products.error_tracking.backend.logic.issue_tags.gate import require_issue_tags
 from products.error_tracking.backend.logic.rules import (
     MAX_SEVERITY_RULE_BYTECODE_OPS,
@@ -31,6 +31,7 @@ MAX_ISSUE_TAG_RULES_PER_TEAM = 100
 MAX_ISSUE_TAG_RULE_FILTERS_BYTES = 32 * 1024
 
 RESTRICTED_PROPERTY_MESSAGE = "Tag rules cannot use a property that you do not have access to."
+QUESTION_RULE_FILTERS_MESSAGE = "This tag rule asks a question, so it has no filters to edit."
 
 
 class IssueTagRuleFiltersError(Exception):
@@ -139,6 +140,10 @@ def update_issue_tag_rule(
         if rule is None or not visibility.shows(rule):
             return None
         if filters is not None:
+            # Only a property rule runs its filters. On another kind, this edit would delete the rule's tags and
+            # store filters that never run.
+            if rule.kind != ErrorTrackingIssueTagRule.Kind.PROPERTY:
+                raise IssueTagRuleFiltersError(QUESTION_RULE_FILTERS_MESSAGE)
             compiled = _normalize_and_compile(team_id, filters)
             if compiled.filters != rule.filters:
                 rule.version += 1
@@ -191,7 +196,9 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
     visibility = _rule_visibility(team_id, user)
     rules = ErrorTrackingIssueTagRule.objects.for_team(team_id)
     visible_ids = {
-        str(rule.id) for rule in rules.filter(id__in=canonical_orders).only("id", "filters") if visibility.shows(rule)
+        str(rule.id)
+        for rule in rules.filter(id__in=canonical_orders).only("id", *_VISIBILITY_FIELDS)
+        if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
 

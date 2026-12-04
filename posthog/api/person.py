@@ -1929,7 +1929,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             if not self._reads_workflows():
                 return rows
             access = get_workflow_view_access(
-                team_id=self.team_id, user_access_control=self.user_access_control, workflow_ids=set(sends.values())
+                team_id=self.team_id, subject=request_subject(self.request), workflow_ids=set(sends.values())
             )
             with hold_query_slots(self.team):
                 kept = transactional_emails_in_log(

@@ -80,14 +80,27 @@ const AutocompleteInput = React.forwardRef<
         showSearchIcon?: boolean
         /** Render the trailing clear button (default false). */
         showClear?: boolean
+        /**
+         * Inside a dialog the input reads as the dialog's search header by default. Pass `field` for a form
+         * field whose list opens in its own popup, so it keeps the look of the dialog's other inputs.
+         */
+        surface?: 'header' | 'field'
     }
 >(function AutocompleteInput(
-    { className, children, disabled = false, showSearchIcon = true, showClear = false, ...props },
+    {
+        className,
+        children,
+        disabled = false,
+        showSearchIcon = true,
+        showClear = false,
+        surface = 'header',
+        ...props
+    },
     ref
 ) {
     const anchorRef = React.useContext(AutocompleteAnchorContext)
     return (
-        <div data-slot="autocomplete-input-group-wrapper">
+        <div data-slot="autocomplete-input-group-wrapper" data-surface={surface}>
             <InputGroup ref={anchorRef} className={cn('w-auto', className)}>
                 {showSearchIcon && (
                     <InputGroupAddon align="inline-start">
@@ -183,6 +196,24 @@ const AutocompleteItem = React.forwardRef<
         >
             <span className="flex items-center gap-1.5 min-w-0 truncate">{children}</span>
         </AutocompletePrimitive.Item>
+    )
+})
+
+/**
+ * One row of a grid list, such as an emoji picker. Set `grid` on `Autocomplete` so the arrow keys move
+ * across a row and between rows. Items in a row size to their content instead of filling the width.
+ */
+const AutocompleteRow = React.forwardRef<
+    React.ComponentRef<typeof AutocompletePrimitive.Row>,
+    AutocompletePrimitive.Row.Props
+>(function AutocompleteRow({ className, ...props }, ref) {
+    return (
+        <AutocompletePrimitive.Row
+            ref={ref}
+            data-slot="autocomplete-row"
+            className={cn('quill-autocomplete__row flex', className)}
+            {...props}
+        />
     )
 })
 
@@ -341,6 +372,7 @@ export {
     AutocompleteItem,
     AutocompleteLabel,
     AutocompleteList,
+    AutocompleteRow,
     AutocompleteSeparator,
     AutocompleteStatus,
     AutocompleteTrigger,

@@ -19,6 +19,7 @@ from products.error_tracking.backend.logic.issue_tags.sweep import (
     TagRuleSweepSkipReason,
     TeamTagRuleSweep,
     sweep_team_tag_rules,
+    teams_with_tag_rules,
 )
 from products.error_tracking.backend.logic.rules import compile_filter_bytecode
 from products.error_tracking.backend.models import (
@@ -49,6 +50,18 @@ def create_tag_rule(team_id: int, filters: dict) -> ErrorTrackingIssueTagRule:
         filters=filters,
         bytecode=compile_filter_bytecode(team_id, filters),
         order_key=1,
+    )
+
+
+def create_decision_model_tag_rule(team_id: int) -> ErrorTrackingIssueTagRule:
+    return ErrorTrackingIssueTagRule.objects.for_team(team_id).create(
+        team_id=team_id,
+        label="Card declined",
+        kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL,
+        question="Did the payment provider decline the card?",
+        filters={"type": "AND", "values": []},
+        bytecode=[],
+        order_key=2,
     )
 
 
@@ -182,15 +195,33 @@ class TestSweepTeamTagRules(ClickhouseTestMixin, BaseTest):
 
         assert result == TagRuleSweepSkipReason.DISABLED
 
-    def test_a_rule_on_the_exception_list_is_skipped_without_a_query(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "a_property_rule_on_the_exception_list",
+                lambda team_id: create_tag_rule(team_id, rule_filters("$exception_list", "icontains", "Timeout")),
+                1,
+                True,
+            ),
+            ("a_decision_model_rule", create_decision_model_tag_rule, 0, False),
+        ]
+    )
+    def test_a_rule_that_the_sweep_does_not_run_is_left_out_without_a_query(
+        self,
+        _name: str,
+        create_rule: Callable[[int], ErrorTrackingIssueTagRule],
+        rules_skipped: int,
+        team_is_listed: bool,
+    ) -> None:
         self.rule.delete()
-        create_tag_rule(self.team.id, rule_filters("$exception_list", "icontains", "Timeout"))
+        create_rule(self.team.id)
 
-        with patch(QUERY, side_effect=AssertionError("the only rule is skipped, so no event read")):
+        with patch(QUERY, side_effect=AssertionError("the only rule is left out, so no event read")):
             result = self._sweep()
 
         assert isinstance(result, TeamTagRuleSweep)
-        assert (result.rules, result.rules_skipped) == ((), 1)
+        assert (result.rules, result.rules_skipped) == ((), rules_skipped)
+        assert (self.team.id in teams_with_tag_rules()) is team_is_listed
 
     def _sweep(
         self, on_progress: Callable[[], object] = lambda: None, dry_run: bool = False

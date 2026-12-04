@@ -8,7 +8,6 @@ import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 import { loadEnv } from "vite";
-import tsconfigPaths from "vite-tsconfig-paths";
 import { buildExternals } from "./runtime-dependencies";
 import {
   createCustomCloudDefine,
@@ -91,7 +90,6 @@ export default defineConfig(({ mode }) => {
   return {
     main: {
       plugins: [
-        tsconfigPaths({ ignoreConfigErrors: true }),
         autoServicesPlugin(path.join(__dirname, "src/main/services")),
         fixFilenameCircularRef(),
         copyClaudeExecutable(),
@@ -127,16 +125,17 @@ export default defineConfig(({ mode }) => {
       },
       cacheDir: ".vite/cache",
       build: {
+        // The packaged app ships only native modules from node_modules (see
+        // electron-builder.ts), so every other dependency must be bundled.
+        // rolldownOptions.external lists what stays unbundled.
+        externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
         target: "node18",
         sourcemap: true,
         minify: false,
         reportCompressedSize: false,
-        commonjsOptions: {
-          transformMixedEsModules: true,
-        },
-        rollupOptions: {
+        rolldownOptions: {
           input: {
             bootstrap: path.resolve(__dirname, "src/main/bootstrap.ts"),
             "workspace-server": require.resolve(
@@ -172,22 +171,21 @@ export default defineConfig(({ mode }) => {
     },
 
     preload: {
-      plugins: [tsconfigPaths({ ignoreConfigErrors: true })],
       resolve: {
         conditions: ["node"],
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
       build: {
+        externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
         sourcemap: true,
-        rollupOptions: {
+        rolldownOptions: {
           input: { preload: path.resolve(__dirname, "src/main/preload.ts") },
           output: {
             format: "cjs",
-            inlineDynamicImports: true,
+            codeSplitting: false,
             entryFileNames: "preload.js",
-            chunkFileNames: "[name].js",
             assetFileNames: "[name].[ext]",
           },
           external: [
@@ -225,7 +223,6 @@ export default defineConfig(({ mode }) => {
         }),
         tailwindcss(),
         react(),
-        tsconfigPaths({ ignoreConfigErrors: true }),
         createPosthogPlugin(env, "posthog-code-renderer"),
       ].filter(Boolean),
       worker: {
@@ -247,7 +244,7 @@ export default defineConfig(({ mode }) => {
       build: {
         outDir: path.join(__dirname, ".vite/renderer/main_window"),
         sourcemap: true,
-        rollupOptions: {
+        rolldownOptions: {
           input: {
             main_window: path.resolve(__dirname, "index.html"),
           },

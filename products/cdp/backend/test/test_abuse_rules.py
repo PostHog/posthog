@@ -311,6 +311,11 @@ class TestAbuseRules(SimpleTestCase):
             ),
             ("warehouse_webhook_function", content(hog="produceToWarehouseWebhooks(event)"), (Rule.INTERNAL_FUNCTION,)),
             (
+                "slack_team_member_function",
+                content(hog="postHogSlackDmTeamMember({'integration_id': 1, 'recipient': 'a@b.co', 'text': 'hi'})"),
+                (Rule.INTERNAL_FUNCTION,),
+            ),
+            (
                 "internal_function_passed_by_name",
                 content(hog="let run := postHogCreateTask\nrun({'title': event.event})"),
                 (Rule.INTERNAL_FUNCTION,),
