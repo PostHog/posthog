@@ -361,7 +361,7 @@ export const DISPLAY_OPTIONS = [
     {
         name: 'lastPointAsIncomplete',
         label: 'Show last point as incomplete',
-        info: 'Draws the line to the last point dashed, for a period that is still in progress, such as today.',
+        info: "Dashes the line into the last point. Turn this on when the last row covers a period that hasn't ended, such as today.",
         group: 'style',
         control: 'checkbox',
     },

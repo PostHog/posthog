@@ -302,6 +302,10 @@ export function buildSeries(
     }: Pick<ChartSettings, 'showValuesOnSeries' | 'showLastPointAsIncomplete'> = {}
 ): Series<SqlLineSeriesMeta>[] {
     const onlyOptedIn = !showValuesOnSeries && yData.some(optsIntoValueLabels)
+    const dashesLastPoint =
+        !!showLastPointAsIncomplete &&
+        (visualizationType === ChartDisplayType.ActionsLineGraph ||
+            visualizationType === ChartDisplayType.ActionsAreaGraph)
     return yData.map((series, index) => {
         const settings = series.settings
         const color = settings?.display?.color
@@ -329,7 +333,7 @@ export function buildSeries(
             ...(type !== 'bar' && isAreaSeries(visualizationType, settings)
                 ? { fill: { opacity: AREA_FILL_OPACITY } }
                 : {}),
-            ...(type !== 'bar' && showLastPointAsIncomplete
+            ...(type !== 'bar' && dashesLastPoint
                 ? { stroke: { partial: { fromIndex: series.data.length - 1 } } }
                 : {}),
         }
