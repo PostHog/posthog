@@ -432,9 +432,9 @@ tools:
             (draft/active/archived), version, trigger configuration, tags, and timestamps. Pass search=<text> to find a
             workflow by its name, description or a tag, or, when none of those match, by a step name or the subject,
             preheader or body text of an email it sends (live or pending draft), and read its id. Most workflows-* tools
-            take that value as 'id'; workflows-blast-radius, workflows-run-batch and workflows-schedule-create take it
-            as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return only workflows that carry at least
-            one of those tags.
+            take that value as 'id'; workflows-blast-radius, workflows-emails-list, workflows-run-batch and
+            workflows-schedule-create take it as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return
+            only workflows that carry at least one of those tags.
         ui_app: workflow-list
     workflows-list-batch-jobs:
         operation: hog_flows_batch_jobs_list

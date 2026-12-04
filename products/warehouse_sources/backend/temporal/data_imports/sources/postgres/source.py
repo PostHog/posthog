@@ -99,6 +99,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.x
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
 
+_HOST_MISSING_ERROR = "Enter your database's hostname in the host field (for example, db.example.com)."
+
 _HOST_IS_URL_ERROR = (
     "Enter just the hostname in the host field (for example, db.example.com), not a full URL or "
     "connection string. Remove any scheme (like http:// or postgres://) and any username, "
@@ -342,6 +344,18 @@ PostgresErrors = {
     # A server using `pam` auth in pg_hba.conf words a bad password this way, so the libpq
     # password keys above don't match it.
     "PAM authentication failed": _INVALID_CREDENTIALS_VALIDATION_ERROR,
+    # The server requires SCRAM channel binding, but something between PostHog and the database
+    # re-terminates the encrypted connection, so the channel-binding data never matches.
+    # `get_non_retryable_errors` already handles this on the streaming path; map it here too so
+    # validation returns an actionable message instead of the generic fallback.
+    "SCRAM channel binding check failed": (
+        "Your database rejected the connection during authentication "
+        '("SCRAM channel binding check failed"). This usually means something between PostHog and '
+        "your database (a connection pooler, proxy, or load balancer) re-terminates the encrypted "
+        "connection, which breaks the channel-binding check. Ask your database provider whether the "
+        "connection path does this, or turn off the channel-binding requirement on your database, "
+        "then try again."
+    ),
     # A PgBouncer-style pooler (for example Supabase's on port 6543) rejects a username that isn't
     # in its own user list before Postgres sees it.
     "no such user": (
@@ -1041,6 +1055,19 @@ class PostgresSource(
                 '("PAM authentication failed"). Your PostgreSQL server authenticates this user '
                 "through PAM (for example against the system password database or LDAP), and it "
                 "rejected the username or password. Check your credentials, then re-enable the sync."
+            ),
+            # The server requires SCRAM channel binding, but something between PostHog and the
+            # database re-terminates the encrypted connection (a connection pooler, proxy, or load
+            # balancer), so the channel-binding data the client computes never matches what the
+            # server expects — "FATAL: SCRAM channel binding check failed". This is a property of
+            # the network path, not of the password, and every retry reaches the same mismatch.
+            "SCRAM channel binding check failed": (
+                "Your database rejected the connection during authentication "
+                '("SCRAM channel binding check failed"). This usually means something between '
+                "PostHog and your database (a connection pooler, proxy, or load balancer) "
+                "re-terminates the encrypted connection, which breaks the channel-binding check. "
+                "Ask your database provider whether the connection path does this, or turn off the "
+                "channel-binding requirement on your database, then re-enable the sync."
             ),
             # Postgres's host-based access control (pg_hba.conf) rejects the connecting host/user/
             # database combination outright, before password auth is even attempted: "FATAL: no
@@ -2247,6 +2274,10 @@ class PostgresSource(
         is_ssh_valid, ssh_valid_errors = self.ssh_tunnel_is_valid(config, team_id)
         if not is_ssh_valid:
             return is_ssh_valid, ssh_valid_errors
+
+        # `validate_config` only checks that the key is present, so an API caller can send `"host": null`.
+        if not isinstance(config.host, str) or not config.host.strip():
+            return False, _HOST_MISSING_ERROR
 
         # A pasted URL or connection string in the host field otherwise fails DNS resolution with a
         # misleading "check the spelling" message that echoes the raw value back (which can embed

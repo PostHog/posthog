@@ -1006,6 +1006,17 @@ class TestRedshiftSourceNonRetryableErrors:
         is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
         assert is_non_retryable
 
+    def test_ssl_exchange_error_response_is_non_retryable(self):
+        # The endpoint answers libpq's SSL request with an error, so every attempt fails the same
+        # way. Schema discovery must skip it rather than retry and report each attempt.
+        error_msg = (
+            'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+            "server sent an error response during SSL exchange"
+        )
+        source = RedshiftSource()
+        assert error_message_matches(error_msg, {**Any_Source_Errors, **source.get_non_retryable_errors()})
+        assert not error_message_matches(error_msg, source.get_retryable_errors())
+
     @pytest.mark.parametrize(
         "error_msg",
         [
@@ -1058,8 +1069,13 @@ class TestRedshiftValidateCredentials:
                 "terminated abnormally\n\tbefore or while processing the request.",
                 "bastion can reach the cluster",
             ),
+            (
+                'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+                "server sent an error response during SSL exchange",
+                "not at a proxy or load balancer",
+            ),
         ],
-        ids=["ssl_unsupported", "ssh_forward_closed"],
+        ids=["ssl_unsupported", "ssh_forward_closed", "ssl_exchange_error_response"],
     )
     def test_known_connect_failures_return_friendly_error_without_capturing(self, mocker, raw_error, expected_fragment):
         config = _make_config()
@@ -1217,6 +1233,13 @@ class TestConnect:
 class TestIsTransientConnectionDropError:
     def test_does_not_match_non_operational_error(self):
         assert _is_transient_connection_drop_error(ValueError("the connection is lost")) is False
+
+    def test_matches_server_error_response_during_ssl_exchange(self):
+        error = psycopg.OperationalError(
+            'connection failed: connection to server at "host", port 5439 failed: '
+            "server sent an error response during SSL exchange"
+        )
+        assert _is_transient_connection_drop_error(error) is True
 
 
 class TestBuildPipeline:

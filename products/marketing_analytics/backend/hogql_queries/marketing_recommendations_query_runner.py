@@ -37,7 +37,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import DatabaseField
 from posthog.hogql.database.s3_table import S3Table
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import create_default_modifiers_for_team, execute_hogql_query
 
 from posthog.dataclasses import frozen
@@ -434,7 +434,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         ads=tuple(self._ads(source)),
                         keywords=tuple(self._keywords(source, organic_queries)),
                         excluded_searches=self._excluded_searches(source),
-                        policy_ads=tuple(self._policy_ads(source)),
+                        policy_ads=self._policy_ads(source),
                         flagged_ads=tuple(self._flagged_ads(source)),
                         customer_id=self._customer_id(source),
                         account_name=self._account_name(source, customer),
@@ -994,24 +994,29 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[0]
         ]
 
-    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
-        if not source.adTable or not self._readable(source.adTable):
-            return []
+    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
+        if (
+            not source.adTable
+            or not self._readable(source.adTable)
+            or not self._has_field(source.adTable, "ad_group_ad_policy_summary_approval_status")
+        ):
+            return None
         # Counted in the query, so the row limit on the ad list never cuts a campaign's totals.
         rows = self._select(
             """
             SELECT toString(campaign_id), countIf({status} = {disapproved}), countIf(has({limited}, {status}))
             FROM {table}
-            WHERE ad_group_ad_status = 'ENABLED'
+            WHERE ad_group_ad_status = 'ENABLED' AND {serving_ad_group}
             GROUP BY campaign_id
             HAVING countIf({status} = {disapproved}) + countIf(has({limited}, {status})) > 0
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=self._field(source.adTable, "ad_group_ad_policy_summary_approval_status"),
             disapproved=ast.Constant(value=DISAPPROVED),
             limited=ast.Array(exprs=[ast.Constant(value=status) for status in sorted(LIMITED_APPROVALS)]),
         )
-        return [PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows]
+        return tuple(PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows)
 
     def _flagged_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[FlaggedAd]:
         if not source.adTable or not self._readable(source.adTable):
@@ -1022,12 +1027,14 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             f"""
             SELECT toString(campaign_id), toString({{ad_id}}), {{headlines}}, {{plain}}, {{policy_topics}}
             FROM {{table}}
-            WHERE ad_group_ad_status = 'ENABLED' AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
+            WHERE ad_group_ad_status = 'ENABLED' AND {{serving_ad_group}}
+                AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
             ORDER BY campaign_id, {{status}} != {{disapproved}}, {{ad_id}}
             LIMIT {FLAGGED_ADS_PER_CAMPAIGN} BY campaign_id
             LIMIT {ROW_LIMIT}
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=status,
             ad_id=ad_id,
             headlines=self._field(source.adTable, "ad_group_ad_ad_responsive_search_ad_headlines"),
@@ -1045,6 +1052,20 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
             for row in rows
         ]
+
+    def _in_enabled_ad_group(self, source: MarketingAnalyticsRecommendationsSource) -> ast.Expr:
+        if (
+            not source.adGroupTable
+            or not self._readable(source.adGroupTable)
+            or not self._has_field(source.adGroupTable, "ad_group_id")
+            or not self._has_field(source.adGroupTable, "ad_group_status")
+        ):
+            return ast.Constant(value=True)
+        # Ad groups sync apart from ads, so an ad group missing from the table still counts as enabled.
+        return parse_expr(
+            "toString(ad_group_id) NOT IN (SELECT toString(ad_group_id) FROM {ad_groups} WHERE toString(ad_group_status) != 'ENABLED')",
+            placeholders={"ad_groups": ast.Field(chain=list[str | int](source.adGroupTable.split(".")))},
+        )
 
     def _organic_queries(self, source: MarketingAnalyticsRecommendationsSource) -> list[OrganicQueryStats]:
         if not source.queryTable or not self._readable(source.queryTable):
@@ -1188,6 +1209,7 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             searchTermTable=tables.get("search_term_stats"),
             searchTermKeywordTable=tables.get("search_term_keyword_stats"),
             adTable=tables.get("ad"),
+            adGroupTable=tables.get("ad_group"),
             keywordTable=tables.get("keyword"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),

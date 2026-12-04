@@ -7,6 +7,12 @@ Notable changes to the `hogli` package. The format follows
 `publish-hogli.yml` reads the section matching the tagged version and uses it as
 the GitHub Release body, so add the entry here before you cut the tag.
 
+## Unreleased
+
+### Changed
+
+- The first-run telemetry notice now says that hogli collects check results. A repo's git hooks can send the results of their checks through hogli telemetry (for example, a lint run in pre-commit), and the old notice did not mention that.
+
 ## 0.2.0
 
 ### Added
