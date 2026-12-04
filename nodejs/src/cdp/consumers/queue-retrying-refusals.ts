@@ -7,7 +7,7 @@ import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
 const MAX_RETRY_DELAY_MS = 2_000
-const LAST_ATTEMPT_HEADROOM_MS = 50
+const LAST_ATTEMPT_HEADROOM_MS = 250
 
 export type RetryingEnqueue = {
     queue: (invocations: CyclotronJobInvocation[]) => Promise<void>
