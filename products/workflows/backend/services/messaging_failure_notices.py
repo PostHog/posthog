@@ -38,6 +38,9 @@ from products.workflows.backend.models.messaging_notices import (
 from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow, workflows_user_can_view
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
+# The instance-wide switch for the hourly sweep and the digest sender, which run across every team before any team's
+# flag is checked.
+SWEEP_ENABLED_SETTING = "MESSAGING_FAILURE_SWEEP_ENABLED"
 REMINDER_INTERVAL = timedelta(days=7)
 DIGEST_CUTOFF = time(15, 0)
 

@@ -13,6 +13,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.instance_setting import override_instance_config
 from posthog.test.fixtures import create_app_metric2
 
 from products.notifications.backend.facade.api import create_notification
@@ -86,6 +87,7 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         User.objects.create_and_join(
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
+        self.enterContext(override_instance_config("MESSAGING_FAILURE_SWEEP_ENABLED", True))
 
     def flow(
         self,
@@ -152,6 +154,19 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         bells = [n for n in stored_notifications_for_team(self.team.id) if n.resource_id == str(failing.id)]
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
         assert bells[0].source_url == f"/project/{self.team.id}/workflows/{failing.id}/invocations"
+
+    def test_with_the_instance_setting_off_the_sweep_queries_nothing(self) -> None:
+        self.metric(self.flow("Welcome"), "failed", 12)
+
+        with (
+            override_instance_config("MESSAGING_FAILURE_SWEEP_ENABLED", False),
+            patch("products.workflows.backend.services.workflow_failing_sweep.sync_execute") as clickhouse,
+        ):
+            result = sweep_failing_workflows(timezone.now())
+
+        assert (result.failing, result.recovered) == (0, 0)
+        clickhouse.assert_not_called()
+        assert self.open_episodes() == {}
 
     @parameterized.expand(
         [
