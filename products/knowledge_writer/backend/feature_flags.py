@@ -10,6 +10,7 @@ AGENT_LAUNCH_FLAG = "knowledge-writer-agent-launch"
 OPEN_PULL_REQUESTS_FLAG = "knowledge-writer-open-prs"
 OPEN_PULL_REQUESTS_AUTHORS_FLAG = "knowledge-writer-open-prs-authors"
 DERIVED_KNOWLEDGE_FLAG = "knowledge-writer-derived-knowledge"
+FACTS_WRITES_FLAG = "knowledge-writer-facts-writes"
 
 
 def is_writer_enabled(team_id: int) -> bool:
@@ -25,6 +26,10 @@ def is_agent_launch_enabled(team: Team) -> bool:
 
 def is_derived_knowledge_flag_enabled(team: Team) -> bool:
     return is_team_flag_enabled(DERIVED_KNOWLEDGE_FLAG, team)
+
+
+def is_facts_writes_flag_enabled(team: Team) -> bool:
+    return is_team_flag_enabled(FACTS_WRITES_FLAG, team)
 
 
 def open_pull_requests_flag_state(team: Team) -> bool | None:

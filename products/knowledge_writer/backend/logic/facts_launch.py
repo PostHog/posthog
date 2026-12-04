@@ -70,6 +70,7 @@ class DerivedLaunchConfig:
     run_id: str
     facts_branch: str = "main"
     triaged_facts: TriagedFactsState | None = None
+    facts_writes: bool = True
 
 
 @frozen
@@ -117,11 +118,17 @@ def build_standalone_facts_bytes() -> bytes:
         return out_path.read_bytes()
 
 
-def _derived_writer_prompt_section(config: DerivedLaunchConfig) -> str:
+def _facts_cli_preamble(config: DerivedLaunchConfig) -> str:
     return (
         f"Use the `{FACTS_SANDBOX_SCRIPT_PATH}` CLI on PATH for product `{config.product_slug}` "
         f"(`FACTS_PRODUCT`, `FACTS_STAGE=writer`, `FACTS_RUN_ID={config.run_id}`, `FACTS_DOCS_BASE`, "
-        "`FACTS_DIFF`, and `FACTS_TRIAGED_STATE` are pre-set). "
+        "`FACTS_DIFF`, and `FACTS_TRIAGED_STATE` are pre-set)."
+    )
+
+
+def _derived_writer_prompt_section(config: DerivedLaunchConfig) -> str:
+    return (
+        f"{_facts_cli_preamble(config)} "
         "Under `FACTS_STAGE=writer`, inspect the register with `facts query`, `facts impact`, and "
         "`FACTS_TRIAGED_STATE` (do not run `check`, `judge`, or `groom`). "
         "Facts index where to look, while the real repository code in `SOURCE_REPO_DIR` is the final source of truth. "
@@ -132,6 +139,17 @@ def _derived_writer_prompt_section(config: DerivedLaunchConfig) -> str:
         "removed piece with `facts bind` (using `facts contest` only with a concrete `SHOULD` reason), run "
         "`check-writer-change.py` and `facts export --out .git/facts-change.json` from `DOCS_REPO_DIR`, and upload "
         "`facts-change.json` (plus `writer-change.json` when docs files changed)."
+    )
+
+
+def _register_reader_prompt_section(config: DerivedLaunchConfig) -> str:
+    return (
+        f"{_facts_cli_preamble(config)} "
+        "This run reads the register and never changes it: run only `facts query` and `facts impact`, "
+        "alongside `FACTS_TRIAGED_STATE`, and do not export or upload `facts-change.json`. "
+        "Facts index where to look, while the real repository code in `SOURCE_REPO_DIR` is the final source of truth: "
+        "before editing a docs page in `DOCS_REPO_DIR`, read the actual symbol and enclosing gates "
+        "(feature flags, cloud checks, permissions, SDK exports) in `SOURCE_REPO_DIR`."
     )
 
 
@@ -188,7 +206,7 @@ def build_derived_launch_artifacts(config: DerivedLaunchConfig) -> DerivedLaunch
         fail_on_any_clone_failure=True,
     )
     run_token = hashlib.sha256(config.dedupe_id.encode("utf-8")).hexdigest()[:12]
-    state_entries: dict[str, object] = {
+    register_writer_state_entries: dict[str, object] = {
         PRODUCT_SLUG_STATE_KEY: config.product_slug,
         FACTS_BASE_SHA_STATE_KEY: config.facts_base_sha,
         FACTS_BASE_BRANCH_STATE_KEY: config.facts_branch,
@@ -202,8 +220,10 @@ def build_derived_launch_artifacts(config: DerivedLaunchConfig) -> DerivedLaunch
         internal_sandbox_env=internal_env,
         clone_specs=clone_specs,
         extra_run_state=execution_state.to_state_entries(),
-        state_entries=state_entries,
-        prompt_section=_derived_writer_prompt_section(config),
+        state_entries=register_writer_state_entries if config.facts_writes else {},
+        prompt_section=(
+            _derived_writer_prompt_section(config) if config.facts_writes else _register_reader_prompt_section(config)
+        ),
         triaged_facts_spill_bytes=triaged_spill,
     )
 

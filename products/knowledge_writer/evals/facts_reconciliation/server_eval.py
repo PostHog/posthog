@@ -151,21 +151,35 @@ def build_case_launch(ws: MaterializedCaseWorkspace) -> PreparedCaseLaunch:
         )
     )
     if scenario.mode == "facts_and_docs":
-        description = (
-            f"{launch.build_writer_prompt(request, routing, base_sha=ws.docs_base_sha)}\n\n{derived.prompt_section}"
-        )
-        dummy_diff = TaskRunInputFile(
-            id="source-diff",
-            name=docs_pages.SOURCE_DIFF_ATTACHMENT_NAME,
-            storage_path="eval/source-diff",
-            size_bytes=1,
-            content_type="text/plain",
-        )
-        first_msg = launch.first_writer_message(description, [dummy_diff])
-    else:
-        description = first_msg = _build_facts_only_prompt(ws)
+        return docs_writer_launch(request, routing, derived, docs_base_sha=ws.docs_base_sha)
+    description = _build_facts_only_prompt(ws)
     return PreparedCaseLaunch(
-        request=request, routing=routing, derived=derived, description=description, first_message=first_msg
+        request=request, routing=routing, derived=derived, description=description, first_message=description
+    )
+
+
+def docs_writer_launch(
+    request: DocsRequest,
+    routing: PageRouting,
+    derived: facts_launch.DerivedLaunchArtifacts,
+    *,
+    docs_base_sha: str,
+) -> PreparedCaseLaunch:
+    writer_prompt = launch.build_writer_prompt(request, routing, base_sha=docs_base_sha)
+    description = f"{writer_prompt}\n\n{derived.prompt_section}" if derived.prompt_section else writer_prompt
+    dummy_diff = TaskRunInputFile(
+        id="source-diff",
+        name=docs_pages.SOURCE_DIFF_ATTACHMENT_NAME,
+        storage_path="eval/source-diff",
+        size_bytes=1,
+        content_type="text/plain",
+    )
+    return PreparedCaseLaunch(
+        request=request,
+        routing=routing,
+        derived=derived,
+        description=description,
+        first_message=launch.first_writer_message(description, [dummy_diff]),
     )
 
 

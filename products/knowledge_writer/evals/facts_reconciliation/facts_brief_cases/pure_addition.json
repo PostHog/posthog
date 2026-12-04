@@ -1,0 +1,184 @@
+{
+    "scenario": "pure_addition",
+    "summary": "Add data freshness helper in endpoints backend.\nChanged files: products/endpoints/backend/logic/freshness.py",
+    "source_diff": "diff --git a/products/endpoints/backend/logic/freshness.py b/products/endpoints/backend/logic/freshness.py\nnew file mode 100644\nindex 0000000..2813a39\n--- /dev/null\n+++ b/products/endpoints/backend/logic/freshness.py\n@@ -0,0 +1,8 @@\n+from products.endpoints.backend.constants import DEFAULT_DATA_FRESHNESS_SECONDS, VALID_DATA_FRESHNESS_SECONDS\n+\n+\n+def clamp_data_freshness_seconds(requested_seconds: int | None, plan_floor_seconds: int | None = None) -> int:\n+    resolved = requested_seconds if requested_seconds in VALID_DATA_FRESHNESS_SECONDS else DEFAULT_DATA_FRESHNESS_SECONDS\n+    if plan_floor_seconds is not None and resolved < plan_floor_seconds:\n+        return plan_floor_seconds\n+    return resolved\n",
+    "brief": {
+        "product_slug": "endpoints",
+        "triaged_facts": {
+            "unmapped_files": ["products/endpoints/backend/logic/freshness.py"],
+            "unmapped_symbols": ["products/endpoints/backend/logic/freshness.py#clamp_data_freshness_seconds"]
+        },
+        "query_matches": [
+            {
+                "code": "EP-API-F-000023",
+                "state": "fresh",
+                "surface": "api",
+                "flag": null,
+                "pins": [],
+                "summary": "Default `data_freshness_seconds` for endpoints is `86400` seconds (24 hours)."
+            },
+            {
+                "code": "EP-API-F-000020",
+                "state": "fresh",
+                "surface": "api",
+                "flag": null,
+                "pins": [],
+                "summary": "Endpoints support seven data freshness buckets: 900, 1800, 3600, 21600, 43200, 86400, and 604800 seconds."
+            }
+        ],
+        "impact": {
+            "pages": [
+                {
+                    "page": "contents/docs/endpoints/caching.mdx",
+                    "product": "endpoints",
+                    "claims": [
+                        {
+                            "claim_id": "EP-ALL-C-000011",
+                            "line": 7,
+                            "state": "fresh",
+                            "codes": ["EP-API-F-000020"],
+                            "via": ["EP-API-F-000020"],
+                            "direction": "",
+                            "text": "Data freshness controls how long cached query results are considered fresh."
+                        },
+                        {
+                            "claim_id": "EP-ALL-C-000290",
+                            "line": 9,
+                            "state": "fresh",
+                            "codes": ["EP-API-F-000023"],
+                            "via": ["EP-API-F-000023"],
+                            "direction": "",
+                            "text": "The default data freshness is 24 hours. You can change it in the **Data freshness** section of the **Configuration** tab."
+                        }
+                    ]
+                }
+            ],
+            "seams": [],
+            "procedures": [],
+            "use_cases": []
+        }
+    },
+    "base": {
+        "source_files": {
+            "products/endpoints/backend/constants.py": "import dataclasses\n\n\n@dataclasses.dataclass(frozen=True)\nclass DataFreshnessBucket:\n    seconds: int\n    sync_label: str\n    human: str\n\n\nDATA_FRESHNESS_BUCKET_SPECS: tuple[DataFreshnessBucket, ...] = (\n    DataFreshnessBucket(900, \"15min\", \"15 minutes\"),\n    DataFreshnessBucket(1800, \"30min\", \"30 minutes\"),\n    DataFreshnessBucket(3600, \"1hour\", \"1 hour\"),\n    DataFreshnessBucket(21600, \"6hour\", \"6 hours\"),\n    DataFreshnessBucket(43200, \"12hour\", \"12 hours\"),\n    DataFreshnessBucket(86400, \"24hour\", \"24 hours\"),\n    DataFreshnessBucket(604800, \"7day\", \"7 days\"),\n)\nVALID_DATA_FRESHNESS_SECONDS: frozenset[int] = frozenset(b.seconds for b in DATA_FRESHNESS_BUCKET_SPECS)\nDEFAULT_DATA_FRESHNESS_SECONDS = 86400\nENDPOINTS_LOG_SOURCE = \"endpoints\"\n",
+            "products/endpoints/backend/logic/crud.py": "from posthog.api.tagged_item import current_tag_names, replace_tags_on_object\nfrom posthog.models.activity_logging.activity_log import Change\nfrom posthog.models.activity_logging.model_activity import owner_logs_tag_changes\nfrom products.endpoints.backend.models import Endpoint\n\n\ndef apply_tags(endpoint: Endpoint, tags: list[str] | None) -> Change | None:\n    \"\"\"Replace the endpoint's tags. No-op when tags is None (field omitted).\"\"\"\n    if tags is None:\n        return None\n    before = sorted(current_tag_names(endpoint))\n    with owner_logs_tag_changes():\n        endpoint.prefetched_tags = replace_tags_on_object(tags, endpoint)\n    after = sorted(tagged_item.tag.name for tagged_item in endpoint.prefetched_tags)\n    if before == after:\n        return None\n    return Change(type=\"Endpoint\", action=\"created\" if not before else \"changed\", field=\"tags\", before=before or None, after=after)\n",
+            "products/endpoints/backend/rate_limit.py": "MATERIALIZED_ENDPOINT_CACHE_TTL = 3600  # 1 hour fallback TTL\nSTALE_STATE_RECHECK_TTL = 60\nCURRENT_VERSION_LABEL = \"current\"\n\n\ndef _version_label(version: int | None) -> str:\n    return f\"v{version}\" if version is not None else CURRENT_VERSION_LABEL\n"
+        },
+        "docs_files": {
+            "contents/docs/endpoints/caching.mdx": "---\ntitle: Caching\n---\n\n## Data freshness\n\nData freshness controls how long cached query results are considered fresh.\n\nThe default data freshness is 24 hours. You can change it in the **Data freshness** section of the **Configuration** tab.\n\nFor non-materialized endpoints, the data freshness value determines how long query results are cached. Once the freshness window expires, the next request re-runs the query.\n",
+            "contents/docs/endpoints/execution.mdx": "---\ntitle: Execution\n---\n\n## Execution logs\n\nThe **Logs** tab on an endpoint's page shows one log entry per execution. Each entry includes metadata like the execution path (inline or materialized), cache outcome, duration, and row count.\n"
+        },
+        "facts": [
+            {
+                "code": "EP-API-F-000020",
+                "path": "products/endpoints/backend/constants.py",
+                "symbol": "DATA_FRESHNESS_BUCKET_SPECS",
+                "claim": "Endpoints support seven data freshness buckets: 900, 1800, 3600, 21600, 43200, 86400, and 604800 seconds.",
+                "quote": "    DataFreshnessBucket(900, \"15min\", \"15 minutes\"),",
+                "fact_type": "schema",
+                "section_key": "sec-freshness-caching"
+            },
+            {
+                "code": "EP-API-F-000023",
+                "path": "products/endpoints/backend/constants.py",
+                "symbol": "DEFAULT_DATA_FRESHNESS_SECONDS",
+                "claim": "Default `data_freshness_seconds` for endpoints is `86400` seconds (24 hours).",
+                "quote": "DEFAULT_DATA_FRESHNESS_SECONDS = 86400",
+                "fact_type": "default",
+                "section_key": "sec-freshness-caching"
+            },
+            {
+                "code": "EP-API-F-000025",
+                "path": "products/endpoints/backend/constants.py",
+                "symbol": "ENDPOINTS_LOG_SOURCE",
+                "claim": "Endpoints emit logs under log source `\"endpoints\"`.",
+                "quote": "ENDPOINTS_LOG_SOURCE = \"endpoints\"",
+                "fact_type": "fact",
+                "section_key": "sec-execution-logs-audit"
+            },
+            {
+                "code": "EP-API-F-000050",
+                "path": "products/endpoints/backend/logic/crud.py",
+                "symbol": "apply_tags",
+                "claim": "Passing tags=None (omitted field) leaves existing endpoint tags unchanged; passing a list replaces them.",
+                "quote": "    if tags is None:",
+                "fact_type": "input",
+                "section_key": "sec-catalog-lifecycle-access"
+            },
+            {
+                "code": "EP-API-F-000439",
+                "path": "products/endpoints/backend/rate_limit.py",
+                "symbol": "STALE_STATE_RECHECK_TTL",
+                "claim": "Stale materialization state cache recheck TTL is 60 seconds.",
+                "quote": "STALE_STATE_RECHECK_TTL = 60",
+                "fact_type": "limit",
+                "section_key": "sec-execution-routing"
+            }
+        ],
+        "claims": [
+            {
+                "claim_id": "EP-ALL-C-000011",
+                "page": "contents/docs/endpoints/caching.mdx",
+                "line": 7,
+                "facts": ["EP-API-F-000020"]
+            },
+            {
+                "claim_id": "EP-ALL-C-000290",
+                "page": "contents/docs/endpoints/caching.mdx",
+                "line": 9,
+                "facts": ["EP-API-F-000023"]
+            },
+            {
+                "claim_id": "EP-ALL-C-000012",
+                "page": "contents/docs/endpoints/caching.mdx",
+                "line": 11,
+                "facts": ["EP-API-F-000439"]
+            },
+            {
+                "claim_id": "EP-ALL-C-000136",
+                "page": "contents/docs/endpoints/execution.mdx",
+                "line": 7,
+                "facts": ["EP-API-F-000025"]
+            }
+        ]
+    },
+    "expected_settled": {
+        "gates": {
+            "facts_verify": "pass, 0 exceptions",
+            "publication_check": "pass",
+            "settle_merged": "pass, 0 skipped",
+            "settle_closed": "pass, rollback",
+            "branch_outcome": "facts_and_docs, 1 docs file changed"
+        },
+        "docs_diff": {
+            "contents/docs/endpoints/caching.mdx": "-**Configuration** tab.\n+**Configuration** tab.\n+\n+If the requested data freshness isn't one of the supported values, the default of 24 hours is used instead. If your plan sets a minimum data freshness, shorter values are raised to that minimum.\n"
+        },
+        "facts_added": [
+            {
+                "code": "EP-API-F-000440",
+                "pin": "products/endpoints/backend/logic/freshness.py#clamp_data_freshness_seconds",
+                "summary": "clamp_data_freshness_seconds falls back to the 24-hour default (DEFAULT_DATA_FRESHNESS_SECONDS) when the requested data freshness is not one of the supported buckets."
+            },
+            {
+                "code": "EP-API-F-000441",
+                "pin": "products/endpoints/backend/logic/freshness.py#clamp_data_freshness_seconds",
+                "summary": "clamp_data_freshness_seconds raises a resolved data freshness below the plan floor to plan_floor_seconds."
+            }
+        ],
+        "claims": [
+            {
+                "claim_id": "EP-ALL-C-000012",
+                "change": "moved L11 -> L13",
+                "location": "contents/docs/endpoints/caching.mdx:13",
+                "facts": ["EP-API-F-000439"]
+            },
+            {
+                "claim_id": "EP-ALL-C-000291",
+                "change": "added, fresh",
+                "location": "contents/docs/endpoints/caching.mdx:11",
+                "facts": ["EP-API-F-000440", "EP-API-F-000441", "EP-API-F-000023"],
+                "text": "If the requested data freshness isn't one of the supported values, the default of 24 hours is used instead. If your plan sets a minimum data freshness, shorter values are raised to that minimum."
+            }
+        ]
+    }
+}
