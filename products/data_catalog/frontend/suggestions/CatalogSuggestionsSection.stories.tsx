@@ -8,11 +8,16 @@ import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
 import type { Mocks } from '~/mocks/utils'
+import { DataModelingSyncInterval } from '~/types'
 
 import type {
     WarehouseSuggestionApi,
     WarehouseSuggestionStatusApi,
 } from 'products/warehouse_suggestions/frontend/generated/api.schemas'
+import {
+    DeprecateAction,
+    warehouseSuggestionsLogic,
+} from 'products/warehouse_suggestions/frontend/warehouseSuggestionsLogic'
 
 import { userEvent } from 'storybook/test'
 
@@ -93,6 +98,35 @@ const MIXED_SUGGESTIONS = [
     }),
 ]
 
+const MATERIALIZE_PAYLOAD = MIXED_SUGGESTIONS[0].payload
+
+const INCREMENTAL_MATERIALIZE = suggestion('m1', 'materialize', 'sessions_by_plan_daily', {
+    ...MATERIALIZE_PAYLOAD,
+    subject_name: 'sessions_by_plan_daily',
+    refresh_mode: 'incremental',
+    incremental_key: 'day',
+    unique_key: ['day', 'plan'],
+    lookback_seconds: 3600,
+})
+
+const UNKNOWN_SOURCES_MATERIALIZE = suggestion('m2', 'materialize', 'stripe_invoices_enriched', {
+    ...MATERIALIZE_PAYLOAD,
+    subject_name: 'stripe_invoices_enriched',
+    unknown_sources: { names: [], hidden_count: 1 },
+})
+
+const UNMATERIALIZE = suggestion('u1', 'unmaterialize', 'legacy_signup_funnel', {
+    refresh_seconds_per_month: 5400,
+    refresh_bytes_per_month: 4 * 10 ** 12,
+    live_seconds_per_month: 900,
+    live_bytes_per_month: 10 ** 12,
+    read_seconds: 3.6,
+})
+
+const DEPRECATE = MIXED_SUGGESTIONS[2]
+
+const DEPRECATE_PARTIAL_READ_DATA = { ...DEPRECATE, evidence: { ...DEPRECATE.evidence, days_with_data: 12 } }
+
 function suggestionsMocks(results: WarehouseSuggestionApi[], status: WarehouseSuggestionStatusApi): Mocks {
     const catalog = catalogStoryMocks()
     return {
@@ -101,6 +135,21 @@ function suggestionsMocks(results: WarehouseSuggestionApi[], status: WarehouseSu
             ...catalog.get,
             '/api/projects/:team_id/warehouse_suggestions/': { count: results.length, results },
             '/api/projects/:team_id/warehouse_suggestions/status/': status,
+            '/api/projects/:team_id/warehouse_saved_queries/:id/': {
+                id: 'subject-m1',
+                query: { kind: 'HogQLQuery', query: 'SELECT day, plan, count() FROM events GROUP BY day, plan' },
+            },
+        },
+        post: {
+            ...catalog.post,
+            '/api/projects/:team_id/warehouse_saved_queries/check_incremental/': {
+                eligible: true,
+                key_candidates: ['day'],
+                unique_key_candidates: ['day', 'plan'],
+                key_candidate_types: { day: 'date', plan: 'string' },
+                blockers: [],
+                warnings: [],
+            },
         },
     }
 }
@@ -170,3 +219,52 @@ export const BulkApproveDialog: Story = {
         await waitForElement(document, '[data-attr="warehouse-suggestions-bulk-accept-dialog"]')
     },
 }
+
+interface DialogRequest {
+    materializeId?: string
+    materializeInterval?: DataModelingSyncInterval
+    confirmId?: string
+    deprecateAction?: DeprecateAction
+}
+
+function dialogStory(results: WarehouseSuggestionApi[], request: DialogRequest): Story {
+    return {
+        parameters: { msw: { mocks: suggestionsMocks(results, ACTIVE_STATUS) } },
+        play: async ({ canvasElement }) => {
+            await waitForElement(canvasElement, '[aria-label^="Select every"]')
+            const logic = warehouseSuggestionsLogic.findMounted({})
+            if (!logic) {
+                throw new Error('warehouseSuggestionsLogic is not mounted')
+            }
+            if (request.materializeId) {
+                logic.actions.openMaterializeModal(request.materializeId)
+                logic.actions.setMaterializeInterval(request.materializeInterval ?? null)
+            }
+            if (request.confirmId) {
+                logic.actions.openAcceptConfirm(request.confirmId)
+                logic.actions.setDeprecateAction(request.deprecateAction ?? 'deprecate')
+            }
+            await waitForElement(document, '[role="dialog"]')
+        },
+    }
+}
+
+export const MaterializeDialogIncrementalProposal: Story = dialogStory([INCREMENTAL_MATERIALIZE], {
+    materializeId: 'm1',
+    materializeInterval: '24hour',
+})
+
+export const MaterializeDialogLongerScheduleUnknownSources: Story = dialogStory([UNKNOWN_SOURCES_MATERIALIZE], {
+    materializeId: 'm2',
+    materializeInterval: '7day',
+})
+
+export const StopMaterializingDialog: Story = dialogStory([UNMATERIALIZE], { confirmId: 'u1' })
+
+export const DeprecateDialog: Story = dialogStory([DEPRECATE], { confirmId: DEPRECATE.id })
+
+export const DeleteDialog: Story = dialogStory([DEPRECATE], { confirmId: DEPRECATE.id, deprecateAction: 'delete' })
+
+export const DeprecateDialogPartialReadData: Story = dialogStory([DEPRECATE_PARTIAL_READ_DATA], {
+    confirmId: DEPRECATE.id,
+})
