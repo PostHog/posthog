@@ -28,6 +28,7 @@ export interface AiFirstCreateSceneProps {
     onEscapeHatch: () => void
     suggestions: AiFirstSuggestion[]
     suggestionIcon: JSX.Element
+    initialPrompt?: string
     /** Rendered between the composer and the suggestions while no run is active, e.g. a row of starting points. */
     belowComposer?: React.ReactNode
     // pinned: `data-attr` root. The page, its escape hatch (`-open-editor`) and its cards (`-suggestion`) hang off it.
@@ -42,12 +43,13 @@ export function AiFirstCreateScene({
     onEscapeHatch,
     suggestions,
     suggestionIcon,
+    initialPrompt,
     belowComposer,
     dataAttr,
 }: AiFirstCreateSceneProps): JSX.Element {
     const { composerShown, escapeHatchClicked, dismissBanner, fillComposer } = useActions(aiFirstHandoffLogic(handoff))
     const { bannerDismissed } = useValues(aiFirstHandoffLogic(handoff))
-    useEffect(() => composerShown(), [composerShown])
+    useEffect(() => composerShown(initialPrompt), [composerShown, initialPrompt])
     const { activeCreation } = useValues(runnerPanelLogic({ panelId: MAX_SIDE_PANEL_ID }))
 
     const escapeHatch = (

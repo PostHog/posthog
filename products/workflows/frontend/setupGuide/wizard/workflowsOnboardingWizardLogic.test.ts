@@ -410,6 +410,21 @@ describe('workflowsOnboardingWizardLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.broadcastNew())
     })
 
+    it.each<[string, string, Record<string, string>]>([
+        ['carries the description', '  Welcome new signups  ', { mode: 'ai', prompt: 'Welcome new signups' }],
+        ['opens an empty composer without one', '   ', { mode: 'ai' }],
+    ])('building with PostHog AI %s to the new workflow page', async (_, description, searchParams) => {
+        logic = workflowsOnboardingWizardLogic()
+        logic.mount()
+        await enterWizard('messaging')
+
+        logic.actions.setAiDescription(description)
+        logic.actions.buildWithPostHogAi()
+
+        expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
+        expect(router.values.searchParams).toEqual(searchParams)
+    })
+
     let sdkRuns = 0
 
     function recordCapturedExposures(variant: string): { mocks: Mocks; exposures: { variant: string | undefined }[] } {

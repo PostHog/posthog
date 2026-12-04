@@ -6,6 +6,7 @@ import posthog from 'posthog-js'
 import { FEATURE_FLAGS, TeamMembershipLevel } from 'lib/constants'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { FeatureFlagsSet, featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
+import { AI_COMPOSER_MODE_VALUE, EDITOR_MODE_PARAM } from 'scenes/max/aiFirstCreate/aiFirstMode'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -16,6 +17,7 @@ import { PUSH_CHANNELS } from '../../Channels/channelSummary'
 import type { ChannelType } from '../../Channels/MessageChannels'
 import { frequencyCapHoldError } from '../../scenes/settings/frequencyCap'
 import type { HogFlowTemplate } from '../../Workflows/hogflows/types'
+import { NEW_WORKFLOW_PROMPT_PARAM } from '../../Workflows/newWorkflowHandoff'
 import { newWorkflowLogic } from '../../Workflows/newWorkflowLogic'
 import { workflowTemplatesLogic } from '../../Workflows/templates/workflowTemplatesLogic'
 import { matchesTemplateType } from '../../Workflows/workflowTypeFilters'
@@ -105,12 +107,14 @@ function resumedStep(
 export interface workflowsOnboardingWizardLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     integrations: IntegrationType[] | null // integrationsLogic
+    inAppAiBuilderAvailable: boolean // newWorkflowLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     currentTeamLoading: boolean // teamLogic
     workflowTemplates: HogFlowTemplate[] // workflowTemplatesLogic
     workflowTemplatesLoading: boolean // workflowTemplatesLogic
     chosenReachChannels: ReachChannel[] | null // workflowsSetupGuideLogic
     guideSteps: SetupGuideStep[] | null // workflowsSetupGuideLogic
+    aiDescription: string
     broadcastLinkUrl: string
     canEditSendingRules: boolean
     chosenFrequencyCap: FrequencyCap
@@ -212,7 +216,13 @@ export interface workflowsOnboardingWizardLogicActions {
     setReachChannels: (reachChannels: ('email' | 'push')[]) => {
         reachChannels: ('email' | 'push')[]
     } // workflowsSetupGuideLogic
+    agentPromptOpened: (agentKey: string) => {
+        agentKey: string
+    }
     back: () => {
+        value: true
+    }
+    buildWithPostHogAi: () => {
         value: true
     }
     exit: () => {
@@ -260,6 +270,9 @@ export interface workflowsOnboardingWizardLogicActions {
     }
     selectTemplate: (templateId: string) => {
         templateId: string
+    }
+    setAiDescription: (description: string) => {
+        description: string
     }
     setCustomFrequencyCap: (cap: FrequencyCap) => {
         cap: FrequencyCap
@@ -403,6 +416,8 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
             ['workflowTemplates', 'workflowTemplatesLoading'],
             teamLogic,
             ['currentTeam', 'currentTeamLoading'],
+            newWorkflowLogic,
+            ['aiFirstNewEnabled as inAppAiBuilderAvailable'],
         ],
         actions: [
             newWorkflowLogic,
@@ -453,6 +468,9 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
         setHoldHours: (hours: number | null) => ({ hours }),
         setTemplatesShown: (shown: boolean) => ({ shown }),
         finishWithSuggestion: true,
+        setAiDescription: (description: string) => ({ description }),
+        buildWithPostHogAi: true,
+        agentPromptOpened: (agentKey: string) => ({ agentKey }),
     }),
     reducers({
         wizardPath: [
@@ -513,6 +531,12 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 initWizard: (_, { templateId }) => templateId !== null,
                 selectTemplate: () => true,
                 setTemplatesShown: (_, { shown }) => shown,
+            },
+        ],
+        aiDescription: [
+            '',
+            {
+                setAiDescription: (_, { description }) => description,
             },
         ],
         frequencyCapChoice: [
@@ -833,6 +857,15 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                 entry: values.entry,
             })
         }
+        const captureAiEntryUsed = (destination: string): void => {
+            // pinned: analytics event name - renaming breaks dashboards
+            posthog.capture('workflows onboarding wizard ai entry used', {
+                path: values.wizardPath,
+                step: values.currentStep,
+                destination,
+                has_description: values.aiDescription.trim().length > 0,
+            })
+        }
         return {
             openFromUrl: ({ searchParams }) => {
                 const path = searchParams.path
@@ -1003,6 +1036,19 @@ export const workflowsOnboardingWizardLogic = kea<workflowsOnboardingWizardLogic
                     path: values.wizardPath,
                     template_id: DATA_SUGGESTION_START_ID,
                 })
+            },
+            buildWithPostHogAi: () => {
+                captureAiEntryUsed('posthog-ai')
+                const prompt = values.aiDescription.trim()
+                router.actions.push(
+                    urls.workflowNew(),
+                    prompt
+                        ? { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE, [NEW_WORKFLOW_PROMPT_PARAM]: prompt }
+                        : { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE }
+                )
+            },
+            agentPromptOpened: ({ agentKey }) => {
+                captureAiEntryUsed(agentKey)
             },
             exit: () => {
                 // pinned: analytics event name - renaming breaks dashboards

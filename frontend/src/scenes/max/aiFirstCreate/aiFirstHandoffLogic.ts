@@ -74,8 +74,8 @@ export interface aiFirstHandoffLogicActions {
     emitToolEvent: (event: ToolStreamEvent) => {
         event: ToolStreamEvent
     } // toolStreamEventsLogic
-    composerShown: () => {
-        value: true
+    composerShown: (initialPrompt?: string) => {
+        initialPrompt: string
     }
     dismissBanner: () => {
         value: true
@@ -137,7 +137,7 @@ export const aiFirstHandoffLogic: LogicWrapper<aiFirstHandoffLogicType> = kea<ai
         ],
     })),
     actions({
-        composerShown: true,
+        composerShown: (initialPrompt: string = '') => ({ initialPrompt }),
         escapeHatchClicked: true,
         dismissBanner: true,
         fillComposer: (prompt: string) => ({ prompt }),
@@ -148,12 +148,12 @@ export const aiFirstHandoffLogic: LogicWrapper<aiFirstHandoffLogicType> = kea<ai
     }),
     listeners(({ actions, cache, props, values }) => ({
         // Runs after the previous scene left the panel registry, so its close is not read as dismissing the auto-open.
-        composerShown: () => {
+        composerShown: ({ initialPrompt }) => {
             // The panel is shared with the side panel: a run or history list left open there must not replace the composer.
             actions.clearActiveCreation()
             actions.setHistoryExpanded(false)
             // An unsent prompt typed in the panel is still in the shared form. An empty seed is how a host clears it.
-            actions.setSeed({ prompt: '', autoSubmit: false })
+            actions.setSeed({ prompt: initialPrompt, autoSubmit: false })
             if (values.sidePanelOpen && values.selectedTab === SidePanelTab.Max) {
                 actions.closeSidePanel()
             }

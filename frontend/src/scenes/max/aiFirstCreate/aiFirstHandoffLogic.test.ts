@@ -84,15 +84,18 @@ describe('aiFirstHandoffLogic', () => {
     })
 
     // The composer is the panel's own instance, so an unsent panel prompt would show here. An empty seed clears it.
-    it('empties the shared composer when the composer is shown', async () => {
+    it.each<[string, string | undefined, string]>([
+        ['empties the shared composer', undefined, ''],
+        ['fills the composer with the prompt the page opened with', 'Welcome new signups', 'Welcome new signups'],
+    ])('%s when the composer is shown', async (_, initialPrompt, shownPrompt) => {
         const seeds = composerSeedLogic({ panelId: MAX_SIDE_PANEL_ID })
         seeds.mount()
 
         await expectLogic(logic, () => {
-            logic.actions.composerShown()
+            logic.actions.composerShown(initialPrompt)
         }).toFinishAllListeners()
 
-        expect(seeds.values.seed).toEqual({ prompt: '', autoSubmit: false })
+        expect(seeds.values.seed).toEqual({ prompt: shownPrompt, autoSubmit: false })
 
         seeds.unmount()
     })
