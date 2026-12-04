@@ -302,7 +302,8 @@ class RecommendationInputs:
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
     excluded_searches: frozenset[ExcludedSearch] = frozenset()
-    policy_ads: tuple[PolicyAds, ...] = ()
+    # None when the ad table was not read, so only Google's campaign status says which campaigns have policy issues.
+    policy_ads: tuple[PolicyAds, ...] | None = None
     flagged_ads: tuple[FlaggedAd, ...] = ()
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
     # which cannot be compared with or subtracted from the campaign's.
@@ -696,7 +697,7 @@ class _Recommender:
         self.keywords = {keyword_row.keyword.lower() for keyword_row in inputs.term_keywords}
         self.copy_stems: dict[str, set[str]] = defaultdict(set)
         self.keyword_insertion_groups: set[str] = set()
-        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads}
+        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads or ()}
         self.policy_issue_ads: dict[str, list[FlaggedAd]] = defaultdict(list)
         for flagged_ad in inputs.flagged_ads:
             if _policy_issues(flagged_ad):
@@ -883,7 +884,7 @@ class _Recommender:
                 recommendations.append(budget)
                 if campaign.budget_id:
                     constrained_budgets.add(campaign.budget_id)
-            if POLICY_REASONS.intersection(campaign.status_reasons):
+            if POLICY_REASONS.intersection(campaign.status_reasons) and self._has_serving_policy_issue(campaign):
                 recommendations.append(self._policy_limited(campaign))
 
         has_brand_campaign = self.brand_cpc is not None
@@ -2033,6 +2034,14 @@ class _Recommender:
             cpa=self._cpa(term.cost / term.conversions if term.conversions else None, benchmark) if benchmark else None,
             detected_change=detected_change,
         )
+
+    def _has_serving_policy_issue(self, campaign: CampaignStats) -> bool:
+        # Google keeps the policy reason while a paused ad, or an ad in a paused ad group, is flagged.
+        # Only Search is checked against its ads. Other channels keep the reason until verified, since some carry
+        # policy issues outside ads (asset groups, Merchant Center products).
+        if self.inputs.policy_ads is None or campaign.channel_type != "SEARCH":
+            return True
+        return campaign.id in self.policy_ads
 
     def _policy_limited(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation:
         policy_ads = self.policy_ads.get(campaign.id)
