@@ -892,12 +892,10 @@ class OAuthConnectionRevocation(models.Model):
     # Neither foreign key has a database constraint, so the migration locks no hot table and a disconnect takes
     # no key-share lock on the app row that code exchanges hold FOR UPDATE. The ORM still cascades parent deletes.
     # The unique constraint's index leads with user_id, so user_id needs no index of its own.
-    user: "User" = models.ForeignKey(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+    user = models.ForeignKey(
         "posthog.User", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
     )
-    application: OAuthApplication = models.ForeignKey(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
-        OAuthApplication, on_delete=models.CASCADE, related_name="+", db_constraint=False
-    )
+    application = models.ForeignKey(OAuthApplication, on_delete=models.CASCADE, related_name="+", db_constraint=False)
     revoked_at: models.DateTimeField = models.DateTimeField()
 
     class Meta:
