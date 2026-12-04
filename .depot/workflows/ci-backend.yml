@@ -5161,6 +5161,9 @@ jobs:
                   echo "::error::Depot CI does not run fork pull requests. Re-create the change on a branch in this repository after review."
                   exit 1
             - name: Summarize dependency results
+              env:
+                  REPO_CHECKS_DETERMINISTIC_FAILURE: ${{ needs.repo-checks.outputs.deterministic_failure }}
+                  OPENAPI_DETERMINISTIC_FAILURE: ${{ needs.check-openapi-types.outputs.deterministic_failure }}
               run: |
                   {
                     echo "### Backend CI dependency results"
@@ -5179,11 +5182,11 @@ jobs:
                     echo "| build-product-test-matrix | ${{ needs.build-product-test-matrix.result }} |"
                     echo "| turbo-tests | ${{ needs.turbo-tests.result }} |"
                     echo "| handle-snapshots | ${{ needs.handle-snapshots.result }} |"
-                    if [[ "${{ needs.repo-checks.outputs.deterministic_failure }}" == "true" ]]; then
+                    if [[ "$REPO_CHECKS_DETERMINISTIC_FAILURE" == "true" ]]; then
                       echo ""
                       echo "**Root cause:** Repo checks failed deterministically. Open the repo checks job logs; downstream cancelled jobs are expected."
                     fi
-                    if [[ "${{ needs.check-openapi-types.outputs.deterministic_failure }}" == "true" ]]; then
+                    if [[ "$OPENAPI_DETERMINISTIC_FAILURE" == "true" ]]; then
                       echo ""
                       echo "**Root cause:** OpenAPI type checks failed deterministically. Open the OpenAPI type check job logs; downstream cancelled jobs are expected."
                     fi
@@ -5212,6 +5215,11 @@ jobs:
 
             - name: Check dependency results
               id: verdict
+              env:
+                  REPO_CHECKS_DETERMINISTIC_FAILURE: ${{ needs.repo-checks.outputs.deterministic_failure }}
+                  OPENAPI_DETERMINISTIC_FAILURE: ${{ needs.check-openapi-types.outputs.deterministic_failure }}
+                  EXPECT_PRODUCTS: ${{ needs.turbo-discover.outputs.expect_products }}
+                  EXPECT_DJANGO: ${{ needs.turbo-discover.outputs.expect_django }}
               run: |
                   # Per-test failure rollup, emitted from THIS step because GitHub only
                   # auto-expands the failed step in the log view. Best-effort via `|| true`
@@ -5277,11 +5285,11 @@ jobs:
                           print(f"::error {loc}title={title}::{body}")
                   PY
 
-                  if [[ "${{ needs.repo-checks.outputs.deterministic_failure }}" == "true" ]]; then
+                  if [[ "$REPO_CHECKS_DETERMINISTIC_FAILURE" == "true" ]]; then
                     echo "::error title=Repo checks failed deterministically::Open the repo checks job for the root failure. Backend CI cancelled downstream jobs to save runners; retrying will not fix this."
                   fi
 
-                  if [[ "${{ needs.check-openapi-types.outputs.deterministic_failure }}" == "true" ]]; then
+                  if [[ "$OPENAPI_DETERMINISTIC_FAILURE" == "true" ]]; then
                     echo "::error title=OpenAPI type checks failed deterministically::Open the OpenAPI type check job for the root failure. Backend CI cancelled downstream jobs to save runners; retrying will not fix this."
                   fi
 
@@ -5317,12 +5325,12 @@ jobs:
 
                   # The plan job says which matrices this run must build. A skip passes above, so an
                   # expected matrix that skipped would leave the gate green with its tests never run.
-                  if [[ "${{ needs.turbo-discover.outputs.expect_products }}" == "true" && "${{ needs.turbo-tests.result }}" != "success" ]]; then
+                  if [[ "$EXPECT_PRODUCTS" == "true" && "${{ needs.turbo-tests.result }}" != "success" ]]; then
                     echo "::error::The plan expected product tests, but they did not succeed (result: '${{ needs.turbo-tests.result }}')."
                     echo "Expected product tests did not run on Depot" >> "$GATE_TITLE"
                     exit 1
                   fi
-                  if [[ "${{ needs.turbo-discover.outputs.expect_django }}" == "true" && "${{ needs.django.result }}" != "success" ]]; then
+                  if [[ "$EXPECT_DJANGO" == "true" && "${{ needs.django.result }}" != "success" ]]; then
                     echo "::error::The plan expected Django tests, but they did not succeed (result: '${{ needs.django.result }}')."
                     echo "Expected Django tests did not run on Depot" >> "$GATE_TITLE"
                     exit 1

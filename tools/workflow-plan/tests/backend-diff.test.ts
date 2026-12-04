@@ -121,14 +121,14 @@ function selectorArgs(target: RawStep, cwd: string, env: NodeJS.ProcessEnv): str
 }
 
 function requiredGate(wf: Workflow, cwd: string, context: Context): SpawnSyncReturns<string> {
-    const body = wf.jobs.django_tests!.steps!.find((candidate) => candidate.name === 'Check dependency results')!.run!
+    const verdict = wf.jobs.django_tests!.steps!.find((candidate) => candidate.name === 'Check dependency results')!
     const bin = path.join(cwd, 'bin')
     mkdirSync(bin)
     // The Python process renders JUnit details; Bash owns the required-check verdict.
     writeFileSync(path.join(bin, 'python3'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-    return spawnSync('bash', ['-c', evaluateTemplate(body, context, functions)], {
+    return spawnSync('bash', ['-c', evaluateTemplate(verdict.run!, context, functions)], {
         cwd,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        env: { ...process.env, ...envValues(verdict.env, context), PATH: `${bin}:${process.env.PATH}` },
         encoding: 'utf8',
     })
 }
