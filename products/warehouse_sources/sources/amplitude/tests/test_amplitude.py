@@ -594,10 +594,21 @@ class TestDashboardCharts:
             "paying": {"series": [[3, 9]], "xValues": [True, False]},
         }
 
+        rejected = ScriptedResponse(
+            status=400,
+            json={
+                "error": {
+                    "http_code": 400,
+                    "type": "invalid",
+                    "message": "Invalid chart definition",
+                    "metadata": {"details": "Invalid user property", "reason": "user_property_not_found"},
+                }
+            },
+        )
         result = _driver().run(
             COMPOSITION_ENDPOINT,
             [
-                ScriptedResponse(status=400, json={"error": "invalid property"})
+                rejected
                 if prop == rejected_property
                 else ScriptedResponse(json={"data": charts.get(prop, {})})
                 for prop in COMPOSITION_PROPERTIES
@@ -616,6 +627,36 @@ class TestDashboardCharts:
             {"property": "paying", "value": "False", "users": 9},
         ]
         assert result.rows == [row for row in expected_rows if row["property"] != rejected_property]
+
+    def test_composition_skips_missing_user_property(self) -> None:
+        not_found = ScriptedResponse(
+            status=400,
+            json={
+                "error": {
+                    "http_code": 400,
+                    "type": "invalid",
+                    "message": "Invalid chart definition",
+                    "metadata": {"details": "Invalid user property DMA", "reason": "user_property_not_found"},
+                }
+            },
+        )
+        charts = {
+            "version": ScriptedResponse(json={"data": {"series": [[50]], "xValues": ["1.0"]}}),
+            "DMA": not_found,
+            "paying": ScriptedResponse(json={"data": {"series": [[3]], "xValues": [True]}}),
+        }
+
+        result = _driver().run(
+            COMPOSITION_ENDPOINT,
+            [charts.get(prop, ScriptedResponse(json={"data": {}})) for prop in COMPOSITION_PROPERTIES],
+        )
+
+        assert result.raised is None
+        assert result.params("p") == list(COMPOSITION_PROPERTIES)
+        assert result.rows == [
+            {"property": "version", "value": "1.0", "users": 50},
+            {"property": "paying", "value": "True", "users": 3},
+        ]
 
     def test_revenue_ltv_queries_each_metric_and_stamps_it_onto_rows(self) -> None:
         def ltv_body(r1d: float) -> dict[str, Any]:
@@ -650,6 +691,7 @@ class TestDashboardCharts:
     @parameterized.expand(
         [
             (RETENTION_ENDPOINT, 400),
+            (COMPOSITION_ENDPOINT, 400),
             (COMPOSITION_ENDPOINT, 401),
             (COMPOSITION_ENDPOINT, 403),
             (COMPOSITION_ENDPOINT, 404),

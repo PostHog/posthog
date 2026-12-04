@@ -478,6 +478,47 @@ def _dashboard_window() -> DashboardWindow:
     return DashboardWindow(start=end - timedelta(days=DASHBOARD_LOOKBACK_DAYS - 1), end=end)
 
 
+def _is_missing_user_property_error(response: requests.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("reason") == "user_property_not_found"
+
+
+def _request_chart(
+    session: requests.Session,
+    host: str,
+    headers: dict[str, str],
+    config: AmplitudeEndpointConfig,
+    params: dict[str, str],
+) -> requests.Response:
+    url = f"{host}{config.path}?{urlencode(params)}"
+    return _get(session, url, headers)
+
+
+def _read_chart_data(
+    response: requests.Response,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> dict[str, Any]:
+    if not response.ok:
+        logger.error(f"Amplitude {config.name} error: status={response.status_code}, body={response.text[:500]}")
+        response.raise_for_status()
+
+    body = response.json()
+    data = body.get(config.data_selector) if isinstance(body, dict) and config.data_selector else None
+    return data if isinstance(data, dict) else {}
+
+
 def _fetch_chart(
     session: requests.Session,
     host: str,
@@ -486,15 +527,8 @@ def _fetch_chart(
     logger: FilteringBoundLogger,
     params: dict[str, str],
 ) -> dict[str, Any]:
-    url = f"{host}{config.path}?{urlencode(params)}"
-    response = _get(session, url, headers)
-    if not response.ok:
-        logger.error(f"Amplitude {config.name} error: status={response.status_code}, body={response.text[:500]}")
-        response.raise_for_status()
-
-    body = response.json()
-    data = body.get(config.data_selector) if isinstance(body, dict) and config.data_selector else None
-    return data if isinstance(data, dict) else {}
+    response = _request_chart(session, host, headers, config, params)
+    return _read_chart_data(response, config, logger)
 
 
 def _first_series(data: dict[str, Any]) -> dict[str, Any]:
@@ -555,20 +589,14 @@ def _get_composition_rows(
     session = make_tracked_session()
 
     for prop in COMPOSITION_PROPERTIES:
-        try:
-            data = _fetch_chart(
-                session,
-                host,
-                headers,
-                config,
-                logger,
-                params={**window.params, "p": prop},
-            )
-        except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code == 400:
-                logger.warning(f"Amplitude {config.name}: skipping p={prop} (Amplitude returned 400)")
-                continue
-            raise
+        response = _request_chart(session, host, headers, config, params={**window.params, "p": prop})
+        # Amplitude rejects queries for built-in user properties a project has never ingested
+        # with user_property_not_found, so skip that property rather than failing the table.
+        if _is_missing_user_property_error(response):
+            logger.warning(f"Amplitude {config.name}: skipping property={prop} (user property not found)")
+            resumable_source_manager.safe_point()
+            continue
+        data = _read_chart_data(response, config, logger)
         series = data.get("series")
         counts = series[0] if isinstance(series, list) and series and isinstance(series[0], list) else []
         x_values = data.get("xValues")

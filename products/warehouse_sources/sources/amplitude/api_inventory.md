@@ -87,10 +87,11 @@ cost 1,000 in total, and a retention query costs 8 per day, so the window must s
   Labels without a year use the window end to infer the year.
 - `composition` — `GET /api/2/composition?p=<property>`, one request per built-in property the docs list
   (`version`, `country`, `city`, `region`, `DMA`, `language`, `platform`, `os`, `device`, `start_version`,
-  `paying`). Response: `data.xValues` (property values) aligned with `data.series[0]` (unique users).
+  `paying`). Amplitude returns `400` with `reason: "user_property_not_found"` for built-in properties a
+  project has never ingested; those properties are skipped with a warning rather than failing the table.
+  Response: `data.xValues` (property values) aligned with `data.series[0]` (unique users).
   Primary key: `["property", "value"]`. Values are stored as strings so every property shares one column
   type. Custom `gp:` properties need a name and have no list call, so they are not queried.
-  An HTTP 400 response skips that property and logs a warning. The sync continues with the remaining properties.
 - `revenue_ltv` — `GET /api/2/revenue/ltv`, one request per metric `m` (0 ARPU, 1 ARPPU, 2 total revenue,
   3 paying users) with `i=1`. Response: `data.series[0].values` maps each cohort date to
   `{r1d..r90d, count, paid, total_amount}`, which becomes one row with a `metric` label.
