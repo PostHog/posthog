@@ -11,7 +11,7 @@ import { Fact, HogContext, hogUrl } from './hogSections'
 const channels: Record<string, string> = { 'topic chat': 'chat', topic: 'the Hog' }
 
 function factSource(fact: Fact): string {
-    const where = channels[fact.provenance.via] ?? fact.provenance.via
+    const where = fact.provenance.source?.label || (channels[fact.provenance.via] ?? fact.provenance.via)
     return [where && `From ${where}`, dayjs(fact.provenance.at).fromNow()].filter(Boolean).join(' · ')
 }
 
@@ -33,14 +33,17 @@ export function HogFactItem({
     onRemove: () => void
 }): JSX.Element {
     const source = fact.provenance.thread ? context.threads.find((t) => t.id === fact.provenance.thread) : undefined
-    const quote = source?.messages.find((m) => m.author === fact.provenance.author)
+    const asked = source?.messages[0]?.id === source?.id && source?.messages[0]?.producer === 'User'
+    const quote =
+        source?.messages.find((m) => m.author === fact.provenance.author) ?? (asked ? source?.messages[0] : undefined)
+    const evidence = fact.provenance.source
     const replaces = (context.topic.facts ?? []).filter((f) => f.superseded_by === fact.id)
     const sourceLink = source?.report_sources
         ? { to: hogUrl(hog, 'inbox', source.id), label: 'Open source report' }
-        : source && source.messages[0]?.id === source.id && source.messages[0]?.producer === 'User'
+        : source && asked
           ? { to: hogUrl(hog, 'chat', source.id), label: 'Open original request' }
           : null
-    const expandable = !!source || replaces.length > 0
+    const expandable = !!source || !!evidence || replaces.length > 0
     const body = (
         <span className="HogsKnowledgeRow__body">
             <span className="HogsKnowledgeRow__text">{fact.text}</span>
@@ -78,6 +81,11 @@ export function HogFactItem({
             </div>
             {expandable && open && (
                 <div className="HogsListRow__more">
+                    {evidence && (
+                        <Link to={evidence.url} target="_blank" data-attr="hogs-fact-evidence">
+                            Open {evidence.label}
+                        </Link>
+                    )}
                     {source && (
                         <div>
                             {!quote && <p className="HogsListRow__label">{source.subject || source.summary}</p>}

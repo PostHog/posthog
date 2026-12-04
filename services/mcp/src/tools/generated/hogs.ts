@@ -249,6 +249,12 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         if (params.text !== undefined) {
             body['text'] = params.text
         }
+        if (params.source_url !== undefined) {
+            body['source_url'] = params.source_url
+        }
+        if (params.source_label !== undefined) {
+            body['source_label'] = params.source_label
+        }
         if (params.current !== undefined) {
             body['current'] = params.current
         }

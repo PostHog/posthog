@@ -62,6 +62,7 @@ class HogsRoutineBindSerializer(serializers.Serializer):
 
 
 class HogsContextKind(models.TextChoices):
+    MISSION = "mission", "mission"
     GOAL = "goal", "goal"
     FACT = "fact", "fact"
     RULE = "rule", "rule"
@@ -75,9 +76,30 @@ class HogsRuleEffect(models.TextChoices):
 
 class HogsContextAddSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(
-        choices=HogsContextKind.choices, help_text="What to add: a goal, a fact, or a rule about what you may do."
+        choices=HogsContextKind.choices,
+        help_text=(
+            "What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you "
+            "may do."
+        ),
     )
-    text = serializers.CharField(max_length=500, help_text="The goal, fact or rule, as one clear sentence.")
+    text = serializers.CharField(max_length=500, help_text="The mission, goal, fact or rule, as one clear sentence.")
+    source_url = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=1000,
+        help_text=(
+            "Fact only: the link to the evidence for the fact, such as the URL of the insight, experiment, "
+            "recording or pull request you read it from."
+        ),
+    )
+    source_label = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=120,
+        help_text="Fact only: the name a person sees for the evidence, such as the insight name.",
+    )
     current = serializers.FloatField(required=False, help_text="Goal only: the latest measured value.")
     target = serializers.FloatField(required=False, help_text="Goal only: the value to reach or stay under.")
     unit = serializers.CharField(
@@ -471,5 +493,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             unit=data["unit"],
             effect=data["effect"],
             action=data["action"],
+            source_url=data["source_url"],
+            source_label=data["source_label"],
         )
         return Response(HogsContextSerializer(result).data)

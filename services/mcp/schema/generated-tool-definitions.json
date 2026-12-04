@@ -9306,11 +9306,11 @@
         }
     },
     "hogs-topic-add-context": {
-        "description": "Save something the person asked you to keep on this topic. A goal is a target to track (give current and target when it is measured). A fact is something true that you should remember. A rule says whether you may act alone, must ask first, or must never do a kind of action. Adding the same thing twice changes nothing.",
+        "description": "Save something on this topic so later work can use it. A mission replaces the current mission; set it only when the person asks to change what the topic is for. A goal is a target to track (give current and target when it is measured). A fact is something true about the topic's area that you should remember; give the link to its evidence as the source when you read it from an insight, experiment, recording or pull request. A rule says whether you may act alone, must ask first, or must never do a kind of action. Adding the same thing twice changes nothing.",
         "category": "Hogs",
         "feature": "hogs",
-        "summary": "Add a goal, fact or rule to this topic",
-        "title": "Add a goal, fact or rule to this topic",
+        "summary": "Save a mission, goal, fact or rule on this topic",
+        "title": "Save a mission, goal, fact or rule on this topic",
         "required_scopes": ["hogs_scout:write"],
         "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/context/"],
         "annotations": {

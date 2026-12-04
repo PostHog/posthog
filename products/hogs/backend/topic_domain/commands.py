@@ -153,7 +153,12 @@ origin = fields(
     connection=text, channel=text, external_id=nullable(text), thread_hint=nullable(text), author=text, at=timestamp
 )
 provenance = fields(
-    origin=nullable(origin, omit=True), author=text, via=text, at=timestamp, thread=nullable(identifier)
+    origin=nullable(origin, omit=True),
+    author=text,
+    via=text,
+    at=timestamp,
+    thread=nullable(identifier),
+    source=nullable(fields(url=text, label=text), omit=True),
 )
 fact = fields(
     id=identifier,

@@ -50,6 +50,12 @@ export const HogsTopicsAddContextParams = () => zod.object({
 
 export const hogsTopicsAddContextBodyTextMax = 500
 
+export const hogsTopicsAddContextBodySourceUrlDefault = ``
+export const hogsTopicsAddContextBodySourceUrlMax = 1000
+
+export const hogsTopicsAddContextBodySourceLabelDefault = ``
+export const hogsTopicsAddContextBodySourceLabelMax = 120
+
 export const hogsTopicsAddContextBodyUnitDefault = ``
 export const hogsTopicsAddContextBodyUnitMax = 40
 
@@ -59,12 +65,27 @@ export const hogsTopicsAddContextBodyActionMax = 80
 
 export const HogsTopicsAddContextBody = () => zod.object({
     kind: zod
-        .enum(['goal', 'fact', 'rule'])
-        .describe('\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule')
+        .enum(['mission', 'goal', 'fact', 'rule'])
+        .describe('\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule')
         .describe(
-            'What to add: a goal, a fact, or a rule about what you may do.\n\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule'
+            'What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you may do.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule'
         ),
-    text: zod.string().max(hogsTopicsAddContextBodyTextMax).describe('The goal, fact or rule, as one clear sentence.'),
+    text: zod
+        .string()
+        .max(hogsTopicsAddContextBodyTextMax)
+        .describe('The mission, goal, fact or rule, as one clear sentence.'),
+    source_url: zod
+        .string()
+        .max(hogsTopicsAddContextBodySourceUrlMax)
+        .default(hogsTopicsAddContextBodySourceUrlDefault)
+        .describe(
+            'Fact only: the link to the evidence for the fact, such as the URL of the insight, experiment, recording or pull request you read it from.'
+        ),
+    source_label: zod
+        .string()
+        .max(hogsTopicsAddContextBodySourceLabelMax)
+        .default(hogsTopicsAddContextBodySourceLabelDefault)
+        .describe('Fact only: the name a person sees for the evidence, such as the insight name.'),
     current: zod.number().optional().describe('Goal only: the latest measured value.'),
     target: zod.number().optional().describe('Goal only: the value to reach or stay under.'),
     unit: zod

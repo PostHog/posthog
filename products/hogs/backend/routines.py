@@ -87,6 +87,16 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
     )
 
 
+def _asking_thread(topic: Topic, task_id: UUID) -> str | None:
+    if topic.conversation_id != task_id:
+        return None
+    turn = topic.turns.filter(finished_at=None).order_by("-id").first()
+    if turn is None:
+        return None
+    thread = str(turn.target_message_id or turn.message_id)
+    return thread if any(item["id"] == thread for item in topic.state.get("threads", [])) else None
+
+
 @transaction.atomic
 def add_topic_context(
     *,
@@ -101,11 +111,16 @@ def add_topic_context(
     unit: str,
     effect: str,
     action: str,
+    source_url: str = "",
+    source_label: str = "",
 ) -> dict[str, str]:
     topic = bound_topic(team, user, task_id, topic_id)
     key = uuid5(topic.pk, f"context:{kind}:{text}:{effect}:{action}")
     now = datetime.now(UTC).isoformat()
-    if kind == "goal":
+    if kind == "mission":
+        key = uuid5(topic.pk, f"context:mission:{text}:{now}")
+        command = {"kind": "SetMission", "mission": text}
+    elif kind == "goal":
         progress = (
             {"Target": {"current": current, "target": target, "unit": unit}}
             if current is not None and target is not None
@@ -118,7 +133,13 @@ def add_topic_context(
             "fact": {
                 "id": str(key),
                 "text": text,
-                "provenance": {"author": "Topic agent", "via": "topic chat", "at": now, "thread": None},
+                "provenance": {
+                    "author": "Topic agent",
+                    "via": "topic chat",
+                    "at": now,
+                    "thread": _asking_thread(topic, task_id),
+                    **({"source": {"url": source_url, "label": source_label or source_url}} if source_url else {}),
+                },
                 "superseded_by": None,
             },
         }
@@ -134,6 +155,6 @@ def add_topic_context(
             },
         }
     else:
-        raise ValidationError("Choose goal, fact or rule.")
+        raise ValidationError("Choose mission, goal, fact or rule.")
     apply_command(topic.team_id, user, key, topic.pk, command)
     return {"kind": kind, "id": str(key), "text": text}

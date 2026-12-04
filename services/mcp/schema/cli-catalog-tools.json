@@ -28039,6 +28039,14 @@
                     "key": "text"
                 },
                 {
+                    "param": "source_url",
+                    "key": "source_url"
+                },
+                {
+                    "param": "source_label",
+                    "key": "source_label"
+                },
+                {
                     "param": "current",
                     "key": "current"
                 },

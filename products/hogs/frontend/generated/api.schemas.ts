@@ -40,6 +40,7 @@ export interface HogsTopicDetailsApi {
 }
 
 /**
+ * * `mission` - mission
  * * `goal` - goal
  * * `fact` - fact
  * * `rule` - rule
@@ -47,6 +48,7 @@ export interface HogsTopicDetailsApi {
 export type HogsContextKindEnumApi = (typeof HogsContextKindEnumApi)[keyof typeof HogsContextKindEnumApi]
 
 export const HogsContextKindEnumApi = {
+    Mission: 'mission',
     Goal: 'goal',
     Fact: 'fact',
     Rule: 'rule',
@@ -66,17 +68,28 @@ export const HogsRuleEffectEnumApi = {
 } as const
 
 export interface HogsContextAddApi {
-    /** What to add: a goal, a fact, or a rule about what you may do.
+    /** What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you may do.
      *
+     * * `mission` - mission
      * * `goal` - goal
      * * `fact` - fact
      * * `rule` - rule */
     kind: HogsContextKindEnumApi
     /**
-     * The goal, fact or rule, as one clear sentence.
+     * The mission, goal, fact or rule, as one clear sentence.
      * @maxLength 500
      */
     text: string
+    /**
+     * Fact only: the link to the evidence for the fact, such as the URL of the insight, experiment, recording or pull request you read it from.
+     * @maxLength 1000
+     */
+    source_url?: string
+    /**
+     * Fact only: the name a person sees for the evidence, such as the insight name.
+     * @maxLength 120
+     */
+    source_label?: string
     /** Goal only: the latest measured value. */
     current?: number
     /** Goal only: the value to reach or stay under. */

@@ -84,7 +84,13 @@ export interface Goal {
 export interface Fact {
     id: string
     text: string
-    provenance: { author: string; via: string; at: string; thread?: string | null }
+    provenance: {
+        author: string
+        via: string
+        at: string
+        thread?: string | null
+        source?: { url: string; label: string } | null
+    }
     superseded_by?: string | null
     invalidated_by?: string | null
     withdrawn_at?: string | null
