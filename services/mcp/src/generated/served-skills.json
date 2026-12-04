@@ -109,6 +109,9 @@
         "copying-flags-across-projects": {
             "audience": "customer"
         },
+        "creating-actions-from-events": {
+            "audience": "customer"
+        },
         "creating-ai-subscription": {
             "audience": "customer"
         },
@@ -394,6 +397,9 @@
         "setting-up-an-email-domain": {
             "audience": "customer"
         },
+        "setting-up-conversion-goals": {
+            "audience": "customer"
+        },
         "setting-up-data-catalog": {
             "audience": "customer"
         },
@@ -406,111 +412,6 @@
         },
         "signals": {
             "audience": "customer"
-        },
-        "signals-scout-ai-observability": {
-            "audience": "scout"
-        },
-        "signals-scout-anomaly-detection": {
-            "audience": "scout"
-        },
-        "signals-scout-apm": {
-            "audience": "scout"
-        },
-        "signals-scout-billing": {
-            "audience": "scout"
-        },
-        "signals-scout-business-metrics": {
-            "audience": "scout"
-        },
-        "signals-scout-conversations": {
-            "audience": "scout"
-        },
-        "signals-scout-csp-violations": {
-            "audience": "scout"
-        },
-        "signals-scout-customer-analytics": {
-            "audience": "scout"
-        },
-        "signals-scout-data-pipelines": {
-            "audience": "scout"
-        },
-        "signals-scout-data-warehouse": {
-            "audience": "scout"
-        },
-        "signals-scout-dreaming": {
-            "audience": "scout"
-        },
-        "signals-scout-error-tracking": {
-            "audience": "scout"
-        },
-        "signals-scout-experiments": {
-            "audience": "scout"
-        },
-        "signals-scout-feature-flags": {
-            "audience": "scout"
-        },
-        "signals-scout-first-report": {
-            "audience": "scout"
-        },
-        "signals-scout-general": {
-            "audience": "scout"
-        },
-        "signals-scout-health-checks": {
-            "audience": "scout"
-        },
-        "signals-scout-inbox-validation": {
-            "audience": "scout"
-        },
-        "signals-scout-insight-alerts": {
-            "audience": "scout"
-        },
-        "signals-scout-logs": {
-            "audience": "scout"
-        },
-        "signals-scout-mcp-tool-calls": {
-            "audience": "scout"
-        },
-        "signals-scout-missing-analytics": {
-            "audience": "scout"
-        },
-        "signals-scout-observability-gaps": {
-            "audience": "scout"
-        },
-        "signals-scout-pr-follow-up": {
-            "audience": "scout"
-        },
-        "signals-scout-product-analytics": {
-            "audience": "scout"
-        },
-        "signals-scout-replay-vision": {
-            "audience": "scout"
-        },
-        "signals-scout-revenue-analytics": {
-            "audience": "scout"
-        },
-        "signals-scout-session-replay": {
-            "audience": "scout"
-        },
-        "signals-scout-skills-store": {
-            "audience": "scout"
-        },
-        "signals-scout-surveys": {
-            "audience": "scout"
-        },
-        "signals-scout-tasks": {
-            "audience": "scout"
-        },
-        "signals-scout-unused-features": {
-            "audience": "scout"
-        },
-        "signals-scout-web-analytics": {
-            "audience": "scout"
-        },
-        "signals-scout-web-vitals": {
-            "audience": "scout"
-        },
-        "signals-scout-workflows": {
-            "audience": "scout"
         },
         "skills-store": {
             "audience": "customer"

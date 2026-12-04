@@ -106,7 +106,17 @@ from products.experiments.backend.health.checks.new_flag_no_traffic import (
     new_flag_no_traffic_values,
 )
 from products.experiments.backend.health.checks.no_metric import no_metric, no_metric_values
+from products.experiments.backend.health.checks.pre_exposure_difference import (
+    PRE_EXPOSURE_P_VALUE,
+    pre_exposure_difference,
+    pre_exposure_difference_rows,
+    pre_exposure_difference_values,
+)
 from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
+from products.experiments.backend.health.checks.secondary_significance import (
+    secondary_significance,
+    secondary_significance_values,
+)
 from products.experiments.backend.health.checks.shared_flag import flag_shared, flag_shared_values
 from products.experiments.backend.health.checks.split_changed import (
     split_changed_mid_run,
@@ -342,6 +352,25 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         read_rows=early_significance_rows,
     ),
     HealthCheck(
+        key=ExperimentHealthCheckKey.PRE_EXPOSURE_DIFFERENCE,
+        name="Variants that differed before exposure",
+        description=(
+            "Compares the variants on the primary metric before each user's first exposure, from the pre-exposure "
+            "values that CUPED reads. Random assignment gives variants whose users behave the same before exposure, "
+            "so a difference means that the assignment or the exposure tracking favors one variant, which biases the "
+            "results and the CUPED adjustment."
+        ),
+        run=pre_exposure_difference,
+        read=pre_exposure_difference_values,
+        read_rows=pre_exposure_difference_rows,
+        rule=ExperimentHealthCheckRule(
+            value=ExperimentHealthValueKey.PRE_EXPOSURE_P_VALUE,
+            threshold=PRE_EXPOSURE_P_VALUE,
+            warns=ExperimentHealthRuleSide.BELOW,
+            test=ExperimentHealthRuleTest.WELCH,
+        ),
+    ),
+    HealthCheck(
         key=ExperimentHealthCheckKey.METRICS_NOT_MATURED,
         name="Metric windows not complete yet",
         description=(
@@ -364,6 +393,19 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         ),
         run=result_ready,
         read=result_ready_values,
+    ),
+    HealthCheck(
+        key=ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE,
+        name="Significant secondary metrics that chance can explain",
+        description=(
+            "Counts the secondary metrics that show a significant result while the primary metric shows none. The "
+            "results test each secondary metric and variant on its own, so the more of them an experiment has, the "
+            "more often one turns significant when no variant changes anything. The check says how often, and stays "
+            "quiet when a result is too strong for chance to explain. It waits "
+            f"{SIGNIFICANT_DAYS} days after launch, and doesn't run while a warning says that the results can be biased."
+        ),
+        run=secondary_significance,
+        read=secondary_significance_values,
     ),
     HealthCheck(
         key=ExperimentHealthCheckKey.STALE_EXPERIMENT,

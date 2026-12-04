@@ -37,6 +37,14 @@ _HOGQL_NUMBERS_SPINE = {
     "kind": "HogQLQuery",
     "query": "select count() from numbers(10) join events on 1",
 }
+_HOGQL_VIEW_IN_A_PROPERTY_FILTER = {
+    "kind": "HogQLQuery",
+    "query": "select count() from events where {filters}",
+    "filters": {
+        "dateRange": {"date_from": "-30d"},
+        "properties": [{"type": "hogql", "key": "1 in (select 1 from signups_view)"}],
+    },
+}
 _MARKDOWN = {"kind": "MarkdownDefinition", "markdown": "Count the accounts, then divide."}
 _TRENDS_EVENTS = {
     "kind": "TrendsQuery",
@@ -57,6 +65,12 @@ class TestDependencyNames(BaseTest):
             ("hogql_view_beats_its_resolved_sources", _HOGQL_VIEW, ["events", "persons"], ["accounts_view"]),
             ("hogql_cte_does_not_shadow_a_table", _HOGQL_CTE_SHADOWING_A_TABLE, ["persons"], ["persons"]),
             ("hogql_table_function_is_not_upstream", _HOGQL_NUMBERS_SPINE, ["events"], ["events"]),
+            (
+                "hogql_view_read_only_through_a_property_filter",
+                _HOGQL_VIEW_IN_A_PROPERTY_FILTER,
+                ["events", "signups_view"],
+                ["events", "signups_view"],
+            ),
             ("events_node_adds_events", _TRENDS_EVENTS, [], ["events"]),
             ("warehouse_series_keeps_both", _TRENDS_EVENTS, ["stripe_charges"], ["events", "stripe_charges"]),
             ("markdown_reads_nothing", _MARKDOWN, [], []),

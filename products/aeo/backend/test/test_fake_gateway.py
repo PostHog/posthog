@@ -22,12 +22,7 @@ from products.aeo.backend.dev.fake_gateway import (
     parse_delay,
     refuse,
 )
-from products.aeo.backend.engines import (
-    ClaudeWebSearchEngine,
-    OpenAIWebSearchEngine,
-    PerplexityWebSearchEngine,
-    parse_anthropic_citations,
-)
+from products.aeo.backend.engines import ClaudeWebSearchEngine, OpenAIWebSearchEngine, parse_anthropic_citations
 from products.aeo.backend.facade.contracts import (
     MAX_SUGGESTED_COMPETITORS,
     KeywordSuggestionRequest,
@@ -106,7 +101,7 @@ def test_a_domain_that_asks_to_fail_fails_setup() -> None:
         research_site(1, PromptSuggestionRequest(domain="fail.example.com"))
 
 
-@pytest.mark.parametrize("engine_class", [ClaudeWebSearchEngine, OpenAIWebSearchEngine, PerplexityWebSearchEngine])
+@pytest.mark.parametrize("engine_class", [ClaudeWebSearchEngine, OpenAIWebSearchEngine])
 def test_engine_answers_cover_every_check_state_and_read_through_the_engines(engine_class: type) -> None:
     gateway = FakeGateway()
     gateway.remember_domain("quillnest.com")

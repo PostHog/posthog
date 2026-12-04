@@ -3,7 +3,7 @@ import time
 import dataclasses
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, ParamSpec, Protocol, TypeVar
 from uuid import UUID
 
@@ -35,8 +35,6 @@ from posthog.models.messaging import MessagingRecord
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
-from posthog.session_recordings.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
 from posthog.tasks.email import NotificationSetting, should_send_notification
 from posthog.tasks.email_utils import compute_week_over_week_change
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
@@ -91,6 +89,8 @@ from products.error_tracking.backend.facade.api import get_new_issues_for_team
 from products.experiments.backend.facade import api as experiments_api
 from products.experiments.backend.facade.contracts import DigestCompletedExperiment, DigestLaunchedExperiment
 from products.growth.backend.product_push.selection import project_uses_product, resolve_product_path
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 
 # Every activity below is a sync body behind `@asyncify`, which runs it on the worker's thread pool.
 # Django's async ORM and `database_sync_to_async` both default to `thread_sensitive=True`, which
@@ -413,7 +413,12 @@ def _generate_filter_lookup(input: GenerateDigestDataBatchInput) -> None:
 
     eligible_team_ids = _eligible_team_ids(input)
     rows_by_team = _rows_by_team(
-        _rows_in_range(input, query_saved_filters(input.digest.period_start, input.digest.period_end)),
+        query_saved_filters(
+            input.digest.period_start,
+            input.digest.period_end,
+            team_id_start=input.team_id_range.start,
+            team_id_end=input.team_id_range.end,
+        ),
         eligible_team_ids,
     )
     with redis.Redis.from_url(input.common.django_redis_url) as django_cache:
@@ -466,17 +471,9 @@ TTL_THRESHOLD = 10  # days
 @_retry_while_clickhouse_busy
 def _expiring_session_counts(input: GenerateDigestDataBatchInput) -> dict[int, int]:
     tag_queries(product=Product.INTERNAL, feature=Feature.DIGEST)
-    rows = sync_execute(
-        SessionReplayEvents.count_soon_to_expire_sessions_by_team_query(),
-        {
-            "team_id_start": input.team_id_range.start,
-            "team_id_end": input.team_id_range.end,
-            "python_now": datetime.now(UTC),
-            "ttl_threshold": TTL_THRESHOLD,
-        },
-        workload=Workload.OFFLINE,
+    return session_replay_api.soon_to_expire_session_counts(
+        team_id_start=input.team_id_range.start, team_id_end=input.team_id_range.end, ttl_threshold=TTL_THRESHOLD
     )
-    return {team_id: int(count) for team_id, count in rows}
 
 
 def _generate_recording_lookup(input: GenerateDigestDataBatchInput) -> None:

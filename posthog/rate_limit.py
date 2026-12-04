@@ -1381,6 +1381,17 @@ class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     rate = "500/day"
 
 
+class AIBlobBurstThrottle(_UserBucketRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(_UserBucketRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
+
+
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
     # Rate limit for LLM-powered summarization endpoint
     # Conservative limits to control OpenAI API costs
@@ -2483,6 +2494,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketIssueTrackerBurstThrottle(UserRateThrottle):
+    """
+    Searching and creating tracker issues spend the integration's quota with the provider, which other
+    PostHog features share. The default throttles skip session users, so this bucket counts every caller.
+    """
+
+    scope = "ticket_issue_tracker_burst"
+    rate = "60/minute"
+
+
+class TicketIssueTrackerSustainedThrottle(UserRateThrottle):
+    scope = "ticket_issue_tracker_sustained"
+    rate = "600/hour"
 
 
 class TicketTagsBurstThrottle(UserRateThrottle):
