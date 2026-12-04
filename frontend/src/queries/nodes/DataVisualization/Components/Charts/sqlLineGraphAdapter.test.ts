@@ -438,13 +438,40 @@ describe('sqlLineGraphAdapter', () => {
             expect(series.fill).toBeUndefined()
         })
 
-        it.each<[string, ChartDisplayType, boolean, Series['stroke']]>([
-            ['dashes the last line segment', ChartDisplayType.ActionsLineGraph, true, { partial: { fromIndex: 2 } }],
-            ['dashes the last area segment', ChartDisplayType.ActionsAreaGraph, true, { partial: { fromIndex: 2 } }],
-            ['leaves bars solid', ChartDisplayType.ActionsBar, true, undefined],
-            ['leaves the line solid when the setting is off', ChartDisplayType.ActionsLineGraph, false, undefined],
-        ])('%s', (_name, displayType, showLastPointAsIncomplete, expected) => {
-            const [series] = buildSeries([ySeries('a', [1, 2, 3])], displayType, { showLastPointAsIncomplete })
+        it.each<[string, ChartDisplayType, boolean, AxisSeries<number | null>['settings'], Series['stroke']]>([
+            [
+                'dashes the last line segment',
+                ChartDisplayType.ActionsLineGraph,
+                true,
+                {},
+                { partial: { fromIndex: 2 } },
+            ],
+            [
+                'dashes the last area segment',
+                ChartDisplayType.ActionsAreaGraph,
+                true,
+                {},
+                { partial: { fromIndex: 2 } },
+            ],
+            [
+                'leaves a bar column on a line chart solid',
+                ChartDisplayType.ActionsLineGraph,
+                true,
+                { display: { displayType: 'bar' } },
+                undefined,
+            ],
+            [
+                'leaves a line column on a bar chart solid',
+                ChartDisplayType.ActionsBar,
+                true,
+                { display: { displayType: 'line' } },
+                undefined,
+            ],
+            ['leaves the line solid when the setting is off', ChartDisplayType.ActionsLineGraph, false, {}, undefined],
+        ])('%s', (_name, displayType, showLastPointAsIncomplete, settings, expected) => {
+            const [series] = buildSeries([ySeries('a', [1, 2, 3], settings)], displayType, {
+                showLastPointAsIncomplete,
+            })
             expect(series.stroke).toEqual(expected)
         })
 
