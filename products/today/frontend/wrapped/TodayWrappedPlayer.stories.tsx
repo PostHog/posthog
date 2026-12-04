@@ -70,6 +70,25 @@ function WrappedPlayground({ theme }: { theme: ThemeName }): JSX.Element {
     )
 }
 
+/** The walk as people get it: the poster theme alone on a dark backdrop, playing the invented sample year. */
+function WrappedWalk(): JSX.Element {
+    return (
+        <main
+            className="flex h-screen items-center justify-center bg-black"
+            // eslint-disable-next-line react/forbid-dom-props
+            style={{ '--wrapped-height': '90vh' } as React.CSSProperties}
+        >
+            <TodayWrappedPlayer
+                script={sampleScript}
+                theme="poster"
+                loadClip={noClips}
+                onProgress={() => {}}
+                onCompleted={() => {}}
+            />
+        </main>
+    )
+}
+
 const meta = {
     title: 'Scenes-App/Today/Wrapped player',
     parameters: {
@@ -87,3 +106,6 @@ export const Playground: Story = { render: () => <WrappedPlayground theme="natur
 
 /** The same script as flat brand posters, where the landscape is the chart and one illustrated hedgehog guides. */
 export const Poster: Story = { render: () => <WrappedPlayground theme="poster" /> }
+
+/** The finished walk with nothing around it, for showing to other people. */
+export const Walk: Story = { render: () => <WrappedWalk /> }
