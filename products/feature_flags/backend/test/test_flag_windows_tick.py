@@ -206,6 +206,11 @@ class TestScoreTeam(_FlagEdits):
 
         window = self._window()
         assert (window.state, window.close_reason, window.scored_until) == (state, close_reason, EDITED_AT + 13 * HOUR)
+        assert (window.suspicious_at, window.closed_at, window.score is None) == (
+            SCORED_AT if state == "suspicious" else None,
+            SCORED_AT if state == "closed" else None,
+            close_reason == "no_reach",
+        )
 
     def test_reads_the_counts_once_per_hour_once_it_settles(self) -> None:
         scored_until = []
