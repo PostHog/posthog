@@ -526,6 +526,11 @@ class TestParseChartDate:
     @parameterized.expand(
         [
             ("iso", "2025-12-30", date(2026, 1, 5), date(2025, 12, 30)),
+            ("month_day_year_comma", "Dec 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
+            ("month_single_day_year_comma", "Jan 5, 2026", date(2026, 1, 5), date(2026, 1, 5)),
+            ("month_day_year_no_comma", "Jan 05 2026", date(2026, 1, 5), date(2026, 1, 5)),
+            ("full_month_day_year_comma", "December 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
+            ("explicit_year_ahead_of_utc_end", "Jan 06, 2026", date(2026, 1, 5), date(2026, 1, 6)),
             ("label_same_year", "Jan 04", date(2026, 1, 5), date(2026, 1, 4)),
             ("label_previous_year", "Dec 31", date(2026, 1, 5), date(2025, 12, 31)),
             ("label_on_end_date", "Jan 5", date(2026, 1, 5), date(2026, 1, 5)),
@@ -547,19 +552,27 @@ class TestDashboardCharts:
         with time_machine.travel("2026-01-05 12:00:00", tick=False):
             yield
 
-    def test_retention_sends_default_chart_and_emits_one_row_per_cohort_day(self) -> None:
+    @parameterized.expand(
+        [
+            ("month_day", "Dec 31", "Jan 05"),
+            ("month_day_year", "Dec 31, 2025", "Jan 05, 2026"),
+        ]
+    )
+    def test_retention_sends_default_chart_and_emits_one_row_per_cohort_day(
+        self, _name: str, cohort_label: str, today_label: str
+    ) -> None:
         body = {
             "data": {
                 "series": [
                     {
-                        "dates": ["Jan 05", "Dec 31"],
+                        "dates": [today_label, cohort_label],
                         "values": {
-                            "Dec 31": [
+                            cohort_label: [
                                 {"count": 100, "outof": 100, "incomplete": False},
                                 {"count": 40, "outof": 100, "incomplete": False},
                                 {"count": 25, "outof": 100, "incomplete": True},
                             ],
-                            "Jan 05": [{"count": 80, "outof": 80, "incomplete": False}],
+                            today_label: [{"count": 80, "outof": 80, "incomplete": False}],
                         },
                     }
                 ],
