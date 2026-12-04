@@ -112,7 +112,9 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
         return not_checked(PRIMARY_METRIC_UNREADABLE)
     if not metric.is_funnel:
         return not_applicable(FUNNEL_ONLY)
-    if metric.sequential_testing:
+    # A result from earlier settings may predate sequential testing, and its stored response doesn't say. Reading it as
+    # fixed-horizon is safe, for the reason that the module docstring gives for the skip.
+    if metric.sequential_testing and not metric.result_from_earlier_settings:
         return not_applicable(NOT_WITH_SEQUENTIAL_TESTING)
     result, samples = metric.result, metric.samples
     if result is None or samples is None:

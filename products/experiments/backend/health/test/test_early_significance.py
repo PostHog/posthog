@@ -62,6 +62,7 @@ def _context(
     current_samples: int | None = None,
     variances: dict[str, ComparisonVariance] | None = None,
     sequential_testing: bool = False,
+    result_from_earlier_settings: bool = False,
     **changes: Any,
 ) -> HealthContext:
     control_samples, control_conversions = baseline
@@ -94,6 +95,7 @@ def _context(
         ),
         result=result,
         sequential_testing=sequential_testing,
+        result_from_earlier_settings=result_from_earlier_settings,
     )
     return replace(RUNNING_CONTEXT, primary_metric=metric, **changes)
 
@@ -129,6 +131,11 @@ class TestEarlySignificance(TestCase):
                 "names_the_variant_below_detectable",
                 _context([("large", 1000, 0.5, True), ("small", 1000, 0.2, True)]),
                 "small",
+            ),
+            (
+                "sequential_testing_turned_on_after_the_shown_result",
+                _context([("test", 1000, 0.2, True)], sequential_testing=True, result_from_earlier_settings=True),
+                "test",
             ),
         ]
     )
