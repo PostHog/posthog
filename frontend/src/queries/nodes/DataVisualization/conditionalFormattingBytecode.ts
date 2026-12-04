@@ -56,7 +56,8 @@ const MAX_TEXT_GROWTH = 10_000
 
 /**
  * Replaces the VM's own `replaceAll` for formatting rules. An empty search string inserts the replacement between
- * every character, so a few nested calls could otherwise build a string large enough to hang the tab.
+ * every character, so a few nested calls could otherwise build a string large enough to hang the tab. The
+ * replacement is literal, as on the server: the browser's own would expand `$&` and similar into matched text.
  */
 function replaceAllWithinLimit(text: unknown, search: unknown, replacement: unknown): unknown {
     if (text === null || text === undefined) {
@@ -67,22 +68,36 @@ function replaceAllWithinLimit(text: unknown, search: unknown, replacement: unkn
     }
     const find = String(search)
     const replaceWith = String(replacement)
-    if ((text.split(find).length - 1) * (replaceWith.length - find.length) > MAX_TEXT_GROWTH) {
+    const matches = find === '' ? text.length + 1 : text.split(find).length - 1
+    if (matches * (replaceWith.length - find.length) > MAX_TEXT_GROWTH) {
         throw new Error('replaceAll result is too long')
     }
-    return text.replaceAll(find, replaceWith)
+    return text.replaceAll(find, () => replaceWith)
 }
 
 export const FORMATTING_FUNCTIONS: Record<string, (...args: any[]) => unknown> = { replaceAll: replaceAllWithinLimit }
+
+/** What a stack slot can hold. A list only ever holds plain values, because the VM walks a list nested in itself once per copy. */
+type Kind = 'integer' | 'scalar' | 'list'
 
 interface Instruction {
     start: number
     parts: unknown[]
     pops: number
-    pushes: number
+    /** The kind this pushes, or null to refuse the program. `popped` is deepest first. */
+    push?: (popped: Kind[], stack: Kind[]) => Kind | null
     jump?: { offset: number; conditional: boolean }
     ends?: boolean
-    readsLocal?: number
+}
+
+const scalar = (): Kind => 'scalar'
+const listOrScalar = (kinds: Kind[]): Kind => (kinds.includes('list') ? 'list' : 'scalar')
+
+function mergeKinds(a: Kind[], b: Kind[]): Kind[] | null {
+    if (a.length !== b.length) {
+        return null
+    }
+    return a.map((kind, index) => (kind === b[index] ? kind : listOrScalar([kind, b[index]])))
 }
 
 function isCount(value: unknown): value is number {
@@ -103,12 +118,17 @@ function decode(bytecode: unknown[]): Instruction[] | null {
             }
             // A global read is only allowed as a fused pair, so no jump can land between the name and the read.
             if (bytecode[ip + 2] === GET_GLOBAL) {
-                if (bytecode[ip + 3] !== 1 || (operand !== 'value' && operand !== 'input')) {
+                const chainLength = bytecode[ip + 3]
+                if (!isCount(chainLength) || chainLength < 1 || (operand !== 'value' && operand !== 'input')) {
                     return null
                 }
-                instruction = { parts: [STRING, operand, GET_GLOBAL, 1], pops: 0, pushes: 1 }
+                instruction = {
+                    parts: [STRING, operand, GET_GLOBAL, chainLength],
+                    pops: chainLength - 1,
+                    push: (popped) => (popped.every((kind) => kind === 'integer') ? 'list' : null),
+                }
             } else {
-                instruction = { parts: [STRING, operand], pops: 0, pushes: 1 }
+                instruction = { parts: [STRING, operand], pops: 0, push: scalar }
             }
         } else if (op === INTEGER) {
             if (!Number.isSafeInteger(operand)) {
@@ -116,58 +136,61 @@ function decode(bytecode: unknown[]): Instruction[] | null {
             }
             const next = bytecode[ip + 2]
             if (next === GET_PROPERTY || next === GET_PROPERTY_NULLISH) {
-                instruction = { parts: [INTEGER, operand, next], pops: 1, pushes: 1 }
+                instruction = { parts: [INTEGER, operand, next], pops: 1, push: listOrScalar }
             } else {
-                instruction = { parts: [INTEGER, operand], pops: 0, pushes: 1 }
+                instruction = { parts: [INTEGER, operand], pops: 0, push: () => 'integer' }
             }
         } else if (op === FLOAT) {
             if (typeof operand !== 'number' || !Number.isFinite(operand)) {
                 return null
             }
-            instruction = { parts: [FLOAT, operand], pops: 0, pushes: 1 }
+            instruction = { parts: [FLOAT, operand], pops: 0, push: scalar }
         } else if (op === TRUE || op === FALSE || op === NULL) {
-            instruction = { parts: [op], pops: 0, pushes: 1 }
+            instruction = { parts: [op], pops: 0, push: scalar }
         } else if (op === NOT) {
-            instruction = { parts: [NOT], pops: 1, pushes: 1 }
+            instruction = { parts: [NOT], pops: 1, push: scalar }
         } else if (typeof op === 'number' && BINARY_OPS.has(op)) {
-            instruction = { parts: [op], pops: 2, pushes: 1 }
+            instruction = { parts: [op], pops: 2, push: scalar }
         } else if (op === AND || op === OR) {
             if (!isCount(operand) || operand < 1) {
                 return null
             }
-            instruction = { parts: [op, operand], pops: operand, pushes: 1 }
+            instruction = { parts: [op, operand], pops: operand, push: scalar }
         } else if (op === ARRAY || op === TUPLE) {
             if (!isCount(operand)) {
                 return null
             }
-            instruction = { parts: [op, operand], pops: operand, pushes: 1 }
+            instruction = {
+                parts: [op, operand],
+                pops: operand,
+                push: (popped) => (popped.includes('list') ? null : 'list'),
+            }
         } else if (op === CALL_GLOBAL) {
             const argCount = bytecode[ip + 2]
             const argRange = FUNCTION_ARG_COUNTS.get(operand)
             if (!argRange || !isCount(argCount) || argCount < argRange[0] || argCount > argRange[1]) {
                 return null
             }
-            instruction = { parts: [CALL_GLOBAL, operand, argCount], pops: argCount, pushes: 1 }
+            instruction = {
+                parts: [CALL_GLOBAL, operand, argCount],
+                pops: argCount,
+                push: operand === 'splitByString' ? () => 'list' : operand === 'ifNull' ? listOrScalar : scalar,
+            }
         } else if (op === GET_LOCAL) {
             if (!isCount(operand)) {
                 return null
             }
-            instruction = { parts: [GET_LOCAL, operand], pops: 0, pushes: 1, readsLocal: operand }
+            instruction = { parts: [GET_LOCAL, operand], pops: 0, push: (_, stack) => stack[operand] ?? null }
         } else if (op === POP) {
-            instruction = { parts: [POP], pops: 1, pushes: 0 }
+            instruction = { parts: [POP], pops: 1 }
         } else if (op === RETURN) {
-            instruction = { parts: [RETURN], pops: 1, pushes: 0, ends: true }
+            instruction = { parts: [RETURN], pops: 1, ends: true }
         } else if (op === JUMP || op === JUMP_IF_FALSE) {
             if (!isCount(operand)) {
                 return null
             }
             const conditional = op === JUMP_IF_FALSE
-            instruction = {
-                parts: [op, operand],
-                pops: conditional ? 1 : 0,
-                pushes: 0,
-                jump: { offset: operand, conditional },
-            }
+            instruction = { parts: [op, operand], pops: conditional ? 1 : 0, jump: { offset: operand, conditional } }
         } else {
             return null
         }
@@ -197,30 +220,33 @@ export function rebuildFormattingBytecode(bytecode: unknown): unknown[] | null {
 
     const indexByStart = new Map(instructions.map((instruction, index) => [instruction.start, index]))
     const end = instructions.length
-    const depths: (number | undefined)[] = new Array(end + 1)
-    depths[0] = 0
-    const flowTo = (target: number, depth: number): boolean => {
-        if (depths[target] !== undefined && depths[target] !== depth) {
-            return false
-        }
-        depths[target] = depth
-        return true
+    // Every jump goes forward, so all paths into an instruction are merged before it is checked.
+    const stacks: (Kind[] | undefined)[] = new Array(end + 1)
+    stacks[0] = []
+    const flowTo = (target: number, stack: Kind[]): boolean => {
+        const merged = stacks[target] ? mergeKinds(stacks[target], stack) : stack
+        stacks[target] = merged ?? undefined
+        return merged !== null
     }
 
     for (let index = 0; index < end; index++) {
         const instruction = instructions[index]
-        const depth = depths[index]
-        if (depth === undefined) {
+        const stack = stacks[index]
+        if (!stack) {
             continue
         }
-        if (instruction.pops > depth) {
+        if (instruction.pops > stack.length) {
             return null
         }
-        if (instruction.readsLocal !== undefined && instruction.readsLocal >= depth) {
-            return null
+        const after = stack.slice(0, stack.length - instruction.pops)
+        if (instruction.push) {
+            const kind = instruction.push(stack.slice(stack.length - instruction.pops), stack)
+            if (!kind) {
+                return null
+            }
+            after.push(kind)
         }
-        const after = depth - instruction.pops + instruction.pushes
-        if (after > MAX_STACK_DEPTH) {
+        if (after.length > MAX_STACK_DEPTH) {
             return null
         }
         if (instruction.jump) {
@@ -241,15 +267,11 @@ export function rebuildFormattingBytecode(bytecode: unknown): unknown[] | null {
     return ['_H', 1, ...instructions.flatMap((instruction) => instruction.parts)]
 }
 
-function sameBytecode(a: unknown, b: unknown[]): boolean {
-    return Array.isArray(a) && a.length === b.length && a.every((part, index) => part === b[index])
-}
-
 export function formattingRuleBytecode(rule: ConditionalFormattingRule): unknown[] | null {
     const template = FORMATTING_TEMPLATES.find((t) => t.id === rule.templateId)
     const stored: unknown = rule.bytecode
     const storedIsEmpty = stored === undefined || stored === null || (Array.isArray(stored) && stored.length === 0)
-    if (template && (storedIsEmpty || sameBytecode(stored, template.bytecode))) {
+    if (template && storedIsEmpty) {
         return template.bytecode
     }
     return rebuildFormattingBytecode(stored)

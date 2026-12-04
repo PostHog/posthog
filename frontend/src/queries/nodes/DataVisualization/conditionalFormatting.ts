@@ -19,13 +19,17 @@ function bytecodeFor(rule: ConditionalFormattingRule): unknown[] | null {
     return ruleBytecode.get(rule) ?? null
 }
 
-function reportInvalidFormattingRule(rule: ConditionalFormattingRule, captureExceptions: boolean): void {
+function reportInvalidFormattingRule(
+    rule: ConditionalFormattingRule,
+    message: string,
+    captureExceptions: boolean
+): void {
     if (invalidFormattingRules.has(rule)) {
         return
     }
     invalidFormattingRules.add(rule)
     if (captureExceptions) {
-        posthog.captureException(new Error('Invalid conditional formatting rule'))
+        posthog.captureException(new Error(message))
     }
 }
 
@@ -46,7 +50,7 @@ export function conditionalFormattingColor(
         .map((n) => {
             const bytecode = bytecodeFor(n)
             if (!bytecode) {
-                reportInvalidFormattingRule(n, captureExceptions)
+                reportInvalidFormattingRule(n, 'Unsupported conditional formatting rule', captureExceptions)
                 return { rule: n, result: false }
             }
             try {
@@ -64,7 +68,7 @@ export function conditionalFormattingColor(
                 }
                 return { rule: n, result: result.result }
             } catch {
-                reportInvalidFormattingRule(n, captureExceptions)
+                reportInvalidFormattingRule(n, 'Invalid hog bytecode for conditional formatting', captureExceptions)
                 return { rule: n, result: false }
             }
         })

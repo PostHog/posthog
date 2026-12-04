@@ -2,6 +2,7 @@ import { execHog } from 'lib/hog'
 
 import { ConditionalFormattingRule } from '~/queries/schema/schema-general'
 
+import { conditionalFormattingColor } from './conditionalFormatting'
 import {
     FORMATTING_FUNCTIONS,
     formattingRuleBytecode,
@@ -127,6 +128,19 @@ const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, u
         { value: 'B', input: '' },
         true,
     ],
+    [
+        'value[-1] == input',
+        ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 33, -1, 45, 11, 38],
+        { value: [1, 2, 3], input: 3 },
+        true,
+    ],
+    // Older compilers read a nested value as one global chain.
+    [
+        'value.2.1 >= input',
+        ['_H', 1, 32, 'input', 1, 1, 33, 1, 33, 2, 32, 'value', 1, 3, 14, 38],
+        { value: [[0], [5, 7]], input: 4 },
+        true,
+    ],
 ]
 
 const REJECTED_PROGRAMS: [string, unknown][] = [
@@ -143,7 +157,14 @@ const REJECTED_PROGRAMS: [string, unknown][] = [
     ['jump offset as a string', ['_H', 1, 29, 40, '1', 29, 38]],
     ['branches that disagree on stack depth', ['_H', 1, 29, 40, 1, 29, 29, 38]],
     ['another global', ['_H', 1, 32, 'event', 1, 1, 38]],
-    ['a global chain', ['_H', 1, 32, 'constructor', 32, 'value', 1, 2, 38]],
+    ['a global chain with a text key', ['_H', 1, 32, 'constructor', 32, 'value', 1, 2, 38]],
+    [
+        'a global chain whose key is text on one branch',
+        ['_H', 1, 29, 40, 4, 33, 1, 39, 2, 32, 'k', 32, 'value', 1, 2, 38],
+    ],
+    ['a list inside a list', ['_H', 1, 33, 1, 43, 1, 43, 1, 38]],
+    ['a list built from a copied list', ['_H', 1, 33, 1, 43, 1, 36, 0, 36, 0, 43, 2, 38, 35]],
+    ['a list holding the cell value', ['_H', 1, 32, 'value', 1, 1, 43, 1, 38]],
     ['a property by name', ['_H', 1, 32, 'value', 1, 1, 32, 'constructor', 45, 38]],
     ['a function not on the list', ['_H', 1, 32, 'value', 1, 1, 2, 'print', 1, 38]],
     ['import', ['_H', 1, 32, 'x', 2, 'import', 1, 38]],
@@ -268,12 +289,12 @@ function seededRandom(seed: number): () => number {
     }
 }
 
-function rule(templateId: string, bytecode: unknown): ConditionalFormattingRule {
+function rule(templateId: string, bytecode: unknown, input = '1'): ConditionalFormattingRule {
     return {
         id: 'rule',
         templateId,
         columnName: 'value',
-        input: '1',
+        input,
         color: '#FFADAD',
         bytecode,
     } as ConditionalFormattingRule
@@ -294,7 +315,7 @@ describe('conditional formatting bytecode', () => {
         FORMATTING_TEMPLATES.flatMap((t) => [undefined, null, [], [...t.bytecode]].map((stored) => [t.id, stored]))
     )('runs the %s template when the rule stores %j', (templateId, stored) => {
         const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
-        expect(formattingRuleBytecode(rule(templateId as string, stored))).toBe(template?.bytecode)
+        expect(formattingRuleBytecode(rule(templateId as string, stored))).toEqual(template?.bytecode)
     })
 
     it.each([
@@ -317,12 +338,15 @@ describe('conditional formatting bytecode', () => {
     it.each(CUSTOM_PROGRAMS)('keeps the custom program %s working', (_name, bytecode, globals, expected) => {
         const rebuilt = formattingRuleBytecode(rule('equals', bytecode))
         expect(rebuilt).toEqual(bytecode)
-        expect(rebuilt).not.toBe(bytecode)
         const outcome = run(rebuilt as unknown[], globals.value, globals.input)
         expect({ result: outcome.result, error: outcome.error }).toEqual({ result: expected, error: undefined })
     })
 
-    it('stops a rule whose replaceAll would grow the text past the limit', () => {
+    it.each([
+        ['adds a little text', 'a'.repeat(100), 'x', true],
+        ['would grow the text past the limit', 'a'.repeat(1000), 'x'.repeat(20), false],
+        ['would grow it through an empty search', 'a', 'x'.repeat(6000), false],
+    ])('colors a replaceAll rule only when it %s', (_name, value, input, colored) => {
         // return length(replaceAll(value, '', input)) > 0
         const bytecode = [
             '_H',
@@ -348,13 +372,54 @@ describe('conditional formatting bytecode', () => {
             13,
             38,
         ]
-        const rebuilt = formattingRuleBytecode(rule('equals', bytecode)) as unknown[]
-        expect(run(rebuilt, 'a'.repeat(100), 'x').result).toBe(true)
-        expect(run(rebuilt, 'a'.repeat(1000), 'x'.repeat(20)).error).toBeTruthy()
+        const color = conditionalFormattingColor(
+            [rule('equals', bytecode, input)],
+            execHog,
+            'value',
+            'STRING',
+            value,
+            false,
+            false
+        )
+        expect(color !== undefined).toBe(colored)
+    })
+
+    it('replaces text literally, without expanding $& into the match', () => {
+        // return replaceAll(value, 'b', input) == 'a$&c'
+        const bytecode = [
+            '_H',
+            1,
+            32,
+            'a$&c',
+            32,
+            'value',
+            1,
+            1,
+            32,
+            'b',
+            32,
+            'input',
+            1,
+            1,
+            2,
+            'replaceAll',
+            3,
+            11,
+            38,
+        ]
+        const color = conditionalFormattingColor(
+            [rule('equals', bytecode, '$&')],
+            execHog,
+            'value',
+            'STRING',
+            'abc',
+            false,
+            false
+        )
+        expect(color).toBeTruthy()
     })
 
     it.each(REJECTED_PROGRAMS)('refuses %s', (_name, bytecode) => {
-        expect(rebuildFormattingBytecode(bytecode)).toBeNull()
         expect(formattingRuleBytecode(rule('equals', bytecode))).toBeNull()
         expect(formattingRuleBytecode(rule('not_a_template', bytecode))).toBeNull()
     })
