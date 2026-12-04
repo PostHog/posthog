@@ -15,7 +15,6 @@ import threading
 
 from posthog.egress.limiter.policies import Priority, RatePolicy, resolve_policy
 from posthog.egress.observability.observability import record_outbound_decision
-from posthog.rate_budgets.backends import LimitsBackend
 from posthog.rate_budgets.limiter import RateBudgetLimiter
 
 
@@ -30,8 +29,8 @@ def _metric_scope(key: str, policy: RatePolicy) -> str:
 
 
 class OutboundRateLimiter:
-    def __init__(self, backend: LimitsBackend | None = None) -> None:
-        self._budgets = RateBudgetLimiter(backend)
+    def __init__(self, budgets: RateBudgetLimiter | None = None) -> None:
+        self._budgets = budgets or RateBudgetLimiter()
 
     def _record(self, key: str, policy: RatePolicy, priority: Priority, source: str, granted: bool) -> None:
         record_outbound_decision(

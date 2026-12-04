@@ -17,6 +17,7 @@ from posthog.egress.limiter.policies import (
     resolve_policy,
 )
 from posthog.rate_budgets.backends import LimitsBackend
+from posthog.rate_budgets.limiter import RateBudgetLimiter
 from posthog.rate_budgets.policies import BudgetPolicy
 
 
@@ -35,7 +36,7 @@ def _reset_limiter_state():
 
 def _fresh_limiter() -> OutboundRateLimiter:
     # Fresh backend per test so in-memory fallback state never leaks budget across tests.
-    return OutboundRateLimiter(LimitsBackend())
+    return OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))
 
 
 def _unique_key(domain: str) -> str:

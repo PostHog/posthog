@@ -16,6 +16,7 @@ from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.observability.observability import RateLimitSnapshot
 from posthog.rate_budgets.backends import LimitsBackend
+from posthog.rate_budgets.limiter import RateBudgetLimiter
 
 
 def _unique_harmonic_key() -> str:
@@ -44,7 +45,7 @@ class TestHarmonicLimiterRegistration(SimpleTestCase):
 
 @override_settings(HARMONIC_EGRESS_PER_SECOND_BUDGET=3)
 async def test_policy_admits_at_the_configured_rate_and_denies_above_it() -> None:
-    limiter = OutboundRateLimiter(LimitsBackend())
+    limiter = OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))
     key = _unique_harmonic_key()
     grants = [await limiter.acquire(key, priority=Priority.CRITICAL) for _ in range(4)]
     assert grants == [True, True, True, False]
@@ -55,7 +56,7 @@ async def test_batch_pressure_does_not_starve_the_interactive_lane() -> None:
     # Fill the non-reserved share with BATCH (7 of 10, since BATCH reserves 30%), then prove BATCH
     # is denied while CRITICAL still draws from the SAME counter — the reserved floor protecting
     # exactly the headroom a Friday bulk burst must not be allowed to take from a signup lookup.
-    limiter = OutboundRateLimiter(LimitsBackend())
+    limiter = OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))
     key = _unique_harmonic_key()
     assert all([await limiter.acquire(key, priority=Priority.BATCH) for _ in range(7)])
     assert await limiter.acquire(key, priority=Priority.BATCH) is False
