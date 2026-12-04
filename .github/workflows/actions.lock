@@ -199,6 +199,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'aws-actions/configure-aws-credentials@v6.3.0'
         - 'pnpm/action-setup@v6.1.1'
+        - 'slackapi/slack-github-action@v3.0.5'
     '.github/workflows/desktop-warm-caches.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v6.1.0'
