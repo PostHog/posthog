@@ -46,17 +46,6 @@ const ProcessDueSchedulesResponseSchema = z.object({
     retrying: z.array(z.string()).default([]),
 })
 
-const withoutRetrying = (failed: string[], retrying: string[]): string[] => {
-    const lost = [...failed]
-    for (const scheduleId of retrying) {
-        const index = lost.indexOf(scheduleId)
-        if (index >= 0) {
-            lost.splice(index, 1)
-        }
-    }
-    return lost
-}
-
 export class HogFlowScheduleService {
     private running = false
     private pollPromise: Promise<void> | null = null
@@ -157,7 +146,8 @@ export class HogFlowScheduleService {
                 })
             }
 
-            const lost = withoutRetrying(data.failed, data.retrying)
+            const retrying = new Set(data.retrying)
+            const lost = data.failed.filter((scheduleId) => !retrying.has(scheduleId))
             if (lost.length > 0) {
                 schedulerFailedCounter.inc({ stage: 'process' }, lost.length)
                 logger.error('HogFlowScheduleService: schedules failed to process', {
