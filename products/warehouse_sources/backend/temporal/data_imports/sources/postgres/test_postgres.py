@@ -6172,7 +6172,7 @@ class TestValidateCredentialsErrorMapping:
             "password": "postgres",
             "schema": "public",
         }
-        assert source.validate_config(payload) == (True, [])
+        # `validate_config` rejects a null host, but a stored config or another caller can skip it.
         config = source.parse_config(payload)
         with (
             mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
