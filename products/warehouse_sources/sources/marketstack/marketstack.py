@@ -137,19 +137,59 @@ def _filing_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _commodity_history_rows(item: dict[str, Any], commodity_name: str) -> list[dict[str, Any]]:
+    frequency = (item.get("basics") or {}).get("frequency")
+    rows: list[dict[str, Any]] = []
+    for commodity in item.get("data") or []:
+        series = {
+            "commodity_name": commodity.get("commodity_name") or commodity_name,
+            "commodity_unit": commodity.get("commodity_unit"),
+            "frequency": frequency,
+        }
+        rows.extend({**series, **price} for price in commodity.get("commodity_prices") or [])
+    return rows
+
+
 def _shape_rows(endpoint: str, item: dict[str, Any], value: str) -> list[dict[str, Any]]:
     if endpoint == "companyratings":
         return _company_rating_rows(item, value)
     if endpoint == "submissions":
         return _filing_rows(item)
+    if endpoint == "commoditieshistory":
+        return _commodity_history_rows(item, value)
+    if endpoint == "commodities":
+        return [{**item, "commodity_name": item.get("commodity_name") or value}]
+    if endpoint == "bond":
+        return [{**item, "country": item.get("country") or value}]
     return [{"ticker": value, **item}]
+
+
+def _list_values(
+    client: RESTClient,
+    path: str,
+    field: str,
+    hooks: Optional[dict[str, Any]],
+    resumable_source_manager: ResumableSourceManager[MarketstackResumeConfig],
+) -> list[str]:
+    values: list[str] = []
+    for page in client.paginate(
+        path=path,
+        paginator=OffsetPaginator(limit=DEFAULT_PAGE_SIZE, total_path="pagination.total"),
+        data_selector="data",
+        data_selector_required=True,
+        hooks=hooks,
+    ):
+        values.extend(str(row[field]) for row in page if row.get(field))
+        resumable_source_manager.safe_point()
+    return list(dict.fromkeys(values))
 
 
 def _fan_out_pages(
     client: RESTClient,
     config: MarketstackEndpointConfig,
-    values: list[str],
+    values: list[str] | None,
     resumable_source_manager: ResumableSourceManager[MarketstackResumeConfig],
+    params: dict[str, Any],
 ) -> Iterator[list[dict[str, Any]]]:
     assert config.fan_out_param is not None
     start = 0
@@ -158,6 +198,9 @@ def _fan_out_pages(
         if resume is not None:
             start = resume.next_offset
     hooks = create_response_hooks(_response_actions(), resource_name=config.name)
+    if values is None:
+        assert config.fan_out_list is not None
+        values = _list_values(client, *config.fan_out_list, hooks, resumable_source_manager)
 
     for index in range(start, len(values)):
         if index > start and config.request_interval_seconds:
@@ -165,7 +208,7 @@ def _fan_out_pages(
         rows: list[dict[str, Any]] = []
         for page in client.paginate(
             path=config.path,
-            params={config.fan_out_param: values[index]},
+            params={**params, config.fan_out_param: values[index]},
             data_selector=config.data_selector,
             data_selector_required=True,
             hooks=hooks,
@@ -180,24 +223,45 @@ def _fan_out_pages(
             resumable_source_manager.safe_point()
 
 
+def _partition_kwargs(config: MarketstackEndpointConfig) -> dict[str, Any]:
+    if config.partition_key is None:
+        return {}
+    return {
+        "partition_count": 1,
+        "partition_size": 1,
+        "partition_mode": "datetime",
+        "partition_format": "month",
+        "partition_keys": [config.partition_key],
+    }
+
+
 def _fan_out_source(
     access_key: str,
     config: MarketstackEndpointConfig,
-    values: list[str],
+    values: list[str] | None,
     resumable_source_manager: ResumableSourceManager[MarketstackResumeConfig],
     api_version: str,
+    db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     client = RESTClient(
         base_url=marketstack_base_url(api_version),
         auth=APIKeyAuth(api_key=access_key, name="access_key", location="query"),
         paginator=SinglePagePaginator(),
     )
+    params: dict[str, Any] = {}
+    if config.incremental_fields and db_incremental_field_last_value is not None:
+        params["date_from"] = _format_date(db_incremental_field_last_value)
     return SourceResponse(
         name=config.name,
-        items=lambda: _fan_out_pages(client, config, values, resumable_source_manager),
+        items=lambda: _fan_out_pages(client, config, values, resumable_source_manager, params),
         primary_keys=config.primary_keys,
-        sort_mode="asc",
+        # Incremental fan-out rows are one series per value, not one ordered series.
+        sort_mode=None if config.incremental_fields else "asc",
+        **_partition_kwargs(config),
     )
+
+
+_FAN_OUT_VALUE_LABELS = {"symbols": "symbols", "cik_codes": "CIK codes", "commodity_names": "commodity names"}
 
 
 def marketstack_source(
@@ -210,18 +274,26 @@ def marketstack_source(
     symbols: str | None = None,
     db_incremental_field_last_value: Optional[Any] = None,
     cik_codes: str | None = None,
+    commodity_names: str | None = None,
 ) -> SourceResponse:
     config = MARKETSTACK_ENDPOINTS[endpoint]
 
+    if config.fan_out_list is not None:
+        return _fan_out_source(
+            access_key, config, None, resumable_source_manager, api_version, db_incremental_field_last_value
+        )
+
     if config.fan_out_over is not None:
-        values = _split_values(symbols if config.fan_out_over == "symbols" else cik_codes)
+        raw_values = {"symbols": symbols, "cik_codes": cik_codes, "commodity_names": commodity_names}
+        values = _split_values(raw_values[config.fan_out_over])
         if not values:
             raise ValueError(
                 f"Marketstack API error [missing_{config.fan_out_over}]: the '{endpoint}' table requires one or "
-                f"more {'symbols' if config.fan_out_over == 'symbols' else 'CIK codes'}. Add them to the source "
-                "configuration, then resync."
+                f"more {_FAN_OUT_VALUE_LABELS[config.fan_out_over]}. Add them to the source configuration, then resync."
             )
-        return _fan_out_source(access_key, config, values, resumable_source_manager, api_version)
+        return _fan_out_source(
+            access_key, config, values, resumable_source_manager, api_version, db_incremental_field_last_value
+        )
 
     if config.requires_symbols and not (symbols and symbols.strip()):
         # Selecting a time-series table with no symbols is a permanent misconfiguration; fail loud
@@ -286,16 +358,6 @@ def marketstack_source(
         initial_paginator_state=initial_paginator_state,
     )
 
-    partition_kwargs: dict[str, Any] = {}
-    if config.partition_key is not None:
-        partition_kwargs = {
-            "partition_count": 1,
-            "partition_size": 1,
-            "partition_mode": "datetime",
-            "partition_format": "month",
-            "partition_keys": [config.partition_key],
-        }
-
     return SourceResponse(
         name=endpoint,
         items=lambda: resource,
@@ -303,7 +365,7 @@ def marketstack_source(
         # We always request `sort=ASC` on the time-series feeds and reference tables are unordered
         # full refreshes, so ascending is safe across the board.
         sort_mode="asc",
-        **partition_kwargs,
+        **_partition_kwargs(config),
     )
 
 

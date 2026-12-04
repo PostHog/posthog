@@ -50,6 +50,7 @@ from posthog.api.utils import ServerTimingsGathered
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.event_usage import groups
+from posthog.exceptions import InsufficientScope
 from posthog.middleware import is_read_only_impersonation
 from posthog.models import Team, User
 from posthog.models.integration.codex import CodexAuthError, CodexReauthRequired
@@ -58,6 +59,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_mcp_built_in_agent_oauth_request,
+    scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import TaskRunChartRenderThrottle
 from posthog.renderers import ServerSentEventRenderer
@@ -1341,7 +1343,9 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="List available models",
         description=(
             "Return the models a task run may use, with the reasoning efforts each one supports. "
-            "Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. "
+            "Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. "
+            "An empty list means the gateway is unreachable — clients should fall back to their own default rather "
+            "than treating it as 'no models exist'. "
             "Each model is marked with whether the project's plan allows it."
         ),
     )
@@ -4002,7 +4006,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required to message this run's agent",
+                description="PostHog Desktop access is required to message this run's agent, or a "
+                "`permission_response` with `confirmPersistentApproval` came from a token without `project:write`",
             ),
             404: OpenApiResponse(description="Task run not found"),
             409: OpenApiResponse(
@@ -4088,6 +4093,17 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         request_id = request.validated_data.get("id")
         params = request.validated_data.get("params")
+
+        if method == "permission_response" and params.get("confirmPersistentApproval") is True:
+            # The sandbox saves this MCP tool approval with the run's own token, so the caller's
+            # token must be able to change tool approvals itself.
+            held_scopes = get_authenticator_scopes(request.successful_authenticator)
+            if (
+                held_scopes is not None
+                and "*" not in held_scopes
+                and scopes_missing_after_legacy_fallback(request, self, held_scopes, ["project:write"])
+            ):
+                raise InsufficientScope(["project:write"])
 
         if method in _HUMAN_STEERING_COMMAND_METHODS and tasks_facade.task_run_awaits_report_activation(
             pk, task_id, self.team_id

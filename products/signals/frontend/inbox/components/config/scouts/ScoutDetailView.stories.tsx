@@ -291,3 +291,35 @@ export const ScoutPageInstructionsFileNarrow: Story = {
     parameters: { testOptions: { viewport: { width: 390, height: 900 }, waitForLoadersToDisappear: false } },
     decorators: instructionsDecorators(customScout, 'references/triage-checklist.md'),
 }
+
+const atSpendLimitScout = {
+    ...mockScoutConfigs[0],
+    spend_limit_usd: 5,
+    spend_limit_window: 'week' as const,
+    spend_in_window_usd: 5.37,
+    spend_limit_reached: true,
+    spend_limit_resumes_at: '2026-06-13T09:20:00Z',
+}
+
+// A scout at its spend limit: still enabled, with the tag beside its status, the usage strip under the header, and
+// Run now disabled with the reason.
+export const ScoutPageAtSpendLimit: Story = {
+    parameters: {
+        featureFlags: [
+            FEATURE_FLAGS.PRODUCT_AUTONOMY,
+            FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+            FEATURE_FLAGS.SCOUTS_SPEND_LIMIT,
+        ],
+        testOptions: { waitForLoadersToDisappear: false, snapshotBrowsers: [] },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:id/signals/scout/configs/': () => [
+                    200,
+                    [atSpendLimitScout, ...mockScoutConfigs.slice(1)],
+                ],
+            },
+        }),
+    ],
+}

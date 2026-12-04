@@ -655,14 +655,17 @@ export class CyclotronV2Manager {
             client.release()
         }
 
-        return inputs.map(({ job, fingerprint }) => {
+        return inputs.map(({ job, fingerprint, alsoMatches }) => {
             const id = job.id.toLowerCase()
             if (claimedIds.has(id)) {
                 idempotentInsertsCounter.labels({ outcome: 'created' }).inc()
                 return { outcome: 'created' }
             }
             const storedFingerprint = storedFingerprints.get(id)
-            const outcome: CyclotronV2IdempotentOutcome = storedFingerprint === fingerprint ? 'replayed' : 'mismatch'
+            const sameRequest =
+                storedFingerprint === fingerprint ||
+                (storedFingerprint !== undefined && !!alsoMatches?.includes(storedFingerprint))
+            const outcome: CyclotronV2IdempotentOutcome = sameRequest ? 'replayed' : 'mismatch'
             idempotentInsertsCounter.labels({ outcome }).inc()
             return { outcome, storedFingerprint }
         })

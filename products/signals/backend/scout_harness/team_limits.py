@@ -936,7 +936,11 @@ def resolve_sync_seed_inputs(canonical_team_id: int) -> tuple[list[dict], set[st
     `team_configs` keys are canonicalized so a child-keyed override still resolves. A missing/unreadable
     payload yields `([{}, {}], set())` → the historical full-fleet seed, nothing withheld.
     """
-    payload = _read_flag_payload()
+    return sync_seed_inputs_from_payload(canonical_team_id, _read_flag_payload())
+
+
+def sync_seed_inputs_from_payload(canonical_team_id: int, payload: dict | None) -> tuple[list[dict], set[str]]:
+    """`resolve_sync_seed_inputs` over a payload the caller already read, so it can derive more from the same snapshot."""
     team_configs = _canonicalize_team_config_keys(_team_configs(payload))
     default_team_config = _default_team_config(payload)
     seed_config_layers = [team_configs.get(canonical_team_id) or {}, default_team_config]

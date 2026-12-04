@@ -26,11 +26,11 @@ from products.messaging.backend.presentation.views.message_templates import (
     SendWarningSerializer,
     TransactionalEmailRejected,
 )
-from products.messaging.backend.presentation.views.refusals import ExplainedRefusal
+from products.messaging.backend.presentation.views.refusals import ExplainedRefusal, explanation_fields
 
 BATCH_MAX_RECIPIENTS = 100
 BATCH_BODY_MAX_BYTES = 5 * 1024 * 1024
-BATCH_REFUSED_FIELDS = ("scheduled_at", "category", *CODE_SEND_EXTRA_FIELDS)
+BATCH_REFUSED_FIELDS = ("scheduled_at", *CODE_SEND_EXTRA_FIELDS)
 FIELDS_THAT_FAIL_ONE_RECIPIENT = frozenset({"to", "distinct_id"})
 UNCONFIRMED_EMAIL = (
     "The email pipeline did not confirm this email, so it may still go out. Send it again with the same "
@@ -173,6 +173,19 @@ class EmailBatchErrorSerializer(serializers.Serializer):
         help_text="True when sending it again with the same `idempotency_key` can succeed. Only "
         "`delivery_unavailable` is retryable."
     )
+    why = serializers.CharField(
+        required=False,
+        help_text="Why PostHog refused this email, for `recipient_suppressed`, `recipient_unreachable` and "
+        "`sandbox_recipient_not_member`. Absent for the other codes.",
+    )
+    fix = serializers.CharField(
+        required=False,
+        help_text="What to change before you send this email again, with the link to the PostHog page that does it "
+        "when there is one. Present with `why`.",
+    )
+    docs_url = serializers.URLField(
+        required=False, help_text="The PostHog docs page that explains this refusal. Present with `why`."
+    )
 
 
 class EmailBatchResultSerializer(serializers.Serializer):
@@ -217,9 +230,11 @@ EMAIL_BATCH_RESPONSES: dict[int, ResponseDeclaration] = {
         "for example a suppressed or unreachable address.",
     ),
     400: OpenApiResponse(
-        description="The shared email is invalid or can't be sent, its workflow isn't active, a recipient has no valid `idempotency_key` or "
+        description="The shared email is invalid or can't be sent, its workflow isn't active, its sender isn't "
+        "verified, a recipient has no valid `idempotency_key` or "
         "shares one with another recipient, a field a batch doesn't take is present, there are more than "
-        f"{BATCH_MAX_RECIPIENTS} recipients, or the shared content or `message_data` is over 256 KiB"
+        f"{BATCH_MAX_RECIPIENTS} recipients, or the shared content or `message_data` is over 256 KiB. When the "
+        "workflow isn't active or the sender isn't verified, the body also has `why`, `fix` and `docs_url`"
     ),
     403: OpenApiResponse(description="The sandbox sender isn't available for this organization, so nothing was sent"),
     404: OpenApiResponse(description="Template not found, or batch sends aren't available for this project"),
@@ -295,4 +310,6 @@ def _result(result: QueuedEmail | EmailNotQueued) -> dict[str, Any]:
         code = result.error.code
         status_code = TransactionalEmailRejected.STATUS_BY_CODE.get(code, status.HTTP_400_BAD_REQUEST)
         error = {"code": code, "detail": str(result.error), "status": status_code, "retryable": False}
+        if explanation := result.error.explanation:
+            error.update(explanation_fields(explanation.why, explanation.fix, explanation.docs_url))
     return {"message_id": result.message_id, "error": error}

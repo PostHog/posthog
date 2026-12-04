@@ -10,14 +10,10 @@ from parameterized import parameterized
 
 from posthog.models.team import Team
 
+from products.replay_vision.backend.facade.enums import ScannerProvider
 from products.replay_vision.backend.models import ReplayObservation, ReplayScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ObservationTrigger
-from products.replay_vision.backend.models.replay_scanner import (
-    ScannerModel,
-    ScannerProvider,
-    ScannerType,
-    SweepPauseReason,
-)
+from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerType, SweepPauseReason
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries.filter_errors import clear_filter_error, record_filter_error
 from products.replay_vision.backend.temporal.sweep_pause import pause_sweep
