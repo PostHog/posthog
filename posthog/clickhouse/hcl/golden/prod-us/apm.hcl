@@ -188,6 +188,12 @@ database "posthog" {
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
     engine "distributed" {
       cluster_name    = "logs"
       remote_database = "posthog"
@@ -590,7 +596,9 @@ SELECT
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
   _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
-  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type,
+  _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,
+  toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition
 FROM posthog.kafka_logs_avro
 SQL
 
@@ -671,6 +679,12 @@ SQL
     }
     column "auth_type" {
       type = "LowCardinality(String)"
+    }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
     }
   }
 

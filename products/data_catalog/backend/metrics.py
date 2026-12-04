@@ -29,7 +29,6 @@ RelationshipProbeOutcome = Literal["ok", "join_invalid", "query_performance", "c
 
 
 class DatabaseBuildTrigger(StrEnum):
-    METRIC_ACCESS = "data_catalog_metric_access"
     USAGE_ACCESS = "data_catalog_usage_access"
     USAGE_TABLE_SOURCES = "data_catalog_usage_table_sources"
     USAGE_TOPIC_READS = "data_catalog_usage_topic_reads"

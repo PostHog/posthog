@@ -8906,30 +8906,17 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.10
   '''
-  SELECT "posthog_identityproviderconfig"."id",
-         "posthog_identityproviderconfig"."organization_id",
-         "posthog_identityproviderconfig"."name",
-         "posthog_identityproviderconfig"."domain_scope",
-         "posthog_identityproviderconfig"."config_scope",
-         "posthog_identityproviderconfig"."created_at",
-         "posthog_identityproviderconfig"."updated_at",
-         "posthog_identityproviderconfig"."saml_entity_id",
-         "posthog_identityproviderconfig"."saml_acs_url",
-         "posthog_identityproviderconfig"."saml_x509_cert",
-         "posthog_identityproviderconfig"."oidc_issuer_url",
-         "posthog_identityproviderconfig"."oidc_client_id",
-         "posthog_identityproviderconfig"."oidc_credentials",
-         "posthog_identityproviderconfig"."saml_relay_state",
-         "posthog_identityproviderconfig"."scim_slug",
-         "posthog_identityproviderconfig"."scim_enabled",
-         "posthog_identityproviderconfig"."scim_bearer_token",
-         "posthog_identityproviderconfig"."scim_token_digest",
-         "posthog_identityproviderconfig"."id_jag_issuer_url",
-         "posthog_identityproviderconfig"."id_jag_jwks_url",
-         "posthog_identityproviderconfig"."id_jag_allowed_clients",
-         "posthog_identityproviderconfig"."id_jag_registered_by_application_id"
-  FROM "posthog_identityproviderconfig"
-  WHERE "posthog_identityproviderconfig"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_cimdverificationtoken"."id",
+         "posthog_cimdverificationtoken"."organization_id",
+         "posthog_cimdverificationtoken"."label",
+         "posthog_cimdverificationtoken"."cimd_url",
+         "posthog_cimdverificationtoken"."mask_value",
+         "posthog_cimdverificationtoken"."secure_value",
+         "posthog_cimdverificationtoken"."created_by_id",
+         "posthog_cimdverificationtoken"."created_at",
+         "posthog_cimdverificationtoken"."last_used_at"
+  FROM "posthog_cimdverificationtoken"
+  WHERE "posthog_cimdverificationtoken"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.100
@@ -9352,30 +9339,17 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.11
   '''
-  SELECT "posthog_identityproviderconfig"."id",
-         "posthog_identityproviderconfig"."organization_id",
-         "posthog_identityproviderconfig"."name",
-         "posthog_identityproviderconfig"."domain_scope",
-         "posthog_identityproviderconfig"."config_scope",
-         "posthog_identityproviderconfig"."created_at",
-         "posthog_identityproviderconfig"."updated_at",
-         "posthog_identityproviderconfig"."saml_entity_id",
-         "posthog_identityproviderconfig"."saml_acs_url",
-         "posthog_identityproviderconfig"."saml_x509_cert",
-         "posthog_identityproviderconfig"."oidc_issuer_url",
-         "posthog_identityproviderconfig"."oidc_client_id",
-         "posthog_identityproviderconfig"."oidc_credentials",
-         "posthog_identityproviderconfig"."saml_relay_state",
-         "posthog_identityproviderconfig"."scim_slug",
-         "posthog_identityproviderconfig"."scim_enabled",
-         "posthog_identityproviderconfig"."scim_bearer_token",
-         "posthog_identityproviderconfig"."scim_token_digest",
-         "posthog_identityproviderconfig"."id_jag_issuer_url",
-         "posthog_identityproviderconfig"."id_jag_jwks_url",
-         "posthog_identityproviderconfig"."id_jag_allowed_clients",
-         "posthog_identityproviderconfig"."id_jag_registered_by_application_id"
-  FROM "posthog_identityproviderconfig"
-  WHERE "posthog_identityproviderconfig"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_cimdverificationtoken"."id",
+         "posthog_cimdverificationtoken"."organization_id",
+         "posthog_cimdverificationtoken"."label",
+         "posthog_cimdverificationtoken"."cimd_url",
+         "posthog_cimdverificationtoken"."mask_value",
+         "posthog_cimdverificationtoken"."secure_value",
+         "posthog_cimdverificationtoken"."created_by_id",
+         "posthog_cimdverificationtoken"."created_at",
+         "posthog_cimdverificationtoken"."last_used_at"
+  FROM "posthog_cimdverificationtoken"
+  WHERE "posthog_cimdverificationtoken"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.110
@@ -29391,41 +29365,30 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.6
   '''
-  SELECT "posthog_oauthapplication"."redirect_uris",
-         "posthog_oauthapplication"."post_logout_redirect_uris",
-         "posthog_oauthapplication"."client_type",
-         "posthog_oauthapplication"."authorization_grant_type",
-         "posthog_oauthapplication"."client_secret",
-         "posthog_oauthapplication"."hash_client_secret",
-         "posthog_oauthapplication"."name",
-         "posthog_oauthapplication"."skip_authorization",
-         "posthog_oauthapplication"."created",
-         "posthog_oauthapplication"."updated",
-         "posthog_oauthapplication"."algorithm",
-         "posthog_oauthapplication"."allowed_origins",
-         "posthog_oauthapplication"."id",
-         "posthog_oauthapplication"."client_id",
-         "posthog_oauthapplication"."organization_id",
-         "posthog_oauthapplication"."user_id",
-         "posthog_oauthapplication"."logo_uri",
-         "posthog_oauthapplication"."is_dcr_client",
-         "posthog_oauthapplication"."dcr_client_id_issued_at",
-         "posthog_oauthapplication"."is_verified",
-         "posthog_oauthapplication"."is_first_party",
-         "posthog_oauthapplication"."supports_step_up",
-         "posthog_oauthapplication"."can_manage_ema_issuer",
-         "posthog_oauthapplication"."auth_brand",
-         "posthog_oauthapplication"."scopes",
-         "posthog_oauthapplication"."optional_scopes",
-         "posthog_oauthapplication"."organization_link_issuer",
-         "posthog_oauthapplication"."sessions_revoked_at",
-         "posthog_oauthapplication"."is_cimd_client",
-         "posthog_oauthapplication"."cimd_metadata_last_fetched",
-         "posthog_oauthapplication"."jwks_uri",
-         "posthog_oauthapplication"."is_provisioning_partner",
-         "posthog_oauthapplication"."provisioning_config"
-  FROM "posthog_oauthapplication"
-  WHERE "posthog_oauthapplication"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_identityproviderconfig"."id",
+         "posthog_identityproviderconfig"."organization_id",
+         "posthog_identityproviderconfig"."name",
+         "posthog_identityproviderconfig"."domain_scope",
+         "posthog_identityproviderconfig"."config_scope",
+         "posthog_identityproviderconfig"."created_at",
+         "posthog_identityproviderconfig"."updated_at",
+         "posthog_identityproviderconfig"."saml_entity_id",
+         "posthog_identityproviderconfig"."saml_acs_url",
+         "posthog_identityproviderconfig"."saml_x509_cert",
+         "posthog_identityproviderconfig"."oidc_issuer_url",
+         "posthog_identityproviderconfig"."oidc_client_id",
+         "posthog_identityproviderconfig"."oidc_credentials",
+         "posthog_identityproviderconfig"."saml_relay_state",
+         "posthog_identityproviderconfig"."scim_slug",
+         "posthog_identityproviderconfig"."scim_enabled",
+         "posthog_identityproviderconfig"."scim_bearer_token",
+         "posthog_identityproviderconfig"."scim_token_digest",
+         "posthog_identityproviderconfig"."id_jag_issuer_url",
+         "posthog_identityproviderconfig"."id_jag_jwks_url",
+         "posthog_identityproviderconfig"."id_jag_allowed_clients",
+         "posthog_identityproviderconfig"."id_jag_registered_by_application_id"
+  FROM "posthog_identityproviderconfig"
+  WHERE "posthog_identityproviderconfig"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.60
@@ -29928,41 +29891,30 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.7
   '''
-  SELECT "posthog_oauthapplication"."redirect_uris",
-         "posthog_oauthapplication"."post_logout_redirect_uris",
-         "posthog_oauthapplication"."client_type",
-         "posthog_oauthapplication"."authorization_grant_type",
-         "posthog_oauthapplication"."client_secret",
-         "posthog_oauthapplication"."hash_client_secret",
-         "posthog_oauthapplication"."name",
-         "posthog_oauthapplication"."skip_authorization",
-         "posthog_oauthapplication"."created",
-         "posthog_oauthapplication"."updated",
-         "posthog_oauthapplication"."algorithm",
-         "posthog_oauthapplication"."allowed_origins",
-         "posthog_oauthapplication"."id",
-         "posthog_oauthapplication"."client_id",
-         "posthog_oauthapplication"."organization_id",
-         "posthog_oauthapplication"."user_id",
-         "posthog_oauthapplication"."logo_uri",
-         "posthog_oauthapplication"."is_dcr_client",
-         "posthog_oauthapplication"."dcr_client_id_issued_at",
-         "posthog_oauthapplication"."is_verified",
-         "posthog_oauthapplication"."is_first_party",
-         "posthog_oauthapplication"."supports_step_up",
-         "posthog_oauthapplication"."can_manage_ema_issuer",
-         "posthog_oauthapplication"."auth_brand",
-         "posthog_oauthapplication"."scopes",
-         "posthog_oauthapplication"."optional_scopes",
-         "posthog_oauthapplication"."organization_link_issuer",
-         "posthog_oauthapplication"."sessions_revoked_at",
-         "posthog_oauthapplication"."is_cimd_client",
-         "posthog_oauthapplication"."cimd_metadata_last_fetched",
-         "posthog_oauthapplication"."jwks_uri",
-         "posthog_oauthapplication"."is_provisioning_partner",
-         "posthog_oauthapplication"."provisioning_config"
-  FROM "posthog_oauthapplication"
-  WHERE "posthog_oauthapplication"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_identityproviderconfig"."id",
+         "posthog_identityproviderconfig"."organization_id",
+         "posthog_identityproviderconfig"."name",
+         "posthog_identityproviderconfig"."domain_scope",
+         "posthog_identityproviderconfig"."config_scope",
+         "posthog_identityproviderconfig"."created_at",
+         "posthog_identityproviderconfig"."updated_at",
+         "posthog_identityproviderconfig"."saml_entity_id",
+         "posthog_identityproviderconfig"."saml_acs_url",
+         "posthog_identityproviderconfig"."saml_x509_cert",
+         "posthog_identityproviderconfig"."oidc_issuer_url",
+         "posthog_identityproviderconfig"."oidc_client_id",
+         "posthog_identityproviderconfig"."oidc_credentials",
+         "posthog_identityproviderconfig"."saml_relay_state",
+         "posthog_identityproviderconfig"."scim_slug",
+         "posthog_identityproviderconfig"."scim_enabled",
+         "posthog_identityproviderconfig"."scim_bearer_token",
+         "posthog_identityproviderconfig"."scim_token_digest",
+         "posthog_identityproviderconfig"."id_jag_issuer_url",
+         "posthog_identityproviderconfig"."id_jag_jwks_url",
+         "posthog_identityproviderconfig"."id_jag_allowed_clients",
+         "posthog_identityproviderconfig"."id_jag_registered_by_application_id"
+  FROM "posthog_identityproviderconfig"
+  WHERE "posthog_identityproviderconfig"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.70
@@ -30585,17 +30537,41 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.8
   '''
-  SELECT "posthog_cimdverificationtoken"."id",
-         "posthog_cimdverificationtoken"."organization_id",
-         "posthog_cimdverificationtoken"."label",
-         "posthog_cimdverificationtoken"."cimd_url",
-         "posthog_cimdverificationtoken"."mask_value",
-         "posthog_cimdverificationtoken"."secure_value",
-         "posthog_cimdverificationtoken"."created_by_id",
-         "posthog_cimdverificationtoken"."created_at",
-         "posthog_cimdverificationtoken"."last_used_at"
-  FROM "posthog_cimdverificationtoken"
-  WHERE "posthog_cimdverificationtoken"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_oauthapplication"."redirect_uris",
+         "posthog_oauthapplication"."post_logout_redirect_uris",
+         "posthog_oauthapplication"."client_type",
+         "posthog_oauthapplication"."authorization_grant_type",
+         "posthog_oauthapplication"."client_secret",
+         "posthog_oauthapplication"."hash_client_secret",
+         "posthog_oauthapplication"."name",
+         "posthog_oauthapplication"."skip_authorization",
+         "posthog_oauthapplication"."created",
+         "posthog_oauthapplication"."updated",
+         "posthog_oauthapplication"."algorithm",
+         "posthog_oauthapplication"."allowed_origins",
+         "posthog_oauthapplication"."id",
+         "posthog_oauthapplication"."client_id",
+         "posthog_oauthapplication"."organization_id",
+         "posthog_oauthapplication"."user_id",
+         "posthog_oauthapplication"."logo_uri",
+         "posthog_oauthapplication"."is_dcr_client",
+         "posthog_oauthapplication"."dcr_client_id_issued_at",
+         "posthog_oauthapplication"."is_verified",
+         "posthog_oauthapplication"."is_first_party",
+         "posthog_oauthapplication"."supports_step_up",
+         "posthog_oauthapplication"."can_manage_ema_issuer",
+         "posthog_oauthapplication"."auth_brand",
+         "posthog_oauthapplication"."scopes",
+         "posthog_oauthapplication"."optional_scopes",
+         "posthog_oauthapplication"."organization_link_issuer",
+         "posthog_oauthapplication"."sessions_revoked_at",
+         "posthog_oauthapplication"."is_cimd_client",
+         "posthog_oauthapplication"."cimd_metadata_last_fetched",
+         "posthog_oauthapplication"."jwks_uri",
+         "posthog_oauthapplication"."is_provisioning_partner",
+         "posthog_oauthapplication"."provisioning_config"
+  FROM "posthog_oauthapplication"
+  WHERE "posthog_oauthapplication"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.80
@@ -30931,17 +30907,41 @@
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.9
   '''
-  SELECT "posthog_cimdverificationtoken"."id",
-         "posthog_cimdverificationtoken"."organization_id",
-         "posthog_cimdverificationtoken"."label",
-         "posthog_cimdverificationtoken"."cimd_url",
-         "posthog_cimdverificationtoken"."mask_value",
-         "posthog_cimdverificationtoken"."secure_value",
-         "posthog_cimdverificationtoken"."created_by_id",
-         "posthog_cimdverificationtoken"."created_at",
-         "posthog_cimdverificationtoken"."last_used_at"
-  FROM "posthog_cimdverificationtoken"
-  WHERE "posthog_cimdverificationtoken"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
+  SELECT "posthog_oauthapplication"."redirect_uris",
+         "posthog_oauthapplication"."post_logout_redirect_uris",
+         "posthog_oauthapplication"."client_type",
+         "posthog_oauthapplication"."authorization_grant_type",
+         "posthog_oauthapplication"."client_secret",
+         "posthog_oauthapplication"."hash_client_secret",
+         "posthog_oauthapplication"."name",
+         "posthog_oauthapplication"."skip_authorization",
+         "posthog_oauthapplication"."created",
+         "posthog_oauthapplication"."updated",
+         "posthog_oauthapplication"."algorithm",
+         "posthog_oauthapplication"."allowed_origins",
+         "posthog_oauthapplication"."id",
+         "posthog_oauthapplication"."client_id",
+         "posthog_oauthapplication"."organization_id",
+         "posthog_oauthapplication"."user_id",
+         "posthog_oauthapplication"."logo_uri",
+         "posthog_oauthapplication"."is_dcr_client",
+         "posthog_oauthapplication"."dcr_client_id_issued_at",
+         "posthog_oauthapplication"."is_verified",
+         "posthog_oauthapplication"."is_first_party",
+         "posthog_oauthapplication"."supports_step_up",
+         "posthog_oauthapplication"."can_manage_ema_issuer",
+         "posthog_oauthapplication"."auth_brand",
+         "posthog_oauthapplication"."scopes",
+         "posthog_oauthapplication"."optional_scopes",
+         "posthog_oauthapplication"."organization_link_issuer",
+         "posthog_oauthapplication"."sessions_revoked_at",
+         "posthog_oauthapplication"."is_cimd_client",
+         "posthog_oauthapplication"."cimd_metadata_last_fetched",
+         "posthog_oauthapplication"."jwks_uri",
+         "posthog_oauthapplication"."is_provisioning_partner",
+         "posthog_oauthapplication"."provisioning_config"
+  FROM "posthog_oauthapplication"
+  WHERE "posthog_oauthapplication"."organization_id" = '00000000-0000-0000-0000-000000000000'::uuid
   '''
 # ---
 # name: TestDashboard.test_listing_dashboards_is_not_nplus1.90

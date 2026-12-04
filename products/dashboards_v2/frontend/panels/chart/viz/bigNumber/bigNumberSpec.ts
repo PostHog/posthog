@@ -4,15 +4,18 @@ import { BREAKDOWN_FILTER_TYPE } from '../../../../filters/breakdown/breakdownFi
 import type { VizSpec } from '../../vizTypes'
 import { metricOptionsSchema } from '../metric/metricSpec'
 
-// Only the format: the trend and threshold options read the sparkline and colors this chart does not draw.
-const bigNumberOptionsSchema = metricOptionsSchema.pick({ format: true })
+// The trend options read the sparkline this chart does not draw.
+const bigNumberOptionsSchema = metricOptionsSchema.pick({ format: true, lowerIsBetter: true, thresholds: true })
 
 export type BigNumberOptions = z.infer<typeof bigNumberOptionsSchema>
 
 export const bigNumberSpec: VizSpec<BigNumberOptions> = {
     type: 'big-number',
     label: 'Big number',
-    size: { w: 4, h: 8, minW: 2, minH: 4 },
+    section: 'Total value',
+    icon: 'number',
+    size: { w: 4, h: 8, minW: 3, minH: 6 },
     optionsSchema: bigNumberOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
+    drawsPrevious: true,
 }

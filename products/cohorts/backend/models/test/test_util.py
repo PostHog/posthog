@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from posthog.test.base import BaseTest, _create_event, _create_person, flush_persons_and_events
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 from django.db import DEFAULT_DB_ALIAS, OperationalError
 from django.test import SimpleTestCase, override_settings
@@ -601,6 +601,32 @@ class TestCohortUtils(BaseTest):
             {"team_id": self.team.id, "cohort_id": cohort.id},
         )
         self.assertEqual((written, rows), (1, [(member,)]))
+
+    def test_recalculation_publishes_the_number_of_people_its_own_insert_wrote(self) -> None:
+        # The first person matches through two distinct IDs, so the cohort query returns that person twice.
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_1", "paid_2"])
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_3"])
+        _create_person(team_id=self.team.pk, distinct_ids=["free_1"])
+        flush_persons_and_events()
+        cohort = _create_cohort(
+            team=self.team,
+            name="paid",
+            groups=[
+                {"properties": [{"key": "distinct_id", "value": "paid_", "operator": "icontains", "type": "person"}]}
+            ],
+        )
+
+        def lagging_replica(query: str, *args: object, **kwargs: object) -> object:
+            reads_members = query.lstrip().startswith("SELECT") and "FROM cohortpeople" in query
+            return [(0,)] if reads_members else DEFAULT
+
+        with patch(
+            "products.cohorts.backend.models.util.sync_execute", wraps=sync_execute, side_effect=lagging_replica
+        ):
+            cohort.calculate_people_ch(pending_version=0)
+
+        cohort.refresh_from_db()
+        self.assertEqual(cohort.count, 2)
 
     def test_copy_to_postgres_rereads_until_it_has_seen_the_rows_it_wrote(self):
         cohort = _create_cohort(team=self.team, name="test_cohort", groups=[], is_static=True)
