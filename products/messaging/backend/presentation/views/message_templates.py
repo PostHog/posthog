@@ -2043,9 +2043,10 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         return [TransactionalEmailSendThrottle(self.team_id)]
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
+        # Before authentication, which reads the body to look for a token.
         if self.action == "push_batch" and int(request.META.get("CONTENT_LENGTH") or 0) > PUSH_BATCH_BODY_MAX_BYTES:
             raise push_batch_too_large()
+        super().initial(request, *args, **kwargs)
 
     def read_object(self) -> MessageTemplateRow | None:
         # The `email`, `push` and `push_batch` actions name their template in the request body, not in the URL.
