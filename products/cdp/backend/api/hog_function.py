@@ -120,6 +120,7 @@ MAX_ENABLED_FUNCTIONS_PER_TEAM_BY_TYPE = {
     HogFunctionType.TRANSFORMATION: MAX_TRANSFORMATIONS_PER_TEAM,
     HogFunctionType.TRANSFORMATION_LOG: MAX_LOG_TRANSFORMATIONS_PER_TEAM,
 }
+GEOIP_TEMPLATE_IDS = ("template-geoip", "plugin-posthog-plugin-geoip")
 
 # Gates creation of log transformations while the feature rolls out; sync with
 # FEATURE_FLAGS.LOGS_TRANSFORMATIONS on the frontend
@@ -864,18 +865,27 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             will_be_enabled = attrs.get("enabled", instance.enabled if instance else False)
             will_be_deleted = attrs.get("deleted", instance.deleted if instance else False)
             was_active = instance is not None and instance.enabled and not instance.deleted
-            apply_limit = will_be_enabled and not will_be_deleted and not was_active
+            is_test_run = getattr(self.context.get("view"), "action", None) == "invocations"
+            apply_limit = will_be_enabled and not will_be_deleted and not was_active and not is_test_run
 
             if apply_limit:
                 # Count enabled and non-deleted functions of the same type
-                transformation_count = HogFunction.objects.filter(
-                    team=team, type=hog_type, deleted=False, enabled=True
-                ).count()
+                enabled_functions = HogFunction.objects.filter(team=team, type=hog_type, deleted=False, enabled=True)
 
-                if transformation_count >= enabled_cap:
+                if enabled_functions.count() >= enabled_cap:
                     raise serializers.ValidationError(
                         {
                             "type": f"Maximum of {enabled_cap} enabled {humanize_hog_function_type(hog_type)} functions allowed per team. Please contact support if you need this limit increased, or disable some existing ones."
+                        }
+                    )
+
+                if (
+                    attrs.get("template_id") in GEOIP_TEMPLATE_IDS
+                    and enabled_functions.filter(template_id__in=GEOIP_TEMPLATE_IDS).exists()
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "type": "This project already has an enabled GeoIP transformation. To replace it, pause or delete the existing one first."
                         }
                     )
 
