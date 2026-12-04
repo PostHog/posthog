@@ -17,6 +17,10 @@
             "description": "A UUID string identifying this hog flow.",
             "type": "string"
         },
+        "message_template_id": {
+            "description": "The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in configuration. The test is refused when the template is protected (sensitive). The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names.",
+            "type": "string"
+        },
         "mock_async_functions": {
             "default": true,
             "description": "True (default) mocks HTTP/email/SMS. False fires real side effects.",
