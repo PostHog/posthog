@@ -6147,10 +6147,10 @@ class TestExternalDataSchemaRetrieveSource(APIBaseTest):
         [
             # source_type, expected supports_column_selection, expected supports_row_filters, direct_query_enabled,
             # whether the self-managed table migration made the source.
-            # Stripe is a managed-schema source (no column selection); row filters are SQL-only.
-            (ExternalDataSourceType.STRIPE, False, False, False, False),
+            # Stripe is a managed-schema source (no column selection); all registered sources support row filters.
+            (ExternalDataSourceType.STRIPE, False, True, False, False),
             (ExternalDataSourceType.POSTGRES, True, True, True, False),
-            (ExternalDataSourceType.AMAZONS3, True, False, False, True),
+            (ExternalDataSourceType.AMAZONS3, True, True, False, True),
         ]
     )
     def test_retrieve_includes_source_summary(
@@ -6625,31 +6625,41 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         assert response.status_code == 400
         assert "not supported for direct-query sources" in str(response.json())
 
-    def test_row_filters_rejected_for_source_without_pushdown(self):
-        # Only sources that push filters into their query (SQL WHERE) honor them — accepting a
-        # filter for an API source would save it and then silently sync unfiltered rows.
+    def test_row_filters_for_pipeline_fallback_source(self):
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_type=ExternalDataSourceType.STRIPE,
             job_inputs={"auth_method": {"selection": "api_key", "stripe_secret_key": "123"}},
         )
-        schema = ExternalDataSchema.objects.create(
+        unsynced_schema = ExternalDataSchema.objects.create(
+            name="Charges",
+            team=self.team,
+            source=source,
+        )
+        response = self._patch(unsynced_schema, [{"column": "id", "operator": ">", "value": 10}])
+        assert response.status_code == 400
+        assert "Sync the table once to discover columns" in str(response.json())
+
+        synced_schema = ExternalDataSchema.objects.create(
             name="Customers",
             team=self.team,
             source=source,
             sync_type_config={"schema_metadata": self.SCHEMA_METADATA},
         )
-        response = self._patch(schema, [{"column": "id", "operator": ">", "value": 10}])
-        assert response.status_code == 400
-        assert "not supported for this source type" in str(response.json())
+        filters = [{"column": "id", "operator": ">", "value": 10}]
+        response = self._patch(synced_schema, filters)
+        assert response.status_code == 200, response.json()
+        synced_schema.refresh_from_db()
+        assert synced_schema.row_filters == filters
 
-    def _create_shopify_schema(self, name: str) -> ExternalDataSchema:
+    def _create_shopify_schema(self, name: str, schema_metadata: dict[str, Any] | None = None) -> ExternalDataSchema:
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_type=ExternalDataSourceType.SHOPIFY,
             job_inputs={"shopify_store_id": "store", "auth_method": {"selection": "access_token"}},
         )
-        return ExternalDataSchema.objects.create(name=name, team=self.team, source=source)
+        config = {"schema_metadata": schema_metadata} if schema_metadata else {}
+        return ExternalDataSchema.objects.create(name=name, team=self.team, source=source, sync_type_config=config)
 
     @parameterized.expand(
         [
@@ -6664,12 +6674,49 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
             ),
         ]
     )
-    def test_row_filters_limited_to_columns_the_source_declares(self, _name, schema_name, row_filters, expected):
+    def test_row_filters_limited_to_columns_the_source_declares_before_first_sync(
+        self, _name, schema_name, row_filters, expected
+    ):
         schema = self._create_shopify_schema(schema_name)
         response = self._patch(schema, row_filters)
         assert response.status_code == expected, response.json()
         schema.refresh_from_db()
         assert schema.row_filters == (row_filters if expected == 200 else None)
+
+    @parameterized.expand(
+        [
+            (
+                "non_pushdown_column_on_orders",
+                "orders",
+                [{"column": "financial_status", "operator": "=", "value": "paid"}],
+            ),
+            (
+                "non_pushdown_operator_on_created_at",
+                "orders",
+                [{"column": "created_at", "operator": "!=", "value": "2024-01-01"}],
+            ),
+            (
+                "collections_observed_column",
+                "collections",
+                [{"column": "financial_status", "operator": "IN", "value": "'paid', 'open'"}],
+            ),
+        ]
+    )
+    def test_shopify_hybrid_row_filters_unlocked_after_first_sync(self, _name, schema_name, row_filters):
+        schema = self._create_shopify_schema(
+            schema_name,
+            schema_metadata={
+                "columns": [
+                    {"name": "id", "data_type": "string"},
+                    {"name": "created_at", "data_type": "string"},
+                    {"name": "financial_status", "data_type": "large_string"},
+                ]
+            },
+        )
+        response = self._patch(schema, row_filters)
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+        assert schema.row_filters == row_filters
 
     def test_row_filter_columns_returned_in_serializer(self):
         shopify_schema = self._create_shopify_schema("orders")
@@ -6677,9 +6724,18 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         assert response.json()["row_filter_columns"] == [
             {"name": "created_at", "data_type": "timestamp", "operators": [">", ">=", "<", "<="]}
         ]
-        # A SQL source filters on any discovered column, which the API reports as null.
+        # A SQL source pushes every filter down, which the API reports as null.
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{self._create().id}/")
         assert response.json()["row_filter_columns"] is None
+        # A pipeline-fallback source pushes no filters down, which the API reports as an empty list.
+        stripe_source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_type=ExternalDataSourceType.STRIPE,
+            job_inputs={"auth_method": {"selection": "api_key", "stripe_secret_key": "123"}},
+        )
+        stripe_schema = ExternalDataSchema.objects.create(name="Customers", team=self.team, source=stripe_source)
+        response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{stripe_schema.id}/")
+        assert response.json()["row_filter_columns"] == []
 
     def test_row_filters_rejected_for_cdc_schema(self):
         source = ExternalDataSource.objects.create(

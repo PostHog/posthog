@@ -4,7 +4,7 @@ import decimal
 import datetime
 import functools
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from typing import TYPE_CHECKING, Any, Generic
 
 from django.conf import settings
@@ -83,7 +83,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
     normalize_column_name,
     normalize_table_column_names,
     observe_and_project_table,
+    observed_schema_metadata_columns,
     reconcile_batch_to_accumulated_schema,
+    source_observes_schema_columns,
     source_uses_delta_write_column_selection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.async_iterate import (
@@ -101,6 +103,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.mas
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.partitioning import (
     append_cursor_partition_keys,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.row_filtering import (
+    apply_row_filters_to_table,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.sinks import (
     PipelineSinks,
     build_pipeline_sinks,
@@ -108,6 +113,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.sin
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.table_stats import record_source_item_stats
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.typings import PipelineResult
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.handoff_checkpoint import (
+    IncrementalBatchRange,
     IncrementalBatchRangeReader,
     IncrementalHandoffCheckpoint,
 )
@@ -134,6 +140,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
     resolve_resume_manager,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.safe_point import activate_safe_point
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import ValidatedRowFilter
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     ResumableData,
     SourceResponse,
@@ -232,6 +239,12 @@ class PipelineV3(Generic[ResumableData]):
     _kept_rows_synced: int | None = None
     # Set once the run handed its replace scope to the loader.
     _replace_scope_ref: ReplaceScopeRef | None = None
+    _pipeline_row_filters: tuple[ValidatedRowFilter, ...] = ()
+    _observes_schema_columns: bool = False
+    _incremental_last_value_advanced: bool = False
+    _incremental_earliest_value_advanced: bool = False
+    _has_pending_batch_range: bool = False
+    _pending_batch_range: IncrementalBatchRange | None = None
     _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
@@ -255,6 +268,7 @@ class PipelineV3(Generic[ResumableData]):
         ride_out: RideOutConfig | None = None,
         progress: DurableProgress | None = None,
         shutdown_grace_seconds: float = 0.0,
+        pipeline_row_filters: Sequence[ValidatedRowFilter] = (),
     ) -> None:
         self._resource = source_response
         self._kept_rows_synced = kept_rows_synced
@@ -262,6 +276,11 @@ class PipelineV3(Generic[ResumableData]):
         self._progress = progress
         self._shutdown_grace_seconds = shutdown_grace_seconds
         self._source_cursor_manager = source_cursor_manager
+        self._pipeline_row_filters = tuple(pipeline_row_filters)
+        self._incremental_last_value_advanced = False
+        self._incremental_earliest_value_advanced = False
+        self._has_pending_batch_range = False
+        self._pending_batch_range = None
         self._resource_name = source_response.name
 
         # Persisted PK (user override or earlier detection) > live-detected > `id` fallback. Keeps
@@ -320,6 +339,7 @@ class PipelineV3(Generic[ResumableData]):
         # SQL sources project enabled_columns in their SELECT and own schema_metadata via
         # introspection; managed-schema sources don't allow selection. Everything else gets the
         # write-side drop plus observed-columns capture so the column picker has a catalog.
+        self._observes_schema_columns = source_observes_schema_columns(models.source.source_type)
         self._uses_delta_write_column_selection = source_uses_delta_write_column_selection(models.source.source_type)
         self._observed_columns: dict[str, dict[str, Any]] = {}
 
@@ -562,7 +582,9 @@ class PipelineV3(Generic[ResumableData]):
         checkpoint = self._prefix_checkpoint
         if checkpoint is None or not self._schema.incremental_field:
             return None
-        if pa_table.num_rows > 0:
+        if self._has_pending_batch_range:
+            checkpoint.observe(self._pending_batch_range)
+        elif pa_table.num_rows > 0:
             checkpoint.observe(self._batch_range_reader.read(pa_table))
         value = checkpoint.resume_value
         if value is None:
@@ -873,13 +895,21 @@ class PipelineV3(Generic[ResumableData]):
         if resume_value is not None and self._queued_own_batch and self._progress is not None:
             self._progress.mark("carry_over_staged")
 
-    async def _advance_handoff_checkpoint(self, pa_table: pa.Table) -> None:
+    async def _advance_handoff_checkpoint(
+        self,
+        pa_table: pa.Table,
+        *,
+        has_batch_range: bool = False,
+        batch_range: IncrementalBatchRange | None = None,
+    ) -> None:
         if self._handoff_checkpoint is None:
             return
         # Staging this batch inserted the queue row of the batch before it, so the value from before
         # this batch is safe now. The row of this batch is still held back.
         await self._stage_handoff_resume_value()
-        if pa_table.num_rows > 0:
+        if has_batch_range:
+            self._handoff_checkpoint.observe(batch_range)
+        elif pa_table.num_rows > 0:
             self._handoff_checkpoint.observe(self._batch_range_reader.read(pa_table))
         if self._handoff_checkpoint.resume_value is None:
             # The checkpoint became void. The next attempt must not use the value staged earlier.
@@ -1037,15 +1067,22 @@ class PipelineV3(Generic[ResumableData]):
                 nonlocal chunk_index, row_count
                 while self._batcher.should_yield(include_incomplete_chunk=True):
                     py_table = self._batcher.get_table()
-                    row_count += py_table.num_rows
-                    await self._process_batch(
+                    pre_rows = py_table.num_rows
+                    row_count += pre_rows
+                    staged_rows = await self._process_batch(
                         pa_table=py_table,
                         batch_index=chunk_index,
                         row_count=row_count,
                     )
+                    if isinstance(staged_rows, int):
+                        row_count -= pre_rows - staged_rows
+                        if self._pipeline_row_filters and pre_rows > 0 and staged_rows == 0:
+                            continue
 
                     if activity.in_activity():
-                        get_rows_extracted_metric(team_id_str, schema_id_str, source_type).add(py_table.num_rows)
+                        get_rows_extracted_metric(team_id_str, schema_id_str, source_type).add(
+                            staged_rows if isinstance(staged_rows, int) else pre_rows
+                        )
                         get_batches_produced_metric(team_id_str, schema_id_str).add(1)
 
                     chunk_index += 1
@@ -1098,20 +1135,29 @@ class PipelineV3(Generic[ResumableData]):
                     wrote_chunk = False
                     while self._batcher.should_yield():
                         py_table = self._batcher.get_table()
-                        row_count += py_table.num_rows
+                        pre_rows = py_table.num_rows
+                        row_count += pre_rows
 
-                        await self._process_batch(
+                        staged_rows = await self._process_batch(
                             pa_table=py_table,
                             batch_index=chunk_index,
                             row_count=row_count,
                         )
                         wrote_chunk = True
 
-                        if activity.in_activity():
-                            get_rows_extracted_metric(team_id_str, schema_id_str, source_type).add(py_table.num_rows)
-                            get_batches_produced_metric(team_id_str, schema_id_str).add(1)
+                        filtered_empty = False
+                        if isinstance(staged_rows, int):
+                            row_count -= pre_rows - staged_rows
+                            filtered_empty = bool(self._pipeline_row_filters and pre_rows > 0 and staged_rows == 0)
 
-                        chunk_index += 1
+                        if not filtered_empty:
+                            if activity.in_activity():
+                                get_rows_extracted_metric(team_id_str, schema_id_str, source_type).add(
+                                    staged_rows if isinstance(staged_rows, int) else pre_rows
+                                )
+                                get_batches_produced_metric(team_id_str, schema_id_str).add(1)
+
+                            chunk_index += 1
 
                         cleanup_memory(pa_memory_pool, py_table)
                         py_table = None
@@ -1249,11 +1295,71 @@ class PipelineV3(Generic[ResumableData]):
 
             cleanup_memory(pa_memory_pool, py_table if "py_table" in locals() else None)
 
-    async def _process_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> None:
+    async def _update_incremental_after_batch(self, pa_table: pa.Table) -> None:
+        previous_last = self._last_incremental_field_value
+        previous_earliest = self._earliest_incremental_field_value
+        incremental_values = await update_incremental_field_values(
+            self._schema,
+            pa_table,
+            self._resource,
+            self._last_incremental_field_value,
+            self._earliest_incremental_field_value,
+            self._logger,
+            log_prefix="V3 Pipeline: ",
+            staging_run_uuid=self._s3_batch_writer.get_run_uuid(),
+        )
+        self._last_incremental_field_value = incremental_values.last_value
+        self._earliest_incremental_field_value = incremental_values.earliest_value
+        if incremental_values.last_value != previous_last:
+            self._incremental_last_value_advanced = True
+        if incremental_values.earliest_value != previous_earliest:
+            self._incremental_earliest_value_advanced = True
+
+    async def _process_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> int:
         pa_table = _append_debug_column_to_pyarrows_table(drop_internal_columns(pa_table), self._load_id)
         source_column_names = pa_table.column_names
         if not self._resource.preserve_column_names:
             pa_table = normalize_table_column_names(pa_table)
+
+        # Observe raw columns before row filtering and projection so the schema catalog stays
+        # complete even when every row in a batch is filtered out or deselected columns are dropped.
+        if self._observes_schema_columns and (
+            not self._uses_delta_write_column_selection or self._pipeline_row_filters
+        ):
+            for observed_column in observed_schema_metadata_columns(pa_table.schema):
+                self._observed_columns[observed_column["name"]] = observed_column
+
+        pre_filter_rows = pa_table.num_rows
+        pre_filter_incremental_table: pa.Table = pa_table
+        has_pre_filter_range = False
+        pre_filter_range: IncrementalBatchRange | None = None
+
+        if self._pipeline_row_filters:
+            if self._schema.should_use_incremental_field and self._schema.incremental_field:
+                incremental_column = normalize_column_name(self._schema.incremental_field)
+                pre_filter_incremental_table = (
+                    pa_table.select([incremental_column])
+                    if incremental_column in pa_table.column_names
+                    else pa_table.slice(0, 0)
+                )
+            if (self._handoff_checkpoint is not None or self._prefix_checkpoint is not None) and pre_filter_rows > 0:
+                pre_filter_range = self._batch_range_reader.read(pa_table)
+                has_pre_filter_range = True
+
+            # Filter before column projection and masking so predicates can reference deselected or masked columns.
+            pa_table = apply_row_filters_to_table(pa_table, self._pipeline_row_filters)
+            if pa_table.num_rows == 0 and pre_filter_rows > 0:
+                await self._update_incremental_after_batch(pre_filter_incremental_table)
+                if has_pre_filter_range:
+                    if self._prefix_checkpoint is not None:
+                        self._prefix_checkpoint.observe(pre_filter_range)
+                    if self._handoff_checkpoint is not None:
+                        self._handoff_checkpoint.observe(pre_filter_range)
+                        if self._handoff_checkpoint.resume_value is None or not self._pg_producer.has_held_batch:
+                            await self._stage_handoff_resume_value()
+                return 0
+
+        effective_row_count = row_count - (pre_filter_rows - pa_table.num_rows)
 
         if self._uses_delta_write_column_selection:
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
@@ -1294,29 +1400,32 @@ class PipelineV3(Generic[ResumableData]):
             pa_table, self._accumulated_pa_schema, self._logger, protected_columns=cursor_columns
         )
 
-        tracked_rows = await self._stage_batch(pa_table, batch_index, row_count)
+        if not self._pipeline_row_filters:
+            pre_filter_incremental_table = pa_table
+
+        self._has_pending_batch_range = has_pre_filter_range
+        self._pending_batch_range = pre_filter_range
+        try:
+            tracked_rows = await self._stage_batch(pa_table, batch_index, effective_row_count)
+        finally:
+            self._has_pending_batch_range = False
+            self._pending_batch_range = None
 
         self._internal_schema.add_pyarrow_table(pa_table)
 
         await self._sinks.stage_chunk(batch_index, pa_table)
 
-        incremental_values = await update_incremental_field_values(
-            self._schema,
+        await self._update_incremental_after_batch(pre_filter_incremental_table)
+        await self._advance_handoff_checkpoint(
             pa_table,
-            self._resource,
-            self._last_incremental_field_value,
-            self._earliest_incremental_field_value,
-            self._logger,
-            log_prefix="V3 Pipeline: ",
-            staging_run_uuid=self._s3_batch_writer.get_run_uuid(),
+            has_batch_range=has_pre_filter_range,
+            batch_range=pre_filter_range,
         )
-        self._last_incremental_field_value = incremental_values.last_value
-        self._earliest_incremental_field_value = incremental_values.earliest_value
-        await self._advance_handoff_checkpoint(pa_table)
 
         await update_row_tracking_after_batch(
             str(self._job.id), self._job.team_id, self._schema.id, tracked_rows, self._logger
         )
+        return pa_table.num_rows
 
     async def _stamp_full_run(self) -> None:
         """Record that this run took the full extraction path, for the fast-return valve.
@@ -1358,6 +1467,10 @@ class PipelineV3(Generic[ResumableData]):
             if self._continues_incremental_handoff:
                 if self._resumed_incremental_run_uuid is None:
                     raise RuntimeError("A resumed incremental import has no queue run to finalize")
+                if self._incremental_last_value_advanced and self._last_incremental_field_value is not None:
+                    await database_sync_to_async_pool(self._schema.stage_incremental_field_value)(
+                        self._resumed_incremental_run_uuid, self._last_incremental_field_value
+                    )
                 await asyncio.to_thread(
                     self._pg_producer.send_final_batch_for_resumed_run, self._resumed_incremental_run_uuid
                 )
@@ -1369,8 +1482,16 @@ class PipelineV3(Generic[ResumableData]):
             # no batches the load consumer is never notified. Without this a v3 schema whose
             # source stays quiet could never satisfy `_fast_return_eligible`.
             await self._stamp_full_run()
-            # No batch reaches the loader, so nothing would promote a staged cursor. With no rows
-            # outstanding the cursor is already safe to store.
+            # No batch reaches the loader, so nothing would promote staged watermarks or cursors.
+            # When pipeline row filters discarded every extracted row, commit the moved watermark directly.
+            if self._incremental_last_value_advanced and self._last_incremental_field_value is not None:
+                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(
+                    self._last_incremental_field_value
+                )
+            if self._incremental_earliest_value_advanced and self._earliest_incremental_field_value is not None:
+                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(
+                    self._earliest_incremental_field_value, type="earliest"
+                )
             await commit_source_cursor(
                 self._source_cursor_manager,
                 self._schema,

@@ -1,5 +1,7 @@
 import { RowFilter, RowFilterOperator } from '~/types'
 
+import type { RowFilterColumnApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+
 // Client-side mirror of the backend classifier (predicates.py) so the UI can validate before
 // the PATCH. The backend re-validates and is the source of truth.
 
@@ -59,12 +61,16 @@ const INTEGER_TYPES = new Set([
 const NUMERIC_TYPES = new Set([
     'numeric',
     'decimal',
+    'decimal128',
+    'decimal256',
     'real',
     'double',
     'double precision',
     'float',
     'float4',
     'float8',
+    'float16',
+    'halffloat',
     'float32',
     'float64',
     'number',
@@ -90,6 +96,9 @@ const STRING_TYPES = new Set([
     'longtext',
     'ntext',
     'string',
+    'large_string',
+    'utf8',
+    'large_utf8',
     'fixedstring',
     'clob',
     'nclob',
@@ -102,7 +111,7 @@ const STRING_TYPES = new Set([
 ])
 
 const BOOLEAN_TYPES = new Set(['bool', 'boolean', 'bit'])
-const DATE_TYPES = new Set(['date', 'date32'])
+const DATE_TYPES = new Set(['date', 'date32', 'date64'])
 const TIMESTAMP_TYPES = new Set([
     'timestamp',
     'timestamptz',
@@ -130,8 +139,14 @@ function stripNullableWrappers(dataType: string): string {
 }
 
 function stripTypeParams(dataType: string): string {
-    const paren = dataType.indexOf('(')
-    return (paren === -1 ? dataType : dataType.slice(0, paren)).trim()
+    let base = dataType
+    for (const separator of ['(', '[']) {
+        const index = base.indexOf(separator)
+        if (index !== -1) {
+            base = base.slice(0, index)
+        }
+    }
+    return base.trim()
 }
 
 export function classifyColumnType(dataType: string | undefined | null): RowFilterColumnCategory {
@@ -308,8 +323,71 @@ export function validateInListValue(
     return null
 }
 
+export interface RowFilterColumnOption {
+    name: string
+    data_type?: string
+    is_nullable?: boolean
+    operators?: readonly string[]
+}
+
+/**
+ * Columns selectable in `RowFilterEditor` for a schema.
+ *
+ * - `pushdownColumns == null` (full pushdown) or `[]` (pipeline fallback): uses observed `availableColumns`.
+ * - Non-empty `pushdownColumns` before first sync (`availableColumns` empty): exposes only the declared
+ *   pushdown columns with their restricted operators.
+ * - Non-empty `pushdownColumns` after first sync: unions pushdown columns (preserving their `data_type`
+ *   and unlocking all operators via pipeline fallback) with every observed column.
+ */
+export function buildRowFilterColumns(
+    availableColumns: readonly RowFilterColumnOption[],
+    pushdownColumns: readonly RowFilterColumnApi[] | null | undefined
+): RowFilterColumnOption[] {
+    if (!pushdownColumns || pushdownColumns.length === 0) {
+        return [...availableColumns]
+    }
+    if (availableColumns.length === 0) {
+        return pushdownColumns.map((column) => ({
+            name: column.name,
+            data_type: column.data_type,
+            operators: column.operators,
+        }))
+    }
+    const pushdownNames = new Set(pushdownColumns.map((column) => column.name))
+    const merged: RowFilterColumnOption[] = pushdownColumns.map((column) => ({
+        name: column.name,
+        data_type: column.data_type,
+    }))
+    for (const column of availableColumns) {
+        if (!pushdownNames.has(column.name)) {
+            merged.push(column)
+        }
+    }
+    return merged
+}
+
+export function isRowFilterPushedDown(
+    filter: RowFilter,
+    pushdownColumns: readonly RowFilterColumnApi[] | null | undefined
+): boolean {
+    if (pushdownColumns == null) {
+        return true
+    }
+    return pushdownColumns.some((column) => column.name === filter.column && column.operators.includes(filter.operator))
+}
+
+export function hasPipelineRowFilters(
+    filters: readonly RowFilter[] | null | undefined,
+    pushdownColumns: readonly RowFilterColumnApi[] | null | undefined
+): boolean {
+    if (pushdownColumns == null) {
+        return false
+    }
+    return (filters ?? []).some((filter) => !isRowFilterPushedDown(filter, pushdownColumns))
+}
+
 export interface RowFilterValidationContext {
-    availableColumns: readonly { name: string; data_type?: string }[]
+    availableColumns: readonly RowFilterColumnOption[]
 }
 
 /** Validate every filter. Returns a per-index error map (empty when all valid). */
@@ -317,14 +395,15 @@ export function validateRowFilters(
     filters: RowFilter[],
     { availableColumns }: RowFilterValidationContext
 ): Record<number, string> {
-    const typeByColumn = new Map(availableColumns.map((c) => [c.name, c.data_type]))
+    const columnByName = new Map(availableColumns.map((c) => [c.name, c]))
     const errors: Record<number, string> = {}
     filters.forEach((filter, index) => {
         if (!filter.column) {
             errors[index] = 'Pick a column'
             return
         }
-        if (!typeByColumn.has(filter.column)) {
+        const column = columnByName.get(filter.column)
+        if (!column) {
             errors[index] = `Unknown column "${filter.column}"`
             return
         }
@@ -332,7 +411,11 @@ export function validateRowFilters(
             errors[index] = 'Pick an operator'
             return
         }
-        const category = classifyColumnType(typeByColumn.get(filter.column))
+        if (column.operators && !column.operators.includes(filter.operator)) {
+            errors[index] = `Operator "${filter.operator}" is not supported for "${filter.column}"`
+            return
+        }
+        const category = classifyColumnType(column.data_type)
         const valueError = isMultiValueOperator(filter.operator)
             ? validateInListValue(category, filter.value)
             : validateRowFilterValue(category, filter.value)

@@ -5,6 +5,7 @@ import asyncio
 import datetime as dt
 import functools
 import dataclasses
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
@@ -139,6 +140,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import UnknownResourceError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     RowFilterValidationError,
+    ValidatedRowFilter,
+    partition_row_filters,
     validate_and_coerce_row_filters,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
@@ -785,20 +788,43 @@ async def _import_data_with_reporting(
 
         # Re-validate against current metadata so a stale filter (dropped column, changed type)
         # fails here with an actionable message rather than emitting a broken query downstream.
-        filterable_columns = (
-            SourceRegistry.get_source(source_type).row_filter_columns_for_schema(schema.name)
-            if schema.row_filters and SourceRegistry.is_registered(source_type)
+        registered_source = (
+            SourceRegistry.get_source(source_type) if SourceRegistry.is_registered(source_type) else None
+        )
+        supports_row_filter_pushdown = (
+            bool(registered_source.supports_row_filters) if registered_source is not None else False
+        )
+        pushdown_columns = (
+            registered_source.row_filter_columns_for_schema(schema.name)
+            if registered_source is not None and supports_row_filter_pushdown
             else None
         )
+        row_filter_metadata = schema.schema_metadata
+        if (
+            schema.row_filters
+            and not (isinstance(row_filter_metadata, dict) and row_filter_metadata.get("columns"))
+            and registered_source is not None
+            and not registered_source.supports_column_selection
+            and not registered_source.has_managed_hogql_schema
+            and schema.table is not None
+        ):
+            raw_columns = schema.table.get_user_facing_columns(raw_names=True)
+            if raw_columns:
+                row_filter_metadata = {"columns": raw_columns}
         try:
-            row_filters = validate_and_coerce_row_filters(
-                schema.row_filters, schema.schema_metadata, filterable_columns
+            validated_row_filters = validate_and_coerce_row_filters(
+                schema.row_filters, row_filter_metadata, pushdown_columns
             )
         except RowFilterValidationError as e:
             raise RowFilterValidationError(
                 f"Row filter on schema '{schema.name}' no longer matches the current table schema ({e}). "
                 f"Fix or remove the row filter in the schema's configuration to resume syncing."
             ) from e
+        pushed_row_filters, pipeline_row_filters = partition_row_filters(
+            validated_row_filters,
+            supports_pushdown=supports_row_filter_pushdown,
+            pushdown_columns=pushdown_columns,
+        )
 
         if SourceRegistry.is_registered(source_type):
             new_source = SourceRegistry.get_source(source_type)
@@ -853,7 +879,7 @@ async def _import_data_with_reporting(
                 job_id=inputs.run_id,
                 reset_pipeline=reset_pipeline,
                 enabled_columns=schema.enabled_columns,
-                row_filters=row_filters,
+                row_filters=pushed_row_filters,
                 primary_keys=schema.primary_key_columns,
                 verified_primary_keys=schema.verified_primary_keys,
                 schema_metadata=schema.schema_metadata,
@@ -1021,6 +1047,7 @@ async def _import_data_with_reporting(
                 ride_out=ride_out,
                 progress=progress,
                 shutdown_grace_seconds=shutdown_grace_seconds,
+                pipeline_row_filters=pipeline_row_filters,
             )
         else:
             raise ValueError(f"Source type {model.pipeline.source_type} not supported")
@@ -1449,6 +1476,7 @@ async def _run(
     ride_out: RideOutConfig | None = None,
     progress: DurableProgress | None = None,
     shutdown_grace_seconds: float = 0.0,
+    pipeline_row_filters: Sequence[ValidatedRowFilter] = (),
 ) -> PipelineResult:
     try:
         reset_pipeline = (
@@ -1475,6 +1503,7 @@ async def _run(
             ride_out=ride_out,
             progress=progress,
             shutdown_grace_seconds=shutdown_grace_seconds,
+            pipeline_row_filters=pipeline_row_filters,
         )
 
         result = await pipeline.run()

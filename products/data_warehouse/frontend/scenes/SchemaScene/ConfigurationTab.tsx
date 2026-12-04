@@ -70,7 +70,7 @@ import { ApiVersionDeprecationBanner } from '../SourceScene/SourceScene'
 import { ColumnSelectionPicker } from '../SourceScene/tabs/ColumnSelectionModal'
 import { replaceFileDisabledReason, replaceFileLogic, replaceFileTarget } from '../SourceScene/tabs/replaceFileLogic'
 import { RowFilterEditor } from '../SourceScene/tabs/RowFilterEditor'
-import { validateRowFilters } from '../SourceScene/tabs/rowFilterUtils'
+import { buildRowFilterColumns, hasPipelineRowFilters, validateRowFilters } from '../SourceScene/tabs/rowFilterUtils'
 import { columnAnnotationsLogic } from './columnAnnotationsLogic'
 import { confirmHistoryAccessRules, turnsHistoryOn } from './confirmHistoryAccessRules'
 import { DestinationsSection } from './DestinationsSection'
@@ -116,7 +116,14 @@ export function ConfigurationTab({
     syncHistoryUrl,
 }: ConfigurationTabProps): JSX.Element {
     const logic = schemaSceneLogic({ sourceId, schemaId: schema.id })
-    const { isProjectTime, refreshingSchemas, resyncingSchema, supportsRowFilters, savingLiveQuery } = useValues(logic)
+    const {
+        isProjectTime,
+        refreshingSchemas,
+        resyncingSchema,
+        supportsColumnSelection,
+        supportsRowFilters,
+        savingLiveQuery,
+    } = useValues(logic)
     const {
         setIsProjectTime,
         setLiveQueryEnabled,
@@ -175,6 +182,7 @@ export function ConfigurationTab({
                     resyncSchema={resyncSchema}
                     refreshSchemas={refreshSchemas}
                     refreshingSchemas={refreshingSchemas}
+                    supportsColumnSelection={supportsColumnSelection}
                     supportsRowFilters={supportsRowFilters}
                 />
             )
@@ -902,6 +910,7 @@ function ColumnsAndRowFiltersSection({
     resyncSchema,
     refreshSchemas,
     refreshingSchemas,
+    supportsColumnSelection,
     supportsRowFilters,
 }: {
     source: SchemaSceneSource | null
@@ -910,6 +919,7 @@ function ColumnsAndRowFiltersSection({
     resyncSchema: (schema: ExternalDataSourceSchema) => void
     refreshSchemas: () => void
     refreshingSchemas: boolean
+    supportsColumnSelection: boolean
     supportsRowFilters: boolean
 }): JSX.Element {
     const available = schema.available_columns ?? []
@@ -954,11 +964,14 @@ function ColumnsAndRowFiltersSection({
     const rowFiltersSummary =
         filterCount === 0 ? 'Syncing all rows' : `${filterCount} ${filterCount === 1 ? 'filter' : 'filters'} active`
 
-    // A source that filters on a fixed set of columns lists them; other sources filter on any synced column.
-    const rowFilterColumns = schema.row_filter_columns ?? available
-    const rowFilterSchema = schema.row_filter_columns ? { ...schema, available_columns: rowFilterColumns } : schema
+    const rowFilterColumns = buildRowFilterColumns(available, schema.row_filter_columns)
+    const rowFilterSchema = { ...schema, available_columns: rowFilterColumns }
     const rowFilterErrors = validateRowFilters(draftRowFilters ?? [], { availableColumns: rowFilterColumns })
     const hasRowFilterErrors = Object.keys(rowFilterErrors).length > 0
+    const isPipelineOnlyRowFilters = Array.isArray(schema.row_filter_columns) && schema.row_filter_columns.length === 0
+    const hasNonPushedRowFilter = hasPipelineRowFilters(draftRowFilters, schema.row_filter_columns)
+    const needsRowFilterColumns =
+        rowFilterColumns.length === 0 || (columnSelectionNeedsRefresh && !schema.row_filter_columns?.length)
 
     const savedMasked = schema.masked_columns ?? []
     const newlyMasked = draftMasked.filter((column) => !savedMasked.includes(column))
@@ -1108,84 +1121,91 @@ function ColumnsAndRowFiltersSection({
 
     return (
         <div className="flex flex-col gap-6">
-            <div>
-                <SectionHeader
-                    title="Columns"
-                    description="Choose which columns from this table get synced, and mask sensitive ones to replace their values with a one-way hash. Primary keys and the active incremental field are always synced and can't be masked."
-                />
-                <div className="border rounded p-4 bg-surface-primary flex flex-col gap-3">
-                    {!hasAvailableColumns || columnSelectionNeedsRefresh ? (
-                        <div className="flex flex-col items-center gap-2 text-center text-muted-alt py-6">
-                            <span className="text-sm">
-                                {columnSelectionNeedsRefresh
-                                    ? 'Pull the latest source schema before changing columns. Existing synced columns remain available under Descriptions.'
-                                    : !schema.last_synced_at
-                                      ? 'No columns discovered yet for this schema — they will appear after the first successful sync.'
-                                      : 'No columns discovered yet for this schema.'}
-                            </span>
-                            {source?.supports_table_discovery !== false && (
-                                <SchemaEditorAction schema={schema}>
-                                    <LemonButton
-                                        type="secondary"
-                                        size="small"
-                                        loading={refreshingSchemas}
-                                        onClick={() => refreshSchemas()}
-                                    >
-                                        Pull new schemas
-                                    </LemonButton>
-                                </SchemaEditorAction>
-                            )}
-                        </div>
-                    ) : (
-                        <>
-                            <span className="text-sm text-secondary">
-                                {columnsSummary}
-                                {draftMasked.length > 0 && `, ${draftMasked.length} masked`}
-                            </span>
-                            <fieldset disabled={!!editorDisabledReason}>
-                                <ColumnSelectionPicker
-                                    hideActions
-                                    enableMasking={source?.access_method !== 'direct'}
-                                    schema={schema}
-                                    onChange={setDraftColumns}
-                                    onMaskedChange={setDraftMasked}
-                                />
-                            </fieldset>
-                        </>
-                    )}
-                </div>
-            </div>
-
-            {supportsRowFilters &&
-                source?.access_method !== 'direct' &&
-                schema.sync_type !== 'cdc' &&
-                schema.row_filter_columns?.length !== 0 && (
-                    <div>
-                        <SectionHeader
-                            title="Row filters"
-                            description="Sync only rows that match these conditions. Filters are ANDed together and applied on the next sync — they don't remove rows already synced."
-                        />
-                        <div className="border rounded p-4 bg-surface-primary flex flex-col gap-3">
-                            {!schema.row_filter_columns && (!hasAvailableColumns || columnSelectionNeedsRefresh) ? (
-                                <div className="text-sm text-muted-alt py-2 text-center">
-                                    No columns discovered yet — pull schemas from the Columns section above to add row
-                                    filters.
-                                </div>
-                            ) : (
-                                <>
-                                    <span className="text-sm text-secondary">{rowFiltersSummary}</span>
-                                    <fieldset disabled={!!editorDisabledReason}>
-                                        <RowFilterEditor
-                                            hideActions
-                                            schema={rowFilterSchema}
-                                            onChange={setDraftRowFilters}
-                                        />
-                                    </fieldset>
-                                </>
-                            )}
-                        </div>
+            {supportsColumnSelection && (
+                <div>
+                    <SectionHeader
+                        title="Columns"
+                        description="Choose which columns from this table get synced, and mask sensitive ones to replace their values with a one-way hash. Primary keys and the active incremental field are always synced and can't be masked."
+                    />
+                    <div className="border rounded p-4 bg-surface-primary flex flex-col gap-3">
+                        {!hasAvailableColumns || columnSelectionNeedsRefresh ? (
+                            <div className="flex flex-col items-center gap-2 text-center text-muted-alt py-6">
+                                <span className="text-sm">
+                                    {columnSelectionNeedsRefresh
+                                        ? 'Pull the latest source schema before changing columns. Existing synced columns remain available under Descriptions.'
+                                        : !schema.last_synced_at
+                                          ? 'No columns discovered yet for this schema — they will appear after the first successful sync.'
+                                          : 'No columns discovered yet for this schema.'}
+                                </span>
+                                {source?.supports_table_discovery !== false && (
+                                    <SchemaEditorAction schema={schema}>
+                                        <LemonButton
+                                            type="secondary"
+                                            size="small"
+                                            loading={refreshingSchemas}
+                                            onClick={() => refreshSchemas()}
+                                        >
+                                            Pull new schemas
+                                        </LemonButton>
+                                    </SchemaEditorAction>
+                                )}
+                            </div>
+                        ) : (
+                            <>
+                                <span className="text-sm text-secondary">
+                                    {columnsSummary}
+                                    {draftMasked.length > 0 && `, ${draftMasked.length} masked`}
+                                </span>
+                                <fieldset disabled={!!editorDisabledReason}>
+                                    <ColumnSelectionPicker
+                                        hideActions
+                                        enableMasking={source?.access_method !== 'direct'}
+                                        schema={schema}
+                                        onChange={setDraftColumns}
+                                        onMaskedChange={setDraftMasked}
+                                    />
+                                </fieldset>
+                            </>
+                        )}
                     </div>
-                )}
+                </div>
+            )}
+
+            {supportsRowFilters && source?.access_method !== 'direct' && schema.sync_type !== 'cdc' && (
+                <div>
+                    <SectionHeader
+                        title="Row filters"
+                        description="Sync only rows that match these conditions. Filters are ANDed together and applied on the next sync. Already-synced rows are not removed."
+                    />
+                    <div className="border rounded p-4 bg-surface-primary flex flex-col gap-3">
+                        {needsRowFilterColumns ? (
+                            <div className="text-sm text-muted-alt py-2 text-center">
+                                {source?.requires_exact_column_metadata
+                                    ? 'No columns discovered yet. Pull schemas from the Columns section above to add row filters.'
+                                    : 'No columns discovered yet. Sync the table once to discover columns before adding row filters.'}
+                            </div>
+                        ) : (
+                            <>
+                                <span className="text-sm text-secondary">{rowFiltersSummary}</span>
+                                {(isPipelineOnlyRowFilters || hasNonPushedRowFilter) && (
+                                    <LemonBanner type="info">
+                                        {isPipelineOnlyRowFilters
+                                            ? 'Filters run after rows are fetched from the source. Filtered-out rows are not stored or billed, though fetch time and source API calls stay the same.'
+                                            : 'Some filters run after rows are fetched from the source. Filtered-out rows are not stored or billed, though fetch time and source API calls stay the same.'}
+                                    </LemonBanner>
+                                )}
+                                <fieldset disabled={!!editorDisabledReason}>
+                                    <RowFilterEditor
+                                        hideActions
+                                        schema={rowFilterSchema}
+                                        onChange={setDraftRowFilters}
+                                    />
+                                </fieldset>
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
 
             {(hasAvailableColumns || !!schema.row_filter_columns?.length) && (
                 <div className="flex justify-end">

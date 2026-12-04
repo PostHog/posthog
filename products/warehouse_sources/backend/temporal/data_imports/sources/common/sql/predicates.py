@@ -128,10 +128,11 @@ def _strip_nullable_wrappers(data_type: str) -> str:
 
 
 def _strip_type_params(data_type: str) -> str:
-    """Drop trailing parameters, e.g. `varchar(255)` -> `varchar`, `numeric(10,2)` -> `numeric`."""
-    paren = data_type.find("(")
-    base = data_type if paren == -1 else data_type[:paren]
-    return base.strip()
+    """Drop trailing parameters, e.g. `varchar(255)` -> `varchar`, `date32[day]` -> `date32`."""
+    for separator in ("(", "["):
+        if separator in data_type:
+            data_type = data_type.split(separator, 1)[0]
+    return data_type.strip()
 
 
 # Type vocabularies harvested from every SQL source's incremental-field classifier
@@ -166,12 +167,16 @@ _INTEGER_TYPES = {
 _NUMERIC_TYPES = {
     "numeric",
     "decimal",
+    "decimal128",
+    "decimal256",
     "real",
     "double",
     "double precision",
     "float",
     "float4",
     "float8",
+    "float16",
+    "halffloat",
     "float32",
     "float64",
     "number",
@@ -196,6 +201,9 @@ _STRING_TYPES = {
     "longtext",
     "ntext",
     "string",
+    "large_string",
+    "utf8",
+    "large_utf8",
     "fixedstring",
     "clob",
     "nclob",
@@ -208,7 +216,7 @@ _STRING_TYPES = {
     # treat them as UNKNOWN (unfilterable) rather than pass validation and break the sync.
 }
 _BOOLEAN_TYPES = {"bool", "boolean", "bit"}
-_DATE_TYPES = {"date", "date32"}
+_DATE_TYPES = {"date", "date32", "date64"}
 _TIMESTAMP_TYPES = {
     "timestamp",
     "timestamptz",
@@ -449,15 +457,29 @@ def validate_and_coerce_row_filters(
         raise RowFilterValidationError("row_filters must be a list")
     if len(row_filters) > MAX_ROW_FILTERS:
         raise RowFilterValidationError(f"Too many row filters (max {MAX_ROW_FILTERS})")
+    if not row_filters:
+        return []
 
+    metadata_columns = extract_available_column_names(schema_metadata)
+    metadata_types = _column_types(schema_metadata)
     allowed_operators: dict[str, tuple[str, ...]] | None = None
     if filterable_columns is None:
-        available_columns = extract_available_column_names(schema_metadata)
-        column_types = _column_types(schema_metadata)
+        available_columns = metadata_columns
+        column_types = metadata_types
+    elif metadata_columns:
+        # Once observed columns exist, allow all 8 operators across the union; pushdown types win
+        # so coerced values stay compatible with both API pushdown and Arrow pipeline filtering.
+        available_columns = metadata_columns | {column.name for column in filterable_columns}
+        column_types = {**metadata_types, **{column.name: column.data_type for column in filterable_columns}}
     else:
         available_columns = {column.name for column in filterable_columns}
         column_types = {column.name: column.data_type for column in filterable_columns}
         allowed_operators = {column.name: column.operators for column in filterable_columns}
+
+    if not available_columns:
+        raise RowFilterValidationError(
+            "No columns discovered yet for this table. Sync the table once to discover columns before adding row filters."
+        )
 
     validated: list[ValidatedRowFilter] = []
     for index, row_filter in enumerate(row_filters):
@@ -500,6 +522,32 @@ def validate_and_coerce_row_filters(
         validated.append(ValidatedRowFilter(column=column, operator=operator, value=coerced, category=category))
 
     return validated
+
+
+def partition_row_filters(
+    filters: Sequence[ValidatedRowFilter],
+    *,
+    supports_pushdown: bool,
+    pushdown_columns: Sequence[RowFilterColumn] | None,
+) -> tuple[list[ValidatedRowFilter], list[ValidatedRowFilter]]:
+    """Split validated row filters into `(pushed_to_source, run_in_pipeline)`."""
+    if not filters:
+        return [], []
+    if not supports_pushdown:
+        return [], list(filters)
+    if pushdown_columns is None:
+        return list(filters), []
+
+    allowed_by_name = {column.name: frozenset(column.operators) for column in pushdown_columns}
+    pushed: list[ValidatedRowFilter] = []
+    pipeline: list[ValidatedRowFilter] = []
+    for row_filter in filters:
+        allowed_ops = allowed_by_name.get(row_filter.column)
+        if allowed_ops is not None and row_filter.operator in allowed_ops:
+            pushed.append(row_filter)
+        else:
+            pipeline.append(row_filter)
+    return pushed, pipeline
 
 
 def render_named_conditions(

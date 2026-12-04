@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     ValidatedRowFilter,
     classify_column_type,
     normalize_operator,
+    partition_row_filters,
     render_named_conditions,
     render_positional_conditions,
     validate_and_coerce_row_filters,
@@ -83,11 +84,18 @@ class TestClassifyColumnType:
             ("UInt64", ColumnTypeCategory.INTEGER),
             ("numeric(10,2)", ColumnTypeCategory.NUMERIC),
             ("decimal", ColumnTypeCategory.NUMERIC),
+            ("decimal128(10, 2)", ColumnTypeCategory.NUMERIC),
+            ("decimal256(38, 10)", ColumnTypeCategory.NUMERIC),
+            ("float16", ColumnTypeCategory.NUMERIC),
+            ("halffloat", ColumnTypeCategory.NUMERIC),
             ("double precision", ColumnTypeCategory.NUMERIC),
             ("Float64", ColumnTypeCategory.NUMERIC),
             ("NUMBER", ColumnTypeCategory.NUMERIC),
             ("varchar(255)", ColumnTypeCategory.STRING),
             ("text", ColumnTypeCategory.STRING),
+            ("large_string", ColumnTypeCategory.STRING),
+            ("utf8", ColumnTypeCategory.STRING),
+            ("large_utf8", ColumnTypeCategory.STRING),
             ("uuid", ColumnTypeCategory.STRING),
             ("FixedString(8)", ColumnTypeCategory.STRING),
             # json / jsonb are unfilterable: a text-bound comparison fails at sync time.
@@ -98,9 +106,13 @@ class TestClassifyColumnType:
             ("bit", ColumnTypeCategory.BOOLEAN),
             ("date", ColumnTypeCategory.DATE),
             ("Date32", ColumnTypeCategory.DATE),
+            ("date32[day]", ColumnTypeCategory.DATE),
+            ("date64[ms]", ColumnTypeCategory.DATE),
             ("timestamp", ColumnTypeCategory.TIMESTAMP),
             ("timestamp with time zone", ColumnTypeCategory.TIMESTAMP),
             ("timestamp(6)", ColumnTypeCategory.TIMESTAMP),
+            ("timestamp[us, tz=UTC]", ColumnTypeCategory.TIMESTAMP),
+            ("timestamp[ns]", ColumnTypeCategory.TIMESTAMP),
             ("datetime", ColumnTypeCategory.TIMESTAMP),
             ("DateTime64(3, 'UTC')", ColumnTypeCategory.TIMESTAMP),
             ("smalldatetime", ColumnTypeCategory.TIMESTAMP),
@@ -151,7 +163,22 @@ class TestTypeVocabularyParity:
         assert classify_column_type("Nullable(DateTime64(3))") == ColumnTypeCategory.TIMESTAMP
         assert classify_column_type("LowCardinality(Nullable(String))") == ColumnTypeCategory.STRING
 
-    @pytest.mark.parametrize("data_type", ["", "   ", "geometry", "bytea", "array", "hstore", None, 123])
+    @pytest.mark.parametrize(
+        "data_type",
+        [
+            "",
+            "   ",
+            "geometry",
+            "bytea",
+            "array",
+            "hstore",
+            "struct<a: int64>",
+            "list<item: string>",
+            "map<string, int64>",
+            None,
+            123,
+        ],
+    )
     def test_unknown_types(self, data_type: object) -> None:
         assert classify_column_type(data_type) == ColumnTypeCategory.UNKNOWN
 
@@ -201,13 +228,12 @@ class TestValidateAndCoerce:
             ({"column": "created_at", "operator": "!=", "value": "2024-01-01"}, "Unsupported operator '!='"),
         ],
     )
-    def test_filterable_columns_replace_schema_metadata(
+    def test_filterable_columns_gate_before_first_sync(
         self, row_filter: dict[str, object], expected_error: str | None
     ) -> None:
         filterable = [RowFilterColumn(name="created_at", data_type="timestamp", operators=(">", ">="))]
-        metadata = _metadata([("id", "integer")])
         if expected_error is None:
-            result = validate_and_coerce_row_filters([row_filter], metadata, filterable)
+            result = validate_and_coerce_row_filters([row_filter], None, filterable)
             assert result == [
                 ValidatedRowFilter(
                     column="created_at",
@@ -218,13 +244,43 @@ class TestValidateAndCoerce:
             ]
         else:
             with pytest.raises(RowFilterValidationError, match=expected_error):
-                validate_and_coerce_row_filters([row_filter], metadata, filterable)
+                validate_and_coerce_row_filters([row_filter], None, filterable)
 
-    def test_empty_filterable_columns_reject_every_filter(self) -> None:
-        with pytest.raises(RowFilterValidationError, match="these columns only: none"):
-            validate_and_coerce_row_filters(
-                [{"column": "id", "operator": ">", "value": 1}], _metadata([("id", "integer")]), []
-            )
+    def test_hybrid_mode_unions_pushdown_and_observed_columns_with_all_operators(self) -> None:
+        filterable = [RowFilterColumn(name="created", data_type="timestamp", operators=(">", ">="))]
+        metadata = _metadata([("id", "int64"), ("created", "int64"), ("status", "large_string")])
+        result = validate_and_coerce_row_filters(
+            [
+                {"column": "created", "operator": "!=", "value": "2024-01-01"},
+                {"column": "status", "operator": "IN", "value": "'paid', 'open'"},
+            ],
+            metadata,
+            filterable,
+        )
+        assert result == [
+            ValidatedRowFilter(
+                column="created",
+                operator="!=",
+                value=datetime(2024, 1, 1),
+                category=ColumnTypeCategory.TIMESTAMP,
+            ),
+            ValidatedRowFilter(
+                column="status",
+                operator="IN",
+                value=["paid", "open"],
+                category=ColumnTypeCategory.STRING,
+            ),
+        ]
+
+    def test_empty_filterable_columns_without_metadata_raises(self) -> None:
+        with pytest.raises(RowFilterValidationError, match="Sync the table once to discover columns"):
+            validate_and_coerce_row_filters([{"column": "id", "operator": ">", "value": 1}], None, [])
+
+    def test_empty_filterable_columns_with_metadata_allows_pipeline_filters(self) -> None:
+        result = validate_and_coerce_row_filters(
+            [{"column": "id", "operator": ">", "value": 1}], _metadata([("id", "int64")]), []
+        )
+        assert result == [ValidatedRowFilter(column="id", operator=">", value=1, category=ColumnTypeCategory.INTEGER)]
 
     def test_filter_at_index_must_be_object(self) -> None:
         with pytest.raises(RowFilterValidationError, match="must be an object"):
@@ -412,11 +468,43 @@ class TestValidateAndCoerce:
                 [{"column": "id", "operator": "IN", "value": raw}], _metadata([("id", "integer")])
             )
 
-    def test_no_metadata_columns_skips_existence_check(self) -> None:
-        # With no discovered columns we can't classify the type, so it fails the type rail
-        # rather than the column-existence rail.
-        with pytest.raises(RowFilterValidationError, match="not supported for filtering"):
+    def test_no_metadata_columns_raises(self) -> None:
+        with pytest.raises(RowFilterValidationError, match="Sync the table once to discover columns"):
             validate_and_coerce_row_filters([{"column": "id", "operator": ">", "value": 1}], None)
+
+
+class TestPartitionRowFilters:
+    def test_full_pushdown_sends_all_filters_to_source(self) -> None:
+        f1 = ValidatedRowFilter(column="id", operator=">", value=10, category=ColumnTypeCategory.INTEGER)
+        f2 = ValidatedRowFilter(column="status", operator="=", value="active", category=ColumnTypeCategory.STRING)
+        assert partition_row_filters([f1, f2], supports_pushdown=True, pushdown_columns=None) == ([f1, f2], [])
+
+    def test_partial_pushdown_splits_by_column_and_operator(self) -> None:
+        pushdown = (RowFilterColumn(name="created_at", data_type="timestamp", operators=(">", ">=", "<", "<=")),)
+        pushed_match = ValidatedRowFilter(
+            column="created_at", operator=">=", value=datetime(2024, 1, 1), category=ColumnTypeCategory.TIMESTAMP
+        )
+        non_pushdown_op = ValidatedRowFilter(
+            column="created_at", operator="!=", value=datetime(2024, 1, 2), category=ColumnTypeCategory.TIMESTAMP
+        )
+        non_pushdown_col = ValidatedRowFilter(
+            column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING
+        )
+        pushed, pipeline = partition_row_filters(
+            [pushed_match, non_pushdown_op, non_pushdown_col],
+            supports_pushdown=True,
+            pushdown_columns=pushdown,
+        )
+        assert pushed == [pushed_match]
+        assert pipeline == [non_pushdown_op, non_pushdown_col]
+
+    def test_empty_pushdown_columns_sends_all_filters_to_pipeline(self) -> None:
+        f1 = ValidatedRowFilter(column="title", operator="=", value="Summer", category=ColumnTypeCategory.STRING)
+        assert partition_row_filters([f1], supports_pushdown=True, pushdown_columns=()) == ([], [f1])
+
+    def test_pipeline_fallback_source_sends_all_filters_to_pipeline(self) -> None:
+        f1 = ValidatedRowFilter(column="id", operator=">", value=10, category=ColumnTypeCategory.INTEGER)
+        assert partition_row_filters([f1], supports_pushdown=False, pushdown_columns=None) == ([], [f1])
 
 
 class TestRenderNamedConditions:

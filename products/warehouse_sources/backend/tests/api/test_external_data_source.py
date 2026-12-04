@@ -1201,9 +1201,6 @@ class TestExternalDataSource(APIBaseTest):
         return_value=(True, None),
     )
     def test_create_rejects_row_filters_for_source_without_pushdown(self, _mock_validate):
-        # Stripe doesn't push filters into a SQL WHERE — accepting one on creation would save it
-        # and then silently sync unfiltered rows (mirrors the PATCH-path
-        # test_row_filters_rejected_for_source_without_pushdown in test_external_data_schema.py).
         response = self.client.post(
             f"/api/environments/{self.team.pk}/external_data_sources/",
             data={
@@ -1224,7 +1221,7 @@ class TestExternalDataSource(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "not supported for this source type" in str(response.json())
+        assert "Sync the table once to discover columns" in str(response.json())
         assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exists()
 
     @patch(
@@ -4460,7 +4457,7 @@ class TestExternalDataSource(APIBaseTest):
                     "enabled_columns": None,
                     "masked_columns": None,
                     "row_filters": None,
-                    "row_filter_columns": None,
+                    "row_filter_columns": [],
                     "available_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,

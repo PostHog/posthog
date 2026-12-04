@@ -657,6 +657,24 @@ async def observe_and_project_table(
     return table
 
 
+def source_observes_schema_columns(source_type: str) -> bool:
+    """True when the pipeline should capture observed Arrow columns into `schema_metadata`.
+
+    SQL sources populate `schema_metadata["columns"]` from upstream introspection. Non-SQL sources
+    (including managed-schema sources) capture observed raw columns on sync so row filters and
+    column selection have a column catalog.
+    """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (
+        SourceRegistry,  # noqa: PLC0415
+    )
+
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return False
+    return not source.supports_column_selection
+
+
 def source_uses_delta_write_column_selection(source_type: str) -> bool:
     """True when the pipeline applies `enabled_columns` by dropping columns before the Delta
     write (and captures the observed columns into `schema_metadata`).

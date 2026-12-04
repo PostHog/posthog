@@ -58028,12 +58028,12 @@ export namespace Schemas {
          */
       masked_columns?: string[] | null;
       /**
-         * Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows.
+         * Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows.
          * @nullable
          */
       row_filters?: ExternalDataSchemaRowFiltersItem[] | null;
       /**
-         * Columns a row filter on this schema may use, with the operators each accepts. `null` means any column in `available_columns` with any operator, which is the case for SQL sources. A list means the source can filter on these columns only; an empty list means this schema accepts no row filter.
+         * Columns and operators pushed down to the source for this schema. `null` means every filter on any column in `available_columns` pushes down to the source query. A non-empty list means only those `(column, operator)` pairs push down and other filters on `available_columns` run in the sync pipeline after extraction. An empty list means no filters push down and all filters run in the sync pipeline after extraction.
          * @nullable
          */
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
@@ -98595,12 +98595,12 @@ export namespace Schemas {
          */
       masked_columns?: string[] | null;
       /**
-         * Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows.
+         * Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows.
          * @nullable
          */
       row_filters?: PatchedExternalDataSchemaRowFiltersItem[] | null;
       /**
-         * Columns a row filter on this schema may use, with the operators each accepts. `null` means any column in `available_columns` with any operator, which is the case for SQL sources. A list means the source can filter on these columns only; an empty list means this schema accepts no row filter.
+         * Columns and operators pushed down to the source for this schema. `null` means every filter on any column in `available_columns` pushes down to the source query. A non-empty list means only those `(column, operator)` pairs push down and other filters on `available_columns` run in the sync pipeline after extraction. An empty list means no filters push down and all filters run in the sync pipeline after extraction.
          * @nullable
          */
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;

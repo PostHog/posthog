@@ -6570,11 +6570,15 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     /** Exact source identifiers are available for sources that project columns upstream. */
     source_column_metadata_available?: boolean
     /**
-     * Predicates ANDed onto the source query so only matching rows sync.
-     * `null` means "sync all rows". Applied on the next sync — not retroactive.
+     * Predicates ANDed together so only matching rows sync.
+     * `null` means "sync all rows". Applied on the next sync, not retroactive.
      */
     row_filters?: RowFilter[] | null
-    /** Columns a row filter may use; null means any column in `available_columns`. */
+    /**
+     * Columns and operators pushed down to the source for this schema.
+     * `null` means every filter pushes down; a non-empty list means only those pairs push down
+     * and other filters run in the pipeline; `[]` means all filters run in the pipeline.
+     */
     row_filter_columns?: readonly RowFilterColumnApi[] | null
     /** User-managed vendor API version override; null syncs on the source's pinned version */
     api_version?: string | null
