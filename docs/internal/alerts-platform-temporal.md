@@ -656,9 +656,8 @@ That day ended less than 24 hours ago, so a value of 24 or more serves no such c
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
 The check can then be served until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
-Do not add `event_property_filters` to `kinds` yet.
-A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
-Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
+A stored count belongs to the types of the properties its filter reads.
+After one of those types changes, the counts stored under the old type are no longer read, and a comparison builds new ones.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
 A served check is not compared.
