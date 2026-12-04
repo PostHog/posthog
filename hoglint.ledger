@@ -4606,7 +4606,6 @@ model-crossings	products.access_control.backend.models.role.Role	posthog.api.sci
 model-crossings	products.access_control.backend.models.role.Role	products.approvals.backend.models	instance-many(filter)	1
 model-crossings	products.access_control.backend.models.role.Role	products.approvals.backend.serializers	instance-many(filter)	1
 model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.api.scim.group	instance-many(filter)	1
-model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.api.scim.group	instance-many(select_related)	1
 model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.api.scim.group	write(update_or_create)	1
 model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.api.scim.user	instance-many(select_related)	1
 model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.api.scim.user	write(update_or_create)	1
