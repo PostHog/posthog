@@ -193,10 +193,16 @@ const sesDeliveriesNotToRecipientCounter = new Counter({
 
 const sesDeliveryProcessingTimeMs = new Histogram({
     name: 'cdp_email_ses_processing_time_ms',
-    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, for attributed non-test primary-recipient deliveries on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
+    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, for trusted-topic, signed-header attributed, non-test confirmed primary-recipient deliveries on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
     labelNames: ['source'],
     buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
+
+const isPrimaryRecipientDelivery = (rec: Extract<SesEventRecord, { eventType: 'Delivery' }>): boolean => {
+    const to = toHeaderAddresses(rec)
+    const recipients = rec.delivery.recipients ?? []
+    return to.size > 0 && recipients.length > 0 && reachesToRecipient(to, recipients)
+}
 
 // SES reports one Delivery per receiving server, so a send with cc or bcc set gets several, while email_sent counts
 // the send once. Without a To address or a recipient the copies can't be told apart, so the record counts.
@@ -730,8 +736,10 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     timestamp = rec.delivery.timestamp
                     const processingTimeMillis = rec.delivery.processingTimeMillis
                     if (
-                        typeof processingTimeMillis === 'number' &&
-                        Number.isFinite(processingTimeMillis) &&
+                        fromTrustedTopic &&
+                        parsedCode?.format === 'signed' &&
+                        isPrimaryRecipientDelivery(rec) &&
+                        processingTimeMillis !== undefined &&
                         processingTimeMillis >= 0
                     ) {
                         sesDeliveryProcessingTimeMs

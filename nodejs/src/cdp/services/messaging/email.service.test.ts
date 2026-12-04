@@ -5,6 +5,8 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 import { DateTime } from 'luxon'
 import { KafkaConsumer, Message, Metadata, TopicPartitionOffset } from 'node-rdkafka'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { AddressInfo } from 'node:net'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import { v5 as uuidv5 } from 'uuid'
@@ -88,9 +90,8 @@ import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { RecipientTokensService } from './recipient-tokens.service'
-import { SesTransport } from './ses-transport'
 
-async function metricValue(name: string, labels: Record<string, string>, metricName = name): Promise<number> {
+async function metricValue(name: string, labels: Record<string, string | number>, metricName = name): Promise<number> {
     const metric = await register.getSingleMetric(name)!.get()
     const values: { labels: Partial<Record<string, string | number>>; value: number; metricName?: string }[] =
         metric.values
@@ -987,20 +988,23 @@ describe('EmailService', () => {
         describe('accept-to-SES latency', () => {
             const name = 'cdp_email_accept_to_ses_ms'
 
-            const acceptToSesBucket = async (labels: Record<string, string>, le: number): Promise<number> => {
-                const metric = await register.getSingleMetric(name)?.get()
-                const values: {
-                    labels: Partial<Record<string, string | number>>
-                    value: number
-                    metricName?: string
-                }[] = metric?.values ?? []
-                const sample = values.find(
-                    (value) =>
-                        value.metricName === `${name}_bucket` &&
-                        value.labels.le === le &&
-                        Object.entries(labels).every(([key, labelValue]) => value.labels[key] === labelValue)
-                )
-                return sample?.value ?? 0
+            const startClockAdvancingSes = async (
+                onSend: () => void
+            ): Promise<{ endpoint: string; close: () => Promise<void> }> => {
+                const server = createServer((req, res) => {
+                    req.resume()
+                    req.on('end', () => {
+                        onSend()
+                        res.writeHead(200, { 'Content-Type': 'application/json' })
+                        res.end(JSON.stringify({ MessageId: 'ses-msg-latency' }))
+                    })
+                })
+                await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                const { port } = server.address() as AddressInfo
+                return {
+                    endpoint: `http://127.0.0.1:${port}`,
+                    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+                }
             }
 
             it.each([
@@ -1062,15 +1066,7 @@ describe('EmailService', () => {
                 ) => {
                     const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
                     pinDate(nowMs)
-                    const originalSend = SesTransport.prototype.send
-                    const sendSpy = jest.spyOn(SesTransport.prototype, 'send').mockImplementationOnce(async function (
-                        this: SesTransport,
-                        send
-                    ) {
-                        const outcome = await originalSend.call(this, send)
-                        jest.setSystemTime(nowMs + sesMs)
-                        return outcome
-                    })
+                    const timedSes = await startClockAdvancingSes(() => jest.setSystemTime(nowMs + sesMs))
                     try {
                         invocation.queue = 'email'
                         invocation.queueCreatedAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })
@@ -1085,10 +1081,11 @@ describe('EmailService', () => {
                         }
                         const countBefore = await metricValue(name, labels, `${name}_count`)
                         const sumBefore = await metricValue(name, labels, `${name}_sum`)
-                        const lowerBefore = await acceptToSesBucket(labels, lowerBucket)
-                        const matchBefore = await acceptToSesBucket(labels, matchingBucket)
+                        const lowerBefore = await metricValue(name, { ...labels, le: lowerBucket }, `${name}_bucket`)
+                        const matchBefore = await metricValue(name, { ...labels, le: matchingBucket }, `${name}_bucket`)
 
                         const activeService = createService({
+                            sesEndpoint: timedSes.endpoint,
                             sesOneAttemptTeams: oneAttemptTeams === 'match_team' ? `${invocation.teamId}` : '',
                         })
                         const result = await activeService.executeSendEmail(invocation)
@@ -1096,10 +1093,14 @@ describe('EmailService', () => {
                         expect(result.error).toBeUndefined()
                         expect(await metricValue(name, labels, `${name}_count`)).toBe(countBefore + 1)
                         expect(await metricValue(name, labels, `${name}_sum`)).toBe(sumBefore + queueMs + sesMs)
-                        expect(await acceptToSesBucket(labels, lowerBucket)).toBe(lowerBefore)
-                        expect(await acceptToSesBucket(labels, matchingBucket)).toBe(matchBefore + 1)
+                        expect(await metricValue(name, { ...labels, le: lowerBucket }, `${name}_bucket`)).toBe(
+                            lowerBefore
+                        )
+                        expect(await metricValue(name, { ...labels, le: matchingBucket }, `${name}_bucket`)).toBe(
+                            matchBefore + 1
+                        )
                     } finally {
-                        sendSpy.mockRestore()
+                        await timedSes.close()
                         jest.useRealTimers()
                     }
                 }

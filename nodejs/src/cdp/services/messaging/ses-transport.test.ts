@@ -134,7 +134,7 @@ describe('SesTransport', () => {
     }
 
     const sends = {
-        'an email': () => ({ email, oneAttempt: true }),
+        'an email': () => ({ email, mode: 'one_attempt' as const }),
         'an email with files': () => withFiles,
     }
     const sendKinds = Object.keys(sends) as (keyof typeof sends)[]
@@ -294,7 +294,7 @@ describe('SesTransport', () => {
                 transport = sesTransportFor({ endpoint: 'http://ses.never-answers.test' })
 
                 const outcome = await transport.send(
-                    kind === 'an email of a team off the list' ? { email, oneAttempt: false } : sends[kind]()
+                    kind === 'an email of a team off the list' ? { email, mode: 'pooled' } : sends[kind]()
                 )
 
                 expect({
@@ -427,7 +427,7 @@ describe('SesTransport', () => {
     )
 
     describe('an email of a team off the one-attempt list', () => {
-        const pooledSend = { email, oneAttempt: false }
+        const pooledSend = { email, mode: 'pooled' as const }
 
         it('sends each email on the same pooled connection', async () => {
             let answered = 0
@@ -565,8 +565,8 @@ describe('SesTransport', () => {
 
     describe('send duration client mode label', () => {
         it.each([
-            ['plain one-attempt send', { email, oneAttempt: true }, 'false', 'one_attempt'],
-            ['plain pooled send', { email, oneAttempt: false }, 'false', 'pooled'],
+            ['plain one-attempt send', { email, mode: 'one_attempt' as const }, 'false', 'one_attempt'],
+            ['plain pooled send', { email, mode: 'pooled' as const }, 'false', 'pooled'],
             ['attachment send', withFiles, 'true', 'one_attempt'],
         ] as const)('labels cdp_ses_send_duration_ms for a %s', async (_name, send, withFilesLabel, mode) => {
             const { endpoint } = await sesPeer('http', (_request, response) => answerAccepted(response, 'm-mode'))

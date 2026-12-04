@@ -741,6 +741,29 @@ describe('SesWebhookHandler', () => {
     })
 
     describe('SES delivery processing time metric', () => {
+        const allowedTopic = 'arn:aws:sns:us-east-1:123456789012:allowed-topic'
+        const trustedHandler = new SesWebhookHandler(signer, [allowedTopic])
+        const confirmedMail = {
+            ...baseMail,
+            destination: ['to@example.com'],
+            commonHeaders: { to: ['to@example.com'] },
+        }
+        const confirmedDelivery = (processingTimeMillis?: number) => ({
+            timestamp: '2025-10-03T12:03:00Z',
+            recipients: ['to@example.com'],
+            ...(processingTimeMillis !== undefined ? { processingTimeMillis } : {}),
+        })
+        const snsNotification = (record: object) => ({
+            Type: 'Notification',
+            MessageId: 'sns-msg-1',
+            TopicArn: allowedTopic,
+            Message: JSON.stringify(record),
+            Timestamp: '2025-10-03T12:10:00Z',
+            SignatureVersion: '1',
+            Signature: 'stubbed',
+            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem',
+        })
+
         const processingTimeMetric = async (
             source: 'transactional_api' | 'workflow'
         ): Promise<{ count: number; sum: number }> => {
@@ -756,22 +779,21 @@ describe('SesWebhookHandler', () => {
         }
 
         it.each([
-            ['transactional delivery', { ...baseMail.tags, ph_email_status: ['true'] }, 185, 'transactional_api'],
-            ['workflow delivery', baseMail.tags, 420, 'workflow'],
-            ['zero-millisecond delivery', { ...baseMail.tags, ph_email_status: ['true'] }, 0, 'transactional_api'],
+            ['transactional delivery', { ...confirmedMail.tags, ph_email_status: ['true'] }, 185, 'transactional_api'],
+            ['workflow delivery', confirmedMail.tags, 420, 'workflow'],
+            ['zero-millisecond delivery', { ...confirmedMail.tags, ph_email_status: ['true'] }, 0, 'transactional_api'],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, tags, processingTimeMillis, source) => {
                 const before = await processingTimeMetric(source)
-                const result = await handler.handleWebhook({
-                    body: [
-                        {
-                            eventType: 'Delivery',
-                            mail: { ...baseMail, tags },
-                            delivery: { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis },
-                        },
-                    ],
+                const result = await trustedHandler.handleWebhook({
+                    body: snsNotification({
+                        eventType: 'Delivery',
+                        mail: { ...confirmedMail, tags },
+                        delivery: confirmedDelivery(processingTimeMillis),
+                    }),
                     headers: {},
+                    verifySignature: false,
                 })
 
                 expect(result.status).toBe(200)
@@ -782,43 +804,80 @@ describe('SesWebhookHandler', () => {
         )
 
         it.each([
-            ['processingTimeMillis is absent', baseMail, { timestamp: '2025-10-03T12:03:00Z' }],
-            [
-                'processingTimeMillis is negative',
-                baseMail,
-                { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis: -5 },
-            ],
+            ['processingTimeMillis is absent', trustedHandler, true, confirmedMail, confirmedDelivery()],
+            ['processingTimeMillis is negative', trustedHandler, true, confirmedMail, confirmedDelivery(-5)],
             [
                 'the send is a test send',
+                trustedHandler,
+                true,
                 {
-                    ...baseMail,
+                    ...confirmedMail,
                     headers: [{ name: TRACKING_CODE_HEADER, value: signer.generate(baseInvocation, true) }],
-                    tags: { ...baseMail.tags, ph_email_status: ['true'] },
                 },
-                { timestamp: '2025-10-03T12:03:00Z', processingTimeMillis: 150 },
+                confirmedDelivery(150),
+            ],
+            [
+                'attribution fell back to the unsigned ph_id tag without the signed header',
+                trustedHandler,
+                true,
+                {
+                    ...confirmedMail,
+                    headers: [],
+                    tags: { ...confirmedMail.tags, ph_id: [signer.generateShort(baseInvocation)] },
+                },
+                confirmedDelivery(150),
             ],
             [
                 'the delivery reached only a cc recipient',
+                trustedHandler,
+                true,
                 {
-                    ...baseMail,
+                    ...confirmedMail,
+                    destination: ['to@example.com', 'cc@example.com'],
                     commonHeaders: { to: ['to@example.com'], cc: ['cc@example.com'] },
-                    tags: { ...baseMail.tags, ph_email_status: ['true'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
                 },
                 { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 150 },
             ],
-        ])('does not observe cdp_email_ses_processing_time_ms when %s', async (_desc, mail, delivery) => {
-            const transactionalBefore = await processingTimeMetric('transactional_api')
-            const workflowBefore = await processingTimeMetric('workflow')
+            [
+                'the notification omits the To header',
+                trustedHandler,
+                true,
+                { ...confirmedMail, commonHeaders: {} },
+                confirmedDelivery(150),
+            ],
+            [
+                'the handler has no SNS topic allowlist',
+                new SesWebhookHandler(signer, []),
+                true,
+                { ...confirmedMail, tags: { ...confirmedMail.tags, ph_email_status: ['true'] } },
+                confirmedDelivery(150),
+            ],
+            [
+                'the delivery arrives outside an SNS envelope',
+                trustedHandler,
+                false,
+                { ...confirmedMail, tags: { ...confirmedMail.tags, ph_email_status: ['true'] } },
+                confirmedDelivery(150),
+            ],
+        ])(
+            'does not observe cdp_email_ses_processing_time_ms when %s',
+            async (_desc, activeHandler, enveloped, mail, delivery) => {
+                const transactionalBefore = await processingTimeMetric('transactional_api')
+                const workflowBefore = await processingTimeMetric('workflow')
+                const record = { eventType: 'Delivery', mail, delivery }
 
-            const result = await handler.handleWebhook({
-                body: [{ eventType: 'Delivery', mail, delivery }],
-                headers: {},
-            })
+                const result = await activeHandler.handleWebhook({
+                    body: enveloped ? snsNotification(record) : [record],
+                    headers: {},
+                    verifySignature: false,
+                })
 
-            expect(result.status).toBe(200)
-            expect(await processingTimeMetric('transactional_api')).toEqual(transactionalBefore)
-            expect(await processingTimeMetric('workflow')).toEqual(workflowBefore)
-        })
+                expect(result.status).toBe(200)
+                expect(await processingTimeMetric('transactional_api')).toEqual(transactionalBefore)
+                expect(await processingTimeMetric('workflow')).toEqual(workflowBefore)
+            }
+        )
     })
 
     it('parses a raw Bounce event and surfaces permanent bounces for suppression', async () => {

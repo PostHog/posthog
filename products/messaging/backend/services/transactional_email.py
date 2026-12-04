@@ -182,7 +182,7 @@ STAGE_DURATION = Histogram(
 TransactionalEmailRoute = Literal["single", "batch"]
 DJANGO_OVERHEAD_DURATION = Histogram(
     "messaging_transactional_email_django_overhead_seconds",
-    "Time one transactional email send request spends inside Django excluding the CDP send client call "
+    "Time one transactional email send request spends inside the DRF view dispatch excluding the CDP send client call "
     "(which includes request JSON encoding and internal JWT minting, matching the cdp_call stage), "
     "recorded only for requests that call CDP, split by route (single or batch).",
     labelnames=["route"],
@@ -241,8 +241,8 @@ def _cdp_response_result(status_code: int) -> str:
 
 
 def _record_cdp_call_timing(route: TransactionalEmailRoute, seconds: float) -> None:
-    if (timing := _active_cdp_timing.get()) is not None:
-        _active_cdp_timing.set(_ActiveCdpTiming(route=route, cdp_seconds=timing.cdp_seconds + seconds))
+    if _active_cdp_timing.get() is not None:
+        _active_cdp_timing.set(_ActiveCdpTiming(route=route, cdp_seconds=seconds))
 
 
 def _observe_cdp_call(seconds: float) -> None:

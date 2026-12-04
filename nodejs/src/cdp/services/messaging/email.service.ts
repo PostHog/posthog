@@ -88,10 +88,12 @@ import {
 import {
     MessageHeader,
     SesEmail,
+    SesSend,
     SesSendOutcomeKind,
     SesSendOutcomeOf,
     SesThrottleErrorName,
     SesTransport,
+    sesClientMode,
 } from './ses-transport'
 
 const emailEngagementSettingReadFailuresTotal = new Counter({
@@ -146,7 +148,7 @@ const emailQueueToSendMs = new Histogram({
 
 const emailAcceptToSesMs = new Histogram({
     name: 'cdp_email_accept_to_ses_ms',
-    help: 'Milliseconds from the invocation acceptedAt timestamp (stamped when the transactional API builds the send; scheduled time for a scheduled send; queue due time for a workflow send) until AWS SES returns a message ID. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
+    help: 'Milliseconds from the invocation acceptedAt timestamp (falling back to queueCreatedAt when absent; scheduled time for a scheduled send; queue due time for a workflow send, including any retry waits) until AWS SES returns a message ID on the standard (non-sandbox) sender path. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
     labelNames: ['source', 'priority_class', 'with_files', 'mode'],
     buckets: [5, 10, 20, 35, 50, 75, 100, 150, 250, 500, 1_000, 2_500, 5_000, 10_000],
 })
@@ -1832,10 +1834,13 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const oneAttempt = Boolean(deadline) || this.sesOneAttemptTeams(result.invocation.teamId)
-        const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams, oneAttempt }
-        )
+        const send: SesSend = deadline
+            ? { email: sendEmailParams, files, deadline }
+            : {
+                  email: sendEmailParams,
+                  mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
+              }
+        const outcome = await this.sesTransport.send(send)
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {
             emailAcceptToSesMs
@@ -1843,7 +1848,7 @@ export class EmailService {
                     source: queueWait.source,
                     priority_class: priorityClass,
                     with_files: withFiles,
-                    mode: oneAttempt ? 'one_attempt' : 'pooled',
+                    mode: sesClientMode(send),
                 })
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
