@@ -70,6 +70,10 @@ describe('catalogSuggestedMetricsLogic', () => {
 
         expect(logic.values.visibleEntries.map((item) => item.name)).toEqual(['purchaseRevenue'])
 
+        metricsLogic.actions.setFilters({ search: 'customers' })
+
+        expect(logic.values.visibleEntries.map((item) => item.name)).toEqual(['purchaseRevenue'])
+
         metricsLogic.actions.setFilters({ status: 'proposed' })
 
         expect(logic.values.visibleEntries).toEqual([])

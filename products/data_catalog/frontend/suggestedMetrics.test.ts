@@ -42,6 +42,11 @@ describe('suggestedMetrics', () => {
             },
         ],
         [
+            'a camelCase name becomes words',
+            row({ name: 'purchaseRevenue', measure: null }),
+            { display_name: 'Purchase revenue', name: 'purchaseRevenue', description: '', sql: 'SELECT c' },
+        ],
+        [
             'a measure with no draft fills only the query',
             row({}),
             { display_name: '', name: '', description: '', sql: 'SELECT c' },

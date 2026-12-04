@@ -1,4 +1,5 @@
 import json
+import dataclasses
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -608,6 +609,21 @@ class TestMetricSuggestionAPI(APIBaseTest):
             for variant in entry["variants"]
         } == expected
 
+    def test_the_list_groups_the_definitions_of_one_name_and_puts_the_most_used_one_first(self) -> None:
+        self._store(
+            dataclasses.replace(_proposal("paid_revenue"), people=2, priority=5.0),
+            dataclasses.replace(_proposal("trialStarts"), people=4, priority=4.0),
+            dataclasses.replace(_proposal("paidRevenue"), people=9, priority=3.0),
+        )
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert [
+            (entry["name"], [variant["proposal"]["people"] for variant in entry["variants"]])
+            for entry in response.json()["results"]
+        ] == [("paidRevenue", [9, 2]), ("trialStarts", [4])]
+
     @parameterized.expand(
         [
             (
@@ -689,7 +705,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
 
-        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+        assert [entry["name"] for entry in response.json()["results"]] == (["paidRevenue"] if shown else [])
 
     @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
     def test_a_reused_draft_off_the_list_keeps_the_tables_of_its_new_sample(self, create_database: MagicMock) -> None:

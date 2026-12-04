@@ -23,13 +23,11 @@ import { DEFAULT_METRIC_CHECKS_FILTER, catalogMetricsLogic } from './catalogMetr
 const SUGGESTED_METRICS_SHOWN_EVENT = 'data catalog suggested metrics shown'
 const SUGGESTED_METRIC_VARIANTS_OPENED_EVENT = 'data catalog suggested metric variants opened'
 
-/** One variant of an entry. The first variant of each entry always has a row, and the others have one while the entry is open. */
 export interface SuggestedMetricRow extends ProposedMetricApi {
     key: string
     entryName: string
     /** 0 for the first variant, which is the most used one. */
     variantIndex: number
-    /** How many variants the entry has. */
     variants: number
 }
 
@@ -48,13 +46,15 @@ export interface SuggestedMetricsPage {
     pageSize: number
 }
 
-/** The sort of the table. The table sorts entries, so that each entry keeps its variants under it. */
+export type SuggestedSortColumn = 'usage' | 'complexity'
+
+/** The table sorts entries, so that each entry keeps its variants under it. */
 export interface SuggestedSort {
-    id: string
+    id: SuggestedSortColumn
     desc: boolean
 }
 
-const SORT_VALUES: Record<string, (entry: MetricSuggestionEntryApi) => number> = {
+const SORT_VALUES: Record<SuggestedSortColumn, (entry: MetricSuggestionEntryApi) => number> = {
     usage: (entry) => entry.variants[0].proposal.people,
     complexity: (entry) => entry.variants[0].proposal.complexity,
 }
@@ -77,10 +77,10 @@ function entryRows(entry: MetricSuggestionEntryApi, open: boolean): SuggestedMet
 
 function sortedEntries(entries: MetricSuggestionEntryApi[], sorting: SuggestedSort[]): MetricSuggestionEntryApi[] {
     const [sort] = sorting
-    const valueOf = sort ? SORT_VALUES[sort.id] : undefined
-    if (!sort || !valueOf) {
+    if (!sort) {
         return entries
     }
+    const valueOf = SORT_VALUES[sort.id]
     const sign = sort.desc ? -1 : 1
     return [...entries].sort((left, right) => sign * (valueOf(left) - valueOf(right)))
 }
@@ -226,6 +226,8 @@ export const catalogSuggestedMetricsLogic = kea<catalogSuggestedMetricsLogicType
                 return createFuse<MetricSuggestionEntryApi>(entries, {
                     keys: ['name', 'variants.proposal.description'],
                     threshold: 0.3,
+                    // A description can name the searched word far from its start.
+                    ignoreLocation: true,
                 })
                     .search(filters.search)
                     .map((result) => result.item)
@@ -272,19 +274,16 @@ export const catalogSuggestedMetricsLogic = kea<catalogSuggestedMetricsLogicType
                 if (visibleEntries.length > 0) {
                     return 'shown'
                 }
-                // When the search or a filter hides each suggestion, the list hides too, as the other lists do.
                 return entries.length === 0 ? 'empty' : 'hidden'
             },
         ],
     }),
     listeners(({ actions, values, cache }) => ({
         loadSuggestionsSuccess: () => actions.reportSuggestionsShown(),
-        // A change to the search or to a filter can bring hidden suggestions onto the page.
         setFilters: () => actions.reportSuggestionsShown(),
         setChecksFilter: () => actions.reportSuggestionsShown(),
         reportSuggestionsShown: () => {
-            // Each change to the search or a filter calls this too. One report for each visit keeps the count equal to
-            // the visits. A visit that shows no suggestion, because the search or a filter hides each one, gets no report.
+            // One report for each visit keeps the count equal to the visits that showed a suggestion.
             if (cache.shownReported || values.visibleEntries.length === 0) {
                 return
             }
