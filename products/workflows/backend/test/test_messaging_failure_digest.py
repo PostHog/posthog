@@ -239,7 +239,8 @@ class TestMessagingFailureDigest(BaseTest):
             ("its own project before the report", "own", True, False),
             ("its own project after the report", "own", False, False),
             ("the parent's project", "parent", True, True),
-            ("the project of a secondary environment", "secondary", True, False),
+            ("the project of a secondary environment before the report", "secondary", True, False),
+            ("the project of a secondary environment after the report", "secondary", False, False),
         ]
     )
     def test_muting_a_child_environments_own_project_in_the_settings_stops_its_email(

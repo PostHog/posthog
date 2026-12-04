@@ -297,6 +297,11 @@ describe('userLogic', () => {
                 () => userLogic.actions.updateMessagingFailuresForAllTeams([1, 2], false),
                 { '1': true, '2': true },
             ],
+            [
+                'unmuting every project',
+                () => userLogic.actions.updateMessagingFailuresForAllTeams([3, 4], true),
+                { '3': false, '4': false },
+            ],
         ])('%s sends only the changed failure mutes', async (_, toggle, changed) => {
             toggle()
             await expectLogic(userLogic).toFinishAllListeners()
