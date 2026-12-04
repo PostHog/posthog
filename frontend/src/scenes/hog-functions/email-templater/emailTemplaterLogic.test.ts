@@ -1118,6 +1118,23 @@ describe('emailTemplaterLogic', () => {
             )
         })
 
+        it('keeps an applied text-only template when a save reads the canvas after it', async () => {
+            editorListeners['design:loaded']()
+            await expectLogic(logic).toFinishAllListeners()
+            // The old editor reports a typed edit late, so the canvas changes unannounced.
+            editorDesign = DESIGN_EDITED
+            logic.actions.applyTemplate({
+                id: 'template-2',
+                name: 'Plain receipt',
+                content: { templating: 'liquid', email: { subject: 'Your receipt', text: 'Thanks for your order.' } },
+            } as MessageTemplate)
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            expect(onChange.mock.lastCall?.[0]).toEqual(
+                expect.objectContaining({ subject: 'Your receipt', text: 'Thanks for your order.', html: '' })
+            )
+        })
+
         it('reads the canvas again when an edit lands while a later save overtakes an earlier read', async () => {
             jest.useFakeTimers()
             const heldExports: (() => void)[] = []
