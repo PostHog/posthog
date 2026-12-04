@@ -55,6 +55,7 @@ rules:
           - '/common/utils/geoip.test.*'
           - '/common/utils/posthog.test.*'
           - '/common/utils/event-ingestion-restrictions/*.test.*'
+          - '/servers/analytics-ingestion.*'
       owners: team-ingestion
     - match:
           - '/schema-check/*.test.*'

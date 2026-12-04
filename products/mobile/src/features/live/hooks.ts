@@ -1,6 +1,7 @@
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { useIsFocused } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppState } from 'react-native'
 
 import {
     fetchLiveProject,
@@ -21,14 +22,20 @@ import { sessionGeneration } from '@/auth/tokens'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { type DataMode, useDataMode } from '@/demo/demoMode'
 import { LIVE_DEMO_READ_MS, liveDemo, liveDemoState } from '@/demo/live'
-import { useAppActive } from '@/features/handoff/useTaskRun'
 import { reportScopeError } from '@/features/views/useViewsAccess'
 import { useItemErrors } from '@/features/views/viewsCache'
+import { isRecord } from '@/lib/records'
 import { sleep } from '@/lib/sleep'
 import { useDelayedReconnecting } from '@/lib/useDelayedReconnecting'
-import { liveProjectState, liveUsersOnlineFromQuery, liveUsersOnlineFromStats } from '@/model/adapters/live'
+import {
+    liveActivity,
+    liveProjectState,
+    liveUsersOnlineFromQuery,
+    liveUsersOnlineFromStats,
+} from '@/model/adapters/live'
 import {
     EMPTY_LIVE_SNAPSHOT,
+    type LiveActivity,
     type LiveMobileMetrics,
     type LiveProjectState,
     type LiveSnapshot,
@@ -234,7 +241,7 @@ function usePoller<T>({ enabled, read, readKey, paused, intervalMs, slowdown, on
     screenActive: boolean
 } {
     const focused = useIsFocused()
-    const active = useAppActive()
+    const [active, setActive] = useState(() => AppState.currentState == null || AppState.currentState === 'active')
     const readRef = useRef(read)
     readRef.current = read
     const onEventRef = useRef(onEvent)
@@ -271,8 +278,20 @@ function usePoller<T>({ enabled, read, readKey, paused, intervalMs, slowdown, on
         if (paused === true) controller?.pause()
         if (paused === false) void controller?.resume()
     }, [controller, paused])
-    // The app state goes first, so a controller made in the background never reads before it knows.
-    useEffect(() => controller?.setForeground(active), [controller, active])
+    useEffect(() => {
+        const onAppStateChange = (next: string): void => {
+            // React can batch both transitions into one render. The poller needs each event to cancel the old read.
+            const state = next === 'active' || next === 'background' ? next : 'inactive'
+            controller?.setAppState(state)
+            setActive(state === 'active')
+        }
+        const subscription = AppState.addEventListener('change', onAppStateChange)
+        const current = AppState.currentState
+        if (current != null) {
+            onAppStateChange(current)
+        }
+        return () => subscription.remove()
+    }, [controller])
     useEffect(() => controller?.setVisible(focused), [controller, focused])
     return {
         state: appliedKey.current === readKey ? state : { ...INITIAL_STATE, paused: state.paused },
@@ -802,4 +821,46 @@ export function useLiveWorld(filterTestAccounts = false, filterReady = true): Li
         reading: !denied && poller.state.reading,
         retry,
     }
+}
+
+/** Mount only while the All audience comparison is open. Both series use the same minute boundaries. */
+export function useLiveComparison(filterTestAccounts: boolean, paused: boolean): LiveControllerState<LiveActivity[]> {
+    const mode = useDataMode()
+    const scope = useProjectScope()
+    const { trafficFilters } = useLivePreference()
+    const read = async (signal: AbortSignal): Promise<LiveReadResult<LiveActivity[]>> => {
+        const now = Date.now()
+        const window = liveWindow(now)
+        const results = await Promise.allSettled(
+            (['web', 'mobile'] as const).map(async (audience) => {
+                const source = sourceFor(mode, scope, audience, filterTestAccounts, trafficFilters)
+                if (!source) throw new Error('No Live data source')
+                const query = liveQuery('usersPageviews', {
+                    window,
+                    pathCleaning: false,
+                    webOnly: audience === 'web',
+                    mobileOnly: audience === 'mobile',
+                    filterTestAccounts,
+                    trafficFilters,
+                })
+                const answer = await source.run('usersPageviews', query, signal, now)
+                if (!isRecord(answer) || !Array.isArray(answer.results))
+                    throw new Error('Audience comparison is incomplete')
+                return liveActivity(answer, now)
+            })
+        )
+        const data = results.map((result) => {
+            if (result.status === 'rejected') throw result.reason
+            return result.value
+        })
+        return { data, complete: true }
+    }
+    return usePoller({
+        enabled: true,
+        paused,
+        read,
+        intervalMs: READ_INTERVAL_MS,
+        slowdown: READ_SLOWDOWN,
+        readKey: JSON.stringify([mode, scope?.host, scope?.projectId, filterTestAccounts, trafficFilters]),
+    }).state
 }

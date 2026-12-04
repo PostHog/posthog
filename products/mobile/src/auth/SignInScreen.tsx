@@ -39,6 +39,12 @@ export function SignInScreen(): ReactElement {
     const router = useRouter()
     const returnTo = signInReturnParam(useLocalSearchParams<{ next?: string }>().next)
     const insets = useScreenInsets()
+    const [viewportHeight, setViewportHeight] = useState(0)
+    const [mainHeight, setMainHeight] = useState(0)
+    const [legalHeight, setLegalHeight] = useState(0)
+    const bottomPadding = bottomOffset(insets, 38)
+    const freeHeight = viewportHeight - insets.top - bottomPadding - mainHeight
+    const topPadding = Math.max(24, Math.min(freeHeight / 2, freeHeight - legalHeight))
     const signIn = useAuthStore((state) => state.signIn)
     const signedOutReason = useAuthStore((state) => state.signedOutReason)
     const setDemo = useDemoMode((state) => state.setEnabled)
@@ -121,13 +127,14 @@ export function SignInScreen(): ReactElement {
             style={styles.screen}
             contentContainerStyle={[
                 styles.content,
-                { paddingTop: insets.top, paddingBottom: bottomOffset(insets, 38) },
+                { paddingTop: insets.top + topPadding, paddingBottom: bottomPadding },
             ]}
+            onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
             keyboardShouldPersistTaps="handled"
             automaticallyAdjustKeyboardInsets
             testID="sign-in-screen"
         >
-            <View style={styles.main}>
+            <View style={styles.main} onLayout={(event) => setMainHeight(event.nativeEvent.layout.height)}>
                 <EnvironmentRibbon host={formHost} style={styles.ribbon} />
                 <View style={styles.brand}>
                     <PostHogLogo height={28} />
@@ -243,7 +250,7 @@ export function SignInScreen(): ReactElement {
                     </Pressable44>
                 ) : null}
             </View>
-            <View style={styles.legal}>
+            <View style={styles.legal} onLayout={(event) => setLegalHeight(event.nativeEvent.layout.height)}>
                 <Pressable44
                     onPress={() => openLegalLink('privacy', PRIVACY_POLICY_URL, 'sign_in')}
                     accessibilityRole="link"
@@ -280,12 +287,9 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: layout.detailGutter,
     },
     main: {
-        flexGrow: 1,
         width: '100%',
         maxWidth: 600,
         alignSelf: 'center',
-        justifyContent: 'center',
-        paddingVertical: 24,
     },
     ribbon: {
         alignSelf: 'center',
@@ -438,7 +442,8 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.ink,
     },
     legal: {
-        marginTop: 12,
+        marginTop: 'auto',
+        paddingTop: 12,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',

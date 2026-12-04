@@ -11,7 +11,7 @@ import { RunKind } from './message'
 export type Run = {
     kind: RunKind
     invocation: CyclotronJobInvocationHogFlow
-    claim?: { fingerprint: string; reply?: Record<string, unknown> }
+    claim?: { fingerprint: string; alsoMatches?: string[]; reply?: Record<string, unknown> }
 }
 
 export type Claim = { runId: string; fingerprint: string }
@@ -34,6 +34,7 @@ const intakeRunOf = (run: Run): IntakeRun => ({
     kind: run.kind,
     invocation: run.invocation,
     fingerprint: run.claim?.fingerprint,
+    alsoMatches: run.claim?.alsoMatches,
     reply: run.claim?.reply,
 })
 

@@ -15,6 +15,8 @@ export type BarOptions = z.infer<typeof barOptionsSchema>
 export const barSpec: VizSpec<BarOptions> = {
     type: 'bar',
     label: 'Bar chart',
+    section: 'Time series',
+    icon: 'bar',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
     optionsSchema: barOptionsSchema,
 }

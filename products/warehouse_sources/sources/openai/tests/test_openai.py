@@ -288,6 +288,12 @@ class TestProjectFanOut:
                 "/v1/fine_tuning/jobs/{parent_id}/checkpoints",
                 "fine_tuning_job_id",
             ),
+            (
+                "vector_store_files",
+                "/v1/vector_stores",
+                "/v1/vector_stores/{parent_id}/files",
+                "vector_store_id",
+            ),
         ]
     )
     def test_child_rows_carry_their_parent_id(
@@ -335,6 +341,8 @@ class TestPlatformTables:
             ("chat_completions", "/v1/chat/completions", "100", None),
             ("fine_tuning_jobs", "/v1/fine_tuning/jobs", "100", None),
             ("vector_stores", "/v1/vector_stores", "100", "assistants=v2"),
+            ("files", "/v1/files", "100", None),
+            ("agent_sessions", "/v1/agents/sessions", "100", "agents=v1"),
         ]
     )
     def test_platform_tables_authenticate_with_the_project_key(
@@ -495,6 +503,10 @@ class TestToolCallUsageGroupBy:
         [
             ("usage_web_search_calls", ["project_id", "user_id", "api_key_id", "model", "context_level"]),
             ("usage_file_search_calls", ["project_id", "user_id", "api_key_id", "vector_store_id"]),
+            (
+                "usage_decisions",
+                ["project_id", "user_id", "api_key_id", "model", "batch", "service_tier", "api_source"],
+            ),
         ]
     )
     def test_group_by_matches_supported_dimensions(self, endpoint: str, expected: list[str]) -> None:
