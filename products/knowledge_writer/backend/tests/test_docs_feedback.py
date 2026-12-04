@@ -211,12 +211,24 @@ def test_a_transient_failure_raises_so_temporal_retries_the_run(
 
 
 @pytest.mark.django_db
-def test_the_scout_command_creates_the_scout_once_with_the_finding_schema_and_no_write_scopes(team, writer_env) -> None:
-    with patch(KNOWLEDGE_WRITER_ENABLED, return_value=True):
+def test_the_scout_command_creates_the_scout_once_paused_with_the_finding_schema_and_read_only_tools(
+    team, writer_env
+) -> None:
+    with (
+        patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
+        patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda flag, *args, **kwargs: flag == "scouts-tool-access"
+        ),
+    ):
         call_command("knowledge_writer_docs_feedback_scout", stdout=StringIO())
         call_command("knowledge_writer_docs_feedback_scout", stdout=StringIO())
     scouts = signals_facade.scouts_for_source(team.id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, tag=SCOUT_TAG)
     assert len(scouts) == 1
     config = SignalScoutConfig.objects.get(id=scouts[0].config_id)
-    assert (config.structured_output_schema, config.write_scopes) == (findings_schema(), [])
+    assert (config.structured_output_schema, config.allowed_mcp_tools, config.write_scopes, config.enabled) == (
+        findings_schema(),
+        ["execute-sql"],
+        [],
+        False,
+    )
     assert config.output_destinations == {"inbox": False}

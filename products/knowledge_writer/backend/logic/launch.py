@@ -18,6 +18,7 @@ from products.tasks.backend.facade.contracts import TaskRunInputFile
 
 from ..adapters.registry import REGISTRY
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsRequestSource
 from ..settings import WriterSettings, docs_source_for
 from ..task_profiles import WRITER
 from . import docs_pages
@@ -61,6 +62,7 @@ RUN_INPUT_TTL_DAYS = "30"
 CHECK_SCRIPT_ATTACHMENT_NAME = "check-writer-change.py"
 WRITER_GITHUB_TOKEN_SCOPE = "read"
 HEAD_BRANCH_PREFIX = "knowledge-writer/"
+DOCS_FEEDBACK_HEAD_BRANCH_PREFIX = f"{HEAD_BRANCH_PREFIX}docs-feedback-"
 JOINED_PULL_REQUEST_INSTRUCTION = (
     "The pages you start from are those of an open docs pull request for earlier source changes, "
     "and your change joins that pull request. Where its pages list versions or exceptions, "
@@ -233,6 +235,14 @@ def replace_entry_with(value: object) -> Callable[[object], tuple[object, None]]
     return lambda _current: (value, None)
 
 
+def head_branch_prefix_for(source: DocsRequestSource) -> str:
+    return DOCS_FEEDBACK_HEAD_BRANCH_PREFIX if source == DocsRequestSource.DOCS_FEEDBACK else HEAD_BRANCH_PREFIX
+
+
+def is_docs_feedback_head_branch(head_branch: str) -> bool:
+    return head_branch.startswith(DOCS_FEEDBACK_HEAD_BRANCH_PREFIX)
+
+
 def start_writer(
     request: DocsRequest,
     routing: PageRouting,
@@ -263,7 +273,7 @@ def start_writer(
         SOURCE_CHANGE_STATE_KEY: source_change_json.dump_python(source_change_of(request), mode="json"),
         HEAD_BRANCH_STATE_KEY: joined_pull_request.head_branch
         if joined_pull_request is not None
-        else f"{HEAD_BRANCH_PREFIX}{secrets.token_hex(6)}",
+        else f"{head_branch_prefix_for(request.source)}{secrets.token_hex(6)}",
         BASE_SHA_STATE_KEY: base_sha,
         ROUTED_PAGE_KEYS_STATE_KEY: sorted(routed_page_keys_of(routing, docs_url_path)),
         JOINED_PULL_REQUEST_STATE_KEY: pull_request_json.dump_python(joined_pull_request, mode="json")

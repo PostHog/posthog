@@ -324,6 +324,7 @@ def page_claim_of(
         open_pull_requests,
         docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
         [routed_launch.queued.request.source_url],
+        is_docs_feedback(routed_launch.queued.request),
     )
 
 

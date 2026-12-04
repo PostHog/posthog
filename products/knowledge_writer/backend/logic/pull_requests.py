@@ -45,7 +45,7 @@ from .docs_pages import (
     is_editable_base_mode,
 )
 from .grounding import GROUNDING_NOT_RUN, MAX_GROUNDED_LINES, GroundingResult, ground_draft
-from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
+from .launch import HEAD_BRANCH_PREFIX, is_docs_feedback_head_branch, replace_entry_with
 from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
@@ -613,6 +613,7 @@ def open_pull_request_page_claim(
     open_pull_requests: Sequence[OpenDocsPullRequest],
     docs_folders: tuple[str, ...],
     source_urls: list[str],
+    is_docs_feedback: bool,
 ) -> PageClaim:
     overlapping = [
         listed
@@ -621,7 +622,7 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls):
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls, is_docs_feedback):
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
     if len(stackable_overlapping) == 1 and not stackable_overlapping[0].has_unlisted_paths:
@@ -629,8 +630,15 @@ def open_pull_request_page_claim(
     return FREE_PAGES
 
 
-def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str]) -> bool:
-    return not listed.is_approved and not listed.has_unlisted_paths and has_room_to_join(listed.body, source_urls)
+def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str], is_docs_feedback: bool) -> bool:
+    if listed.writer_pull_request is None:
+        return False
+    return (
+        not listed.is_approved
+        and not listed.has_unlisted_paths
+        and has_room_to_join(listed.body, source_urls)
+        and is_docs_feedback_head_branch(listed.writer_pull_request.head_branch) == is_docs_feedback
+    )
 
 
 def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:
@@ -955,18 +963,24 @@ def publish_change(
     if publication.refusal is not None:
         refuse_draft(draft, publication.refusal)
         return None
+    routed_keys = routed_page_keys(task_id, team_id)
     flags = DraftFlags(
         grounding=(
             GROUNDING_NOT_RUN
             if is_docs_feedback
             else ground_draft(source_github_by_change(team_id, requests, writer.docs_repository), changed_files)
         ),
-        extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(task_id, team_id)),
+        extra_pages=extra_pages(changed_files, docs_folders, routed_keys),
         companion_flags=publication.flags,
         rules_flags=publication.rules_flags,
         unrun_enforcers=change.unrun_enforcers,
     )
     draft = replace(draft, flags=flags)
+    if is_docs_feedback and (
+        flags.rules_flags or changes_more_than_routed_pages(changed_files, docs_folders, routed_keys)
+    ):
+        refuse_draft(draft, "docs_feedback_beyond_its_page")
+        return None
     store_draft_content(draft)
     is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
     if is_opening_pull_requests is None:
@@ -1319,6 +1333,16 @@ def is_absent_or_directory(entry: BaseEntry | None) -> bool:
 
 def head_texts(change: WriterChange) -> dict[str, str | None]:
     return {path: decoded_text(content) for path, content in change.written.items()}
+
+
+def changes_more_than_routed_pages(
+    changed_files: list[dict], docs_folders: tuple[str, ...], routed_keys: frozenset[str]
+) -> bool:
+    return any(
+        changed_file.get("status") != "modified"
+        or docs_folder_page_key(changed_file["filename"], docs_folders) not in routed_keys
+        for changed_file in changed_files
+    )
 
 
 def refuse_draft(draft: DraftAttempt, refusal: str) -> None:

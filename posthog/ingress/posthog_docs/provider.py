@@ -2,7 +2,7 @@
 
 import base64
 import binascii
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from django.conf import settings
@@ -30,6 +30,10 @@ def _signing_keys() -> list[bytes]:
     return [key for key in decoded_keys if key]
 
 
+def _key_getter(key: bytes) -> Callable[[], bytes]:
+    return lambda: key
+
+
 class AnySigningKeyScheme:
     """Accepts a ping signed with any key of `DOCS_REPORT_WEBHOOK_SECRET` ("<new>,<old>"), so the key can rotate."""
 
@@ -37,7 +41,7 @@ class AnySigningKeyScheme:
         keys = _signing_keys()
         if not keys:
             return [standard_webhooks_scheme(lambda: None)]
-        return [standard_webhooks_scheme(lambda key=key: key) for key in keys]
+        return [standard_webhooks_scheme(_key_getter(key)) for key in keys]
 
     def rejects_headers(self, headers: Mapping[str, str]) -> bool:
         return all(scheme.rejects_headers(headers) for scheme in self._schemes())
