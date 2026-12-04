@@ -10,6 +10,12 @@ import structlog
 
 from posthog.slack.formatting import escape_slack_mrkdwn
 
+from products.slack_app.backend.logic.shared_channels import (
+    SHARED_CHANNELS_TURNED_OFF_MESSAGE,
+    SharedChannelAccess,
+    shared_channel_access,
+)
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
 
 logger = structlog.get_logger(__name__)
@@ -86,7 +92,7 @@ def start_fork(payload: dict[str, Any], *, target_channel: str | None = None) ->
 
     from products.mcp_store.backend.facade.api import has_slack_mcp_connected
     from products.slack_app.backend.analytics import capture_slack_event
-    from products.slack_app.backend.api import SLACK_INTEGRATION_KIND, _channel_is_approved, _start_mention_workflow
+    from products.slack_app.backend.api import SLACK_INTEGRATION_KIND, _start_mention_workflow
     from products.slack_app.backend.facade.constants import PUBLIC_CHANNEL_CONVERSATION_TYPES
     from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled
     from products.slack_app.backend.logic.feature_tips.features import SlackFeature
@@ -144,9 +150,8 @@ def start_fork(payload: dict[str, Any], *, target_channel: str | None = None) ->
         "response_url": response_url,
     }
     if probe is None or not is_slack_app_forking_enabled(probe):
-        # Outside the rollout the menu is inert rather than apologetic, so a
-        # workspace that never opted in does not learn the feature exists.
-        logger.info("slack_app_fork_refused", reason="flag_off", slack_team_id=slack_team_id)
+        # Only a menu posted before the install lost its scopes gets here, so it stays inert rather than apologetic.
+        logger.info("slack_app_fork_refused", reason="missing_scopes", slack_team_id=slack_team_id)
         return
 
     # The fork runs as whoever clicked, against a project *they* can reach, never
@@ -186,11 +191,19 @@ def start_fork(payload: dict[str, Any], *, target_channel: str | None = None) ->
     # writes gated. Refuse rather than fork-and-discover-later, and carry the flag
     # onto the run so the destination inherits the source's posture.
     is_ext_shared = channel_is_ext_shared(slack, source_channel)
-    if is_ext_shared and not _channel_is_approved(slack_team_id, source_channel):
-        _refuse(integration, "ext_shared_unapproved", slack_user_id=slack_user_id, destination=destination)
+    access = shared_channel_access(integration, source_channel) if is_ext_shared else SharedChannelAccess.ALLOWED
+    if access != SharedChannelAccess.ALLOWED:
+        _refuse(
+            integration,
+            "ext_shared_turned_off" if access == SharedChannelAccess.TURNED_OFF else "ext_shared_unapproved",
+            slack_user_id=slack_user_id,
+            destination=destination,
+        )
         _ephemeral(
             slack,
-            "This is a Slack Connect channel that hasn't been approved for PostHog yet. "
+            SHARED_CHANNELS_TURNED_OFF_MESSAGE
+            if access == SharedChannelAccess.TURNED_OFF
+            else "This is a Slack Connect channel that hasn't been approved for PostHog yet. "
             "`@PostHog` in the channel to approve it first, then fork.",
             **reply_to,
         )
@@ -424,18 +437,16 @@ def _fork_title(root: dict[str, Any]) -> str:
     bare mention: better an unhelpful title than an empty one.
     """
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415 — products import, deferred like the rest
-        extract_message_text,
         labeled_mentions_to_display_names,
+        slack_links_to_labels,
     )
 
-    try:
-        text = extract_message_text(root)
-    except Exception:
-        text = (root.get("text") or "").strip()
+    text = slack_message_to_text(root)
     # A thread that opens with "@PostHog do X" is named after the ask, not the tag. The
     # seed message would otherwise repeat the mention as a chip in front of the title.
     lines = (_LEADING_MENTIONS.sub("", line).strip() for line in text.splitlines())
-    first_line = next((labeled_mentions_to_display_names(line) for line in lines if line), "")
+    # A link token is mostly URL, so truncating it would cut the readable label off the title.
+    first_line = next((slack_links_to_labels(labeled_mentions_to_display_names(line)) for line in lines if line), "")
     if not first_line:
         return "Slack thread"
     return first_line if len(first_line) <= _TITLE_LIMIT else first_line[: _TITLE_LIMIT - 1].rstrip() + "…"

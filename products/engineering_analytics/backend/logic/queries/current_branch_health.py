@@ -7,6 +7,7 @@ from products.engineering_analytics.backend.logic.queries._curated import Curate
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     LATEST_COMPLETED_RUN_FAILED,
     UNPAGED_SCAN_LIMIT,
+    default_branch_predicate,
 )
 
 _FAILING_NAME_LIMIT = 20
@@ -17,7 +18,7 @@ _SELECT = f"""
         countIf(status = 'completed') AS completed_count,
         {LATEST_COMPLETED_RUN_FAILED} AS latest_failed
     FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {{date_from}} AND head_branch = {{branch}}
+    WHERE run_started_at >= {{date_from}} AND {default_branch_predicate("{branch}")}
     GROUP BY workflow_name
     LIMIT {UNPAGED_SCAN_LIMIT}
 """

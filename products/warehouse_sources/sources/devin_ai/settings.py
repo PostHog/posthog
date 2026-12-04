@@ -93,6 +93,26 @@ DEVIN_AI_ENDPOINTS: dict[str, DevinAIEndpointConfig] = {
         path="/v3/organizations/{org_id}/knowledge/notes",
         primary_keys=["note_id"],
     ),
+    # The folder tree of the knowledge notes. One unpaginated response holds the whole tree, and folders
+    # carry no created_at.
+    "knowledge_folders": DevinAIEndpointConfig(
+        name="knowledge_folders",
+        path="/v3/organizations/{org_id}/knowledge/folders",
+        partition_key=None,
+        primary_keys=["folder_id"],
+        data_selector="folders",
+        paginated=False,
+    ),
+    # Repositories the org can run sessions against, with their indexing status. A provider's repo id is
+    # only unique within its git connection, so the connection scopes the key. No created_at, and the
+    # listing caps `first` at 100.
+    "repositories": DevinAIEndpointConfig(
+        name="repositories",
+        path="/v3/organizations/{org_id}/repositories",
+        partition_key=None,
+        primary_keys=["git_connection_id", "provider_repository_id"],
+        page_size=100,
+    ),
     # Event-driven workflows that start Devin sessions; they replace the deprecated schedules endpoints.
     # The listing has no server-side time filter, so full refresh only.
     "automations": DevinAIEndpointConfig(

@@ -116,7 +116,9 @@ Saved SQL insight tables keep column headers visible while scrolling through row
 
 **Fix errors with AI** keeps its pending state and suggestion in the SQL tab that requested the fix. Other open tabs keep their own queries and can request independent fixes.
 
-The data warehouse sidebar lets you rename saved views. The dialog lists references from data model lineage. Renaming does not update SQL references in saved views, materialized views, endpoints, insights, dashboards, notebooks, or external systems.
+Renaming an authored model rewrites the models that read it in the same change. `POST /api/projects/{project_id}/warehouse_saved_queries/{id}/rename_plan/` with the new `name` lists each of them with its SQL before and after, any that cannot be rewritten, and a `plan_token`. `POST .../rename/` with the same `name` and `plan_token` applies it. The rename returns 409 when those models changed after the plan was made, 400 when any of them is blocked, and 403 unless you can edit all of them. Saved joins that name the model are renamed with it. A plain PATCH of `name` works only for a model that no other model reads and no saved join names. Only the references change, so no model is rebuilt. Each rewritten model's `updated_at` moves and its activity log names the rename that changed its query, while its `query_updated_at` stays put because its result is the same. Endpoints, insights, dashboards, notebooks, raw Trino views and external systems are not rewritten.
+
+The data warehouse sidebar lets you rename saved views. When other models read the view or saved joins name it, the dialog fetches the rename plan and shows each model's SQL before and after, any model that blocks the rename and the joins that move. Confirming sends the plan's token to `rename`. A view nothing reads is renamed in one step.
 
 Saved-query lineage endpoints return only neighboring saved views and warehouse tables the caller can read. PostHog system tables remain visible, denied nodes do not stop the walk, and dependency counts use the same filtered neighbors.
 
@@ -229,6 +231,8 @@ On authenticated dashboards in view mode, right-clicking a chart result opens a 
 
 BI worksheet menus and the left-click **Explore this result** dialog offer **Filter dashboard by this result** for current-period dimension values. The dialog offers **Remove filter** when that result is already selected, and disables filtering for unsupported results. The selection filters other BI worksheets using the same table and connection, combining with their existing conditions before aggregation. The source worksheet retains its full results. Each insight card header shows its filter status beside the title, before the menu; the status stays visible when the title is truncated. Cards unaffected by the active BI filter dim to 30% opacity; the source and matching worksheets remain fully visible. Clearing the filter restores all cards. The BI selection appears beside the existing dashboard filters and unsaved-filter controls. Click it to see the source worksheet and affected count, or use **Clear BI filters** or **Remove filter** to restore the saved results. Selections persist in the dashboard URL without changing saved insights, including when dashboard dates or variables change. Changing the source worksheet's table, dimensions, comparison period, or Top N configuration clears the selection. Product analytics, raw SQL visualizations, query snapshots, public shares, embeds, exports, and layout editing do not participate. Grand totals, previous-period results, and Top N **Other** remain available for exploration only.
 
+Product analytics result menus also offer **Filter dashboard by this result**. The selected people, groups, or sessions filter compatible event-based insights while the source keeps its full results. Existing insight and dashboard conditions still apply. The **Insight** control beside dashboard filters shows the selection, source, and affected count; **Clear insight filter** or **Remove filter** restores the original view. Choosing another result replaces the selection, and BI and insight selections replace each other. The URL preserves the selection across reloads without saving dashboard settings or creating a cohort. SQL, BI worksheets, warehouse identities, funnels aggregated by a custom HogQL expression, synthetic **Other** breakdowns, and tiles that ignore dashboard filters do not participate. Public shares, embeds, exports, and layout editing remain unchanged.
+
 **Compare previous period** turns date comparison on or off in one click. The adjacent comparison picker still supports custom offsets. Select a bounded date range before enabling comparison.
 
 Choose **Add calculated field** in the data pane or the plus button on Rows or Columns. Nothing is added until **Add field** is clicked; Cancel or the close button discards the draft. A shelf's plus button places the saved field on that shelf. Select a row-level dimension or an aggregate measure, then enter a name and a plain HogQL expression using fields from the selected table. Dimensions can use expressions such as `coalesce(properties.plan, 'Unknown')`; measures can use `sum(revenue) / nullIf(count(DISTINCT user_id), 0)`.
@@ -282,11 +286,6 @@ This read-only check does not start or wait for materialization jobs.
 
 ## Apple Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-apple-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `campaigns` and `campaign_report` to include Apple Ads in Marketing analytics.
 Sync `ad_groups` and `ad_group_report` to enable the ad group breakdown.
 Apple Ads does not provide an ad-level report through this connector.
@@ -296,11 +295,6 @@ Spend uses the currency in Apple's `localSpend` object and the reporting date to
 Apple does not report conversion revenue through these reports, so reported conversion value is zero.
 
 ## OpenAI Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-openai-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `campaigns` and `campaign_insights` to include OpenAI Ads campaign delivery in Marketing analytics.
 Spend is already in major currency units; the importer adds `currency_code` from the account metadata so reports can convert spend at each bucket date.
@@ -324,11 +318,6 @@ Query execution errors still appear on the affected dashboard tile or table.
 
 ## Amazon Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-amazon-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `sp_campaigns` and `sp_campaign_reports` to include Sponsored Products campaigns in Marketing analytics.
 Spend uses `cost`, with currency conversion at each report date using `campaign_budget_currency_code`.
 Reported conversions and revenue use the 14-day purchase and sales metrics; the other attribution windows are not added to these totals.
@@ -337,11 +326,6 @@ Sponsored Brands, Sponsored Display, ad groups, and individual ads are not inclu
 Monetary tiles require the report date and currency columns; reports without currency can still supply impressions and clicks.
 
 ## Rokt Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-rokt-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `CampaignPerformance` to include Rokt Ads in Marketing analytics.
 The report provides campaign identity and daily metrics in one table, so the integration aggregates it without joining the report to itself.

@@ -8,7 +8,7 @@ import { useRichContentEditor } from 'lib/components/RichContentEditor'
 import { cn } from 'lib/utils/css-classes'
 
 import { isRenderableRichContent } from './isRenderableRichContent'
-import { SUPPORT_PREVIEW_EXTENSIONS } from './SupportEditor'
+import { SUPPORT_PREVIEW_EXTENSIONS } from './supportEditorExtensions'
 import { SupportMarkdown } from './SupportMarkdown'
 import { useImageLightbox } from './useImageLightbox'
 

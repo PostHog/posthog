@@ -12,6 +12,7 @@ from django.utils import timezone as django_timezone
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from temporalio.exceptions import CancelledError
 
 from posthog.schema import BaseMathType, DateRange, EventsNode, HogQLQueryModifiers, TrendsQuery
 
@@ -1664,6 +1665,7 @@ class TestParseTtlSchedule(SimpleTestCase):
             ("negative_empty_ttl", {"empty_result_ttl_seconds": -60}),
             ("zero_max_age", {"empty_result_max_age_seconds": 0}),
             ("negative_max_age", {"empty_result_max_age_seconds": -60}),
+            ("zero_source_change_max_age", {"source_change_max_age_seconds": 0}),
             ("zero_jitter", {"default_ttl_jitter_seconds": 0}),
             ("negative_jitter", {"default_ttl_jitter_seconds": -60}),
         ]
@@ -2318,6 +2320,65 @@ class TestComputationExecutorExecute(BaseTest):
 
     @parameterized.expand(
         [
+            ("source_changed_after_the_build", timedelta(hours=1), 1, True, 1, False),
+            ("source_changed_before_the_build", timedelta(hours=-1), 1, True, 0, False),
+            ("window_older_than_the_max_age", timedelta(hours=1), 10, True, 0, False),
+            ("check_only_reader_within_grace", timedelta(hours=1), 1, False, 0, True),
+        ]
+    )
+    def test_source_change_ends_freshness_of_earlier_jobs(
+        self,
+        _name: str,
+        changed_after_build: timedelta,
+        window_age_days: int,
+        run_inserts: bool,
+        expected_inserts: int,
+        expected_stale: bool,
+    ) -> None:
+        query_info, query_hash = self._make_query_info()
+
+        now = django_timezone.now()
+        window_end = datetime(now.year, now.month, now.day, tzinfo=UTC) - timedelta(days=window_age_days)
+        window_start = window_end - timedelta(days=1)
+        created_at = now - timedelta(hours=2)
+
+        job = PreaggregationJob.objects.create(
+            team=self.team,
+            query_hash=query_hash,
+            time_range_start=window_start,
+            time_range_end=window_end,
+            status=PreaggregationJob.Status.READY,
+            expires_at=now + timedelta(days=5),
+        )
+        PreaggregationJob.objects.filter(id=job.id).update(created_at=created_at)
+
+        schedule = TtlSchedule(
+            rules=[],
+            default_ttl_seconds=5 * 24 * 60 * 60,
+            source_changed_at=created_at + changed_after_build,
+            source_change_max_age_seconds=3 * 24 * 60 * 60,
+        )
+        insert_count = [0]
+
+        result = LazyComputationExecutor(
+            ttl_schedule=schedule,
+            run_inserts=run_inserts,
+            stale_while_revalidate_seconds=None if run_inserts else 6 * 60 * 60,
+        ).execute(
+            team=self.team,
+            query_info=query_info,
+            start=window_start,
+            end=window_end,
+            run_insert=lambda t, j: insert_count.__setitem__(0, insert_count[0] + 1),
+        )
+
+        assert result.ready is True
+        assert insert_count[0] == expected_inserts
+        assert result.stale is expected_stale
+        assert (job.id in result.job_ids) is (expected_inserts == 0)
+
+    @parameterized.expand(
+        [
             ("default_policy", False, None, True),
             ("invalidated", True, None, False),
             ("invalidated_with_grace", True, 6 * 60 * 60, False),
@@ -2721,6 +2782,7 @@ class TestComputationExecutorExecute(BaseTest):
         )
 
         assert result.ready is False
+        assert result.wait_timed_out
         assert any("Timeout" in e for e in result.errors)
 
     def test_does_not_create_duplicate_for_pending_range(self):
@@ -2864,6 +2926,29 @@ class TestComputationExecutorExecute(BaseTest):
         assert insert_count[0] == 1
         assert len(result.errors) == 1
         assert result.job_ids == []
+
+    def test_cancelled_activity_propagates_and_fails_the_job(self):
+        query_info, query_hash = self._make_query_info()
+        insert_count = [0]
+
+        def cancelled(team, job):
+            insert_count[0] += 1
+            raise CancelledError("Cancelled")
+
+        executor = LazyComputationExecutor(max_retries=3)
+        with pytest.raises(CancelledError):
+            executor.execute(
+                team=self.team,
+                query_info=query_info,
+                start=datetime(2024, 1, 1, tzinfo=UTC),
+                end=datetime(2024, 1, 2, tzinfo=UTC),
+                run_insert=cancelled,
+            )
+
+        assert insert_count[0] == 1
+        assert list(PreaggregationJob.objects.filter(query_hash=query_hash).values_list("status", flat=True)) == [
+            PreaggregationJob.Status.FAILED
+        ]
 
     def test_non_retryable_error_does_not_block_future_queries(self):
         query_info, query_hash = self._make_query_info()
@@ -3606,6 +3691,7 @@ _INSERT_LOAD_BALANCING_CASES = [
     (LazyComputationTable.WEB_VITALS_PATHS_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_STATS_FRUSTRATION_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_GOALS_PREAGGREGATED, "in_order"),
+    (LazyComputationTable.SERIES_VALUES_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_SESSIONS_DIMENSIONAL_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_STATS_DIMENSIONAL_PREAGGREGATED, None),
     (LazyComputationTable.WEB_BOUNCES_DIMENSIONAL_PREAGGREGATED, None),
@@ -3741,6 +3827,21 @@ class TestInsertSettingsAppliedToInserts(BaseTest):
         assert insert_calls[0].kwargs["settings"].items() >= expected_overrides.items()
         # The coverage landed in this call, so quorum-skipping callers must not read it yet.
         assert result.freshly_built is True
+
+    def test_an_insert_gets_only_the_time_left_until_the_deadline(self):
+        with patch(
+            "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
+        ) as mock_execute:
+            ensure_precomputed(
+                team=self.team,
+                insert_query=self.INSERT_QUERY,
+                time_range_start=datetime(2024, 1, 1, tzinfo=UTC),
+                time_range_end=datetime(2024, 1, 2, tzinfo=UTC),
+                insert_deadline=time_mod.monotonic() + 30,
+            )
+
+        [insert_call] = [c for c in mock_execute.call_args_list if c.args[0].lstrip().startswith("INSERT")]
+        assert 1 <= insert_call.kwargs["settings"]["max_execution_time"] <= 30
 
     @parameterized.expand(
         [
@@ -4072,6 +4173,134 @@ class TestCheckOnlyMode(BaseTest):
         result = self._execute(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC))
         assert result.ready is False
         assert time_mod.monotonic() - started < 5, "check-only must not block on pending jobs"
+
+
+class TestPlan(BaseTest):
+    NOW = datetime(2026, 3, 10, 12, tzinfo=UTC)
+
+    def _query_info(self) -> LazyComputationQuery:
+        query = parse_select("SELECT 1")
+        assert isinstance(query, ast.SelectQuery)
+        return LazyComputationQuery(query=query, table=LazyComputationTable.PREAGGREGATION_RESULTS, timezone="UTC")
+
+    def _job(
+        self,
+        start: datetime,
+        end: datetime,
+        status: PreaggregationJob.Status,
+        created_hours_ago: int = 0,
+        expires_in_hours: int = 6,
+    ) -> PreaggregationJob:
+        job = PreaggregationJob.objects.create(
+            team=self.team,
+            query_hash=compute_query_hash(self._query_info()),
+            time_range_start=start,
+            time_range_end=end,
+            status=status,
+            expires_at=self.NOW + timedelta(hours=expires_in_hours),
+        )
+        PreaggregationJob.objects.filter(id=job.id).update(created_at=self.NOW - timedelta(hours=created_hours_ago))
+        return job
+
+    @parameterized.expand(
+        [
+            ("covered", PreaggregationJob.Status.READY, (8, 11), True, False, []),
+            ("pending", PreaggregationJob.Status.PENDING, (8, 11), False, True, []),
+            ("missing_today_only", PreaggregationJob.Status.READY, (8, 10), True, False, [(10, 11)]),
+            ("missing_old_window", PreaggregationJob.Status.READY, (9, 11), True, False, [(8, 9)]),
+        ]
+    )
+    def test_plan_reports_coverage_without_writing(
+        self,
+        _name: str,
+        status: PreaggregationJob.Status,
+        job_days: tuple[int, int],
+        expect_ready: bool,
+        expect_pending: bool,
+        expected_build_days: list[tuple[int, int]],
+    ) -> None:
+        with time_machine.travel(self.NOW, tick=False):
+            job = self._job(
+                datetime(2026, 3, job_days[0], tzinfo=UTC), datetime(2026, 3, job_days[1], tzinfo=UTC), status
+            )
+
+            plan = LazyComputationExecutor().plan(
+                team=self.team, query_info=self._query_info(), start=datetime(2026, 3, 8, tzinfo=UTC), end=self.NOW
+            )
+
+        assert plan is not None
+        assert plan.ready_job_ids == ((job.id,) if expect_ready else ())
+        assert plan.pending_job_ids == ((job.id,) if expect_pending else ())
+        assert [(r.start, r.end) for r in plan.build_ranges] == [
+            (datetime(2026, 3, s, tzinfo=UTC), datetime(2026, 3, e, tzinfo=UTC)) for s, e in expected_build_days
+        ]
+        assert plan.servable_stale is False
+        assert PreaggregationJob.objects.filter(team=self.team).count() == 1
+
+    @parameterized.expand(
+        [
+            ("within_grace", 1, True),
+            ("beyond_grace", 9, False),
+        ]
+    )
+    def test_plan_applies_the_same_stale_grace_as_execute(
+        self, _name: str, expired_hours_ago: int, served_stale: bool
+    ) -> None:
+        start, end = datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 2, tzinfo=UTC)
+        with time_machine.travel(self.NOW, tick=False):
+            stale_job = self._job(
+                start,
+                end,
+                PreaggregationJob.Status.READY,
+                created_hours_ago=expired_hours_ago + 1,
+                expires_in_hours=-expired_hours_ago,
+            )
+            executor = LazyComputationExecutor(
+                ttl_schedule=TtlSchedule.from_seconds(60 * 60), stale_while_revalidate_seconds=6 * 60 * 60
+            )
+
+            plan = executor.plan(team=self.team, query_info=self._query_info(), start=start, end=end)
+            result = executor.execute(
+                team=self.team, query_info=self._query_info(), start=start, end=end, run_insert=lambda t, j: 1
+            )
+
+        assert plan is not None
+        assert plan.servable_stale is served_stale
+        assert result.stale is served_stale
+        if served_stale:
+            assert plan.ready_job_ids == (stale_job.id,)
+            assert plan.build_ranges == ()
+        else:
+            assert [(r.start, r.end) for r in plan.build_ranges] == [(start, end)]
+
+    def test_plan_reports_the_ready_job_that_a_newer_pending_job_overlaps(self) -> None:
+        start, end = datetime(2026, 3, 8, tzinfo=UTC), datetime(2026, 3, 9, tzinfo=UTC)
+        with time_machine.travel(self.NOW, tick=False):
+            ready_job = self._job(start, end, PreaggregationJob.Status.READY, created_hours_ago=2)
+            pending_job = self._job(start, end, PreaggregationJob.Status.PENDING, created_hours_ago=1)
+            executor = LazyComputationExecutor(wait_timeout_seconds=5.0, poll_interval_seconds=0.05)
+
+            plan = executor.plan(team=self.team, query_info=self._query_info(), start=start, end=end)
+            # The PENDING job never started in ClickHouse, so execute() marks it stale and serves the READY job.
+            result = executor.execute(
+                team=self.team, query_info=self._query_info(), start=start, end=end, run_insert=lambda t, j: 1
+            )
+
+        assert plan is not None
+        assert plan.ready_job_ids == (ready_job.id,)
+        assert plan.pending_job_ids == (pending_job.id,)
+        assert result.job_ids == [ready_job.id]
+
+    def test_plan_is_none_before_the_retention_floor(self) -> None:
+        with time_machine.travel(self.NOW, tick=False):
+            plan = LazyComputationExecutor(events_retention_months=1).plan(
+                team=self.team,
+                query_info=self._query_info(),
+                start=datetime(2026, 1, 1, tzinfo=UTC),
+                end=datetime(2026, 1, 2, tzinfo=UTC),
+            )
+
+        assert plan is None
 
 
 class TestBuildsKeepTheirEventsTable(BaseTest):

@@ -685,7 +685,7 @@ class SlackThreadContextRepoResearchDTO:
     task_processing_workflow_url: str | None
     sandbox_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str | None
 
 
 @dataclass(frozen=True)
@@ -704,7 +704,7 @@ class SlackThreadContextRunDTO:
     mention_workflow_id: str | None
     mention_workflow_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str
     admin_url: str
     repo_research: SlackThreadContextRepoResearchDTO | None = None
 
@@ -1140,7 +1140,6 @@ class SweptRunRow:
 @dataclass(frozen=True)
 class FencedRunTokensRow:
     profile: str
-    outcome: str
     count: int
 
 
@@ -1148,6 +1147,13 @@ class FencedRunTokensRow:
 class ReopenedSweptRunsRow:
     outcome: str
     count: int
+
+
+@dataclass(frozen=True)
+class StaleResumeSnapshotCleanup:
+    task_count: int
+    snapshot_count: int
+    failed_snapshot_external_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1170,10 +1176,18 @@ class TaskRunStateMetricsDTO:
     terminal_recently: list[TaskRunGaugeRow] = Field(default_factory=list)
 
 
+class ComputeBillingMeter(LabeledStrEnum):
+    """The credits meter that bills a task's sandbox compute. The task's origin decides it."""
+
+    POSTHOG_CODE = "posthog_code", "PostHog Desktop credits"
+    AI_CREDITS = "ai_credits", "PostHog AI credits"
+
+
 class ComputeQuotaDenialReason(StrEnum):
     """Why a compute request was refused. The value is the denial code the API returns."""
 
     COMPUTE_QUOTA_EXHAUSTED = "posthog_code_billing_limit_exceeded"
+    AI_CREDITS_EXHAUSTED = "ai_credits_billing_limit_exceeded"
     ORGANIZATION_DEACTIVATED = "organization_deactivated"
 
 

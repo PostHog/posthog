@@ -6,9 +6,7 @@ Answers two questions for a project: **are AI answer engines citing our domain**
 
 Everything is built from existing machinery:
 
-- **Prompt execution (Track A)** goes through the AI gateway (`AI_GATEWAY_URL`) using the providers' native web-search tools, so the citations are the models' real ones. Every call emits a `$ai_generation` event carrying cost, which lands in the gateway-key owner's project (not the checked team's) tagged with `team_id` for attribution. Citations are parsed from the **live response**, because the gateway's captured events intentionally drop web-search result payloads, so the cited URLs exist nowhere else.
-- **Perplexity** (off by default) runs `posthog/perplexity/sonar` with the `web_search` tool through the AI gateway's `/responses` path, like the OpenAI engine. See [Perplexity engine](#perplexity-engine).
-- **Breadth (Track B)** uses Exa `/answer` — its citations are Exa's own (a proxy, not a measurement of ChatGPT/Claude behavior), useful as a cheap retrievability check and as a comparison baseline against Track A.
+- **Prompt execution** goes through the AI gateway (`AI_GATEWAY_URL`) using the providers' native web-search tools, so the citations are the models' real ones. Every call emits a `$ai_generation` event carrying cost, which lands in the gateway-key owner's project (not the checked team's) tagged with `team_id` for attribution. Citations are parsed from the **live response**, because the gateway's captured events intentionally drop web-search result payloads, so the cited URLs exist nowhere else.
 - **Storage**: the citation record is a Postgres table read through HogQL as `system.aeo_citation_checks`, so insights, the SQL editor, the query API, and MCP all read it while the runner stays the only writer. Events were the first design and were wrong for this: anyone holding a project's public capture token can submit them, which would let a stranger forge citation results and feed text to the alerting scout. The prompt set is a second small table (`posthog_aeo_prompt`). No new ClickHouse tables.
 - **Alerting** is a per-team signals scout (see `scout/SKILL.md`) that reads that table and files inbox/Slack reports on citation-rate drops or spikes. Engine-derived columns carry third-party text by nature, so the runner strips invisible characters and LLM framing markers before writing (`posthog/security/llm_prompt_sanitization.py`), and the scout drives findings from counts while quoting text inertly.
 - **The prompt set** is written by hand or imported from a CSV, so every prompt sent to an engine is one a person reviewed. Deriving prompts from first-party data (signup free-text, AI-landed pages, AI-crawled paths, search-console queries) is deliberately out of this POC: those sources put visitor-supplied text into a live engine call, and they need the prompt-injection handling the rest of our AI tooling has first.
@@ -23,13 +21,11 @@ Enable a tool for a new route only after the route is deployed, so MCP never ser
 
 Environment (all default empty — the runner is a no-op until configured):
 
-| Variable                                   | Purpose                                                                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `AI_GATEWAY_URL` / `AI_GATEWAY_API_KEY`    | Existing gateway settings; enable the Claude + OpenAI engines.                                                                 |
-| `EXA_API_KEY`                              | Enables the Exa engine.                                                                                                        |
-| `AEO_PERPLEXITY_ENABLED`                   | Default false. Runs Perplexity via the gateway once legal signs off; dry-run steps in [Perplexity engine](#perplexity-engine). |
-| `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL` | Engine model overrides.                                                                                                        |
-| `AEO_PERPLEXITY_MODEL`                     | Perplexity model on the gateway (default `posthog/perplexity/sonar`, the gateway id for Perplexity's `perplexity/sonar`).      |
+| Variable                                   | Purpose                                                                                                                            |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `AI_GATEWAY_URL` / `AI_GATEWAY_API_KEY`    | Existing gateway settings; enable the Claude + OpenAI engines.                                                                     |
+| `AEO_SETUP_MODEL`                          | Model for setup's site research and prompt writing (default `claude-haiku-5-5`, faster than the engines' model).                   |
+| `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL` | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
 
 The scheduled tasks cover the teams with active prompts whose organization is active, not pending deletion, and approved AI data processing.
 The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which the early-access feature controls, so only those users can add or turn on prompts.
@@ -79,7 +75,7 @@ The MCP tools for it are `aeo-prompts-suggest` and `aeo-prompts-suggestion-get`.
 
 ### Import over the API
 
-`/api/projects/<id>/aeo_prompts/` lists the prompt set (filter with `?topic=`, `?active=true|false` and `?branded=true|false`; archived prompts are left out unless `?include_archived=true`; each prompt carries `latest_checks`, its newest check per engine, its `current_version` and `version_count`, and `branded`), lists topics with `GET topics/`, sums up the whole set with `GET overview/?date_from=-30d` (prompts tracked, checks, citation and mention rates against the window before, the same per engine and per topic, and the domains the engines cite most), lists the answers across the set that cited a page, cited a site (subdomains included) or ran a search with `GET citations/?url=`, `?domain=` or `?search=` (exactly one, with `date_from`, `date_to`, `branded` and `engine` as filters), returns one prompt's check history with `GET <prompt_id>/checks/` (newest first, filter with `?engine=` and `?version=`) and its per-engine totals and 30-day daily counts with `GET <prompt_id>/stats/`, lists its versions with `GET <prompt_id>/versions/` (newest first), edits a prompt with `PATCH <prompt_id>/`, archives one with `DELETE <prompt_id>/`, and imports prompts with `POST bulk_import/`. It is gated by the `web-analytics-content-autopilot` flag and accepts personal API keys with `web_analytics:write`:
+`/api/projects/<id>/aeo_prompts/` lists the prompt set (filter with `?topic=`, `?active=true|false` and `?branded=true|false`; archived prompts are left out unless `?include_archived=true`; each prompt carries `latest_checks`, its newest check per engine, its `current_version` and `version_count`, and `branded`), lists topics with `GET topics/`, sums up the whole set with `GET overview/?date_from=-30d` (prompts tracked, checks, citation and mention rates against the window before, the same per engine and per topic, the domains the engines cite most, `avg_mention_place`, the own brand's average place among the tracked brands an answer names by first mention, stored on each check when its brand rows are written, and `tracked_competitors`), lists the answers across the set that cited a page, cited a site (subdomains included) or ran a search with `GET citations/?url=`, `?domain=` or `?search=` (exactly one, with `date_from`, `date_to`, `branded` and `engine` as filters), returns one prompt's check history with `GET <prompt_id>/checks/` (newest first, filter with `?engine=` and `?version=`) and its per-engine totals and 30-day daily counts with `GET <prompt_id>/stats/`, lists its versions with `GET <prompt_id>/versions/` (newest first), edits a prompt with `PATCH <prompt_id>/`, archives one with `DELETE <prompt_id>/`, and imports prompts with `POST bulk_import/`. It is gated by the `web-analytics-content-autopilot` flag and accepts personal API keys with `web_analytics:write`:
 
 ```bash
 curl -X POST "$HOST/api/projects/<id>/aeo_prompts/bulk_import/" \
@@ -121,9 +117,10 @@ A prompt keeps its id, so its checks, stats and detail view stay in one place. I
 Each project chooses which answer engines run and how often, in Web analytics settings under AI visibility engines (`/api/projects/:team_id/aeo_engines/`).
 A project with no setting for an engine gets its default, so only the engines someone changed have a row in `posthog_aeo_engine_setting`.
 
-- The web-search engines (Claude, OpenAI, Perplexity, Exa) default to on and daily. An engine the deployment cannot run (no gateway, no Exa key, or the Perplexity gate off) never runs, whatever its setting says.
+- The web-search engines (Claude, OpenAI) default to on and daily. An engine the deployment cannot run (no gateway) never runs, whatever its setting says.
+- Checks from engines that no longer run (`exa-answer`, `perplexity-web-search`) stay stored and readable. Their old setting rows are ignored.
 - `claude-no-search` and `openai-no-search` send the same model the prompt without its web search tool, so the answer comes from training data alone. They default to off. They are their own engines, so they get their own column wherever engines are split.
-- A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
+- A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. An engine set to every 72 hours does the same over a 3-day period, so about a third of the set runs each day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
 - A no-search check stores `mode = 'no_search'`, the answer text, and empty citations, retrieved URLs and searches. It is never `cited`, so only the mention rate and sentiment apply.
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 
@@ -133,44 +130,62 @@ A run takes the whole prompt set, up to `AEO_MAX_PROMPTS_PER_RUN` (default 2,000
 It takes one prompt per topic in turn, so a capped run still samples every topic.
 Within a topic, prompts never checked come first, then the least recently checked, so a set larger than one run rotates, and a run cut short by a worker restart resumes on the next dispatch.
 
-## Perplexity engine
+## Local development without a gateway token
 
-`perplexity-web-search` sends each prompt to the AI gateway's `/responses` path, which routes it to Perplexity through the gateway's perplexity host.
-The request carries model `AEO_PERPLEXITY_MODEL` (default `posthog/perplexity/sonar`, the gateway id for Perplexity's `perplexity/sonar`), the `web_search` tool with `search_type: "fast"`, one research step, and instructions that ask for inline `[n]` citation markers.
-Like the other gateway engines, each call emits a `$ai_generation` event tagged with `aeo_prompt_id` and `aeo_run_id`.
+A fake gateway answers every call the product makes, so setup, the engines and every tab run on the local stack with no AI gateway token.
+The answers are invented from the request and seeded by it: the same request gets the same answer, different prompts get different ones, and a share of the engine answers fail or leave the site uncited, so each state of the page appears.
+Accuracy is not the point; the data only has to look plausible.
 
-- **Off by default.** The engine runs only when the AI gateway is configured **and** `AEO_PERPLEXITY_ENABLED` is true. Legal sign-off is still pending: do not turn it on until legal confirms which Perplexity terms cover the `web_search` output that the runner stores and shows.
-- **Parsing.** The `search_results` output item gives the search queries and the retrieved results. The cited URLs come from `url_citation` annotations when the answer has them. Otherwise each inline `[n]` (or `[web:n]`) marker maps to the result whose `id` is `n`, in citation order. The markers are removed from the stored answer text. An answer without annotations or markers cites nothing.
-- **Failures.** A body that is not `completed`, carries an `error`, has no output list, or has no answer text is a failed check, never an uncited answer. So are HTTP errors after the gateway retries.
-- **Cost.** `cost_usd` is `usage.cost.total_cost` when the response carries it. The `$ai_generation` event joins on `gateway_trace_id` either way.
-
-### Measure cost before you enable it
-
-With the gateway configured and `AEO_PERPLEXITY_ENABLED` off, the management command runs Perplexity in dry-run mode.
-It makes real, billed calls, records nothing, and prints the total engine-reported cost.
-Without `--dry-run` it refuses Perplexity until `AEO_PERPLEXITY_ENABLED` is on.
+Start it from the repository root, inside the dev environment:
 
 ```bash
-python manage.py run_aeo_citation_checks --team-id <id> --engines perplexity --limit 50 --dry-run
+hogli start:aeo:fake-gateway   # or: python -m products.aeo.backend.dev.fake_gateway
 ```
+
+It listens on `http://localhost:8080/v1`, the dev default for `AI_GATEWAY_URL`, so a stack started without the `ai_gateway` capability and without `AI_GATEWAY_URL` in its environment uses it as is.
+A stack that carries a real `AI_GATEWAY_URL` and `AI_GATEWAY_API_KEY`, from `.env.local` or from the shell that started it, keeps paying for real calls until it is pointed at the fake.
+Put these in `.env.local`, make sure the shell does not override them, then stop the stack and start it again with `hogli start` or `bin/start`.
+Restarting the `backend`, `celery-worker` and `temporal-worker` units is not enough: the launcher reads `.env.local` once and hands that environment to every unit it restarts.
+
+```bash
+AI_GATEWAY_URL=http://localhost:8080/v1
+AI_GATEWAY_API_KEY=phs_fake
+```
+
+`GET http://localhost:8080/` shows the mode and the sites set up so far, which the engine answers cite.
+
+- **Latency.** Each request sleeps 100 ms by default, enough for the wizard's progress states to show and quick enough for an automated check of the flow. `--realistic` (or `FAKE_GATEWAY_DELAY_MS=800-3000`) sleeps a random time in that range instead, which is what a person sees with the real gateway. `FAKE_GATEWAY_DELAY_MS` or `--delay-ms` takes a fixed number of milliseconds or a range.
+- **Failures on demand.** A site whose domain contains `fail` fails its setup calls with a 500; one containing `unreadable` answers without JSON. The engine answers fail on their own for a few prompts.
+- **Record and replay.** `--record` forwards each call to the real gateway with the token in `~/.ai-gateway-token.json` (never printed or logged) and stores the answers under `.posthog/aeo-fake-gateway/`, keyed by the request. Because that spends real credits, record mode listens on the loopback interface only and answers a call only when its bearer token matches `FAKE_GATEWAY_API_KEY`, so set that variable to a secret and put the same value in `AI_GATEWAY_API_KEY`. `--replay` serves the kept answers back and generates an answer for any request that was never recorded.
+- **Browsers are refused.** Every mode answers 403 to a request that carries `Origin` or `Sec-Fetch-Mode`, and 413 to a body over 2 MB, so a web page cannot drive the fake. The stack's server-side calls send neither header.
+- **Tests.** `products/aeo/backend/test/test_fake_gateway.py` runs the builders through the real parsers in `engines.py`, `suggestions.py` and `keyword_suggestions.py`, so a parser change breaks the fake loudly.
+
+## Evals
+
+Two sets check that answers are read correctly and that an agent answers AI visibility questions correctly.
+
+- **Answer parsing.** Each file in `backend/test/answer_fixtures/` holds one engine's response body and what it must produce: the cited and retrieved URLs in order, the searches, the stored check fields, and each brand's mentions and citation position. `backend/test/test_answer_parsing.py` runs every file through the engine, `build_check_fields` and the brand matcher. It is an ordinary test, so it runs in CI. The bodies are synthetic. Add a file to cover a new response shape.
+- **MCP questions.** `evals/eval_mcp_aeo_questions.py` asks questions such as "which competitors show up more often than us" through the PostHog MCP. Each case's seeder writes a designed check history into the case team and computes the answer key from it with the reads the tools use. `backend/test/test_eval_seeders.py` pins every answer key. The suite calls real models, so it runs by hand only: `hogli evals eval_mcp_aeo_questions`.
 
 ## The table
 
 `system.aeo_citation_checks` — one row per prompt × engine × run, read-only in HogQL:
 
-| Column                                                                   | Meaning                                                                                                              |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `run_id`, `prompt_id`, `prompt_hash`, `prompt_text`, `prompt_source`     | Which prompt, and whether it was `imported` from a CSV or written by hand (`manual`).                                |
-| `prompt_version`                                                         | The prompt version that ran. Null for checks recorded before prompts had versions.                                   |
-| `prompt_topic`                                                           | The prompt's topic when it ran; empty when it had none. Group by it to compare citation rates per topic.             |
-| `engine`, `model`                                                        | `claude-web-search`, `openai-web-search`, `exa-answer`, or `perplexity-web-search`.                                  |
-| `mode`, `mode_config`                                                    | `web_search`, or `no_search` for an answer from training data alone; `mode_config` holds settings the mode ran with. |
-| `cited`                                                                  | Whether a target-domain URL appears in the answer's citations.                                                       |
-| `cited_urls`, `target_urls`, `target_best_position`, `top_cited_domains` | The citation record.                                                                                                 |
-| `retrieved_urls`, `search_queries`                                       | What the engine saw / searched (Anthropic and Perplexity expose retrieved results; others don't).                    |
-| `answer_text`                                                            | The engine's answer, sanitized and truncated to 8,000 characters. Third-party text: treat it as data.                |
-| `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                         |
-| `cost_usd` / `gateway_trace_id`                                          | Exa or Perplexity cost, or the trace id joining to the gateway's `$ai_generation` event (token + web-search costs).  |
+| Column                                                                   | Meaning                                                                                                                                                  |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`, `prompt_id`, `prompt_hash`, `prompt_text`, `prompt_source`     | Which prompt, and whether it was `imported` from a CSV or written by hand (`manual`).                                                                    |
+| `prompt_version`                                                         | The prompt version that ran. Null for checks recorded before prompts had versions.                                                                       |
+| `prompt_topic`                                                           | The prompt's topic when it ran; empty when it had none. Group by it to compare citation rates per topic.                                                 |
+| `engine`, `model`                                                        | `claude-web-search` or `openai-web-search`. Older checks may hold `exa-answer` or `perplexity-web-search`.                                               |
+| `mode`, `mode_config`                                                    | `web_search`, or `no_search` for an answer from training data alone; `mode_config` holds settings the mode ran with.                                     |
+| `cited`                                                                  | Whether a target-domain URL appears in the answer's citations.                                                                                           |
+| `names_brand`, `prompt_branded`                                          | Whether the answer, or the prompt, names an own brand. A mention is `cited OR names_brand`.                                                              |
+| `cited_urls`, `target_urls`, `target_best_position`, `top_cited_domains` | The citation record.                                                                                                                                     |
+| `retrieved_urls`, `search_queries`                                       | What the engine saw / searched (Anthropic exposes retrieved results; OpenAI doesn't).                                                                    |
+| `answer_text`                                                            | The engine's answer, sanitized and truncated to 60,000 characters. Third-party text: treat it as data.                                                   |
+| `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                                                             |
+| `cost_usd` / `gateway_trace_id`                                          | Engine-reported cost (older Exa and Perplexity checks only), or the trace id joining to the gateway's `$ai_generation` event (token + web-search costs). |
+| `billed_searches`                                                        | Web searches OpenAI billed for the check. Null for other engines.                                                                                        |
 
 ## The join (the product thesis)
 
@@ -221,9 +236,10 @@ Web analytics' Content autopilot (`/web/ai-visibility`, flag `web-analytics-cont
 
 ## Cost
 
-Measured in October 2026: about \$0.06 per OpenAI check and \$0.14 per Claude check, provider web-search fees and tokens included (`$ai_web_search_cost_usd` and `$ai_total_cost_usd` on the `$ai_generation` event).
-A daily run of 1,000 prompts on both engines is about \$200.
-Exa adds \$5 per 1,000 requests (`cost_usd` on the check event).
+Measured in October 2026: about \$0.14 per Claude check, provider web-search fees and tokens included (`$ai_web_search_cost_usd` and `$ai_total_cost_usd` on the `$ai_generation` event).
+An OpenAI check on `gpt-6-luna` is estimated at about \$0.035, from `gpt-5` checks in November 2026 repriced at Luna's token rates. This stays an estimate until capped checks are measured.
+The OpenAI engine caps each check at 3 searches with `max_tool_calls`, the same as Claude's `max_uses`, so the web search fee (\$10 per 1,000 searches) is at most \$0.03 a check. OpenAI does not always enforce the cap, so a response that billed more searches logs `aeo_openai_search_cap_exceeded` and is still counted in full. A billed search is one in `tool_usage.web_search.num_requests`, or a `web_search_call` item with status `completed` when that is missing: the cap leaves the search it stopped as an unbilled item. The check stores the count in `billed_searches`.
+A daily run of 1,000 prompts on both engines is about \$175.
 No-search checks cost about a quarter (Claude) to two fifths (OpenAI) of a web-search check, since they pay no search fees and read no search results. Set weekly, a set of about 1,300 prompts runs about 190 a day on each no-search engine (an estimate, not measured).
 
 ## Out of scope

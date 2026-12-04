@@ -23,6 +23,12 @@ export const manifest: ProductManifest = {
             iconType: 'experiment',
             docsHref: 'https://posthog.com/docs/experiments',
         },
+        ExperimentsSharedMetric: {
+            import: () => import('./frontend/scenes/ExperimentsSharedMetricScene'),
+            projectBased: true,
+            name: '',
+            activityScope: ActivityScope.EXPERIMENT,
+        },
         ExperimentsStaffTools: {
             import: () => import('./frontend/scenes/ExperimentsStaffToolsScene'),
             instanceLevel: true,

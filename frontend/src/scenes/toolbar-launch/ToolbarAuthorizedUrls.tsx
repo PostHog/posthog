@@ -49,7 +49,6 @@ export function ToolbarAuthorizedUrls(): JSX.Element {
     const logic = authorizedUrlListLogic({
         actionId: null,
         experimentId: null,
-        productTourId: null,
         type: AuthorizedUrlListType.TOOLBAR_URLS,
     })
     const {

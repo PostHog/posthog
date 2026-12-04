@@ -5,6 +5,7 @@ from products.warehouse_sources.sources.medusa.medusa import (
     HTTPS_REQUIRED_ERROR,
     INVALID_URL_ERROR,
     PAGINATION_LIMIT_ERROR,
+    RESPONSE_DEADLINE_ERROR,
     MedusaResumeConfig,
     hostname_of,
     medusa_source,
@@ -110,6 +111,11 @@ class MedusaSource(ResumableSource[MedusaSourceConfig, MedusaResumeConfig], Vali
             INVALID_URL_ERROR: INVALID_URL_MESSAGE,
             PAGINATION_LIMIT_ERROR: "Medusa kept returning pages without reaching the total it reported. Check that the server URL points at your Medusa server.",
         }
+
+    def get_retryable_errors(self) -> set[str]:
+        # A slow host trips the body read deadline. The next attempt usually gets through, so
+        # Temporal retries it without an error tracking event.
+        return {RESPONSE_DEADLINE_ERROR}
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.medusa.canonical_descriptions import (

@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
 
 import { IconDocument } from '@posthog/icons'
@@ -23,6 +25,7 @@ import { dataCatalogMetricsList } from 'products/data_catalog/frontend/generated
 import type { DataCatalogMetricApi } from 'products/data_catalog/frontend/generated/api.schemas'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
 import { groupDirectConnectionTableNodesBySchema } from 'products/data_warehouse/frontend/shared/connectionTableTree'
+import { joinsDataLogic } from 'products/data_warehouse/frontend/shared/logics/joinsDataLogic'
 import { getSidebarPropertyDefinitionTarget } from 'products/data_warehouse/frontend/shared/propertyDefinitionTarget'
 
 import { dataWarehouseViewsLogic } from '../../saved_queries/dataWarehouseViewsLogic'
@@ -60,7 +63,7 @@ const buildMetric = (id: string, name: string, definitionKind: string | null): D
     approved_at: null,
     approved_by: null,
     last_run_at: null,
-    created_by: { id: 1, uuid: 'user-uuid', email: 'owner@example.com', hedgehog_config: null },
+    created_by: { id: 1, uuid: 'user-uuid', email: 'owner@example.com', type: 'human', hedgehog_config: null },
     created_at: '2026-01-01T00:00:00Z',
     updated_at: null,
 })
@@ -175,8 +178,8 @@ describe('queryDatabaseLogic', () => {
                 '/api/projects/:team_id/warehouse_saved_queries/': { results: [] },
                 '/api/projects/:team_id/data_modeling_nodes/lineage/': { nodes: [], edges: [] },
             },
-            patch: {
-                '/api/projects/:team_id/warehouse_saved_queries/:id/': [
+            post: {
+                '/api/projects/:team_id/warehouse_saved_queries/:id/rename_plan/': [
                     400,
                     {
                         type: 'validation_error',
@@ -204,6 +207,150 @@ describe('queryDatabaseLogic', () => {
 
         expect(logic.values.renameView).toMatchObject({ nameError, submitError: undefined })
         logic.unmount()
+    })
+
+    describe('renaming a view through its rename plan', () => {
+        const dependent = {
+            id: 'view-2',
+            name: 'orders_report',
+            before: 'select * from orders_by_day',
+            after: 'select * from orders_by_week',
+        }
+        const join = {
+            id: 'join-1',
+            field_name: 'customer',
+            source_table_name_before: 'orders_by_day',
+            source_table_name_after: 'orders_by_week',
+            joining_table_name_before: 'customers',
+            joining_table_name_after: 'customers',
+        }
+
+        // A child environment: its id differs from its project's, and saved queries belong to the environment.
+        const environment = { ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.project_id + 1 }
+        let renameTeamIds: string[] = []
+        let joinSourceNames: string[] = []
+
+        function useRenamePlanMocks(
+            plans: { dependents: (typeof dependent)[]; joins?: (typeof join)[]; plan_token: string }[],
+            renameResponses: [number, Record<string, unknown>][]
+        ): unknown[] {
+            const renameBodies: unknown[] = []
+            renameTeamIds = []
+            joinSourceNames = ['orders_by_day']
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/warehouse_saved_queries/': { results: [] },
+                    '/api/projects/:team_id/warehouse_view_link/': () => [
+                        200,
+                        { results: joinSourceNames.map((source_table_name) => ({ ...join, source_table_name })) },
+                    ],
+                    '/api/projects/:team_id/data_modeling_nodes/lineage/': { nodes: [], edges: [] },
+                },
+                post: {
+                    '/api/projects/:team_id/warehouse_saved_queries/:id/rename_plan/': ({ params }) => {
+                        renameTeamIds.push(String(params.team_id))
+                        const plan = plans.length > 1 ? plans.shift()! : plans[0]
+                        return [200, { name: 'orders_by_week', blocked: [], joins: [], ...plan }]
+                    },
+                    '/api/projects/:team_id/warehouse_saved_queries/:id/rename/': async ({ request, params }) => {
+                        renameTeamIds.push(String(params.team_id))
+                        renameBodies.push(await request.json())
+                        joinSourceNames = ['orders_by_week']
+                        return renameResponses.length > 1 ? renameResponses.shift()! : renameResponses[0]
+                    },
+                },
+            })
+            return renameBodies
+        }
+
+        async function openAndSubmit(): Promise<ReturnType<typeof queryDatabaseLogic>> {
+            initKeaTests(true, environment)
+            const logic = queryDatabaseLogic()
+            logic.mount()
+            await expectLogic(dataWarehouseViewsLogic.findMounted()!, () => {
+                logic.actions.openRenameView({ id: 'view-1', name: 'orders_by_day' })
+            }).toDispatchActions(['loadDataWarehouseSavedQueryDownstreamReferencesSuccess'])
+            logic.actions.setRenameViewName('orders_by_week')
+            await expectLogic(logic, () => logic.actions.submitRenameView()).toFinishAllListeners()
+            return logic
+        }
+
+        it('renames right away when no model reads the view', async () => {
+            const renameBodies = useRenamePlanMocks(
+                [{ dependents: [], plan_token: 'token-1' }],
+                [[200, { id: 'view-1', name: 'orders_by_week' }]]
+            )
+            const logic = await openAndSubmit()
+
+            expect(renameBodies).toEqual([{ name: 'orders_by_week', plan_token: 'token-1' }])
+            expect(logic.values.renameView).toBeNull()
+            logic.unmount()
+        })
+
+        it.each([
+            ['a view to update', { dependents: [dependent], joins: [] }],
+            ['only a join to update', { dependents: [], joins: [join] }],
+        ])('shows the plan first when it has %s, then renames with its token', async (_, changes) => {
+            const renameBodies = useRenamePlanMocks(
+                [{ ...changes, plan_token: 'token-1' }],
+                [[200, { id: 'view-1', name: 'orders_by_week' }]]
+            )
+            const logic = await openAndSubmit()
+
+            expect(renameBodies).toEqual([])
+            expect(logic.values.renameView?.plan).toMatchObject(changes)
+
+            await expectLogic(logic, () => logic.actions.submitRenameView()).toFinishAllListeners()
+            expect(renameBodies).toEqual([{ name: 'orders_by_week', plan_token: 'token-1' }])
+            expect(logic.values.renameView).toBeNull()
+            // The rename moved the saved joins, so the sidebar's copy of them is reloaded too.
+            await expectLogic(joinsDataLogic).toFinishAllListeners()
+            expect(joinsDataLogic.values.joins.map((item) => item.source_table_name)).toEqual(['orders_by_week'])
+            logic.unmount()
+        })
+
+        it('drops the plan when the name changes', async () => {
+            useRenamePlanMocks([{ dependents: [dependent], plan_token: 'token-1' }], [[200, {}]])
+            const logic = await openAndSubmit()
+
+            logic.actions.setRenameViewName('orders_by_month')
+            expect(logic.values.renameView?.plan).toBeUndefined()
+            logic.unmount()
+        })
+
+        it.each([
+            ['orders by week', true],
+            ['orders_by_week', false],
+            ['', false],
+        ])('shows the name error while typing %p', async (name, hasError) => {
+            useRenamePlanMocks([{ dependents: [dependent], plan_token: 'token-1' }], [[200, {}]])
+            const logic = await openAndSubmit()
+
+            logic.actions.setRenameViewName(name)
+            expect(!!logic.values.renameView?.nameError).toBe(hasError)
+            logic.unmount()
+        })
+
+        it('loads the new plan when the old one went stale', async () => {
+            const renameBodies = useRenamePlanMocks(
+                [
+                    { dependents: [dependent], plan_token: 'token-1' },
+                    { dependents: [dependent, { ...dependent, id: 'view-3' }], plan_token: 'token-2' },
+                ],
+                [[409, { detail: 'stale' }]]
+            )
+            const logic = await openAndSubmit()
+
+            await expectLogic(logic, () => logic.actions.submitRenameView()).toFinishAllListeners()
+
+            expect(renameBodies).toEqual([{ name: 'orders_by_week', plan_token: 'token-1' }])
+            expect(renameTeamIds).toEqual([String(environment.id), String(environment.id), String(environment.id)])
+            expect(logic.values.renameView).toMatchObject({
+                plan: { plan_token: 'token-2' },
+                submitError: 'The views that reference this one changed. Review the new changes, then rename again.',
+            })
+            logic.unmount()
+        })
     })
 
     it('loads pre-expanded properties, paginates, and filters them', async () => {
@@ -1176,6 +1323,14 @@ describe('queryDatabaseLogic', () => {
     })
 
     describe('direct connection state', () => {
+        const seedConnectionSchema = (
+            database: Parameters<ReturnType<typeof databaseTableListLogic.build>['actions']['loadDatabaseSuccess']>[0]
+        ): void => {
+            const databaseLogic = databaseTableListLogic.findMounted()!
+            databaseLogic.actions.setDatabaseConnectionId(databaseLogic.values.connectionId)
+            databaseLogic.actions.loadDatabaseSuccess(database)
+        }
+
         let logic: ReturnType<typeof queryDatabaseLogic.build>
 
         beforeEach(async () => {
@@ -1219,7 +1374,7 @@ describe('queryDatabaseLogic', () => {
                     })
                 )
             )
-            databaseLogic.actions.loadDatabaseSuccess({ tables, joins: [] } as any)
+            seedConnectionSchema({ tables, joins: [] } as any)
 
             const category = (): any => logic.values.visibleTreeData.find((item) => item.name === 'public')
             expect(category().children.filter((item: any) => item.record?.type === 'table')).toHaveLength(15)
@@ -1243,12 +1398,12 @@ describe('queryDatabaseLogic', () => {
             logic.actions.clearSearch()
             expect(category().children).toHaveLength(count)
             databaseLogic.actions.setConnection('another-source')
-            databaseLogic.actions.loadDatabaseSuccess({ tables, joins: [] } as any)
+            seedConnectionSchema({ tables, joins: [] } as any)
             expect(category().children).toHaveLength(count > 15 ? 16 : 15)
         })
 
         it.each([1, 15, 18])('reveals only the necessary tables when locating table %i', (tableNumber) => {
-            databaseTableListLogic.findMounted()!.actions.loadDatabaseSuccess({
+            seedConnectionSchema({
                 tables: Object.fromEntries(
                     Array.from({ length: 18 }, (_, index) => {
                         const name = `public.example_${String(index + 1).padStart(2, '0')}`
@@ -1287,7 +1442,7 @@ describe('queryDatabaseLogic', () => {
         })
 
         it('links an empty direct schema to table configuration', () => {
-            databaseTableListLogic.findMounted()?.actions.loadDatabaseSuccess({ tables: {}, joins: [] })
+            seedConnectionSchema({ tables: {}, joins: [] })
 
             expect(logic.values.displayedTreeData.map((item) => item.name)).toEqual([
                 'No queryable tables',
@@ -1304,7 +1459,7 @@ describe('queryDatabaseLogic', () => {
         })
 
         it('treats status syntax as literal search text', () => {
-            databaseTableListLogic.findMounted()?.actions.loadDatabaseSuccess({
+            seedConnectionSchema({
                 tables: {
                     'public.accounts': {
                         id: 'accounts',
@@ -1335,7 +1490,7 @@ describe('queryDatabaseLogic', () => {
                     editorModelsStateKey: JSON.stringify([{ name: 'Untitled 1', query: 'SELECT 1' }]),
                 },
             } as any)
-            databaseTableListLogic.findMounted()?.actions.loadDatabaseSuccess({
+            seedConnectionSchema({
                 tables: {
                     'public.accounts': {
                         id: 'accounts',
@@ -1425,7 +1580,7 @@ describe('queryDatabaseLogic', () => {
                 if (schemaFails) {
                     databaseLogic.actions.loadDatabaseFailure('Connection failed.')
                 } else {
-                    databaseLogic.actions.loadDatabaseSuccess({ tables: {}, joins: [] })
+                    seedConnectionSchema({ tables: {}, joins: [] })
                 }
 
                 if (search) {
@@ -1453,13 +1608,13 @@ describe('queryDatabaseLogic', () => {
         it('shows an empty native catalog without a source configuration link', () => {
             const databaseLogic = databaseTableListLogic.findMounted()!
             databaseLogic.actions.setConnection(MANAGED_TRINO_SCHEMA_SCOPE)
-            databaseLogic.actions.loadDatabaseSuccess({ tables: {}, joins: [] })
+            seedConnectionSchema({ tables: {}, joins: [] })
             expect(logic.values.displayedTreeData.map((item) => item.name)).toEqual(['No queryable tables'])
         })
 
         it('hydrates a table restored as expanded in the displayed direct-connection tree', async () => {
             const databaseLogic = databaseTableListLogic.findMounted()!
-            databaseLogic.actions.loadDatabaseSuccess({
+            seedConnectionSchema({
                 tables: {
                     'public.accounts': {
                         id: 'accounts',

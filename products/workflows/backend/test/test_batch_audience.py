@@ -7,6 +7,7 @@ from django.test import override_settings
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
+from posthog.models.team.team import Team
 from posthog.redis import get_client as get_redis_client
 
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -18,16 +19,19 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortTeamAccess,
 )
 from products.feature_flags.backend.person_sampling import bounded_memory_settings
-from products.feature_flags.backend.user_blast_radius import PERSON_BATCH_SIZE, get_user_blast_radius_persons
-from products.workflows.backend.services.batch_audience import (
-    audience_page_size,
-    get_batch_audience_person_ids,
-    get_batch_audience_person_ids_snapshot,
-)
+from products.workflows.backend.services.batch_audience import get_batch_audience_person_ids_snapshot
 from products.workflows.backend.services.blast_radius import get_audience_size
 
 FILTERS = {"properties": [{"key": "subscribed", "type": "person", "value": ["true"], "operator": "exact"}]}
 _ON = datetime(2026, 1, 1, tzinfo=UTC)
+_SUBSCRIBED = {"key": "subscribed", "type": "person", "value": ["true"], "operator": "exact"}
+_PAID = {"key": "plan", "type": "person", "value": ["paid"], "operator": "exact"}
+_FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"}
+_BETA_FLAG = {"key": "beta", "type": "flag", "value": "true", "operator": "exact"}
+_NOT_CALCULATED = "Can't send to this audience until every cohort in it has calculated who's in it"
+_NEGATED_GROUPS = [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}]
+# The cohort expansion only reads stored members of a cohort calculated after this moment.
+_PRECALCULATED_SINCE = datetime(2021, 6, 7, 15, tzinfo=UTC)
 
 
 def _uuid(index: int) -> str:
@@ -51,19 +55,6 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         [
             # Duplicate emails (case/whitespace variants) collapse to the smallest UUID;
             # persons without an email (missing or empty) each keep their own entry.
-            ("email_dedupe", "email", [1, 3, 4, 5]),
-            ("no_dedupe", None, [1, 2, 3, 4, 5]),
-        ]
-    )
-    def test_audience_dedupe_by_email(self, _name, dedupe_key, expected_indices):
-        self._create_audience(["Dup@X.com", " dup@x.com ", "b@x.com", None, ""])
-
-        result = get_batch_audience_person_ids(self.team, FILTERS, dedupe_key=dedupe_key)
-
-        assert sorted(result) == [_uuid(i) for i in expected_indices]
-
-    @parameterized.expand(
-        [
             ("email_dedupe", "email", 10, [1, 3, 4, 5]),
             ("no_dedupe", None, 10, [1, 2, 3, 4, 5]),
             # The cap cuts the audience in id order, so the resolver's truncation sees the same first persons.
@@ -139,6 +130,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("invalid_regex", {"key": "email", "type": "person", "value": "(@internal", "operator": "not_regex"}),
             ("missing_cohort", {"key": "id", "type": "cohort", "value": 999999999, "operator": "not_in"}),
             ("event_column_in_sql", {"key": "distinct_id != 'user-1'", "type": "hogql"}),
+            ("invalid_sql", {"key": "email = (", "type": "hogql"}),
         ]
     )
     def test_a_person_test_account_filter_that_cannot_be_evaluated_fails_the_run(self, _name, test_filter):
@@ -155,43 +147,128 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 settings=bounded_memory_settings(),
             )
 
-    def test_audience_without_dedupe_matches_legacy_query(self):
-        self._create_audience(["a@x.com", "a@x.com", "b@x.com", None])
-
-        assert sorted(get_batch_audience_person_ids(self.team, FILTERS)) == sorted(
-            get_user_blast_radius_persons(self.team, FILTERS)
+    @parameterized.expand(
+        [
+            ("plain_conditions", [{"type": "AND", "values": [_SUBSCRIBED, _PAID]}]),
+            ("negated_condition", _NEGATED_GROUPS),
+            ("empty_group", [{"type": "AND", "values": [_PAID]}, {"type": "AND", "values": []}]),
+            ("empty_value_list", [{"type": "AND", "values": [{**_PAID, "value": []}]}]),
+            (
+                "is_set_with_empty_value_list",
+                [{"type": "AND", "values": [{"key": "plan", "type": "person", "value": [], "operator": "is_set"}]}],
+            ),
+            ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], {"filter_test_accounts": True}),
+            ("declared_as_precalculated", _NEGATED_GROUPS, {"reference_type": "precalculated-cohort"}),
+            ("declared_as_static", _NEGATED_GROUPS, {"reference_type": "static-cohort"}),
+            ("deleted", _NEGATED_GROUPS, {"deleted": True}),
+            ("in_another_environment", _NEGATED_GROUPS, {"other_environment": True}),
+            (
+                "last_calculated_at_the_precalculated_cutoff",
+                _NEGATED_GROUPS,
+                {"last_calculation": _PRECALCULATED_SINCE},
+            ),
+        ]
+    )
+    def test_a_dynamic_cohort_is_refused_until_it_has_calculated(self, _name, cohort_groups, options=None):
+        options = options or {}
+        cohort = Cohort.objects.create(
+            team=(
+                Team.objects.create(organization=self.organization, project=self.project)
+                if options.get("other_environment")
+                else self.team
+            ),
+            name="Plans",
+            filters={
+                "properties": {"type": "OR", "values": cohort_groups},
+                **({"filterTestAccounts": True} if options.get("filter_test_accounts") else {}),
+            },
+            last_calculation=options.get("last_calculation"),
         )
+        if options.get("deleted"):
+            cohort.deleted = True
+            cohort.save()
+        reference_type = options.get("reference_type", "cohort")
+        filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
+
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
+
+    def test_a_flag_condition_in_an_uncalculated_cohort_is_refused_before_the_readiness_check(self):
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Beta",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
+                }
+            },
+        )
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+
+        with self.assertRaisesMessage(ValidationError, "Feature flags can't be used"):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
+
+    def test_a_test_account_cohort_with_its_id_stored_as_a_float_is_refused_until_it_has_calculated(self):
+        cohort = Cohort.objects.create(
+            team=self.team, name="Internal", filters={"properties": {"type": "OR", "values": _NEGATED_GROUPS}}
+        )
+        self.team.test_account_filters = [
+            {"key": "id", "type": "cohort", "value": float(cohort.pk), "operator": "not_in"}
+        ]
+        self.team.save()
+        filters = {**FILTERS, "filter_test_accounts": True}
+
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
+
+    def test_a_cohort_id_that_is_not_a_number_is_refused_as_invalid(self):
+        filters = {"properties": [{"key": "id", "type": "precalculated-cohort", "value": "abc", "operator": "in"}]}
+
+        with self.assertRaises(ValidationError):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
 
     @parameterized.expand(
         [
-            ("email_dedupe", "email", [1, 2, 3, 5]),
-            ("no_dedupe", None, [1, 2, 3, 4, 5]),
+            ("plain_conditions", [_SUBSCRIBED, _PAID]),
+            ("negated_condition", [_SUBSCRIBED, {**_FREE, "negation": True}]),
         ]
     )
-    def test_pagination_emits_each_email_exactly_once(self, _name, dedupe_key, expected_indices):
-        # Person 4 duplicates person 1's email but sorts onto a later page — if the cursor
-        # were applied inside the aggregation, min(id) would be recomputed per page and
-        # a@x.com would be emitted twice.
-        self._create_audience(["a@x.com", "b@x.com", "c@x.com", "a@x.com", None])
+    @override_settings(USE_PRECALCULATED_CH_COHORT_PEOPLE=True)
+    def test_a_calculated_cohort_reaches_only_its_members(self, _name, conditions):
+        for index, plan in [(1, "free"), (2, "paid")]:
+            _create_person(
+                team=self.team,
+                distinct_ids=[f"user-{index}"],
+                uuid=_uuid(index),
+                properties={"subscribed": "true", "plan": plan},
+            )
+        flush_persons_and_events()
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Subscribed, paid",
+            filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": conditions}]}},
+        )
+        cohort.calculate_people_ch(pending_version=0)
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
 
-        collected: list[str] = []
-        cursor = None
-        with override_settings(WORKFLOWS_PERSON_BATCH_SIZE=2):
-            for _ in range(10):
-                page = get_batch_audience_person_ids(self.team, FILTERS, cursor=cursor, dedupe_key=dedupe_key)
-                collected.extend(page)
-                if len(page) < 2:
-                    break
-                cursor = page[-1]
+        snapshot = get_batch_audience_person_ids_snapshot(
+            self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+        )
+        preview = get_audience_size(
+            team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+        )
 
-        assert collected == [_uuid(i) for i in expected_indices]
-
-    @override_settings(WORKFLOWS_PERSON_BATCH_SIZE=7)
-    def test_has_more_page_size_follows_the_audience_kind(self):
-        # A group audience pages through the flags-owned query with its own limit; comparing its
-        # page length against the person setting would stop after the first page.
-        assert audience_page_size(None) == 7
-        assert audience_page_size(0) == PERSON_BATCH_SIZE
+        assert snapshot == [_uuid(2)]
+        assert preview.affected == 1
 
     @parameterized.expand(
         [
@@ -324,14 +401,15 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("same_audience_cached", FILTERS, None, True, (2, 2)),
-            ("uncached_caller_counts_again", FILTERS, None, False, (3, 3)),
-            ("other_filters_count_again", {"properties": []}, None, True, (3, 3)),
-            ("other_dedupe_key_counts_again", FILTERS, "email", True, (3, 3)),
+            ("same_audience_cached", True, FILTERS, None, True, (2, 2)),
+            ("fresh_count_reused_by_next_preview", False, FILTERS, None, True, (2, 2)),
+            ("uncached_caller_counts_again", True, FILTERS, None, False, (3, 3)),
+            ("other_filters_count_again", True, {"properties": []}, None, True, (3, 3)),
+            ("other_dedupe_key_counts_again", True, FILTERS, "email", True, (3, 3)),
         ]
     )
     def test_audience_size_reuses_a_recent_count_only_for_the_same_audience(
-        self, _name, filters, dedupe_key, use_cached_counts, expected
+        self, _name, first_use_cached_counts, filters, dedupe_key, use_cached_counts, expected
     ):
         self._create_audience(["a@x.com", "b@x.com"])
         get_audience_size(
@@ -340,7 +418,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             group_type_index=None,
             dedupe_key=None,
             sends_email=True,
-            use_cached_counts=True,
+            use_cached_counts=first_use_cached_counts,
         )
         _create_person(team=self.team, distinct_ids=["user-3"], uuid=_uuid(3), properties={"subscribed": "true"})
         flush_persons_and_events()
@@ -355,6 +433,25 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         )
 
         assert (size.affected, size.total) == expected
+
+    def test_cached_preview_shows_the_count_a_fresh_check_just_made(self):
+        self._create_audience(["a@x.com", "b@x.com"])
+
+        def affected(use_cached_counts: bool) -> int:
+            return get_audience_size(
+                team_id=self.team.pk,
+                filters=FILTERS,
+                group_type_index=None,
+                dedupe_key=None,
+                sends_email=True,
+                use_cached_counts=use_cached_counts,
+            ).affected
+
+        stale = affected(True)
+        _create_person(team=self.team, distinct_ids=["user-3"], uuid=_uuid(3), properties={"subscribed": "true"})
+        flush_persons_and_events()
+
+        assert (stale, affected(False), affected(True)) == (2, 3, 3)
 
     def test_audience_size_counts_again_after_the_test_account_filters_change(self):
         self._create_audience(["a@example.com", "b@internal.example.com"])

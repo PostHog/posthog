@@ -29,6 +29,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Integration, Organization, OrganizationMembership, Team, User
 from posthog.models.github_integration_base import GitHubIntegrationBase
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
 
 from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEASE_DURATION
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
@@ -54,11 +55,11 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     AgentEgressCleanupInput,
     AgentEgressExecutionInput,
     AgentEgressProbeInput,
+    _initialize_git_grant,
     _prepare,
     _probe,
     await_agent_egress_git,
     cleanup_agent_egress,
-    initialize_agent_egress_git_grant,
     renew_agent_egress,
 )
 
@@ -111,8 +112,8 @@ class FakeProbe:
         self.published.append(capability)
         self.on_publish()
 
-    def configure_git_read(self, repository: str) -> None:
-        self.git_repositories.append(repository)
+    def configure_git_reads(self, repositories: tuple[str, ...]) -> None:
+        self.git_repositories = list(repositories)
 
     def probe(self, *, count: int, concurrency: int) -> dict[int, int]:
         self.on_probe()
@@ -360,11 +361,11 @@ class TestAgentEgressLifecycle(TestCase):
                     connection.execute_wrapper(unavailable),
                     self.assertRaisesRegex(GitGrantUnavailable, "^Git grant storage unavailable$"),
                 ):
-                    unwrap(initialize_agent_egress_git_grant)(input)
+                    unwrap(_initialize_git_grant)(input)
                 self.assertIsNone(self.registration().git_read_grant)
                 self.controller().renew()
                 self.assertEqual(self.controller().probe(), {204: self.config.requests_per_round})
-            unwrap(initialize_agent_egress_git_grant)(input)
+            unwrap(_initialize_git_grant)(input)
         self.task_run.refresh_from_db()
         self.assertEqual(self.task_run.state[STATE_KEY]["publish_git_read_grant"], enabled)
         grant = AgentEgressGitGrants(region="test-us").lookup(
@@ -381,7 +382,10 @@ class TestAgentEgressLifecycle(TestCase):
             client.assert_not_called()
         self.assertNotIn("synthetic-enrollment-token", repr(input) + repr(prepared))
 
-    def test_git_clone_waits_for_the_grant_and_route_and_rejects_lost_authority(self) -> None:
+    @parameterized.expand([("single", ["Example/Repo"]), ("multiple", ["Example/Repo", "example/second"])])
+    def test_git_clone_waits_for_the_grant_and_route_and_rejects_lost_authority(
+        self, _name: str, repositories: list[str]
+    ) -> None:
         Integration.objects.create(
             team=self.team,
             kind="github",
@@ -393,6 +397,7 @@ class TestAgentEgressLifecycle(TestCase):
             updates={
                 "github_read_access": True,
                 "repositories": ["Example/Repo"],
+                "github_access_repositories": repositories,
                 "agent_egress_git_reads": True,
             },
         )
@@ -410,8 +415,14 @@ class TestAgentEgressLifecycle(TestCase):
             execution_id=str(self.execution_id),
             provisioning_deadline=timezone.now().timestamp() + 180,
         )
-        with self.assertRaisesRegex(GitGrantUnavailable, "not ready"):
-            unwrap(await_agent_egress_git)(probe)
+
+        def assert_not_ready() -> None:
+            with self.assertRaisesRegex(ApplicationError, "not ready") as raised:
+                unwrap(await_agent_egress_git)(probe)
+            self.assertEqual(raised.exception.type, "GitGrantUnavailable")
+            self.assertTrue(is_expected_activity_failure(raised.exception))
+
+        assert_not_ready()
         response = MagicMock(status_code=201)
         response.json.return_value = {
             "token": "synthetic-enrollment-token",
@@ -424,18 +435,16 @@ class TestAgentEgressLifecycle(TestCase):
             info.return_value.workflow_run_id = "workflow-a"
 
             def attaching(**kwargs):
-                with self.assertRaisesRegex(GitGrantUnavailable, "not ready"):
-                    unwrap(await_agent_egress_git)(probe)
+                assert_not_ready()
                 return self.attach_probe(**kwargs)
 
             with patch.object(ModalEgressProbe, "attach", side_effect=attaching):
                 unwrap(_prepare)(input)
-            with self.assertRaisesRegex(GitGrantUnavailable, "not ready"):
-                unwrap(await_agent_egress_git)(probe)
-            unwrap(initialize_agent_egress_git_grant)(input)
+            assert_not_ready()
+            unwrap(_initialize_git_grant)(input)
             unwrap(await_agent_egress_git)(probe)
         relay = next(iter(self.attached_relays.values()))
-        self.assertEqual(relay.git_repositories, ["Example/Repo"])
+        self.assertEqual(relay.git_repositories, repositories)
         self.assertNotIn("synthetic-enrollment-token", repr(relay.published))
         self.task_run.refresh_from_db()
         self.assertTrue(self.task_run.state[STATE_KEY]["git_read_configured"])

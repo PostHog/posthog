@@ -30,8 +30,8 @@ export const toolCallDurationSeconds = new Histogram({
 
 export const toolResponsesShortenedTotal = new Counter({
     name: 'mcp_tool_responses_shortened_total',
-    help: 'Tool responses shortened to the response budget, by whether a client limit or the default ceiling applied.',
-    labelNames: ['tool', 'budget'] as const,
+    help: "Tool responses shortened to the calling client's documented tool result limit.",
+    labelNames: ['tool'] as const,
 })
 
 export const initDurationSeconds = new Histogram({
@@ -240,7 +240,7 @@ export function routeLabel(pathname: string): string {
 
 export const guidanceNoticesTotal = new Counter({
     name: 'mcp_guidance_notices_total',
-    help: 'Guidance rule outcomes on tool calls (shown, flag_off, suppressed, no_consent), by rule.',
+    help: 'Guidance rule outcomes on tool calls (shown, flag_off, suppressed, no_consent, holdout), by rule.',
     labelNames: ['rule', 'outcome'] as const,
 })
 

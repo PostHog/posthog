@@ -103,7 +103,9 @@ def fiscal_data_source(inputs: SourceInputs, manager: ResumableSourceManager[Fis
     def normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         normalized = {key: None if value == "null" else value for key, value in row.items()}
         for field in endpoint.numeric_fields:
-            if (value := normalized.get(field)) is not None:
+            if (value := normalized.get(field)) in endpoint.numeric_null_values:
+                normalized[field] = None
+            elif value is not None:
                 normalized[field] = Decimal(str(value))
         for field in endpoint.date_fields:
             if (value := normalized.get(field)) is not None:
