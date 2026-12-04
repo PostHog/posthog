@@ -173,7 +173,6 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
 
     user = request.user
     partner_app = resolve_pending_partner(pending.get("partner_id", ""))
-    # The partner checks run before any project is created, so a refused request leaves none behind.
     if partner_app is not None and not partner_app.provisioning_allowed:
         return _partner_deactivated_redirect(pending_key)
     if _paying_partner(partner_app) is not None:
@@ -200,8 +199,6 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
 
     try:
-        # The claim runs inside this transaction, so an auto-approval that loses the pending
-        # state commits no project.
         with transaction.atomic():
             non_demo_teams = _reachable_teams_or_new_project(user, memberships)
             auto_approve = is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1
@@ -214,7 +211,6 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         return _project_creation_refused_redirect(state, refused)
 
     if not auto_approve:
-        # The consent page lists a project created above for the user to pick.
         return _consent_page_redirect(state)
 
     if code is None:
