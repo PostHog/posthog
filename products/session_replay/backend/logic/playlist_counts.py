@@ -16,8 +16,6 @@ from posthog.models import User
 from posthog.models.team.team import Team
 from posthog.redis import get_client
 
-# A module import: the recordings API imports the facade, which imports this module.
-from products.session_replay.backend.api import session_recording_api
 from products.session_replay.backend.data_retention import retention_period_in_days
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, Playlist
 from products.session_replay.backend.models import SessionRecordingPlaylist, SessionRecordingPlaylistItem
@@ -42,6 +40,14 @@ MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST = 1000
 RecordingsCounts = dict[str, int | bool | None]
 
 
+def _current_user_viewed(session_ids: list[str], user: User, team: Team) -> set[str]:
+    from products.session_replay.backend.api import (  # noqa: PLC0415 -- the recordings API imports the facade through presentation, so a module-level import breaks a cold import of the routes
+        session_recording_api,
+    )
+
+    return session_recording_api.current_user_viewed(session_ids, user, team)
+
+
 def live_playlist_items(
     items: QuerySet[SessionRecordingPlaylistItem], team: Team
 ) -> QuerySet[SessionRecordingPlaylistItem]:
@@ -63,7 +69,7 @@ def count_collection_recordings(playlist: ListRow, user: User, team: Team) -> di
     )
 
     item_count = len(session_ids)
-    watched_count = len(session_recording_api.current_user_viewed(session_ids, user, team))
+    watched_count = len(_current_user_viewed(session_ids, user, team))
 
     return {
         "count": item_count if item_count > 0 else None,
@@ -83,7 +89,7 @@ def count_saved_filters(playlist: ListRow, user: User, team: Team) -> dict[str, 
         return {
             "count": current_count,
             "has_more": count_data.get("has_more", False),
-            "watched_count": len(session_recording_api.current_user_viewed(id_list, user, team)) if id_list else 0,
+            "watched_count": len(_current_user_viewed(id_list, user, team)) if id_list else 0,
             "increased": previous_ids is not None and current_count > len(previous_ids),
             "last_refreshed_at": count_data.get("refreshed_at", None),
         }
@@ -150,11 +156,11 @@ def _batch_current_user_viewed(session_ids: set[str], user: User, team: Team) ->
         return set()
     session_ids_list = list(session_ids)
     if len(session_ids_list) <= CURRENT_USER_VIEWED_CHUNK_SIZE:
-        return session_recording_api.current_user_viewed(session_ids_list, user, team)
+        return _current_user_viewed(session_ids_list, user, team)
     result: set[str] = set()
     for i in range(0, len(session_ids_list), CURRENT_USER_VIEWED_CHUNK_SIZE):
         chunk = session_ids_list[i : i + CURRENT_USER_VIEWED_CHUNK_SIZE]
-        result |= session_recording_api.current_user_viewed(chunk, user, team)
+        result |= _current_user_viewed(chunk, user, team)
     return result
 
 

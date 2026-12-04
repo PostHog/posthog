@@ -26,9 +26,6 @@ from posthog.paging import Page, PageRequest
 from posthog.utils import relative_date_parse
 
 from products.authorization.backend.facade.contracts import ObjectIds
-
-# A module import: the recordings API imports the facade, which imports this module.
-from products.session_replay.backend.api import session_recording_api
 from products.session_replay.backend.facade.contracts import (
     Playlist,
     PlaylistFileSystemEntry,
@@ -601,6 +598,10 @@ def playlist_recordings(
             .order_by("-created_at")
             .values_list("recording_id", flat=True)
         )
+
+    from products.session_replay.backend.api import (  # noqa: PLC0415 -- the recordings API imports the facade through presentation, so a module-level import breaks a cold import of the routes
+        session_recording_api,
+    )
 
     # For collections, create a minimal query with only session_ids
     if playlist.type == PlaylistType.COLLECTION:
