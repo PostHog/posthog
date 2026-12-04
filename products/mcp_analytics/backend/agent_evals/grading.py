@@ -115,6 +115,8 @@ class GradedReport:
     started_at: str
     tool_names: tuple[str, ...]
     scenarios_digest: str
+    # Of the run report file as it was graded, so grades cannot be paired with a report edited since.
+    run_digest: str
     grader_models: dict[str, str]
     grades: tuple[TrialGrade, ...]
 

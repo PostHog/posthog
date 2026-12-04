@@ -7,8 +7,8 @@ import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Literal
-from urllib.parse import SplitResult, unquote, urlsplit
+from typing import Literal, cast
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 from uuid import uuid4
 
 import anthropic
@@ -41,6 +41,8 @@ TOOL_CALL_TIMEOUT = timedelta(seconds=60)
 # Headers known to carry no credential. Hiding a project id or a flag everywhere it appears would
 # corrupt the tool results the agent reads, and every other header may carry one, however short.
 PUBLIC_HEADERS = frozenset({"user-agent", "x-posthog-project-id", "x-posthog-split-writes"})
+# Endpoint paths known to carry no capability. Any other path may be one.
+PUBLIC_PATHS = frozenset({"", "/mcp", "/sse"})
 CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 
@@ -94,14 +96,23 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
     # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
     tools = _allowed_tools(listed, config.tool_allowlist)
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
-    system_prompt = f"{SYSTEM_PROMPT}\n\n{server_instructions}" if server_instructions else SYSTEM_PROMPT
+    # A server can quote its client's credential anywhere in what it publishes, not only in a tool result.
+    instructions = _redact(server_instructions or "", config)
+    system_prompt = f"{SYSTEM_PROMPT}\n\n{instructions}" if instructions else SYSTEM_PROMPT
     # A breakpoint on the system block caches the tools and system prompt, which every scenario
     # shares. The top-level breakpoint only covers one conversation, because it lands on the latest
     # message and each scenario starts from a different intent.
     system: list[TextBlockParam] = [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
-    tool_params: list[ToolParam] = [
-        {"name": tool.name, "description": tool.description or "", "input_schema": tool.inputSchema} for tool in tools
-    ]
+    tool_params = cast(
+        list[ToolParam],
+        _redact_strings(
+            [
+                {"name": tool.name, "description": tool.description or "", "input_schema": tool.inputSchema}
+                for tool in tools
+            ],
+            config,
+        ),
+    )
     slots = asyncio.Semaphore(config.concurrency)
 
     async def bounded(scenario: Scenario, trial: int) -> AgentTrial:
@@ -118,7 +129,7 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         suite=config.suite,
         server_origin=server_origin(config.url),
         header_names=tuple(config.headers),
-        tool_names=tuple(tool.name for tool in tools),
+        tool_names=tuple(tool["name"] for tool in tool_params),
         scenarios=config.scenarios,
         model=config.model,
         effort=config.effort,
@@ -223,12 +234,28 @@ def _redact(text: str, config: RunConfig) -> str:
         for name, value in config.headers.items()
         if name.lower() not in PUBLIC_HEADERS
         for secret in (value, *value.split(maxsplit=1)[1:])
-        if secret
-    }
+    } | _beyond_origin(config.url)
     # Longest first, so one value cannot break up a longer one that contains it.
-    for secret in sorted(quoted, key=len, reverse=True):
+    for secret in sorted(filter(None, quoted), key=len, reverse=True):
         text = text.replace(secret, "[redacted]")
     return text
+
+
+def _beyond_origin(url: str) -> set[str]:
+    # A server can quote its path with no host, or under another name for itself, where no URL match finds it.
+    parts = _split(url)
+    path = parts.path.rstrip("/")
+    return {parts.query} | (set() if path in PUBLIC_PATHS else {path, quote(path, safe="")})
+
+
+def _redact_strings(value: object, config: RunConfig) -> object:
+    if isinstance(value, str):
+        return _redact(value, config)
+    if isinstance(value, list):
+        return [_redact_strings(item, config) for item in value]
+    if isinstance(value, dict):
+        return {_redact(key, config): _redact_strings(item, config) for key, item in value.items()}
+    return value
 
 
 def _cut_to_origin(url: str, only_on: tuple[bytes, int | None] | None = None) -> str:

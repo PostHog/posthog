@@ -10,11 +10,13 @@ Run it on the two reports of one run, with ``POSTHOG_OFFLINE_EVAL_API_KEY`` set:
 
 The upload sends each scenario's request, the agent's answer and its tool call inputs to project 2.
 The answer and the inputs can repeat what the server returned, so leave a run out when the server's
-data may not go there.
+data may not go there. A scenario drafted from recorded usage can quote whoever was recorded, so
+a run of such scenarios is refused unless ``--allow-recorded-scenarios`` is passed.
 """
 
 import sys
 import asyncio
+import hashlib
 import dataclasses
 from argparse import ArgumentParser
 from collections.abc import Sequence
@@ -58,9 +60,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = ArgumentParser(prog="python -m products.mcp_analytics.evals.offline_upload", description=__doc__)
     parser.add_argument("--report", type=Path, required=True, help="JSON report written by run_mcp_evals.")
     parser.add_argument("--graded", type=Path, required=True, help="What grade_mcp_evals wrote for that report.")
+    parser.add_argument(
+        "--allow-recorded-scenarios",
+        action="store_true",
+        help="Upload scenarios drafted from recorded usage. "
+        "Pass it only when that usage was recorded in the project the upload goes to.",
+    )
     options = parser.parse_args(argv)
     try:
-        url = upload_graded_run(_read(AgentRunReport, options.report), _read(GradedReport, options.graded))
+        run, run_digest = _read(AgentRunReport, options.report)
+        report, _ = _read(GradedReport, options.graded)
+        if report.run_digest != run_digest:
+            raise UploadFailed(f"{options.graded} does not grade {options.report} as it is now. Grade it again.")
+        url = upload_graded_run(run, report, allow_recorded_scenarios=options.allow_recorded_scenarios)
     except UploadFailed as failed:
         sys.stderr.write(f"not uploaded: {failed}\n")
         return 1
@@ -71,21 +83,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _read[Report](kind: type[Report], path: Path) -> Report:
+def _read[Report](kind: type[Report], path: Path) -> tuple[Report, str]:
     try:
-        return TypeAdapter(kind).validate_json(path.read_bytes())
+        saved = path.read_bytes()
+        return TypeAdapter(kind).validate_json(saved), hashlib.sha256(saved).hexdigest()
     except OSError as unreadable:
         raise UploadFailed(f"cannot read {path}: {unreadable.strerror}") from None
     except ValidationError as invalid:
         raise UploadFailed(f"{path} is not a {kind.__name__}: {invalid.error_count()} invalid fields") from None
 
 
-def upload_graded_run(run: AgentRunReport, report: GradedReport) -> str | None:
+def upload_graded_run(
+    run: AgentRunReport, report: GradedReport, *, allow_recorded_scenarios: bool = False
+) -> str | None:
     """Return the experiment's URL, or None when no upload key is configured."""
-    graded = [(grade.scenario_id, grade.trial) for grade in report.grades]
-    ran = [(trial.scenario_id, trial.trial) for trial in run.trials]
-    if (report.started_at, report.server_origin, graded) != (run.started_at, run.server_origin, ran):
-        raise UploadFailed("the graded report does not grade this run")
+    recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
+    if recorded and not allow_recorded_scenarios:
+        raise UploadFailed(
+            f"scenarios drafted from recorded usage: {', '.join(recorded)}. Pass --allow-recorded-scenarios "
+            "when that usage was recorded in the project the upload goes to."
+        )
     try:
         return _upload(run, report)
     except (OfflineUploadError, ValueError) as rejected:

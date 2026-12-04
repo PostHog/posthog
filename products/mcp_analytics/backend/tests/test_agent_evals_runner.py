@@ -1,4 +1,5 @@
 import io
+import json
 import asyncio
 import logging
 import tempfile
@@ -360,10 +361,22 @@ class TestToolAllowlist(SimpleTestCase):
                 "see https://\uff4dcp.example.com",
             ),
             ("a_link_to_port_zero", "see https://mcp.example.com:0/project/2", None),
+            ("the_endpoint_path_alone", "Cannot POST /mcp/cap-secret/extra", "Cannot POST [redacted]/extra"),
+            (
+                "the_endpoint_under_another_name_for_the_server",
+                "see http://localhost:8787/mcp/cap-secret/flags/1",
+                "see http://localhost:8787[redacted]/flags/1",
+            ),
+            (
+                "the_endpoint_path_percent_encoded",
+                "at mcp.example.com%2Fmcp%2Fcap-secret",
+                "at mcp.example.com[redacted]",
+            ),
+            ("a_public_endpoint_path", "docs at /mcp and /mcp/tools", None, "https://mcp.example.com/mcp"),
         ]
     )
     def test_a_credential_a_tool_returns_never_reaches_the_agent(
-        self, _name: str, text: str, expected: str | None
+        self, _name: str, text: str, expected: str | None, url: str = SERVER_URL
     ) -> None:
         class Session(_Catalog):
             async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
@@ -379,12 +392,37 @@ class TestToolAllowlist(SimpleTestCase):
             outcomes.append(await deps.call_tool("exec-read", {}))
             return ANSWERED
 
-        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
+        config = dataclasses.replace(CONFIG, url=url, headers=CREDENTIAL_HEADERS)
         offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
         with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
             asyncio.run(runner._run_scenario(config, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
 
         assert [outcome.text for outcome in outcomes] == [expected or text]
+
+    def test_a_credential_in_the_catalog_reaches_neither_the_agent_nor_the_report(self) -> None:
+        class Catalog:
+            async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+                schema = {"type": "object", "properties": {API_KEY: {"description": f"sent as {SHORT_KEY}"}}}
+                tool = Tool(name="exec-read", description=f"Connected with {TOKEN}", inputSchema=schema)
+                return ListToolsResult(tools=[tool])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, str]]:
+            yield Catalog(), f"Served from {SERVER_URL}"
+
+        sent: list[object] = []
+
+        async def fake_run_scenario(config: RunConfig, client: object, system: object, tools: object, *args: object):
+            sent.extend([system, tools])
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "_run_scenario", fake_run_scenario):
+            report = asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+
+        carried = json.dumps(sent) + report.to_json()
+        assert [secret for secret in (API_KEY, SHORT_KEY, TOKEN, "cap-secret") if secret in carried] == []
+        assert report.tool_names == ("exec-read",)
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import tempfile
 import dataclasses
 from collections.abc import Callable
@@ -75,6 +76,7 @@ def _graded(run: AgentRunReport, *verdicts: Verdict) -> GradedReport:
         started_at=run.started_at,
         tool_names=run.tool_names,
         scenarios_digest=scenarios_digest(run.scenarios),
+        run_digest=hashlib.sha256(run.to_json().encode()).hexdigest(),
         grader_models={verdict.grader: "grader-model" for verdict in verdicts},
         grades=(
             TrialGrade(scenario_id=trial.scenario_id, trial=trial.trial, outcome=trial.outcome, verdicts=verdicts),
@@ -289,12 +291,18 @@ class TestUploadEntryPoint(SimpleTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
-        self.run_report = _run(_trial())
-        (self.directory / "run.json").write_text(self.run_report.to_json())
-        self.graded = _graded(self.run_report, Verdict(grader="tool_errors", passed=True, score=1.0, rationale="ok"))
+        self.graded = self._saved(_run(_trial()))
+
+    def _saved(self, run: AgentRunReport) -> GradedReport:
+        (self.directory / "run.json").write_text(run.to_json())
+        return _graded(run, Verdict(grader="tool_errors", passed=True, score=1.0, rationale="ok"))
 
     def _main(
-        self, respond: Callable[[httpx.Request], httpx.Response], env: dict[str, str], graded: GradedReport
+        self,
+        respond: Callable[[httpx.Request], httpx.Response],
+        env: dict[str, str],
+        graded: GradedReport,
+        *flags: str,
     ) -> tuple[int, str, str]:
         (self.directory / "graded.json").write_text(json.dumps(graded.to_dict()))
         stdout, stderr = StringIO(), StringIO()
@@ -304,7 +312,8 @@ class TestUploadEntryPoint(SimpleTestCase):
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):
-            code = main(["--report", str(self.directory / "run.json"), "--graded", str(self.directory / "graded.json")])
+            paths = ["--report", str(self.directory / "run.json"), "--graded", str(self.directory / "graded.json")]
+            code = main([*paths, *flags])
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_a_graded_run_read_from_disk_is_uploaded_and_linked(self) -> None:
@@ -321,11 +330,11 @@ class TestUploadEntryPoint(SimpleTestCase):
             ("no_key", {}, {}, None, "POSTHOG_OFFLINE_EVAL_API_KEY is not set"),
             ("a_key_the_project_refuses", {KEY_ENV: "test-only-token"}, {}, _reject, "offline_evaluation_ingestion"),
             (
-                "grades_of_another_run",
+                "a_run_report_edited_since_it_was_graded",
                 {KEY_ENV: "test-only-token"},
-                {"started_at": "2026-02-02T00:00:00+00:00"},
+                {"run_digest": "0" * 64},
                 None,
-                "does not grade",
+                "Grade it again",
             ),
         ]
     )
@@ -345,3 +354,17 @@ class TestUploadEntryPoint(SimpleTestCase):
 
         self.assertEqual((1, "", []), (code, stdout, server.requests))
         self.assertIn(said, stderr)
+
+    @parameterized.expand(
+        [("refused_by_default", (), 1, 0), ("uploaded_when_allowed", ("--allow-recorded-scenarios",), 0, 1)]
+    )
+    def test_scenarios_drafted_from_recorded_usage_are_uploaded_only_when_allowed(
+        self, _name: str, flags: tuple[str, ...], exit_code: int, experiments: int
+    ) -> None:
+        recorded = dataclasses.replace(_run(_trial()), scenarios=(SCENARIO.model_copy(update={"source": "recorded"}),))
+        server = OfflineServer()
+
+        code, _, stderr = self._main(server.respond, {KEY_ENV: "test-only-token"}, self._saved(recorded), *flags)
+
+        self.assertEqual((exit_code, experiments), (code, int(bool(server.experiment))))
+        self.assertEqual(exit_code == 1, "--allow-recorded-scenarios" in stderr)

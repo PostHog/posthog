@@ -281,7 +281,7 @@ class TestSummary(SimpleTestCase):
     def test_pass_rates_errors_and_disagreement_over_answered_trials_only(self) -> None:
         report = GradedReport(
             server_origin="u", model="m", effort="low", trials_per_scenario=2, max_turns=3, max_tokens=10,
-            started_at="t", tool_names=(), scenarios_digest="",
+            started_at="t", tool_names=(), scenarios_digest="", run_digest="",
             grader_models={"expected_tools": "deterministic", "judge": "claude-sonnet-5-5", "jev": "jev-latest"},
             grades=(
                 _grade("a", 1, expected_tools=True, judge=True, jev=False),
