@@ -904,6 +904,33 @@ describe('KafkaConsumerV2', () => {
             }
         })
 
+        it('reads a held batch again before the dependency grace of the health check ends', async () => {
+            jest.useFakeTimers()
+            try {
+                const read = triggerablePromise()
+                const eachBatch = jest
+                    .fn()
+                    .mockImplementationOnce(() => awaitDependency(read.promise))
+                    .mockResolvedValue({})
+                const starting = startConsuming(eachBatch)
+                await jest.advanceTimersByTimeAsync(5)
+                await starting
+                consumeCallback!(null, batch)
+                await jest.advanceTimersByTimeAsync(0)
+
+                const start = Date.now()
+                jest.setSystemTime(start + 149_500)
+                read.reject(poolerTimeout())
+                await jest.advanceTimersByTimeAsync(5)
+
+                expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
+                jest.setSystemTime(start + 150_500)
+                expect(consumer.isHealthy().status).toBe('ok')
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
         it.each([
             ['any other error', new Error('boom'), () => {}],
             [

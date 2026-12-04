@@ -53,6 +53,8 @@ const STATISTICS_INTERVAL_MS = 5000
 const LOOP_STALL_THRESHOLD_MS_DEFAULT = 60_000
 const HOLD_INITIAL_BACKOFF_MS = 1000
 const HOLD_MAX_BACKOFF_MS = 30_000
+// Room left for the next poll to tick before the health check's dependency grace ends.
+const HOLD_POLL_MARGIN_MS = 1000
 const SEEK_TIMEOUT_MS = 10_000
 // auto.offset.reset is a topic-level property and which config form librdkafka honors varies by
 // version (see node-rdkafka #984), so it's applied to both the global config and the explicit
@@ -502,16 +504,20 @@ export class KafkaConsumerV2 {
             throw error
         }
 
+        // A backoff past the grace fails liveness and restarts a consumer whose batch is already rewound.
+        const graceLeftMs = this.dependencyWaitMaxMs - (Date.now() - this.lastLoopTickAt)
+        const waitMs = Math.max(0, Math.min(backoffMs, graceLeftMs - HOLD_POLL_MARGIN_MS))
+
         consumerBatchesHeld.labels(this.config.topic, this.config.groupId).inc()
         logger.warn('🔁', 'kafka_consumer_v2_batch_held_on_dependency', {
             error: String(error),
             attempt: this.heldAttempts,
-            backoffMs,
+            backoffMs: waitMs,
             groupId: this.config.groupId,
             topic: this.config.topic,
         })
 
-        await this.dependencyWaits.track(sleep(backoffMs))
+        await this.dependencyWaits.track(sleep(waitMs))
     }
 
     /** consume(n) fills a batch to n under a backlog whatever the message sizes, so this pulls one at a time. */
