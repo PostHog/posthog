@@ -59,6 +59,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.query_cache.results import decoded_size, prefetched_size
 from posthog.renderers import SafeJSONRenderer
+from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.dashboards.backend.facade.contracts import QueryBatchBusy, QueryBatchInput
@@ -283,6 +284,10 @@ _EXPOSED_ERRORS = (
     UserAccessControlError,
     TelemetryTargetError,
 )
+
+
+# Query kinds that read one product's data, by the access resource that gates them, as the product's own API does.
+_PRODUCT_QUERY_ACCESS: dict[str, APIScopeObject] = {"RecordingsQuery": "session_recording"}
 
 
 class InvalidTarget(ValueError):
@@ -941,6 +946,11 @@ class QueryBatch:
                 continue
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
+        for index, query in list(resolved.items()):
+            resource = _PRODUCT_QUERY_ACCESS.get(query.query["kind"])
+            if resource and not user_access_control.check_access_level_for_resource(resource, "viewer"):
+                self._add_ready(_error_line(index, UserAccessControlError(resource, "viewer"), team=self._team))
+                del resolved[index]
         if logql:
             try:
                 assert_can_read_logs(self._team, self._user, user_access_control)

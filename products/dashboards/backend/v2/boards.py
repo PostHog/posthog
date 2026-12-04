@@ -58,7 +58,11 @@ def _gated_panels(node: Any) -> list[tuple[Any, dict[str, Any]]]:
 
 def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:
     """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
-    old = _gated_panels(old_spec)
+    # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
+    try:
+        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else []
+    except BoardSpecInvalid:
+        old = _gated_panels(old_spec)
     for tile in _gated_panels(new_spec):
         product = PANEL_PRODUCT_ACCESS[tile[1]["type"]]
         if tile not in old and not can_access(product):
