@@ -3922,9 +3922,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         json_output = query["output"] == TaskRunLogsOutput.JSON
         page_read = json_output or not query.keys().isdisjoint(TASK_RUN_LOG_PAGE_FIELDS)
         timer = ServerTimingsGathered()
-        if not page_read:
-            with timer("mark_watched"):
-                tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
         log_headers: dict[str, str] = {}
         log_page: tasks_contracts.TaskRunLogPageDTO | None = None
         viewer = self._log_context_viewer()
@@ -3972,6 +3969,9 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 log_content = tasks_facade.read_task_run_conversation_logs(
                     pk, task_id, self.team_id, viewer=viewer, include_history=include_history
                 )
+        if not page_read:
+            with timer("mark_watched"):
+                tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
         if log_content is None:
             raise NotFound()
         if query["view"] == TaskRunLogsView.THREAD:

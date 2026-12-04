@@ -12874,6 +12874,27 @@ class TestTaskRunAPI(BaseTaskAPITest):
         watched_key = get_task_run_stream_watched_key(get_task_run_stream_key(str(run.id)))
         self.assertEqual(bool(get_tasks_stream_redis_sync(False).exists(watched_key)), expected_watched)
 
+    @patch("products.signals.backend.facade.metric_access.metric_context_reader")
+    @patch("posthog.storage.object_storage.read")
+    def test_logs_endpoint_denied_read_does_not_mark_stream_watched(self, mock_read, mock_reader):
+        task = self.create_task()
+        run = TaskRun.objects.create(
+            task=task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={"stream_presence_gated": True, "analytics_query_context": {"insight": "x"}},
+        )
+        mock_read.side_effect = lambda path, missing_ok=False: '{"line":"x"}\n' if path == run.log_url else None
+        mock_reader.return_value = lambda _context: False
+
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/logs/")
+
+        watched_key = get_task_run_stream_watched_key(get_task_run_stream_key(str(run.id)))
+        self.assertEqual(
+            (response.status_code, bool(get_tasks_stream_redis_sync(False).exists(watched_key))),
+            (status.HTTP_403_FORBIDDEN, False),
+        )
+
     @parameterized.expand(
         [
             (
