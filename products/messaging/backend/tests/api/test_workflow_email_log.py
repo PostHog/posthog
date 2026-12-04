@@ -21,6 +21,7 @@ from products.access_control.backend.facade.testing import (
     create_access_control,
     set_member_property_access,
 )
+from products.messaging.backend.presentation.views.workflow_email_log import SEND_NOT_FOUND, WORKFLOW_NOT_FOUND
 from products.workflows.backend.facade.testing import create_batch_job_for_test, create_workflow_for_test
 
 NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
@@ -34,6 +35,16 @@ ORGANIZATION_KEY: FlagCondition = (
 )
 PROJECT_ID: FlagCondition = (PROJECT, {"key": "id", "type": "group", "group_type_index": PROJECT})
 EMAIL: FlagCondition = (None, {"key": "email", "type": "person"})
+
+OK, FORBIDDEN = (status.HTTP_200_OK, None), (status.HTTP_403_FORBIDDEN, None)
+FLAG_OFF = (status.HTTP_404_NOT_FOUND, "Not found.")
+NO_WORKFLOW = (status.HTTP_404_NOT_FOUND, WORKFLOW_NOT_FOUND)
+NO_SEND = (status.HTTP_404_NOT_FOUND, SEND_NOT_FOUND)
+
+
+def _outcome(response) -> tuple[int, str | None]:
+    detail = response.json()["detail"] if response.status_code == status.HTTP_404_NOT_FOUND else None
+    return response.status_code, detail
 
 
 def _email_activity_flag(condition: FlagCondition, value: str) -> dict[str, object]:
@@ -195,12 +206,12 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("the_project_uuid_the_app_targets", PROJECT_KEY, lambda t: t.team.uuid, status.HTTP_200_OK),
-            ("the_organization", ORGANIZATION_KEY, lambda t: t.team.organization_id, status.HTTP_200_OK),
-            ("the_users_email", EMAIL, lambda t: t.user.email, status.HTTP_200_OK),
-            ("the_project_id_property", PROJECT_ID, lambda t: t.team.id, status.HTTP_200_OK),
-            ("the_numeric_team_id_as_project_key", PROJECT_KEY, lambda t: t.team.id, status.HTTP_404_NOT_FOUND),
-            ("another_project", PROJECT_KEY, lambda _t: UUIDT(), status.HTTP_404_NOT_FOUND),
+            ("the_project_uuid_the_app_targets", PROJECT_KEY, lambda t: t.team.uuid, OK),
+            ("the_organization", ORGANIZATION_KEY, lambda t: t.team.organization_id, OK),
+            ("the_users_email", EMAIL, lambda t: t.user.email, OK),
+            ("the_project_id_property", PROJECT_ID, lambda t: t.team.id, OK),
+            ("the_numeric_team_id_as_project_key", PROJECT_KEY, lambda t: t.team.id, FLAG_OFF),
+            ("another_project", PROJECT_KEY, lambda _t: UUIDT(), FLAG_OFF),
         ]
     )
     def test_opens_only_for_what_the_flag_targets(
@@ -208,7 +219,7 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         _name: str,
         condition: FlagCondition,
         targeted: Callable[["TestWorkflowEmailLog"], object],
-        expected: int,
+        expected: tuple[int, str | None],
     ):
         run_id = self._run_id(NOW - timedelta(hours=2))
         self._sent(run_id, "welcome", NOW - timedelta(hours=1))
@@ -229,7 +240,7 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
         activity = self.client.get(self._url(f"{run_id}/activity/"), {"action_id": "welcome"})
 
-        assert {listed.status_code, detail.status_code, activity.status_code} == {expected}
+        assert {_outcome(listed), _outcome(detail), _outcome(activity)} == {expected}
 
     def test_pages_through_sends_logged_at_the_same_moment_without_repeats(self):
         sent_at = NOW - timedelta(hours=1)
@@ -264,7 +275,7 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
         activity = self.client.get(self._url(f"{run_id}/activity/"), {"action_id": "welcome"})
 
-        assert (detail.status_code, activity.status_code) == (status.HTTP_404_NOT_FOUND, status.HTTP_404_NOT_FOUND)
+        assert (_outcome(detail), _outcome(activity)) == (NO_SEND, NO_SEND)
 
     def test_a_send_event_without_the_run_s_log_line_is_not_a_send(self):
         run_id = self._run_id(NOW - timedelta(hours=2))
@@ -275,7 +286,7 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         listed = self.client.get(self._url(), {"workflow_id": self.workflow_id}).json()
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
 
-        assert (listed["results"], detail.status_code) == ([], status.HTTP_404_NOT_FOUND)
+        assert (listed["results"], _outcome(detail)) == ([], NO_SEND)
 
     def test_shows_a_send_with_its_timeline_and_what_the_recipient_did(self):
         create_person(team=self.team, distinct_ids=["jane", "jane-anonymous"])
@@ -313,24 +324,28 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert [e["event"] for e in body["before"]] == ["$pageview"]
         assert [e["event"] for e in body["after"]] == ["$pageview", "upgraded_plan"]
 
-    def test_a_run_id_without_a_plausible_start_time_is_not_found(self):
-        run_id = "ffffffff-ffff-4fff-8fff-ffffffffffff"
-
+    @parameterized.expand(
+        [
+            ("without_a_plausible_start_time", "ffffffff-ffff-4fff-8fff-ffffffffffff"),
+            ("that_is_not_a_uuid", "not-a-run-id"),
+        ]
+    )
+    def test_a_run_id_is_not_found(self, _name: str, run_id: str):
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
         activity = self.client.get(self._url(f"{run_id}/activity/"), {"action_id": "welcome"})
 
-        assert (detail.status_code, activity.status_code) == (status.HTTP_404_NOT_FOUND, status.HTTP_404_NOT_FOUND)
+        assert (_outcome(detail), _outcome(activity)) == (NO_SEND, NO_SEND)
 
     @parameterized.expand(
         [
-            ("another_projects_send", "other_team", (200, 404, 404)),
-            ("a_workflow_the_user_cannot_view", "hog_flow", (404, 404, 404)),
-            ("a_broadcast_of_a_workflow_the_user_cannot_view", "broadcast", (404, 404, 404)),
-            ("no_person_access", "person", (403, 403, 403)),
-            ("no_query_access", "query", (200, 200, 403)),
+            ("another_projects_send", "other_team", (OK, NO_SEND, NO_SEND)),
+            ("a_workflow_the_user_cannot_view", "hog_flow", (NO_WORKFLOW, NO_SEND, NO_SEND)),
+            ("a_broadcast_of_a_workflow_the_user_cannot_view", "broadcast", (NO_WORKFLOW, NO_SEND, NO_SEND)),
+            ("no_person_access", "person", (FORBIDDEN, FORBIDDEN, FORBIDDEN)),
+            ("no_query_access", "query", (OK, OK, FORBIDDEN)),
         ]
     )
-    def test_hides_what_the_user_cannot_see(self, _name, denied, expected_statuses):
+    def test_hides_what_the_user_cannot_see(self, _name, denied, expected_outcomes):
         run_id = self._run_id(NOW - timedelta(hours=1))
         other_team = Team.objects.create(organization=self.organization)
         self._sent(run_id, "welcome", NOW - timedelta(minutes=30), team=other_team if denied == "other_team" else None)
@@ -355,4 +370,4 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
         activity = self.client.get(self._url(f"{run_id}/activity/"), {"action_id": "welcome"})
 
-        assert (listed.status_code, detail.status_code, activity.status_code) == expected_statuses
+        assert (_outcome(listed), _outcome(detail), _outcome(activity)) == expected_outcomes
