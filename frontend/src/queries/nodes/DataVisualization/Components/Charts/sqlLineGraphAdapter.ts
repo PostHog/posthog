@@ -333,11 +333,13 @@ export function buildSeries(
             ...(type !== 'bar' && isAreaSeries(visualizationType, settings)
                 ? { fill: { opacity: AREA_FILL_OPACITY } }
                 : {}),
-            ...(type !== 'bar' && dashesLastPoint
-                ? { stroke: { partial: { fromIndex: series.data.length - 1 } } }
-                : {}),
+            ...lastPointStroke(type, dashesLastPoint, series.data.length),
         }
     })
+}
+
+function lastPointStroke(type: SeriesType, dashesLastPoint: boolean, pointCount: number): Pick<Series, 'stroke'> {
+    return type !== 'bar' && dashesLastPoint ? { stroke: { partial: { fromIndex: pointCount - 1 } } } : {}
 }
 
 /** Formats a chart display value (tooltip rows/total, value labels, custom axis ticks) with a
