@@ -16,7 +16,9 @@
  *   --mode <mode>          Mode: migrate | sync (default: migrate)
  *   --force                Overwrite existing objects in destination
  *   --skip-existing        In migrate mode, never write a key the destination already has
- *   --clear-bucket-policy  In migrate mode, delete the destination bucket's policy first
+ *   --dest-bucket <name>   In migrate mode, write into this bucket instead of the service's own
+ *   --clear-bucket-policy <bucket>
+ *                          In migrate mode, delete this destination bucket's policy first (repeatable)
  *   --dry-run              Show what would be migrated without copying
  *   --workers <n>          Number of concurrent workers (default: 5)
  *   --resume               Resume from last checkpoint
@@ -238,7 +240,8 @@ function parseArgs() {
         mode: 'migrate',
         force: false,
         skipExisting: false,
-        clearBucketPolicy: false,
+        destBucket: null,
+        clearBucketPolicies: [],
         dryRun: false,
         workers: 5,
         resume: false,
@@ -264,8 +267,11 @@ function parseArgs() {
             case '--skip-existing':
                 options.skipExisting = true
                 break
+            case '--dest-bucket':
+                options.destBucket = args[++i]
+                break
             case '--clear-bucket-policy':
-                options.clearBucketPolicy = true
+                options.clearBucketPolicies.push(args[++i])
                 break
             case '--dry-run':
                 options.dryRun = true
@@ -295,6 +301,11 @@ function parseArgs() {
                 console.error(`Unknown option: ${args[i]}`)
                 process.exit(1)
         }
+    }
+
+    if ((options.destBucket || options.clearBucketPolicies.length) && (options.mode !== 'migrate' || options.revert)) {
+        console.error('--dest-bucket and --clear-bucket-policy work only in migrate mode, without --revert')
+        process.exit(1)
     }
 
     return options
@@ -433,10 +444,10 @@ async function getObjectMetadata(client, bucket, key) {
     }
 }
 
-async function objectsAreSame(sourceClient, destClient, bucket, key) {
+async function objectsAreSame(sourceClient, destClient, bucket, key, destBucket = bucket) {
     const [sourceMetadata, destMetadata] = await Promise.all([
         getObjectMetadata(sourceClient, bucket, key),
-        getObjectMetadata(destClient, bucket, key),
+        getObjectMetadata(destClient, destBucket, key),
     ])
 
     // If destination doesn't exist, they're not the same
@@ -453,7 +464,7 @@ async function objectsAreSame(sourceClient, destClient, bucket, key) {
     return !needsSync(sourceMetadata, destMetadata)
 }
 
-async function copyObject(sourceClient, destClient, bucket, key) {
+async function copyObject(sourceClient, destClient, bucket, key, destBucket = bucket) {
     const getCommand = new GetObjectCommand({ Bucket: bucket, Key: key })
     const response = await sourceClient.send(getCommand)
 
@@ -468,7 +479,7 @@ async function copyObject(sourceClient, destClient, bucket, key) {
     })
     pipeline(response.Body, body, () => {})
     const putCommand = new PutObjectCommand({
-        Bucket: bucket,
+        Bucket: destBucket,
         Key: key,
         Body: body,
         ContentLength: response.ContentLength,
@@ -486,7 +497,7 @@ async function copyObject(sourceClient, destClient, bucket, key) {
     const source = plainMd5(response.ETag)
     if (stored !== read || (source && source !== read)) {
         // Remove the bad copy, so a retry with --skip-existing copies the object again.
-        await destClient.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+        await destClient.send(new DeleteObjectCommand({ Bucket: destBucket, Key: key }))
         throw new Error(`Copy of ${key} does not match its source (read ${read}, stored ${stored}, source ${source})`)
     }
 
@@ -612,7 +623,8 @@ async function migrateService(serviceName, config, options, checkpoint) {
     console.log(`📦 Migrating: ${serviceName}`)
     console.log(`   ${config.description}`)
     console.log(`   Direction: ${direction}`)
-    console.log(`   Bucket: ${config.bucket}`)
+    const destBucket = options.destBucket || config.bucket
+    console.log(`   Bucket: ${config.bucket}${destBucket === config.bucket ? '' : ` → ${destBucket}`}`)
     console.log(`   Prefix: ${config.prefix}`)
     console.log(`${'='.repeat(80)}\n`)
 
@@ -636,17 +648,19 @@ async function migrateService(serviceName, config, options, checkpoint) {
     const destClient = options.revert ? minioClient : seaweedfsClient
 
     // Ensure bucket exists in destination
-    await ensureBucketExists(destClient, config.bucket)
+    await ensureBucketExists(destClient, destBucket)
 
-    if (options.clearBucketPolicy && !options.dryRun) {
-        await deleteBucketPolicy(destClient, config.bucket)
+    if (!options.dryRun) {
+        for (const bucket of options.clearBucketPolicies) {
+            await deleteBucketPolicy(destClient, bucket)
+        }
     }
 
     // Test connectivity
-    const minioOk = await testConnectivity(minioClient, 'MinIO', config.bucket)
-    const seaweedfsOk = await testConnectivity(seaweedfsClient, 'SeaweedFS', config.bucket)
+    const sourceOk = await testConnectivity(sourceClient, sourceName, config.bucket)
+    const destOk = await testConnectivity(destClient, destName, destBucket)
 
-    if (!minioOk || !seaweedfsOk) {
+    if (!sourceOk || !destOk) {
         throw new Error('Failed to connect to storage backends')
     }
 
@@ -726,15 +740,22 @@ async function migrateService(serviceName, config, options, checkpoint) {
                         // object an earlier run copied. --skip-existing keeps a newer destination
                         // object instead of reverting it to the source copy.
                         const existsInDest =
-                            options.skipExisting && (await getObjectMetadata(destClient, config.bucket, obj.Key))
+                            options.skipExisting && (await getObjectMetadata(destClient, destBucket, obj.Key))
                         // Check if objects are identical (same size, timestamp, content)
                         const areSame =
-                            existsInDest || (await objectsAreSame(sourceClient, destClient, config.bucket, obj.Key))
+                            existsInDest ||
+                            (await objectsAreSame(sourceClient, destClient, config.bucket, obj.Key, destBucket))
                         if (areSame && !options.force) {
                             checkpoint.markSkipped(serviceName)
                             progress.increment('skipped')
                         } else {
-                            const result = await copyObject(sourceClient, destClient, config.bucket, obj.Key)
+                            const result = await copyObject(
+                                sourceClient,
+                                destClient,
+                                config.bucket,
+                                obj.Key,
+                                destBucket
+                            )
                             checkpoint.markCompleted(serviceName, obj.Key)
                             progress.increment('completed', result.size)
                         }

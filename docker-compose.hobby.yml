@@ -23,26 +23,29 @@ x-logging: &default-logging
 # credentials after start and rejects them until then.
 x-hypercache-s3: &hypercache-s3
     OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+    OBJECT_STORAGE_BUCKET: posthog-files
     AWS_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
     AWS_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
 
-# Session recordings live in the posthog bucket on objectstorage, next to everything else.
-# objectstorage rejects every key it did not register. web and worker already hold the install's
-# keys for the rest of the bucket, so they sign recording requests with them too.
+# objectstorage holds two buckets. Session recordings live in `posthog`, which Caddy never routes,
+# so no request from the internet reaches a recording, even one signed with a leaked key.
+# Everything else (exports, uploaded media, symbol sets, the flags cache) lives in `posthog-files`,
+# which browsers reach through Caddy with presigned URLs. objectstorage rejects every key it did
+# not register. web and worker already hold the install's keys, so they sign recording requests
+# with them too.
 x-recording-storage: &recording-storage
     SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
+    SESSION_RECORDING_V2_S3_BUCKET: posthog
     SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
 
-# The replay services get a key that objectstorage limits to session_recordings*, so a compromised
+# The replay services get a key that objectstorage limits to the `posthog` bucket, so a compromised
 # replay container cannot read exports, uploaded media or symbol sets. There is no fallback to the
 # install's Admin keys: an older upgrade script that did not add the replay key stops here, and the
-# next run of bin/upgrade-hobby adds it. ingestion-sessionreplay checks the bucket
-# with HeadBucket at startup, and SeaweedFS allows that only to a key that can read the whole
-# bucket. So it logs s3_session_batch_writer_healthcheck_error with a 403 once per start, and the
-# consumer ignores the result and runs.
+# next run of bin/upgrade-hobby adds it.
 x-replay-storage: &replay-storage
     SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
+    SESSION_RECORDING_V2_S3_BUCKET: posthog
     SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
 
@@ -198,6 +201,7 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
             OBJECT_STORAGE_ENABLED: true
             RECORDING_API_URL: http://recording-api:6738
@@ -283,6 +287,7 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
             OBJECT_STORAGE_ENABLED: true
             RECORDING_API_URL: http://recording-api:6738
@@ -349,6 +354,7 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
             OBJECT_STORAGE_ENABLED: true
             CDP_REDIS_HOST: redis7
@@ -723,6 +729,8 @@ services:
         environment:
             CADDY_TLS_BLOCK: $TLS_BLOCK
             CADDY_HOST: '$DOMAIN, http://, https://'
+            # Browsers reach only this bucket. Recordings stay in `posthog`, which Caddy refuses.
+            OBJECT_STORAGE_PUBLIC_BUCKET: posthog-files
         depends_on:
             - web
             - livestream
@@ -784,6 +792,8 @@ services:
         # unsigned request. The keys reach the script through the environment, not through
         # compose interpolation, because every account on the host can read a process's
         # arguments. There is no duckgres here, so there is no ducklake-dev bucket either.
+        # The replay identity covers the whole `posthog` bucket, which holds only recordings,
+        # and the cymbal identity covers symbol sets in `posthog-files`.
         # bin/upgrade-hobby renders this file with envsubst for a fixed list of variables, so
         # the doubled-dollar references below pass through unchanged.
         environment:
@@ -836,18 +846,19 @@ services:
                     printf '{"identities":['
                     identity posthog "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" '"Admin"'
                     scoped replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
-                        '"Read:posthog/session_recordings*","Write:posthog/session_recordings*","List:posthog/session_recordings*"'
+                        '"Read:posthog","Write:posthog","List:posthog"'
                     scoped cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY" \
-                        '"Read:posthog/symbolsets*","Write:posthog/symbolsets*","List:posthog"'
+                        '"Read:posthog-files/symbolsets*","Write:posthog-files/symbolsets*","List:posthog-files"'
                     printf ']}\n'
                 } > "$$IAM"
                 sorted() { printf '%s\n' $$1 | sort; }
                 exported() { echo "$$EXPORTED" | sed -n "s/^ *\"$$1\": *\"\([^\"]*\)\".*/\1/p" | sort; }
                 until
-                    printf 's3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.iam.import -file %s -apply\n' "$$IAM" \
+                    printf 's3.bucket.create -name posthog\ns3.bucket.create -name posthog-files\ns3.bucket.create -name ai-blobs\ns3.iam.import -file %s -apply\n' "$$IAM" \
                         | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
                     EXPORTED=$$(echo 's3.iam.export' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                    echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
+                    BUCKETS=$$(echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    echo "$$BUCKETS" | grep -qw posthog-files && echo "$$BUCKETS" | grep -qw ai-blobs \
                         && [ "$$(exported name)" = "$$(sorted "$$EXPECTED_NAMES")" ] \
                         && [ "$$(exported accessKey)" = "$$(sorted "$$EXPECTED_KEYS")" ] \
                         && echo "$$EXPORTED" | grep -q '"accounts": *\[\]' \
@@ -962,6 +973,7 @@ services:
             # Exports and the other activities here need the install's own keys.
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_BUCKET: posthog-files
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
@@ -1372,7 +1384,7 @@ services:
             - ./share:/share
         environment:
             KAFKA_HOSTS: 'kafka:9092'
-            OBJECT_STORAGE_BUCKET: posthog
+            OBJECT_STORAGE_BUCKET: posthog-files
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
             # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
             # which cymbal does once at startup. Like the replay key, it has no fallback to the
@@ -1419,7 +1431,7 @@ services:
         environment:
             CYMBAL_MODE: resolution
             GRPC_ADDRESS: '0.0.0.0:50061'
-            OBJECT_STORAGE_BUCKET: posthog
+            OBJECT_STORAGE_BUCKET: posthog-files
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
             # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
             # which cymbal does once at startup. Like the replay key, it has no fallback to the

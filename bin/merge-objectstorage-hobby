@@ -5,9 +5,10 @@ set -o pipefail
 
 # Hobby used to run two SeaweedFS servers: objectstorage for general storage, and an open-access
 # seaweedfs server for session recordings and the symbol sets cymbal reads. objectstorage now runs
-# on the seaweedfs volume, so recordings stay in place. This script copies what is left on the
-# old objectstorage-data volume (exports, uploaded media, symbol sets, AI blobs) into
-# objectstorage. bin/upgrade-hobby, bin/deploy-hobby and the hobby installer run it before they
+# on the seaweedfs volume, so recordings stay in place, in the `posthog` bucket that Caddy never
+# routes. This script copies what is left on the old objectstorage-data volume (exports, uploaded
+# media, symbol sets, AI blobs) into objectstorage, where everything but recordings now lives in
+# the `posthog-files` bucket. bin/upgrade-hobby, bin/deploy-hobby and the hobby installer run it before they
 # start the stack. It skips objects that already exist, so a run that fails partway continues on
 # the next upgrade, and it never deletes the old volume.
 #
@@ -204,12 +205,17 @@ sleep 5
 # of the docker compose arguments, which every account on the host can read. NODE_ENV=development
 # clears the tool's guard against running outside development; both endpoints are on the
 # stack's own network. general-storage is the whole posthog bucket apart from recordings and the
-# query cache, which PostHog rebuilds. --clear-bucket-policy removes any bucket policy a client of
-# the old open-access seaweedfs server set on the recordings volume.
+# query cache, which PostHog rebuilds. The open-access seaweedfs server let any client create a
+# bucket and set its policy, and a policy can grant anonymous reads that keys do not override. So
+# --clear-bucket-policy removes the policy from every bucket on the recordings volume that PostHog
+# uses.
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
 
-for service in general-storage ai-blobs; do
+for copy in \
+    "general-storage --dest-bucket posthog-files --clear-bucket-policy posthog --clear-bucket-policy posthog-files" \
+    "ai-blobs --clear-bucket-policy ai-blobs"; do
+    read -r -a args <<<"$copy"
     "${COMPOSE[@]}" run --rm --no-deps -T \
         -e NODE_ENV=development \
         -e OBJECT_STORAGE_ENDPOINT="http://$SOURCE_CONTAINER:19000" \
@@ -220,7 +226,7 @@ for service in general-storage ai-blobs; do
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
         -v "$COPY_TOOL:/code/nodejs/bin/migrate-minio-to-seaweedfs.js:ro" \
         plugins \
-        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --skip-existing --clear-bucket-policy
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --mode migrate --skip-existing --service "${args[@]}"
 done
 
 stop_source

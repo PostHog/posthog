@@ -89,6 +89,24 @@ printf '%s\n' "$${ELAPSED}s"
             "replay-access-key",
         )
         self.assertEqual(services["cymbal"]["environment"]["OBJECT_STORAGE_ACCESS_KEY_ID"], "cymbal-access-key")
+        # Django presigns URLs for its own bucket and Caddy routes only one, so they must match.
+        # Readers of what Django writes (symbol sets, the flags cache) use the same bucket.
+        # Recordings must stay outside it, or a leaked key could overwrite one through Caddy.
+        public_bucket = services["proxy"]["environment"]["OBJECT_STORAGE_PUBLIC_BUCKET"]
+        for service in (
+            "web",
+            "worker",
+            "temporal-django-worker",
+            "cymbal",
+            "cymbal-resolution",
+            "feature-flags",
+            "hypercache-server",
+        ):
+            self.assertEqual(services[service]["environment"]["OBJECT_STORAGE_BUCKET"], public_bucket, service)
+        for service in ("web", "worker", "ingestion-sessionreplay", "recording-api"):
+            self.assertNotEqual(
+                services[service]["environment"]["SESSION_RECORDING_V2_S3_BUCKET"], public_bucket, service
+            )
         # Services that extend docker-compose.base.yml also get the shared keys from .env.services,
         # unless the hobby file overrides them.
         shared = sorted(

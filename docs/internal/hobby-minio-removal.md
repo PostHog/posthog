@@ -63,14 +63,15 @@ Django wrote symbol sets to `objectstorage`, so cymbal never found source maps u
 Hobby now runs only `objectstorage`, and every service signs its requests with the install's keys.
 
 - `objectstorage` runs on the old `seaweedfs` volume, so session recordings, usually the largest data, stay in place.
+- Recordings stay in the `posthog` bucket, which Caddy never routes. Everything else (exports, uploaded media, symbol sets, the flags cache) lives in `posthog-files`, the only bucket browsers reach. SeaweedFS cannot move files between buckets without copying them, so the small data moves and recordings do not.
 - It takes over the old server's container name, `seaweedfs-main`. SeaweedFS does not lock its data directory, and Compose refuses to start a second container with that name, so two servers never share the volume.
-- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it before the stack starts.
+- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`, writing the `posthog` bucket into `posthog-files`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it before the stack starts.
 - Only `objectstorage` runs during the copy. A running PostHog would delete expired exports that the copy then restores, and an upload could land between the copy's existence check and its write. Run by hand, the script stops a running stack and starts it again when it finishes.
 - The copy streams each object from the old server to the new one, so its memory use stays flat however large an export is.
 - The copy keeps each object's headers and metadata, such as `Content-Encoding`. It takes an MD5 of the bytes it streams and checks it against the ETag the new server returns, and against the source's ETag unless that came from a multipart upload. On a mismatch it deletes the copy, so the next upgrade copies the object again.
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
 - At each start, `objectstorage` deletes every identity except `posthog`, `replay` and `cymbal`. The open-access server accepted identity changes from any container, so an identity added to the old volume does not survive the upgrade.
-- The merge deletes any bucket policy on `posthog` and `ai-blobs`. PostHog never sets one, and a policy a client of the open-access server set can grant anonymous reads that keys do not override. An object ACL set the same way also survives the upgrade. The merge does not reset those, because that means a request per object, and a client that could set one could already read every object on that server.
+- The merge deletes any bucket policy on `posthog`, `posthog-files` and `ai-blobs`. PostHog never sets one, and a policy a client of the open-access server set can grant anonymous reads that keys do not override. An object ACL set the same way also survives the upgrade. The merge does not reset those, because that means a request per object, and a client that could set one could already read every object on that server.
 - The merge runs the copy tool from the `posthog` checkout, because the plugins image an upgrade pulls can be older than the checkout.
 - A merge that fails against an existing old volume records `OBJECTSTORAGE_MERGED=failed` in `.env`. A run that finds another run holding the lock changes nothing. While it says so, `bin/upgrade-hobby` and the installer's checks warn that the old objects are still unavailable, and each upgrade runs the merge again.
 - Do not roll back past this change. The old `seaweedfs` server signs with `any`/`any`, and the volume now requires the install's keys, so it cannot read the recordings.
@@ -103,23 +104,24 @@ Mount it on any host that can still run MinIO, start MinIO against it, and copy 
 ## Why the anonymous identity is off in hobby
 
 Dev and CI register an `anonymous` SeaweedFS identity with Admin rights, so unsigned clients keep working.
-Hobby does not, because Caddy proxies `/posthog/*` straight to `objectstorage`.
+Hobby does not, because Caddy proxies `/posthog-files/*` straight to `objectstorage`.
 An anonymous identity there makes every object readable and writable from the internet.
 Only the `posthog` identity is registered, so SeaweedFS rejects unsigned requests and the presigned URLs Django hands out keep working.
 
 SeaweedFS serves S3 without authentication while it has no identities: on a new volume, on the `seaweedfs` volume the open-access server used, and for a moment while each start registers the `posthog` identity again.
 So `objectstorage` starts SeaweedFS without the S3 gateway first, writes and checks the identities, and only then starts S3.
-Until then, Caddy's `/posthog/*` route gets no answer from it, and the healthcheck passes only once S3 refuses an unsigned request.
+Until then, Caddy's `/posthog-files/*` route gets no answer from it, and the healthcheck passes only once S3 refuses an unsigned request.
 
-Caddy's `/posthog/*` route passes only the requests that Django's presigned URLs make:
+The proxy's `OBJECT_STORAGE_PUBLIC_BUCKET` names the bucket Caddy routes, `posthog-files` in hobby, and Caddy answers every request for `/posthog/*` with a 403.
+On that route it passes only the requests that Django's presigned URLs make:
 
 - GET, HEAD and PUT on one object outside `session_recordings`, with only the presign parameters in the query string.
 - A POST policy upload to the bucket root, with an empty query string.
 
 It refuses everything else, before SeaweedFS sees it.
 This covers listing, deletes, copies, renames, ACLs and bucket settings, requests signed in an `Authorization` header, and paths with dot segments, double slashes or encoded slashes.
-So a leaked key cannot list, read, delete or move recordings from the internet.
-One gap remains: a leaked Admin key can sign its own POST policy for a key under `session_recordings` and overwrite a recording, because Caddy cannot read the key from the upload form.
+Recordings are in a bucket Caddy never routes, so a leaked key cannot list, read, overwrite, delete or move them from the internet.
+That includes a POST policy upload: Caddy cannot read the object key from the upload form, but the form can only reach `posthog-files`.
 
 ## What else listens on the network
 
@@ -144,16 +146,12 @@ Without the keys, Compose refuses to start and reports that `OBJECT_STORAGE_ACCE
 An upgrade that runs `bin/upgrade-hobby` from a checkout older than this change copies the new Compose file before it adds the keys, so that first run stops at `docker-compose pull`.
 Run `bin/upgrade-hobby` again to add the keys and finish the upgrade.
 
-The replay services and cymbal get keys of their own, which `objectstorage` limits to one prefix of the `posthog` bucket:
+The replay services and cymbal get keys of their own, which `objectstorage` limits to the data they use:
 
-| Service                                    | Key in `.env`             | Allowed                                                                         |
-| ------------------------------------------ | ------------------------- | ------------------------------------------------------------------------------- |
-| `ingestion-sessionreplay`, `recording-api` | `OBJECT_STORAGE_REPLAY_*` | read, write and list `session_recordings*`                                      |
-| `cymbal`, `cymbal-resolution`              | `OBJECT_STORAGE_CYMBAL_*` | read and write `symbolsets*`, and list the bucket, which cymbal does at startup |
-
-`ingestion-sessionreplay` checks the bucket with `HeadBucket` when it starts.
-SeaweedFS allows that only to a key that can read the whole bucket, so with the replay key it logs `s3_session_batch_writer_healthcheck_error` with a 403 once per start.
-The consumer ignores the result, and recordings are written and played as usual.
+| Service                                    | Key in `.env`             | Allowed                                                                                             |
+| ------------------------------------------ | ------------------------- | --------------------------------------------------------------------------------------------------- |
+| `ingestion-sessionreplay`, `recording-api` | `OBJECT_STORAGE_REPLAY_*` | read, write and list the `posthog` bucket, which holds only recordings                              |
+| `cymbal`, `cymbal-resolution`              | `OBJECT_STORAGE_CYMBAL_*` | read and write `symbolsets*` in `posthog-files`, and list that bucket, which cymbal does at startup |
 
 The installers and `bin/upgrade-hobby` generate these keys, and Compose refuses to start without them, so a compromised replay or cymbal container never holds the install's Admin keys.
 An older upgrade script that does not add them stops at `docker-compose pull`, like it does for the install's keys, and the next run of `bin/upgrade-hobby` adds them.
