@@ -710,6 +710,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "kickstarter": "credentials",
     "kinde": "credentials",
     "kion": "credentials",
+    "kirora": "token",
     "kisi": "token",
     "kissmetrics": "credentials",
     "klar": "credentials",
