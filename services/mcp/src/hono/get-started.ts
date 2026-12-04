@@ -57,7 +57,7 @@ const FIRST_EVENT = 'PostHog project {project_id} received its first event, so e
 const DATA_CHECK_UNAVAILABLE =
     'PostHog could not check whether project {project_id} has received data. Call get-started again in a minute.'
 const HOG_FALLBACK =
-    'Add PostHog by hand only if every install method in step 1 fails. The project token is `{api_token}` and the API host is {api_host}. Project settings show the install code for each platform at {settings_url}.'
+    'Add PostHog by hand only if every hog install method above fails. The project token is `{api_token}` and the API host is {api_host}. Project settings show the install code for each platform at {settings_url}. Any code can also send events to the capture API at `{api_host}/i/v0/e/`, with the project token as `api_key`.'
 const REGION_NOTE =
     'The project is on {cloud}. When `hog setup` asks for `--reason` and `--products`, also pass `--region {region}`.'
 const SETUP_AGENT =
