@@ -439,9 +439,6 @@ def _get_fanout_rows(
             yield row
 
 
-_CHART_DATE_FORMATS = ("%b %d, %Y", "%b %d %Y", "%B %d, %Y")
-
-
 def _parse_chart_date(label: Any, end: date) -> date:
     if not isinstance(label, str):
         raise ValueError(f"Amplitude returned an unrecognized chart date: {label!r}")
@@ -449,13 +446,8 @@ def _parse_chart_date(label: Any, end: date) -> date:
         return date.fromisoformat(label)
     except ValueError:
         pass
-    for fmt in _CHART_DATE_FORMATS:
-        try:
-            return datetime.strptime(label, fmt).date()
-        except ValueError:
-            continue
-    # Retention charts can also label dates as "Aug 14", with no year. Every date in the window
-    # is on or before `end`, and the window is shorter than a year, so the year is the latest one
+    # The retention chart labels its dates as "Aug 14", with no year. Every date in the window is
+    # on or before `end`, and the window is shorter than a year, so the year is the latest one
     # that does not put the date after `end`.
     for year in (end.year, end.year - 1):
         try:
