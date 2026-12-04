@@ -168,7 +168,9 @@ class TestRunPostLoadDeltaMaintenance:
 
         run_scheduled, _ = await _run_post_load(schema, _make_helper(), cdc_write_mode=cdc_write_mode)
 
-        maintenance = run_scheduled.await_args.args[0]
+        scheduled_call = run_scheduled.await_args
+        assert scheduled_call is not None
+        maintenance = scheduled_call.args[0]
         run_scheduled.assert_awaited_once_with(
             maintenance, schema, is_cdc_companion=False, compact_small_files=compact_small_files
         )
@@ -184,7 +186,9 @@ class TestRunPostLoadDeltaMaintenance:
 
         run_scheduled, _ = await _run_post_load(schema, _make_helper(), cdc_write_mode="scd2_append")
 
-        maintenance = run_scheduled.await_args.args[0]
+        scheduled_call = run_scheduled.await_args
+        assert scheduled_call is not None
+        maintenance = scheduled_call.args[0]
         run_scheduled.assert_awaited_once_with(maintenance, schema, is_cdc_companion=True, compact_small_files=False)
         assert maintenance._primary_keys is None
 
