@@ -250,7 +250,7 @@ def _key_parts(key: ast.Expr, aliases: dict[int, ast.Expr], seen: set[int]) -> I
         yield from _key_parts(element, aliases, seen)
 
 
-def _reads_events_json_document(field_type: ast.Type | None, context: "HogQLContext") -> bool:
+def reads_events_json_document(field_type: ast.Type | None, context: "HogQLContext") -> bool:
     """Whether a field reads a JSON document of the events table, through any alias, subquery, CTE, view or union."""
     while isinstance(field_type, ast.FieldAliasType):
         field_type = field_type.type
@@ -264,7 +264,7 @@ def _reads_events_json_document(field_type: ast.Type | None, context: "HogQLCont
     while isinstance(table_type, ast.SelectSetQueryType):
         table_type = table_type.types[0]
     if isinstance(table_type, ast.SelectQueryType):
-        return _reads_events_json_document(table_type.columns.get(field_type.name), context)
+        return reads_events_json_document(table_type.columns.get(field_type.name), context)
     if not isinstance(table_type, ast.BaseTableType):
         return False
     database_field = field_type.resolve_database_field(context)
@@ -308,5 +308,5 @@ def raise_on_whole_document_grouping(node: ast.SelectQuery, context: "HogQLConte
     if not is_grouped(node):
         return
     for key in _grouping_keys(node):
-        if isinstance(key, ast.Field) and _reads_events_json_document(key.type, context):
+        if isinstance(key, ast.Field) and reads_events_json_document(key.type, context):
             raise QueryError(WHOLE_DOCUMENT_GROUPING_ERROR, node=key)

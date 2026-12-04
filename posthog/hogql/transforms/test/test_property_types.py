@@ -42,7 +42,7 @@ from posthog.hogql.escape_sql import escape_hogql_string
 from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.parser import parse_select
-from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.property_metadata import PropertyMetadata
@@ -418,15 +418,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 ("events.properties.`$active_feature_flags`", "events._active_feature_flags"),
             ),
             (
-                "json_path_function_reads_document",
-                "SELECT JSON_VALUE(properties, '$feature_flags') FROM (SELECT properties FROM events)",
-                True,
-                None,
-                None,
-                ("JSON_VALUE(", "JSONExtractKeysAndValuesRaw("),
-                ("mapApply(",),
-            ),
-            (
                 "native_restricted",
                 "SELECT properties.$feature_flags, properties.$active_feature_flags, "
                 "JSONHas(properties, '$feature_flags', 'secret') FROM events",
@@ -487,19 +478,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                     f"{JSON_DROP_KEYS_CLICKHOUSE_NAME}(",
                 ),
                 ("'{\"$feature_flags\":'", f"'', {JSON_DROP_KEYS_CLICKHOUSE_NAME}("),
-            ),
-            (
-                "restricted_document_under_to_json_string",
-                "SELECT toJSONString(if(1, properties, properties)) FROM (SELECT properties FROM events)",
-                True,
-                {RestrictedProperty(name="$feature/secret", property_type=PropertyDefinition.Type.EVENT)},
-                None,
-                (
-                    "mapFilter((key, value) -> not(has(",
-                    "'\"$active_feature_flags\":'",
-                    f"{JSON_DROP_KEYS_CLICKHOUSE_NAME}(",
-                ),
-                ("JSONMergePatch(", f"'', {JSON_DROP_KEYS_CLICKHOUSE_NAME}("),
             ),
             (
                 "whole_document_adds_temporary_keys",
@@ -663,13 +641,36 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("document_keys", "SELECT count() FROM events WHERE has(JSONExtractKeys(properties), 'plan')"),
             ("keys_and_values", "SELECT JSONExtractKeysAndValues(properties, 'String') FROM events"),
             ("computed_key", "SELECT JSONExtractString(properties, event) FROM events"),
+            ("json_path_function", "SELECT JSON_VALUE(properties, '$.plan') FROM events"),
             ("alias_reference", "SELECT properties AS p FROM events WHERE p ILIKE '%pricing%'"),
             (
                 "document_in_filter_tuple",
                 "SELECT uuid FROM events WHERE (uuid, properties) IN (SELECT uuid, properties FROM events)",
             ),
             ("sort_key", "SELECT uuid FROM events ORDER BY properties"),
+            ("sort_by_column_number", "SELECT properties FROM events ORDER BY 1"),
+            ("limit_by_column_number", "SELECT properties FROM events LIMIT 1 BY 1"),
+            ("sort_by_tuple_alias", "SELECT (properties, uuid) AS pair FROM events ORDER BY pair"),
             ("distinct", "SELECT DISTINCT properties FROM events"),
+            ("union_distinct", "SELECT properties FROM events UNION DISTINCT SELECT properties FROM events"),
+            (
+                "calculation_around_subquery",
+                "SELECT JSONExtractKeys(properties) FROM (SELECT properties FROM events LIMIT 10)",
+            ),
+            (
+                "filter_around_cte",
+                "WITH recent AS (SELECT uuid, properties FROM events) "
+                "SELECT uuid FROM recent WHERE toString(properties) ILIKE '%pricing%'",
+            ),
+            (
+                "calculation_around_union",
+                "SELECT toString(document) FROM (SELECT event AS document FROM events "
+                "UNION ALL SELECT properties FROM events)",
+            ),
+            (
+                "calculation_on_tuple_from_subquery",
+                "SELECT toString(pair) FROM (SELECT (uuid, properties) AS pair FROM events)",
+            ),
         ]
     )
     def test_native_events_table_rejects_whole_document_calculations(self, _name: str, select: str) -> None:
@@ -683,7 +684,8 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         [
             ("select_list", "SELECT properties FROM events WHERE event = 'signup'"),
             ("document_in_tuple", "SELECT tuple(uuid, properties) FROM events"),
-            ("subquery_document", "SELECT JSONExtractKeys(properties) FROM (SELECT properties FROM events LIMIT 10)"),
+            ("document_through_subquery", "SELECT properties FROM (SELECT event, properties FROM events) LIMIT 10"),
+            ("document_through_union_all", "SELECT properties FROM events UNION ALL SELECT properties FROM events"),
             ("key_read", "SELECT count() FROM events WHERE properties.plan = 'free'"),
             ("json_function", "SELECT count() FROM events WHERE JSONExtractString(properties, 'plan') = 'free'"),
             (
@@ -695,23 +697,11 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "SELECT JSONExtractString(toString(properties), '$feature/beta') AS beta, count() FROM events GROUP BY beta",
             ),
             ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
-            # Batch exports print each select column on its own, with the select as the stack.
-            ("column_printed_on_its_own", "SELECT properties AS props FROM events", True),
+            ("key_function_on_aliased_document", "SELECT JSONHas(properties AS p, 'plan'), p FROM events"),
         ]
     )
-    def test_native_events_table_keeps_key_reads_and_selected_documents(
-        self, _name: str, select: str, print_first_column_alone: bool = False
-    ) -> None:
-        if print_first_column_alone:
-            context = self._context(use_new_events_schema=True)
-            with patch("posthog.hogql.printer.utils.build_property_swapper"):
-                query = cast(ast.SelectQuery, prepare_ast_for_printing(parse_select(select), context, "clickhouse"))
-            column = query.select[0]
-            printed = print_prepared_ast(
-                column.expr if isinstance(column, ast.Alias) else column, context, "clickhouse", stack=[query]
-            )
-        else:
-            printed = self._print_select(select, use_new_events_schema=True)
+    def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
+        printed = self._print_select(select, use_new_events_schema=True)
 
         assert "events.properties" in printed, printed
 

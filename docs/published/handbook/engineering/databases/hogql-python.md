@@ -358,10 +358,10 @@ A call with more path after the first key, such as `JSONExtractString(properties
 String, floating-point and Boolean extraction skip the serialization as well: they read the native value and apply the function's conversion and missing-value rules, independently of property-definition types. A stored floating-point value keeps the parser for string extraction, because JSON number formatting decides the result. It reads as false for Boolean extraction and as `Double` for `JSONType`, because the serialized form of an integral value is an integer token.
 Integer extraction keeps ClickHouse's JSON parser on the serialized value, because its coercion rules cost more SQL than the parse saves.
 `JSONHas` with a constant first key reads the stored value as well, except after grouping, where it still rebuilds the whole document.
-On the native table the whole document can only be a column of a select list, on its own, under an alias or inside a tuple.
-HogQL rejects every other use of it there, because the document would be rebuilt for every row that the expression reads: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
-A reference to a select-list alias of the document is rejected in the same places.
-The select around a subquery can still calculate on the documents that the subquery returns, so a query that needs every property name reads a bounded sample: `SELECT JSONExtractKeys(properties) FROM (SELECT properties FROM events LIMIT 100)`.
+On the native table a query can only return the whole document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
+HogQL rejects every calculation on it there, because the document would be rebuilt for every row that the calculation reads: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
+The check follows the document through aliases, tuples and subqueries.
+A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY that points at the document.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
 A JSON function with a constant first key reads the stored value after grouping, as it does before grouping, when its result depends on the stored type or on the content of an object or array.

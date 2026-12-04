@@ -662,7 +662,7 @@ class TestLazyJoins(BaseTest):
             team=self.team, event="second", distinct_id="user", person_id=person_id, properties={"amount": "11"}
         )
         result = execute_hogql_query(
-            "SELECT b.properties.amount, c.properties.amount, JSONExtractKeys(c.properties) FROM events AS a "
+            "SELECT b.properties.amount, c.properties.amount, c.properties FROM events AS a "
             "JOIN events AS b ON a.person_id = b.person_id JOIN events AS c ON a.person_id = c.person_id "
             "WHERE a.uuid = {first} AND b.uuid = {first} AND c.uuid = {second}",
             team=self.team,
@@ -671,7 +671,9 @@ class TestLazyJoins(BaseTest):
                 personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS
             ),
         )
-        assert [tuple(row) for row in result.results] == [(7.0, 11.0, ["amount"])]
+        assert [(first, second, list(json.loads(document))) for first, second, document in result.results] == [
+            (7.0, 11.0, ["amount"])
+        ]
 
     def test_wrapped_events_join_corrects_the_person_id_inside_the_wrapper(self) -> None:
         merged_from = _create_event(

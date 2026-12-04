@@ -39,7 +39,6 @@ from posthog.hogql.escape_sql import (
 from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS
 from posthog.hogql.functions.clickhouse.json import (
     JSON_FUNCTIONS,
-    JSON_KEY_PATH_FUNCTIONS,
     JSON_TYPED_PATH_FUNCTIONS,
     looks_like_clickhouse_type_name,
 )
@@ -203,25 +202,6 @@ _JSON_KEY_PATH_FUNCTIONS = frozenset(
 _JSON_FUNCTIONS_WITH_TRAILING_TYPE = frozenset({"JSONExtract", "JSONExtractKeysAndValues"})
 
 
-WHOLE_DOCUMENT_USE_ERROR = (
-    "Can't filter, sort or calculate on the whole properties column. "
-    "Select it as a column, or use the properties you need, like properties.$current_url."
-)
-
-
-def _reads_one_key(reader: AST | None, document: AST) -> bool:
-    """Whether `reader` is a JSON function that reads from `document` the key that a constant argument names."""
-    if not isinstance(reader, ast.Call) or reader.name not in JSON_KEY_PATH_FUNCTIONS or not reader.args:
-        return False
-    first_arg = reader.args[0]
-    while isinstance(first_arg, ast.Alias) and first_arg.hidden:
-        first_arg = first_arg.expr
-    if first_arg is not document:
-        return False
-    path_args = reader.args[1:-1] if reader.name in JSON_TYPED_PATH_FUNCTIONS else reader.args[1:]
-    return bool(path_args) and isinstance(path_args[0], ast.Constant) and isinstance(path_args[0].value, str)
-
-
 # The channel dictionary has no row for an empty domain, so a NULL key always misses. The `if` skips the lookups
 # for a NULL key, because ClickHouse evaluates an `if` branch only for the rows that take it. Most sessions have no
 # UTM source or medium, so this skips most lookups.
@@ -269,11 +249,6 @@ class ClickHousePrinter(BasePrinter):
         super().__init__(context, stack, settings, pretty)
         # One entry per node being printed: the printed length of its children so far.
         self._printed_children_lengths: list[int] = []
-        # The select-list column being printed, which is where a whole events document may be returned.
-        self._select_column: ast.Expr | None = None
-        # A caller that prints one column of a select on its own, as batch exports do, passes the select as the
-        # stack, so the node it prints sits at this depth.
-        self._caller_stack_depth = len(self.stack)
         self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
@@ -809,8 +784,6 @@ class ClickHousePrinter(BasePrinter):
         resolved_field = self._events_json_document_field(type)
         if resolved_field is None:
             return None
-        if not self._document_read_is_allowed():
-            raise QueryError(WHOLE_DOCUMENT_USE_ERROR)
         prefix = field_sql.removesuffix(self._print_identifier(resolved_field.name))
         if resolved_field.name == "properties":
             temporary_properties_sql = f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
@@ -824,72 +797,6 @@ class ClickHousePrinter(BasePrinter):
         else:
             serialized = json_document_sql(field_sql)
         return serialized
-
-    def _document_read_is_allowed(self) -> bool:
-        """Whether the document being printed may be rebuilt where the query reads it.
-
-        The native events table has no stored document, so the printer rebuilds one for every row the expression runs
-        on. A document in a select list is the data the query returns. Anywhere else, such as a filter, a function
-        argument, an aggregate or a sort key, the query only calculates on the document, and a calculation on named
-        keys reads far less, so the query is rejected. A read of one key that no subcolumn answers, such as a
-        restricted key, still needs the rebuilt document and stays allowed.
-        """
-        index = len(self.stack) - 1
-        if index >= 0 and isinstance(self.stack[index], (ast.FieldType, ast.FieldAliasType)):
-            index -= 1
-        if index < 0:
-            return True
-        if isinstance(self.stack[index], ast.PropertyType):
-            return True
-        document = self.stack[index]
-        reader, index = self._reader_of(index)
-        if isinstance(reader, ast.PropertyAccess):
-            return True
-        if _reads_one_key(reader, document):
-            return True
-        if isinstance(reader, ast.Call) and reader.name == "toString" and len(reader.args) == 1:
-            # On the legacy table `toString(properties)` is the stored document, so queries pass it to JSON functions.
-            if _reads_one_key(self._reader_of(index)[0], reader):
-                return True
-        # An alias or a tuple only carries the document to the select list, as in `tuple(uuid, properties)`.
-        while isinstance(reader, (ast.Alias, ast.Tuple)) or (isinstance(reader, ast.Call) and reader.name == "tuple"):
-            reader, index = self._reader_of(index)
-        if reader is None:
-            return True
-        # DISTINCT compares the documents of every row the query scans.
-        if not isinstance(reader, ast.SelectQuery) or reader.distinct:
-            return False
-        column = self.stack[index + 1]
-        if column is self._select_column:
-            return True
-        # Only the node the caller prints counts, because a GROUP BY may hold the same node as a select column.
-        return index + 1 == self._caller_stack_depth and any(
-            column is item or (isinstance(item, ast.Alias) and column is item.expr) for item in reader.select
-        )
-
-    def _reader_of(self, index: int) -> tuple[AST | None, int]:
-        """The node that consumes `self.stack[index]`, and its index, past the hidden aliases in between."""
-        index -= 1
-        while index >= 0:
-            node = self.stack[index]
-            if not (isinstance(node, ast.Alias) and node.hidden):
-                return node, index
-            index -= 1
-        return None, index
-
-    def visit_field_alias_type(self, type: ast.FieldAliasType):
-        # ClickHouse computes an aliased expression wherever the alias is read, so a reference to an alias of the
-        # document rebuilds the document there.
-        aliased: ast.Type = type.type
-        while isinstance(aliased, ast.FieldAliasType):
-            aliased = aliased.type
-        if (
-            isinstance(aliased, ast.FieldType)
-            and self._events_json_document_field(aliased) is not None
-            and not self._document_read_is_allowed()
-        ):
-            raise QueryError(WHOLE_DOCUMENT_USE_ERROR)
-        return super().visit_field_alias_type(type)
 
     def _document_feature_flags_sql(self, type: ast.FieldType, field_sql: str) -> str | None:
         """The `$feature_flags` map without restricted flags, or None when a restricted `$feature_flags` hides them all."""
@@ -1627,15 +1534,7 @@ class ClickHousePrinter(BasePrinter):
         return prepared_columns
 
     def _print_select_columns(self, columns: Iterable[ast.Expr]) -> list[str]:
-        printed: list[str] = []
-        for column, _ in self._prepare_select_columns(columns):
-            outer_select_column = self._select_column
-            self._select_column = column
-            try:
-                printed.append(self.visit(column))
-            finally:
-                self._select_column = outer_select_column
-        return printed
+        return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
 
     def select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # The columns print one by one outside any node, so one frame makes the budget cover all of them together.
