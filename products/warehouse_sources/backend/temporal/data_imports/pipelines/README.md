@@ -96,7 +96,7 @@ CDC is excluded for now: the source setup flow does not offer destinations for C
 
 A run whose queue rows carry `projections: ["identity", "scd2"]` writes the table and its history table from the same batches and job, without a companion job (`pipeline_v3/lanes.py`).
 
-- The loader stages each batch for the history table before it writes the table, and writes the versions when the run completes, after the table's post-load (`load/history_projection.py`).
+- The loader stages each batch for the history table before it writes the table, and writes the versions when the run completes, after the table's post-load (`load/scd2_projection.py`).
 - The history settings are run markers in `sync_type_config` that the extractor records: `scd2_valid_from_column` (the column each version starts at), `row_order_columns` and the pinned history naming. The extractor changes them only while no batch of the schema is queued, because the loader reads them when it loads a batch.
 - A history error that no retry can fix fails the run at once (`HISTORY_PROJECTION_ERROR`).
 

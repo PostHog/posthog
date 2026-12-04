@@ -12,8 +12,6 @@ import structlog
 import posthoganalytics
 from asgiref.sync import async_to_sync
 
-from posthog.hogql.database.models import StringJSONDatabaseField
-
 from posthog.exceptions_capture import capture_exception
 from posthog.utils import get_machine_id
 
@@ -42,14 +40,14 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.pos
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.append_rollback import (
     clear_append_run_marker,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
-    publish_history_projection,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     INCOMPLETE_RUN_COMPLETIONS_REFUSED_TOTAL,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    history_hogql_schema,
+    publish_history_projection,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
-    IDENTITY_PROJECTION,
     SCD2_PROJECTION,
     ExportSignalMessage,
 )
@@ -420,21 +418,19 @@ def finalize_run(
 
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
-        post_load_result: PostLoadResult | None = None
         if SCD2_PROJECTION in run_signal.projections:
             _refuse_incomplete_run(run_signal)
-        if IDENTITY_PROJECTION in run_signal.projections:
-            post_load_result = _table_post_load(
-                run_signal, job=job, schema=schema, delta_table_ref=delta_table_ref, internal_schema=internal_schema
-            )
+        post_load_result = _table_post_load(
+            run_signal, job=job, schema=schema, delta_table_ref=delta_table_ref, internal_schema=internal_schema
+        )
         if SCD2_PROJECTION in run_signal.projections:
             # Publishing clears the run's staging, which a new owner may be reading after a long table post-load.
             if verify_ownership is not None:
                 verify_ownership()
             # After the table's post-load, which moves the schema's sync bookkeeping only once the table is written.
-            history_post_load = publish_history_projection(run_signal, job, schema)
-            post_load_result = post_load_result or history_post_load
-        assert post_load_result is not None
+            # Its result stays out of the triggers, which register and post-process the main table only, as for
+            # the CDC companion.
+            publish_history_projection(run_signal, job, schema)
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
@@ -481,17 +477,7 @@ def _table_post_load(
         )
         history_table = async_to_sync(delta_table_ref.get_delta_table)()
         if history_table is not None:
-            # Only the batch tells a JSON string from a plain one, so those types carry over from it.
-            batch_types = internal_schema.to_hogql_types()
-            internal_schema = HogQLSchema()
-            internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
-            internal_schema.schema.update(
-                {
-                    name: hogql_type
-                    for name, hogql_type in batch_types.items()
-                    if hogql_type == StringJSONDatabaseField.__name__ and name in internal_schema.schema
-                }
-            )
+            internal_schema = history_hogql_schema(history_table, internal_schema)
     return async_to_sync(run_post_load_operations)(
         job=job,
         schema=schema,

@@ -8,7 +8,7 @@ from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING, LEGACY_HISTORY_NAMING
 from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import pin_history_naming
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
     HISTORY_PROJECTION_ERROR,
     HistoryProjection,
     HistoryProjectionError,
@@ -18,7 +18,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     SCD2_VALID_FROM_COLUMN_KEY,
 )
 
-_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection"
+_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection"
 
 
 def _schema(*, naming: Any, valid_from_column: str | None) -> MagicMock:
@@ -58,7 +58,8 @@ class TestHistoryProjection:
         signal = MagicMock(primary_keys=["id"])
         with (
             patch(f"{_MODULE}.is_batch_already_processed", return_value=False),
-            patch(f"{_MODULE}.read_parquet", return_value=pa.table({"id": [1], "updated_at": [5]})),
             pytest.raises(HistoryProjectionError, match=HISTORY_PROJECTION_ERROR),
         ):
-            stage_history_projection(signal, MagicMock(), schema, None, attempt=1)
+            stage_history_projection(
+                signal, MagicMock(), schema, pa.table({"id": [1], "updated_at": [5]}), None, attempt=1
+            )

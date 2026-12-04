@@ -14,10 +14,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from posthog.exceptions_capture import capture_exception
 
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
-    IDENTITY_PROJECTION,
-    ExportSignalMessage,
-)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 
 logger = structlog.get_logger(__name__)
 
@@ -104,11 +101,7 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
     instead. The child starts only when this consumer's `*_load` deployment has Temporal
     client env vars configured; without them the trigger is skipped (load still succeeds).
     """
-    if (
-        export_signal.cdc_write_mode == "scd2_append"
-        or export_signal.sync_type == "cdc"
-        or IDENTITY_PROJECTION not in export_signal.projections
-    ):
+    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
         # CDC finals land once per flush tick, so registering each one would copy a full
         # prepared generation into DuckLake continuously. An `incremental_merge` tick does
         # advance schema.table, so this leaves CDC schemas out of per-generation
@@ -192,11 +185,7 @@ def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_
     start only happens when this `*_load` deployment has Temporal client env vars
     configured; any failure is logged and captured without failing the load.
     """
-    if (
-        export_signal.cdc_write_mode == "scd2_append"
-        or export_signal.sync_type == "cdc"
-        or IDENTITY_PROJECTION not in export_signal.projections
-    ):
+    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
         # CDC finals land once per flush tick; running the post-import fan-out on every
         # tick would spam these steps continuously. This also mirrors the pre-existing
         # workflow behavior: CDC streaming schemas return early from `external-data-job`
