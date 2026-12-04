@@ -22,6 +22,7 @@ jobs:
         outputs:
             present: ${{ steps.plan.outputs.present }}
             kind: ${{ steps.plan.outputs.kind }}
+            release_tag: ${{ steps.plan.outputs.release_tag }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
@@ -105,24 +106,25 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
                   permission-contents: write
                   permission-workflows: write
-            - name: Pin the exact tested source
+            - name: Pin the release tag to the tested commit
               env:
                   GH_TOKEN: ${{ steps.release-token.outputs.token }}
                   RELEASE_SHA: ${{ github.sha }}
+                  RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
               run: |
-                  # A ref lets GITHUB_TOKEN create the receipt even if master changes
-                  # workflow files. Native builds can outlive the App token's lifetime.
-                  tag="mobile-source/$RELEASE_SHA"
-                  existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
-                    --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+                  # The receipt must use this existing tag so GITHUB_TOKEN does not
+                  # need Workflows write permission when master has moved on.
+                  : "${RELEASE_TAG:?Missing release tag from the validated request}"
+                  existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" \
+                    --jq ".[] | select(.ref == \"refs/tags/$RELEASE_TAG\") | .object.sha")
                   if [[ -n "$existing_sha" ]]; then
                     if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
-                      echo "::error::The mobile source tag does not match the tested commit"
+                      echo "::error::The mobile release tag does not match the tested commit"
                       exit 1
                     fi
                   else
                     gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
-                      -f "ref=refs/tags/$tag" -f "sha=$RELEASE_SHA" > /dev/null
+                      -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$RELEASE_SHA" > /dev/null
                   fi
             - name: Stage and publish the exact tested source
               env:

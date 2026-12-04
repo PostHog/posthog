@@ -149,7 +149,7 @@ function plan(base, head) {
     if (process.env.GITHUB_OUTPUT) {
         appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `present=${Boolean(path)}\nrequest=${path ?? ''}\nkind=${request?.kind ?? ''}\n`
+            `present=${Boolean(path)}\nrequest=${path ?? ''}\nkind=${request?.kind ?? ''}\nrelease_tag=${request ? releaseTag(request.id) : ''}\n`
         )
     }
     return path
