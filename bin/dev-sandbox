@@ -84,8 +84,9 @@ unrenderable_path() { # $1 = path
 
 # Global git config files: the three the base profile names, the ones GIT_CONFIG_GLOBAL
 # and XDG_CONFIG_HOME select, and every file they include. Git outside the sandbox runs
-# what they set (core.fsmonitor, core.hooksPath), so sandboxed code must not change them. Seatbelt matches physical paths, so every
-# entry on the way to each file is write-denied, a missing one too.
+# what they set (core.fsmonitor, core.hooksPath), so sandboxed code must not change them.
+# Every entry on the way to each file, even a missing one, is write-denied so none can
+# be renamed or swapped.
 gitcfg_targets=()     # read-allowed: the top-level config files and the symlinks to them
 gitcfg_chain=()       # write-denied: every entry on the way to each config file
 gitcfg_unprotected="" # config files that cannot be protected, one per line
@@ -205,7 +206,7 @@ while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
         _incs=()
         for _inc in ${gitcfg_inc_list[@]+"${gitcfg_inc_list[@]}"}; do
             _incs+=("$_inc")
-            # A git that supports :(optional) on includes reads the path after it.
+            # Git reads this path literally; the path after the prefix is denied too.
             [[ "$_inc" != ':(optional)'* ]] || _incs+=("${_inc#":(optional)"}")
         done
         for _inc in ${_incs[@]+"${_incs[@]}"}; do
@@ -310,8 +311,8 @@ render_profile() {
     if {
         cat "$base_profile"
         emit_rule 'allow file-read*' "${ancestors[@]}"
-        # Global git config files (collected above): the files and the symlinks on
-        # the way to them are readable, and every entry on the way is write-denied.
+        # Global git config files (collected above): top-level files and their symlinks
+        # are readable; every entry on the way to any of them is write-denied.
         emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
         emit_rule 'deny file-write*' ${gitcfg_chain[@]+"${gitcfg_chain[@]}"}
         # Physical git-dir config paths (collected above), which the profile's
