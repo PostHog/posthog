@@ -297,9 +297,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
     standin_token = secrets.token_urlsafe(32)
     ses_key_id = f"VERIFYWORKFLOWS{secrets.token_hex(8).upper()}"
+    pinned = pinned_env({**os.environ, **SANDBOX_ENV})
     save_state(
         {
             "run_id": run_id,
+            "database_env": {name: value for name, value in pinned.items() if is_database_setting(name)},
             "launched_at": now(),
             "repo_root": str(REPO_ROOT),
             "checkout": checkout_fingerprint(),
@@ -309,7 +311,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     )
     flags = [flag for flag in os.environ.get("PERSISTED_FEATURE_FLAGS", "").split(",") if flag.strip()]
     stack_env = {
-        **pinned_env({**os.environ, **SANDBOX_ENV}),
+        **pinned,
         "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
         "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
         "VERIFY_WORKFLOWS_STANDIN_TOKEN": standin_token,
@@ -501,10 +503,12 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 def django_shell(code: str) -> str:
     refuse_local_database_settings()
+    env = pinned_env({**os.environ, **SANDBOX_ENV})
+    env = {name: value for name, value in env.items() if not is_database_setting(name)}
     result = subprocess.run(
         ["python", "manage.py", "shell", "-c", code],
         cwd=REPO_ROOT,
-        env=pinned_env({**os.environ, **SANDBOX_ENV}),
+        env={**env, **load_state()["database_env"]},
         capture_output=True,
         text=True,
         timeout=300,
@@ -820,7 +824,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
                 {"status": "archived"},
                 state["api_key"],
             )
-            archived = status == 200 and isinstance(body, dict) and body.get("status") == "archived"
+            archived = status == 404 or (status == 200 and isinstance(body, dict) and body.get("status") == "archived")
             print(f"archive request: HTTP {status}, workflow {'archived' if archived else 'not archived'}")
             state["workflow_archived"] = archived
             if not archived:
