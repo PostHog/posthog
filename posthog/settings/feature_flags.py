@@ -93,11 +93,11 @@ FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_BUFFER_SECONDS: int = max(
     get_from_env("FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_BUFFER_SECONDS", 360, type_cast=int),
 )
 # The flag_evaluations sync skips calls dated more than this many days before the end of each chunk. ClickHouse then
-# skips each part whose newest call is older, so a chunk opens fewer parts and leaves the oldest parts unread. The
-# tiered storage policy moves the oldest parts to object storage.
+# skips each part whose newest call is older. A chunk therefore opens fewer parts and leaves the oldest parts unread.
+# The tiered storage policy moves the oldest parts to object storage.
 # The default matches STALE_FLAG_THRESHOLD_DAYS in products/feature_flags/backend/flag_status.py. A call that the bound
-# skips is older than that threshold, so it could not make the flag count as recently called. A smaller value also
-# skips late calls inside the threshold, so a flag that only late-flushing clients call looks stale.
+# skips is older than that threshold. Recording it could not make the flag count as recently called. A smaller value
+# also skips late calls inside the threshold. A flag that only late-flushing clients call then looks stale.
 FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS: int = max(
     1,
     get_from_env("FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS", 30, type_cast=int),

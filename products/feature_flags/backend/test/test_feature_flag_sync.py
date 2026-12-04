@@ -6,6 +6,7 @@ import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, Mock, patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone as tz
@@ -27,6 +28,7 @@ from posthog.models.flag_evaluations.sql import (
 from posthog.tasks.tasks import sync_feature_flag_last_called
 from posthog.tasks.test.utils import PushGatewayTaskTestMixin
 
+from products.feature_flags.backend.flag_status import STALE_FLAG_THRESHOLD_DAYS
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -807,6 +809,12 @@ class TestSyncFeatureFlagLastCalledChunking(PushGatewayTaskTestMixin, BaseTest):
 
         # A retry that fails is not a recovery
         assert (REGISTRY.get_sample_value(recoveries_metric) or 0.0) == recoveries_before + 1
+
+
+def test_max_call_age_default_matches_the_stale_threshold() -> None:
+    # A call that the sync skips must already be past the stale threshold. Otherwise a flag that only late clients call
+    # looks stale.
+    assert settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS == STALE_FLAG_THRESHOLD_DAYS
 
 
 FLAG_CALL_INSERT_TABLE = {"events": EVENTS_RECENT_DATA_TABLE(), "flag_evaluations": FLAG_EVALUATIONS_WRITABLE_TABLE}
