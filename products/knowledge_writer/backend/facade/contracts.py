@@ -13,6 +13,16 @@ DedupeId = Annotated[
 ]
 
 
+@dataclass(frozen=True, kw_only=True, config={"extra": "forbid"})
+class TriagedFactsState:
+    recheck_facts: tuple[str, ...] = ()
+    stale_facts: tuple[str, ...] = ()
+    gone_facts: tuple[str, ...] = ()
+    stale_claims: tuple[str, ...] = ()
+    contradicted_claims: tuple[str, ...] = ()
+    unmapped_files: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, config={"extra": "forbid"})
 class DocsRequest:
     source: DocsRequestSource
@@ -28,6 +38,10 @@ class DocsRequest:
     source_repository: str | None = None
     source_commit_sha: str | None = None
     source_author_login: str | None = None
+    product_slug: str | None = None
+    facts_base_sha: str | None = None
+    facts_branch: str | None = None
+    triaged_facts: TriagedFactsState | None = None
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})

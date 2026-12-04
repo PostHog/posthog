@@ -3498,6 +3498,9 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "repositories",
         # Decides which repositories the run's GitHub token can write to.
         "github_access_repositories",
+        "internal_sandbox_env",
+        "repository_clone_specs",
+        "fail_on_any_clone_failure",
         "caller_ends_run",
         "end_run_when_done",
         "verified_pr_urls",

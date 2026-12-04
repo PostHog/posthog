@@ -209,7 +209,7 @@ def start_writer(
     rules_text_by_path = rules_text_by_path or {}
     state_entries = {
         REQUEST_STATE_KEY: request_json.dump_python(
-            request, mode="json", exclude={"docs_content_root", *SOURCE_CHANGE_FIELDS}
+            request, mode="json", exclude={"docs_content_root", *SOURCE_CHANGE_FIELDS}, exclude_none=True
         ),
         DOCS_CONTENT_ROOT_STATE_KEY: request.docs_content_root,
         SOURCE_CHANGE_STATE_KEY: source_change_json.dump_python(source_change_of(request), mode="json"),
