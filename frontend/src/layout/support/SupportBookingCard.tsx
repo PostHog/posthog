@@ -9,7 +9,7 @@ import { Text } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { featureFlagLogic, getFeatureFlagPayload } from 'lib/logic/featureFlagLogic'
 
 import daniel from './onboarding-team/daniel.png'
 import jordan from './onboarding-team/jordan.png'
@@ -45,6 +45,7 @@ const team = [
 
 export const SUPPORT_BOOKING_TITLE = 'Talk to the PostHog team'
 const bookingDescription = 'Get advice on what to track and how to get more out of the data you already collect.'
+const defaultBookingUrl = 'https://calendly.com/posthog-onboarding-team'
 
 type BookingPlacement = 'support_panel' | 'popup'
 
@@ -91,6 +92,22 @@ export function SupportBookingCard({
     const { featureFlags } = useValues(featureFlagLogic)
     const isPopup = placement === 'popup'
     const visible = isPopup || featureFlags[FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED] === 'test'
+    const payload: unknown = getFeatureFlagPayload(
+        isPopup
+            ? FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED
+            : FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED
+    )
+    const url = typeof payload === 'object' && payload !== null && 'url' in payload ? payload.url : undefined
+    let bookingUrl = defaultBookingUrl
+    if (typeof url === 'string') {
+        try {
+            if (new URL(url).protocol === 'https:') {
+                bookingUrl = url
+            }
+        } catch {
+            bookingUrl = defaultBookingUrl
+        }
+    }
     const profileBioId = useId()
 
     useEffect(() => {
@@ -154,7 +171,7 @@ export function SupportBookingCard({
                     <p className="m-0 mt-1 text-xs text-secondary">{bookingDescription}</p>
                 </div>
             )}
-            {renderAction('https://calendly.com/posthog-onboarding-team', () =>
+            {renderAction(bookingUrl, () =>
                 posthog.capture('onboarding-book-call-clicked', {
                     location: isPopup ? 'popup' : 'support_sidebar',
                 })

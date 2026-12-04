@@ -6,9 +6,12 @@ import { DropdownMenu, DropdownMenuContent } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import * as featureFlags from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { SidePanelSupport } from '~/layout/navigation-3000/sidepanel/panels/support/SidePanelSupport'
+import { SupportBookingCallout } from '~/layout/support/SupportBookingCallout'
+import { QuillSupportBookingCard } from '~/layout/support/SupportBookingCard'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -70,6 +73,32 @@ describe('support ticket fetching', () => {
         expect(getTickets).toHaveBeenCalledTimes(1)
         expect(liveTicketsLogic.isMounted()).toBe(false)
         unmount()
+    })
+
+    it.each([
+        ['sidebar', FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED, QuillSupportBookingCard],
+        [
+            'popup',
+            FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED,
+            () => <SupportBookingCallout onClose={() => {}} />,
+        ],
+    ])('uses the %s flag payload for its booking link, with a safe fallback', (_placement, flag, Surface) => {
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+        })
+        const payload = jest
+            .spyOn(featureFlags, 'getFeatureFlagPayload')
+            .mockImplementation((key) => (key === flag ? { url: 'https://example.com/book' } : undefined))
+        const { getByLabelText, rerender } = render(<Surface />)
+        const href = (): string | null => getByLabelText('Book a call (opens in a new tab)').getAttribute('href')
+        expect(href()).toBe('https://example.com/book')
+
+        for (const invalid of [undefined, { url: '' }, { url: 'javascript:alert(1)' }]) {
+            payload.mockReturnValue(invalid)
+            rerender(<Surface />)
+            expect(href()).toBe('https://calendly.com/posthog-onboarding-team')
+        }
+        payload.mockRestore()
     })
 
     it.each([
