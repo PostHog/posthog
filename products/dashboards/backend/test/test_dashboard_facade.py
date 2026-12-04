@@ -167,9 +167,7 @@ class TestDashboardReadsUnderAccessControl(APIBaseTest):
         assert [d.id for d in recent] == [self.visible]
 
     def test_search_and_last_access_listing_leave_out_a_dashboard_the_user_may_not_view(self) -> None:
-        by_last_access = api.dashboards_by_last_access(
-            team_ids=[self.team.id], user_access_control=self.access, limit=1
-        )
+        by_last_access = api.dashboards_by_last_access(team_ids=[self.team.id], user_id=self.user.id, limit=1)
         found, count = api.search_dashboards(
             project_id=self.team.project_id, query=None, access_control=self.access, limit=10, with_access_levels=True
         )
@@ -465,12 +463,11 @@ class TestDashboardLookupsForCore(APIBaseTest):
         never_opened_newer = create_dashboard(team_id=self.team.id)
         opened_later = create_dashboard(team_id=self.team.id, last_accessed_at=now - timedelta(hours=1))
         create_dashboard(team_id=self.team.id, last_accessed_at=now, deleted=True)
-        access = UserAccessControl(user=self.user, team=self.team)
 
-        listed = api.dashboards_by_last_access(team_ids=[self.team.id], user_access_control=access, limit=10)
+        listed = api.dashboards_by_last_access(team_ids=[self.team.id], user_id=self.user.id, limit=10)
 
         assert [d.id for d in listed] == [opened_later, opened_earlier, never_opened_newer, never_opened_older]
-        assert api.dashboards_by_last_access(team_ids=[], user_access_control=access, limit=10) == []
+        assert api.dashboards_by_last_access(team_ids=[], user_id=self.user.id, limit=10) == []
 
     @parameterized.expand(
         [

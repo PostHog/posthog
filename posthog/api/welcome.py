@@ -20,7 +20,6 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.subject_access_control import restricted_visible_membership_ids
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization_api
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -166,10 +165,9 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     The org-scoped subset is cached for 5 minutes. The cache key includes a time-bucketed
     latest-activity id, org member count, and a hash of onboarding-flag state so that
     team-member joins and product-onboarding changes invalidate the cache within the bucket window.
-    Per-user data (inviter, suggested steps, filtered team members, is_organization_first_user)
-    is always recomputed on read.
+    Per-user data (popular dashboards, inviter, suggested steps, filtered team members,
+    is_organization_first_user) is always recomputed on read.
     """
-    access_control = UserAccessControl(user=user, organization_id=str(organization.id))
     accessible_team_ids = _get_accessible_team_ids(organization, user)
 
     since = timezone.now() - timedelta(days=_RECENT_DAYS)
@@ -203,7 +201,7 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
         **cacheable,
         "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], user),
         # Not cached: the list is scoped to the requesting user's dashboard access.
-        "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
+        "popular_dashboards": _get_popular_dashboards(accessible_team_ids, user),
         "inviter": _get_inviter(user, organization),
         "team_members": _filter_self(_filter_visible(cacheable["team_members"], organization, user), user),
         "suggested_next_steps": _build_suggested_next_steps(user, cacheable["products_in_use"]),
@@ -549,15 +547,13 @@ def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list
     return viewable
 
 
-def _get_popular_dashboards(team_ids: list[int], access_control: UserAccessControl) -> list[dict[str, Any]]:
+def _get_popular_dashboards(team_ids: list[int], user: User) -> list[dict[str, Any]]:
     if not team_ids:
         return []
     # Apply per-object access control so restricted dashboard names/descriptions don't leak via
     # this aggregation endpoint (same pattern as the main dashboards viewset).
     try:
-        dashboards = dashboards_by_last_access(
-            team_ids=team_ids, user_access_control=access_control, limit=_POPULAR_DASHBOARDS_MAX_ITEMS
-        )
+        dashboards = dashboards_by_last_access(team_ids=team_ids, user_id=user.id, limit=_POPULAR_DASHBOARDS_MAX_ITEMS)
     except Exception:
         logger.exception(
             "welcome.dashboard_access_control_failed",
