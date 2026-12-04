@@ -914,6 +914,7 @@
     'usage_dashboard_has_enriched_insights',
     'usage_dashboard_id',
     'uses_cohorts',
+    'v1_filters',
     'variants',
   ])
 # ---
