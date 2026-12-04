@@ -1,4 +1,5 @@
 from products.messaging.backend.provider_imports.base import ImportProvider
+from products.messaging.backend.provider_imports.brevo import BrevoImportProvider
 from products.messaging.backend.provider_imports.customerio import CustomerIOImportProvider
 from products.messaging.backend.provider_imports.mailchimp import MailchimpImportProvider
 from products.messaging.backend.provider_imports.mailgun import MailgunImportProvider
@@ -16,6 +17,7 @@ PROVIDERS: dict[str, ImportProvider] = {
         SendGridImportProvider(),
         MailgunImportProvider(),
         MailchimpImportProvider(),
+        BrevoImportProvider(),
     )
 }
 

@@ -1,6 +1,7 @@
 import { IconUpload } from '@posthog/icons'
 
 const PROVIDER_LOGOS: Record<string, string> = {
+    brevo: '/static/services/brevo.png',
     customerio: '/static/services/customerio.png',
     mailchimp: '/static/services/mailchimp.png',
     mailgun: '/static/services/mailgun.png',

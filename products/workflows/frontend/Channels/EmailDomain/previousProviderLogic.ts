@@ -44,6 +44,7 @@ const IMPORTER_KEYS: Partial<Record<PreviousProvider, ImportProviderOptionApi['k
     Postmark: 'postmark',
     'Customer.io': 'customerio',
     Mailchimp: 'mailchimp',
+    Brevo: 'brevo',
 }
 
 const importerFor = (

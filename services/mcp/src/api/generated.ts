@@ -30376,6 +30376,7 @@ export namespace Schemas {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
+     * * `brevo` - Brevo
      */
     export type ImportProviderKeyEnum = typeof ImportProviderKeyEnum[keyof typeof ImportProviderKeyEnum];
 
@@ -30387,6 +30388,7 @@ export namespace Schemas {
       Sendgrid: 'sendgrid',
       Mailgun: 'mailgun',
       Mailchimp: 'mailchimp',
+      Brevo: 'brevo',
     } as const;
 
     export interface CheckDomainSetup {
@@ -30397,7 +30399,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `brevo` - Brevo */
       provider: ImportProviderKeyEnum;
       /**
          * The provider's API key, the same one you'd start the import with. It isn't stored.
@@ -69711,7 +69714,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `brevo` - Brevo */
       key: ImportProviderKeyEnum;
       /** Display name of the provider. */
       label: string;
@@ -111842,7 +111846,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `brevo` - Brevo */
       provider: ImportProviderKeyEnum;
       /** `queued` until the first step starts, `running`, then `completed` when every step completed or `failed` when any step failed.
        *
@@ -130871,7 +130876,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `brevo` - Brevo */
       provider: ImportProviderKeyEnum;
       /**
          * Keys of the steps to run, from the `providers` endpoint. They run in the provider's order, whatever order you send.
