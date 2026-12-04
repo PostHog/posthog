@@ -55,7 +55,6 @@ from posthog.models.usage_ingestion.billing_usage_records import SHARDED_BILLING
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.tasks.usage_report import (
     AI_GATEWAY_USAGE_KEYS,
-    AI_PREPAID_CREDITS_FLAG,
     MCP_ANALYTICS_EVENT_METRICS,
     USAGE_REPORT_QUEUE_MAX_DEPTH,
     InstanceMetadata,
@@ -2622,8 +2621,8 @@ class TestHasNonZeroUsage(SimpleTestCase):
         assert has_non_zero_usage(report) is True
 
 
-ORG_FLAGGED = "0190b3a1-1111-7000-8000-000000000001"
-ORG_UNFLAGGED = "0190b3a1-2222-7000-8000-000000000002"
+ORG_WITH_ROWS = "0190b3a1-1111-7000-8000-000000000001"
+SECOND_ORG_WITH_ROWS = "0190b3a1-2222-7000-8000-000000000002"
 ORG_WITHOUT_ROWS = "0190b3a1-3333-7000-8000-000000000003"
 AI_GATEWAY_DAY = get_previous_day(at=datetime(2026, 11, 5, 3, 45, tzinfo=UTC))
 
@@ -2652,13 +2651,6 @@ def _gateway_response(
 ) -> httpx.Response:
     body = {"interval": "day", "final_through": final_through, "usage": rows, "next_cursor": None}
     return httpx.Response(status, json=body, request=httpx.Request("GET", "http://gw"))
-
-
-def _ai_prepaid_credits_for(*organization_ids: str) -> Any:
-    def feature_enabled(flag: str, distinct_id: str, **_kwargs: Any) -> bool:
-        return flag == AI_PREPAID_CREDITS_FLAG and distinct_id in organization_ids
-
-    return feature_enabled
 
 
 @override_settings(AI_GATEWAY_INTERNAL_URL="http://gw", AI_GATEWAY_INTERNAL_TOKEN="tok")
@@ -2699,26 +2691,28 @@ class TestAIGatewayUsage(SimpleTestCase):
         )
         return {org_id: serialize_full_org_report(report, metadata) for org_id, report in reports.items()}
 
-    def test_flagged_organization_gets_all_nine_keys_and_unknown_products_are_skipped(self) -> None:
-        reports = {org_id: self._org_report(org_id) for org_id in (ORG_FLAGGED, ORG_UNFLAGGED, ORG_WITHOUT_ROWS)}
+    def test_gateway_rows_survive_a_flag_rollback_and_unknown_products_are_skipped(self) -> None:
+        reports = {
+            org_id: self._org_report(org_id) for org_id in (ORG_WITH_ROWS, SECOND_ORG_WITH_ROWS, ORG_WITHOUT_ROWS)
+        }
         rows = [
-            _gateway_row(ORG_FLAGGED, "posthog_ai", credit_paid=12_000_000, overage=250),
-            _gateway_row(ORG_FLAGGED, "posthog_code", credit_paid=999, overage=999, free=999),
-            _gateway_row(ORG_FLAGGED, "replay_vision", free=40_000),
-            _gateway_row(ORG_UNFLAGGED, "posthog_ai", credit_paid=5),
+            _gateway_row(ORG_WITH_ROWS, "posthog_ai", credit_paid=12_000_000, overage=250),
+            _gateway_row(ORG_WITH_ROWS, "posthog_code", credit_paid=999, overage=999, free=999),
+            _gateway_row(ORG_WITH_ROWS, "replay_vision", free=40_000),
+            _gateway_row(SECOND_ORG_WITH_ROWS, "posthog_ai", credit_paid=5),
         ]
 
         with (
             patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_gateway_response(rows)),
             patch(
                 "posthog.tasks.usage_report.posthoganalytics.feature_enabled",
-                side_effect=_ai_prepaid_credits_for(ORG_FLAGGED),
-            ) as mock_flag,
+                return_value=False,
+            ),
         ):
             add_ai_gateway_usage(reports, AI_GATEWAY_DAY)
 
         serialized = self._serialized(reports)
-        assert {key: serialized[ORG_FLAGGED][key] for key in AI_GATEWAY_USAGE_KEYS} == {
+        assert {key: serialized[ORG_WITH_ROWS][key] for key in AI_GATEWAY_USAGE_KEYS} == {
             "posthog_ai_credit_paid_micros_in_period": 12_000_000,
             "posthog_ai_overage_micros_in_period": 250,
             "posthog_ai_free_micros_in_period": 0,
@@ -2729,44 +2723,36 @@ class TestAIGatewayUsage(SimpleTestCase):
             "replay_vision_overage_micros_in_period": 0,
             "replay_vision_free_micros_in_period": 40_000,
         }
-        for org_id in (ORG_UNFLAGGED, ORG_WITHOUT_ROWS):
-            assert not set(AI_GATEWAY_USAGE_KEYS) & serialized[org_id].keys()
-        assert {call.args[1] for call in mock_flag.call_args_list} == {ORG_FLAGGED, ORG_UNFLAGGED}
+        assert serialized[SECOND_ORG_WITH_ROWS]["posthog_ai_credit_paid_micros_in_period"] == 5
+        assert not set(AI_GATEWAY_USAGE_KEYS) & serialized[ORG_WITHOUT_ROWS].keys()
 
     @parameterized.expand(
         [
-            ("flag_off", _gateway_response([_gateway_row(ORG_FLAGGED, "posthog_ai", free=1)]), frozenset(), False),
             (
                 "day_not_final",
                 _gateway_response(
-                    [_gateway_row(ORG_FLAGGED, "posthog_ai", free=1)], final_through="2026-11-04T23:59:00Z"
+                    [_gateway_row(ORG_WITH_ROWS, "posthog_ai", free=1)], final_through="2026-11-04T23:59:00Z"
                 ),
-                frozenset({ORG_FLAGGED}),
                 False,
             ),
-            ("route_not_found", _gateway_response([], status=404), frozenset({ORG_FLAGGED}), False),
-            ("gateway_not_configured", None, frozenset({ORG_FLAGGED}), False),
-            ("gateway_error", _gateway_response([], status=500), frozenset({ORG_FLAGGED}), True),
-            ("timeout", httpx.ReadTimeout("timed out"), frozenset({ORG_FLAGGED}), True),
+            ("route_not_found", _gateway_response([], status=404), False),
+            ("gateway_not_configured", None, False),
+            ("gateway_error", _gateway_response([], status=500), True),
+            ("timeout", httpx.ReadTimeout("timed out"), True),
         ]
     )
     def test_report_goes_out_unchanged_without_the_keys(
         self,
         _name: str,
         gateway_answer: httpx.Response | Exception | None,
-        flagged: frozenset[str],
         expect_error_event: bool,
     ) -> None:
-        reports = {ORG_FLAGGED: self._org_report(ORG_FLAGGED, event_count_in_period=3)}
+        reports = {ORG_WITH_ROWS: self._org_report(ORG_WITH_ROWS, event_count_in_period=3)}
         before = self._serialized(reports)
 
         with (
             self.settings(AI_GATEWAY_INTERNAL_URL="" if gateway_answer is None else "http://gw"),
             patch("posthog.llm.gateway_internal_client.httpx.get", side_effect=[gateway_answer]) as mock_get,
-            patch(
-                "posthog.tasks.usage_report.posthoganalytics.feature_enabled",
-                side_effect=_ai_prepaid_credits_for(*flagged),
-            ),
             patch("posthog.tasks.usage_report.capture_exception") as mock_capture_exception,
         ):
             add_ai_gateway_usage(reports, AI_GATEWAY_DAY)
@@ -2776,22 +2762,22 @@ class TestAIGatewayUsage(SimpleTestCase):
         assert mock_capture_exception.called is expect_error_event
 
     def test_gateway_usage_alone_counts_as_usage(self) -> None:
-        reports = {ORG_FLAGGED: self._org_report(ORG_FLAGGED)}
-        assert has_non_zero_usage(reports[ORG_FLAGGED]) is False
+        reports = {ORG_WITH_ROWS: self._org_report(ORG_WITH_ROWS)}
+        assert has_non_zero_usage(reports[ORG_WITH_ROWS]) is False
 
         with (
             patch(
                 "posthog.llm.gateway_internal_client.httpx.get",
-                return_value=_gateway_response([_gateway_row(ORG_FLAGGED, "inbox_usage", free=1)]),
+                return_value=_gateway_response([_gateway_row(ORG_WITH_ROWS, "inbox_usage", free=1)]),
             ),
             patch(
                 "posthog.tasks.usage_report.posthoganalytics.feature_enabled",
-                side_effect=_ai_prepaid_credits_for(ORG_FLAGGED),
+                side_effect=RuntimeError("flag read failed"),
             ),
         ):
             add_ai_gateway_usage(reports, AI_GATEWAY_DAY)
 
-        assert has_non_zero_usage(reports[ORG_FLAGGED]) is True
+        assert has_non_zero_usage(reports[ORG_WITH_ROWS]) is True
 
 
 @time_machine.travel("2022-01-10T00:01:00Z", tick=False)
@@ -6084,7 +6070,7 @@ class TestSendUsage(LicensedTestMixin, ClickhouseDestroyTablesMixin, APIBaseTest
     @time_machine.travel("2021-10-10T23:01:00Z", tick=False)
     @patch("posthog.tasks.usage_report.get_ph_client")
     @patch("ee.sqs.SQSProducer.get_sqs_producer")
-    def test_send_usage_adds_ai_gateway_usage_for_a_flagged_organization(
+    def test_send_usage_adds_final_ai_gateway_usage(
         self, _name: str, route_exists: bool, mock_get_sqs_producer: MagicMock, mock_client: MagicMock
     ) -> None:
         mock_producer = MagicMock()
@@ -6111,7 +6097,7 @@ class TestSendUsage(LicensedTestMixin, ClickhouseDestroyTablesMixin, APIBaseTest
             patch("posthog.llm.gateway_internal_client.httpx.get", return_value=gateway_answer),
             patch(
                 "posthog.tasks.usage_report.posthoganalytics.feature_enabled",
-                side_effect=_ai_prepaid_credits_for(organization_id),
+                return_value=False,
             ),
         ):
             send_all_org_usage_reports(dry_run=False)

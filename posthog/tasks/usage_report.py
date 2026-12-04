@@ -118,7 +118,6 @@ logging.getLogger(__name__).setLevel(logging.INFO)
 
 BILLING_ORGANIZATION_BATCH_SIZE = 1_000
 
-AI_PREPAID_CREDITS_FLAG = "ai-prepaid-credits"
 AI_GATEWAY_BILLING_PRODUCTS = ("posthog_ai", "inbox_usage", "replay_vision")
 AI_GATEWAY_USAGE_TYPES = ("credit_paid", "overage", "free")
 
@@ -4045,23 +4044,6 @@ def iter_reports_with_offline_evaluation_usage(
         )
 
 
-def _ai_prepaid_credits_enabled(organization_id: str) -> bool:
-    # Fails closed. Billing gates the same keys on the same flag. The flag stays off before an organization's
-    # start day, while the old AI counters still bill every call.
-    try:
-        enabled = posthoganalytics.feature_enabled(
-            AI_PREPAID_CREDITS_FLAG,
-            organization_id,
-            groups={"organization": organization_id},
-            group_properties={"organization": {"id": organization_id}},
-            send_feature_flag_events=False,
-        )
-    except Exception:
-        logger.warning("ai_prepaid_credits_flag_check_failed", organization_id=organization_id, exc_info=True)
-        return False
-    return enabled is True
-
-
 def _ai_gateway_usage_by_org(rows: Iterable[BillingUsageRow]) -> dict[str, dict[str, int]]:
     by_org: dict[str, dict[str, int]] = {}
     skipped: Counter[str] = Counter()
@@ -4103,7 +4085,7 @@ def _read_ai_gateway_usage(period: DayRange, organization_ids: Sequence[str] | N
 def add_ai_gateway_usage(
     org_reports: dict[str, OrgReport], period: DayRange, *, organization_ids: Sequence[str] | None = None
 ) -> None:
-    """Set the AI gateway's usage keys for the day on the reports of organizations with the ai-prepaid-credits flag.
+    """Add the AI gateway's final usage to each organization's daily report.
 
     The keys stay off every report when the read fails or the gateway's day is not final. The rest of each report
     does not change.
@@ -4113,9 +4095,6 @@ def add_ai_gateway_usage(
         report = org_reports.get(organization_id)
         if report is None:
             without_report += 1
-            continue
-        # Check the flag only for organizations with gateway rows, not for every organization in the run.
-        if not _ai_prepaid_credits_enabled(organization_id):
             continue
         for key, micros in usage.items():
             setattr(report, key, micros)
