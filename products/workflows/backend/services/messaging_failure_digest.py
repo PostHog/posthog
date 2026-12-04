@@ -129,10 +129,14 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
     return not refused
 
 
+# Refusals Workflows answers with a 400 although they lift once someone fixes the sending project's settings.
+SETTINGS_REFUSALS = frozenset({"transactional_email_paused", "sender_not_verified", "sender_unavailable"})
+
+
 def _is_permanent(err: WorkflowsEmailError) -> bool:
     # Only a malformed or oversized request fails the same way again. Other refusals, such as paused sending or the
     # quota, can lift before the next run.
-    return err.status_code in (400, 413)
+    return err.status_code in (400, 413) and err.code not in SETTINGS_REFUSALS
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:

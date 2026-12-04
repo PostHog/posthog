@@ -365,6 +365,7 @@ class TestMessagingFailureDigest(BaseTest):
             ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1, 0),
             ("permanent rejection is not retried", (413, {"code": "payload_too_large"}), 1, 0),
             ("paused sending is retried next run", (422, {"code": "sending_paused"}), 2, 1),
+            ("paused transactional email is retried next run", (400, {"code": "transactional_email_paused"}), 2, 1),
         ]
     )
     def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
