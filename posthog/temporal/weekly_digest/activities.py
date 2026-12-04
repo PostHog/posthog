@@ -3,7 +3,7 @@ import time
 import dataclasses
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, ParamSpec, Protocol, TypeVar
 from uuid import UUID
 
@@ -471,17 +471,9 @@ TTL_THRESHOLD = 10  # days
 @_retry_while_clickhouse_busy
 def _expiring_session_counts(input: GenerateDigestDataBatchInput) -> dict[int, int]:
     tag_queries(product=Product.INTERNAL, feature=Feature.DIGEST)
-    rows = sync_execute(
-        session_replay_api.soon_to_expire_sessions_by_team_query(),
-        {
-            "team_id_start": input.team_id_range.start,
-            "team_id_end": input.team_id_range.end,
-            "python_now": datetime.now(UTC),
-            "ttl_threshold": TTL_THRESHOLD,
-        },
-        workload=Workload.OFFLINE,
+    return session_replay_api.soon_to_expire_session_counts(
+        team_id_start=input.team_id_range.start, team_id_end=input.team_id_range.end, ttl_threshold=TTL_THRESHOLD
     )
-    return {team_id: int(count) for team_id, count in rows}
 
 
 def _generate_recording_lookup(input: GenerateDigestDataBatchInput) -> None:

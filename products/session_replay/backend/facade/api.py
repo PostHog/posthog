@@ -36,7 +36,7 @@ from products.session_replay.backend.temporal.rasterize_recording.types import (
 )
 
 __all__ = [
-    "soon_to_expire_sessions_by_team_query",
+    "soon_to_expire_session_counts",
     "saved_filter_view_counts",
     "recordings_viewed_count",
     "recording_status_month_to_date",
@@ -135,13 +135,15 @@ def saved_filter_view_counts(
     )
 
 
-def soon_to_expire_sessions_by_team_query() -> str:
-    """ClickHouse SQL counting each team's soon-to-expire sessions; see SessionReplayEvents for its parameters."""
-    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
-        SessionReplayEvents,
+def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_threshold: int) -> dict[int, int]:
+    """Sessions that expire within ttl_threshold days, per team in [team_id_start, team_id_end). Teams with none are absent."""
+    from products.session_replay.backend.queries import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        session_replay_events,
     )
 
-    return SessionReplayEvents.count_soon_to_expire_sessions_by_team_query()
+    return session_replay_events.soon_to_expire_session_counts(
+        team_id_start=team_id_start, team_id_end=team_id_end, ttl_threshold=ttl_threshold
+    )
 
 
 def recording_status_month_to_date() -> RecordingsSystemStatus:
