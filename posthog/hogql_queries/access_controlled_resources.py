@@ -760,6 +760,50 @@ def _builtin_posthog_table_keys() -> frozenset[str]:
     return frozenset(name.lower() for name in build_database_root_node().children["posthog"].children)
 
 
+@frozen
+class _TableRow:
+    pk: str
+    name: str
+    # The name a source prefixes it with, `source_type.prefix.table`; the stored name when it has none.
+    queryable_name: str
+    # The source's id when it is a direct-query source, whose tables link only to each other.
+    direct_source_id: str | None
+
+
+def _warehouse_table_rows(*conditions: Q) -> list[_TableRow]:
+    """Warehouse tables that match, read as values so no model instance leaves their product."""
+    from posthog.hogql.database.database import queryable_warehouse_table_name  # noqa: PLC0415
+
+    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod  # noqa: PLC0415
+
+    rows: list[_TableRow] = []
+    for pk, name, source_id, source_type, prefix, access_method in DataWarehouseTable.objects.filter(
+        *conditions
+    ).values_list(
+        "pk",
+        "name",
+        "external_data_source_id",
+        "external_data_source__source_type",
+        "external_data_source__prefix",
+        "external_data_source__access_method",
+    ):
+        queryable = (
+            name
+            if source_id is None
+            else queryable_warehouse_table_name(
+                name, source_id=source_id, source_type=source_type, prefix=prefix, access_method=access_method
+            )
+        )
+        direct = source_id is not None and access_method == ExternalDataSourceAccessMethod.DIRECT
+        rows.append(
+            _TableRow(
+                pk=str(pk), name=name, queryable_name=queryable, direct_source_id=str(source_id) if direct else None
+            )
+        )
+    return rows
+
+
 def _reads_a_name_that_resolves_to_nothing(
     read_names: Collection[str], catalog: _WarehouseCatalog, team: Team, fresh_as_of: datetime
 ) -> bool:
@@ -769,8 +813,6 @@ def _reads_a_name_that_resolves_to_nothing(
     Also true for a materialized view's backing table read by name: a renamed view leaves it queryable under the
     old name, and its rows came from a definition this walk never sees.
     """
-    from posthog.hogql.database.database import get_data_warehouse_table_name  # noqa: PLC0415
-
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
 
@@ -790,20 +832,8 @@ def _reads_a_name_that_resolves_to_nothing(
         id__in=DataWarehouseSavedQuery.objects.filter(team_id=team.pk, table_id__isnull=False).values("table_id"),
     ).exists():
         return True
-    for table in (
-        DataWarehouseTable.objects.filter(team_id=team.pk, created_at__gt=fresh_as_of)
-        .exclude(deleted=True)
-        .select_related(None)
-        .prefetch_related(None)
-        .select_related("external_data_source")
-        .only(
-            "name",
-            "external_data_source__source_type",
-            "external_data_source__prefix",
-            "external_data_source__access_method",
-        )
-    ):
-        if {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)} & table_names:
+    for table in _warehouse_table_rows(Q(team_id=team.pk, created_at__gt=fresh_as_of), ~Q(deleted=True)):
+        if {table.name, table.queryable_name} & table_names:
             return True
     return False
 
@@ -862,15 +892,9 @@ def _copy_built_at(
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.data_modeling.backend.facade.api import get_saved_query_sql  # noqa: PLC0415
 
-    saved_query = DataWarehouseSavedQuery.objects.filter(team_id=team_id, id=saved_query_id).first()
-    if saved_query is None:
-        return None
-    try:
-        return saved_query.sql
-    except Exception:
-        return None
+    return get_saved_query_sql(team_id, saved_query_id)
 
 
 def _name_key(name: str) -> str:
@@ -916,14 +940,11 @@ def _has_expanding_call(node: ast.AST) -> bool:
 
 
 def _load_virtual_field_graph(team: Team) -> VirtualFieldGraph:
-    from posthog.hogql.database.database import get_data_warehouse_table_name  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.parser import parse_expr  # noqa: PLC0415
 
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
     from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin  # noqa: PLC0415
-    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
-    from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod  # noqa: PLC0415
 
     def selects(expression: str) -> bool:
         try:
@@ -957,25 +978,13 @@ def _load_virtual_field_graph(team: Team) -> VirtualFieldGraph:
         )
     )
     groups: dict[str, set[str]] = defaultdict(set)
-    for table in (
-        # Deleted tables stay in: a copy built before the delete read through their links.
-        DataWarehouseTable.objects.filter(team_id=team.pk)
-        .select_related(None)
-        .prefetch_related(None)
-        .select_related("external_data_source")
-        .only(
-            "name",
-            "external_data_source__source_type",
-            "external_data_source__prefix",
-            "external_data_source__access_method",
-        )
-    ):
+    # Deleted tables stay in: a copy built before the delete read through their links.
+    for table in _warehouse_table_rows(Q(team_id=team.pk)):
         # A synced table is queryable under its stored and its dotted name, and joins attach under either.
         # Foreign keys link tables that share a queryable namespace, even across sources.
-        dotted = get_data_warehouse_table_name(table.external_data_source, table.name)
-        data_source = table.external_data_source
-        if data_source is not None and data_source.access_method == ExternalDataSourceAccessMethod.DIRECT:
-            group = f"source:{data_source.pk}"
+        dotted = table.queryable_name
+        if table.direct_source_id is not None:
+            group = f"source:{table.direct_source_id}"
         elif "." in dotted:
             group = dotted.rsplit(".", 1)[0]
         else:
@@ -1127,9 +1136,6 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     An incremental view is dated by its last full refresh, which scheduled runs never repeat, so a change since then
     keeps it gated until someone forces a full refresh.
     """
-    from django.db.models import Max  # noqa: PLC0415
-    from django.db.models.functions import Greatest  # noqa: PLC0415
-
     from posthog.models.activity_logging.activity_log import ActivityLog  # noqa: PLC0415
 
     from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery  # noqa: PLC0415
@@ -1144,28 +1150,28 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     query_updated_at, last_run_at = root
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
     # Soft deletion moves the name to `deleted_name`.
-    upstream = DataWarehouseSavedQuery.objects.filter(
-        Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk
-    ).exclude(id=saved_query_id)
-    # Reverting materialization clears the flag and `last_run_at`, but a copy built from the old copy still holds
-    # what it held, so a view counts while any build of it is on record.
-    materialized = {
-        str(upstream_id): upstream_last_run_at
-        for upstream_id, upstream_last_run_at in upstream.filter(
-            Q(is_materialized=True)
-            | Q(last_run_at__isnull=False)
-            | Q(id__in=DataModelingJob.objects.filter(team_id=team.pk).values("saved_query_id"))
-        ).values_list("id", "last_run_at")
-    }
-    builds = _full_clickhouse_builds({saved_query_id, *materialized}, team)
+    upstream = list(
+        DataWarehouseSavedQuery.objects.filter(Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk)
+        .exclude(id=saved_query_id)
+        .values_list("id", "is_materialized", "last_run_at", "created_at", "query_updated_at", "deleted_at")
+    )
+    upstream_ids = [str(row[0]) for row in upstream]
     with_jobs = {
         str(job_view_id)
         for job_view_id in DataModelingJob.objects.filter(
-            team_id=team.pk, saved_query_id__in=[saved_query_id, *materialized]
+            team_id=team.pk, saved_query_id__in=[saved_query_id, *upstream_ids]
         )
         .values_list("saved_query_id", flat=True)
         .distinct()
     }
+    # Reverting materialization clears the flag and `last_run_at`, but a copy built from the old copy still holds
+    # what it held, so a view counts while any build of it is on record.
+    materialized = {
+        str(upstream_id): upstream_last_run_at
+        for upstream_id, is_materialized, upstream_last_run_at, *_ in upstream
+        if is_materialized or upstream_last_run_at is not None or str(upstream_id) in with_jobs
+    }
+    builds = _full_clickhouse_builds({saved_query_id, *materialized}, team)
     built_at = _copy_built_at(builds.get(saved_query_id, []), saved_query_id in with_jobs, last_run_at)
     if built_at is None:
         return None
@@ -1188,11 +1194,11 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     if not names:
         return fresh_as_of
     # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
-    latest_upstream_change = upstream.aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))[
-        "latest"
-    ]
-    if latest_upstream_change is not None and latest_upstream_change > fresh_as_of:
-        return None
+    for *_, created_at, upstream_updated_at, deleted_at in upstream:
+        if any(
+            changed is not None and changed > fresh_as_of for changed in (created_at, upstream_updated_at, deleted_at)
+        ):
+            return None
     # A rename moves no timestamp the check above reads, and can hand a read name to a different view.
     renamed = Q()
     for name in names:

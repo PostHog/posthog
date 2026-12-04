@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from functools import cache, lru_cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -3838,15 +3839,28 @@ def get_data_warehouse_table_name(source: ExternalDataSource | None, table_name:
     if source is None:
         return table_name
 
-    if source.access_method == ExternalDataSourceAccessMethod.DIRECT:
+    return queryable_warehouse_table_name(
+        table_name,
+        source_id=source.pk,
+        source_type=source.source_type,
+        prefix=source.prefix,
+        access_method=source.access_method,
+    )
+
+
+def queryable_warehouse_table_name(
+    table_name: str, *, source_id: UUID, source_type: str, prefix: str | None, access_method: str | None
+) -> str:
+    """`get_data_warehouse_table_name` for a caller that read the source's columns as values, not as a model."""
+    if access_method == ExternalDataSourceAccessMethod.DIRECT:
         return table_name
 
-    source_type = source.source_type.lower()
-    prefix = (source.prefix or "").strip("_").lower()
-    table_name_stripped = _strip_external_source_prefix(source, table_name)
+    source_type = source_type.lower()
+    clean_prefix = (prefix or "").strip("_").lower()
+    table_name_stripped = _strip_external_source_prefix(table_name, source_id, source_type, prefix)
 
-    if prefix:
-        return f"{source_type}.{prefix}.{table_name_stripped}".lower()
+    if clean_prefix:
+        return f"{source_type}.{clean_prefix}.{table_name_stripped}".lower()
 
     return f"{source_type}.{table_name_stripped}".lower()
 
@@ -4271,14 +4285,14 @@ def _root_table_name(table_name: str) -> str:
     return name if prefix == "posthog" and name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE else table_name
 
 
-def _strip_external_source_prefix(source: ExternalDataSource, table_name: str) -> str:
-    source_type = source.source_type.lower()
-    raw_prefix = (source.prefix or "").lower()
+def _strip_external_source_prefix(table_name: str, source_id: UUID, source_type: str, source_prefix: str | None) -> str:
+    source_type = source_type.lower()
+    raw_prefix = (source_prefix or "").lower()
     prefix = raw_prefix.strip("_")
 
     table_name_stripped = table_name
     known_prefixes = [
-        f"{source_type}_{source.pk.hex}_",
+        f"{source_type}_{source_id.hex}_",
         f"{raw_prefix}{source_type}_" if raw_prefix else None,
         f"{prefix}_{source_type}_" if prefix else None,
         f"{prefix}{source_type}_" if prefix else None,
