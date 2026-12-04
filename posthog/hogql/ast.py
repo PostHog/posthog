@@ -475,16 +475,15 @@ class SelectViewType(BaseTableType):
         return context.database.get_table(self.view_name)
 
     def resolve_column_constant_type(self, name: str, context: HogQLContext) -> ConstantType:
+        field = self.resolve_database_table(context).get_field(name)
+        base_type: ConstantType = field.get_constant_type() if isinstance(field, DatabaseField) else UnknownType()
         if name in self.select_query_type.columns or (
             isinstance(self.select_query_type, SelectSetQueryType) and self.select_query_type.has_child(name, context)
         ):
             resolved = self.select_query_type.resolve_column_constant_type(name, context)
-            if not isinstance(resolved, UnknownType):
+            if isinstance(resolved, ArrayType) and isinstance(resolved.item_type, EnumType):
                 return resolved
-        field = self.resolve_database_table(context).get_field(name)
-        if isinstance(field, DatabaseField):
-            return field.get_constant_type()
-        return UnknownType()
+        return base_type
 
 
 @dataclass(kw_only=True, slots=True, frozen=False)
