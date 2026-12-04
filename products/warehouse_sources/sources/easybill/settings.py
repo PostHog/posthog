@@ -1,7 +1,13 @@
 from dataclasses import field
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+    frozen,
+)
 
 EASYBILL_BASE_URL = "https://api.easybill.de/rest/v1"
 
@@ -26,6 +32,12 @@ class EasybillEndpointConfig:
     # the only one available is a business date (a payment/creation date) that doesn't catch
     # updates to existing rows.
     incremental_param: Optional[str] = None
+    # Set for child tables that are read once per row of a parent table.
+    fanout: Optional[DependentEndpointConfig] = None
+
+
+# A customer deleted between the customer listing and its contacts request answers 404.
+_SKIP_DELETED_PARENT: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 
 def _edited_at_field() -> list[IncrementalField]:
@@ -87,6 +99,43 @@ EASYBILL_ENDPOINTS: dict[str, EasybillEndpointConfig] = {
         name="CustomerGroups",
         path="/customer-groups",
         table_name="customer_groups",
+    ),
+    # Contact people are listed per customer only. The rows carry no customer reference, so the
+    # parent id is added as `customer_id` and is part of the key.
+    "CustomerContacts": EasybillEndpointConfig(
+        name="CustomerContacts",
+        path="/customers/{customer_id}/contacts",
+        table_name="customer_contacts",
+        primary_keys=["customer_id", "id"],
+        partition_key="created_at",
+        fanout=DependentEndpointConfig(
+            parent_name="Customers",
+            resolve_param="customer_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "customer_id"},
+            child_response_actions=_SKIP_DELETED_PARENT,
+        ),
+    ),
+    # The date filters on `/time-trackings` match the tracked period, not the last edit, so this
+    # stays full refresh.
+    "TimeTrackings": EasybillEndpointConfig(
+        name="TimeTrackings",
+        path="/time-trackings",
+        table_name="time_trackings",
+        partition_key="created_at",
+    ),
+    "Tasks": EasybillEndpointConfig(
+        name="Tasks",
+        path="/tasks",
+        table_name="tasks",
+        partition_key="created_at",
+    ),
+    "SepaPayments": EasybillEndpointConfig(
+        name="SepaPayments",
+        path="/sepa-payments",
+        table_name="sepa_payments",
+        partition_key="created_at",
     ),
 }
 

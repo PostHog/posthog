@@ -5173,10 +5173,10 @@ Note: `/incoming-documents` is read-only and its only list filter is `created_at
 
 Re-audited 2026-11-19 against: <https://api.easybill.de/rest/v1/swagger.json>
 
-- [ ] `Customer contacts (GET /customers/{customerId}/contacts)` — contact people per customer, fan-out under the Customers table (medium)
-- [ ] `Time trackings (GET /time-trackings)` — billable time entries linked to projects and customers (medium)
-- [ ] `Tasks (GET /tasks)` — customer and project tasks with status and dates (medium)
-- [ ] `SEPA payments (GET /sepa-payments)` — direct debit payment runs tied to documents (medium)
+- [x] `Customer contacts (GET /customers/{customerId}/contacts)` — contact people per customer, fan-out under the Customers table (medium)
+- [x] `Time trackings (GET /time-trackings)` — billable time entries linked to projects and customers (medium)
+- [x] `Tasks (GET /tasks)` — customer and project tasks with status and dates (medium)
+- [x] `SEPA payments (GET /sepa-payments)` — direct debit payment runs tied to documents (medium)
 - [ ] `Position groups (GET /position-groups)` — product category lookup for the Positions table (low)
 - [ ] `Stocks (GET /stocks)` — stock level entries per position (low)
 - [ ] `Position discounts (GET /discounts/position; GET /discounts/position-group)` — per-customer discount rules on positions and groups (low)
