@@ -107,6 +107,7 @@ from products.warehouse_sources.backend.self_managed_access import MIGRATION_MAR
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
+from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source import ClickHouseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common import config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     FieldType,
@@ -692,6 +693,10 @@ class TestExternalDataSource(APIBaseTest):
         )
         # a disabled schema must not drag the source into a failed state
         self._make_schema_with_table(source, "Old", status=ExternalDataSchema.Status.COMPLETED, should_sync=False)
+        # nor lend it a stale error, even when it sorts first
+        self._make_schema_with_table(
+            source, "Accounts", status=ExternalDataSchema.Status.FAILED, latest_error="stale", should_sync=False
+        )
 
         result = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/").json()["results"][0]
         self.assertEqual(result["status"], ExternalDataSchema.Status.FAILED)
@@ -1788,6 +1793,61 @@ class TestExternalDataSource(APIBaseTest):
         assert properties["created_via"] == "mcp"  # caller's explicit intent
         assert properties["source_type"] == "Stripe"
         assert properties["source_id"] == str(response.json()["id"])
+        assert properties["ssh_tunnel_enabled"] is False
+
+    @parameterized.expand([("tunnel_on", True), ("tunnel_off", False)])
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source.MySQLSource.get_connection_metadata",
+        return_value={},
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source.MySQLSource.get_schemas",
+        return_value=[
+            SourceSchema(
+                name="orders",
+                supports_incremental=False,
+                supports_append=False,
+                columns=[("id", "bigint", False)],
+            )
+        ],
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source.MySQLSource.validate_credentials_for_access_method",
+        return_value=(True, None),
+    )
+    def test_create_direct_mysql_source_reports_ssh_tunnel_use(
+        self, _name, tunnel_enabled, _mock_validate, _mock_get_schemas, _mock_metadata, mock_capture
+    ):
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/external_data_sources/",
+            data={
+                "source_type": "MySQL",
+                "created_via": "web",
+                "access_method": "direct",
+                "prefix": "Private replica",
+                "payload": {
+                    "host": "db.internal.example.com",
+                    "port": 3306,
+                    "database": "app",
+                    "user": "reader",
+                    "password": "fake-password",
+                    "ssh_tunnel": {
+                        "enabled": tunnel_enabled,
+                        "host": "bastion.example.com",
+                        "port": 22,
+                        "auth_type": {"selection": "password", "username": "tunnel", "password": "fake-password"},
+                    },
+                    "schemas": [{"name": "orders", "should_sync": True, "sync_type": None}],
+                },
+            },
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "data warehouse source created"]
+        assert len(events) == 1
+        assert events[0].kwargs["properties"]["source_access_method"] == "direct"
+        assert events[0].kwargs["properties"]["ssh_tunnel_enabled"] is tunnel_enabled
 
     @patch("posthog.event_usage.posthoganalytics.capture")
     def test_patch_external_data_source_reports_analytics_event(self, mock_capture):
@@ -1809,6 +1869,71 @@ class TestExternalDataSource(APIBaseTest):
         assert properties["created_via"] == ExternalDataSource.CreatedVia.WEB  # original origin, preserved
         assert properties["source_type"] == "Stripe"
         assert properties["source_id"] == str(source.pk)
+        assert properties["ssh_tunnel_enabled"] is False
+
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_patch_reports_no_tunnel_when_saved_inputs_cannot_be_read(self, mock_capture):
+        source = self._create_external_data_source()
+
+        with patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_source.source_setup.uses_ssh_tunnel",
+            side_effect=RuntimeError("credentials store unavailable"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={"description": "edited"},
+            )
+
+        assert response.status_code == 200, response.json()
+        source.refresh_from_db()
+        assert source.description == "edited"
+        events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "data warehouse source updated"]
+        assert len(events) == 1
+        assert events[0].kwargs["properties"]["ssh_tunnel_enabled"] is False
+
+    @parameterized.expand([("tunnel_on", "True", True), ("tunnel_off", "False", False)])
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_patch_direct_mysql_source_reports_ssh_tunnel_use(self, _name, stored_enabled, expected, mock_capture):
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="MySQL",
+            created_by=self.user,
+            prefix="Private replica",
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={
+                "host": "db.internal.example.com",
+                "port": "3306",
+                "database": "app",
+                "user": "reader",
+                "password": "fake-password",
+                "ssh_tunnel": {
+                    "enabled": stored_enabled,
+                    "host": "bastion.example.com",
+                    "port": "22",
+                    "auth": {
+                        "type": "password",
+                        "username": "tunnel",
+                        "password": "fake-password",
+                        "passphrase": None,
+                        "private_key": None,
+                    },
+                },
+            },
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"description": "edited"},
+        )
+
+        assert response.status_code == 200, response.json()
+        events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "data warehouse source updated"]
+        assert len(events) == 1
+        assert events[0].kwargs["properties"]["source_access_method"] == "direct"
+        assert events[0].kwargs["properties"]["ssh_tunnel_enabled"] is expected
 
     def test_patch_external_data_source_toggles_direct_query_enabled(self):
         source = self._create_external_data_source()
@@ -14289,7 +14414,8 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
         data = response.json()
         assert data["auth_method"] == expected_auth_method
         canonical = {"postgres": "Postgres"}.get(source_type, source_type)
-        assert f"/project/{self.team.pk}/data-warehouse/connect?kind={canonical}" in data["connect_url"]
+        assert f"/project/{self.team.pk}/data-warehouse/connect/{canonical}?" in data["connect_url"]
+        assert urlparse(data["index_url"]).path == f"/project/{self.team.pk}/data-warehouse/connect"
         # One discovery path for every source: the page stores a credential, the agent passes its id.
         assert "data-warehouse-stored-credentials-list" in data["instructions"]
         assert "credential_id" in data["instructions"]
@@ -14305,7 +14431,23 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
             f"/api/environments/{self.team.pk}/external_data_sources/connect_link?source_type=Postgres", **headers
         )
         assert response.status_code == status.HTTP_200_OK
-        assert parse_qs(urlparse(response.json()["connect_url"]).query)["utm_source"] == [expected_source]
+        for url in (response.json()["connect_url"], response.json()["index_url"]):
+            assert parse_qs(urlparse(url).query)["utm_source"] == [expected_source]
+
+    @parameterized.expand(
+        [
+            ("agent_link", "", None, True),
+            ("index_link", "&return_to=index", ["index"], False),
+        ]
+    )
+    def test_connect_link_return_to(self, _name, query, expected_return_to, agent_creates_source):
+        response = self._connect_link(f"Postgres{query}")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert parse_qs(urlparse(data["connect_url"]).query).get("return_to") == expected_return_to
+        assert "return_to" not in data["index_url"]
+        assert ("data-warehouse-source-setup" in data["instructions"]) is agent_creates_source
 
     def test_connect_link_missing_source_type(self):
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/connect_link")
@@ -16151,6 +16293,27 @@ class TestGetDirectConnectionMetadata(SimpleTestCase):
 
         self.assertEqual(result, {})
         mock_capture.assert_called_once_with(error)
+
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.helpers.capture_exception")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source.get_clickhouse_connection_metadata",
+        return_value={"database": "analytics", "engine": "clickhouse", "version": "24.8"},
+    )
+    def test_clickhouse_source_returns_live_metadata(self, _mock_fetch, mock_capture):
+        source = ClickHouseSource()
+        config = source.parse_config(
+            {"host": "ch.example.com", "port": 8443, "database": "analytics", "user": "reader", "password": "secret"}
+        )
+
+        result = get_direct_connection_metadata(
+            source_impl=source,
+            source_config=config,
+            team_id=1,
+            fallback={"database": "stale"},
+        )
+
+        self.assertEqual(result, {"database": "analytics", "engine": "clickhouse", "version": "24.8"})
+        mock_capture.assert_not_called()
 
 
 class TestHasPreservedCredentials(SimpleTestCase):

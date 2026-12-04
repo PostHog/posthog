@@ -94,13 +94,17 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     HogQLModelQueryError,
     IncrementalWindow,
     InvalidNodeTypeException,
+    LiveFiles,
     _adaptive_retry_delay,
+    _AttemptProgress,
+    _compact_when_fragmented,
     _describe_columns,
     _recent_capacity_errors,
     _RecentCapacityErrors,
     get_aws_storage_options,
     get_s3_client,
     hogql_table,
+    live_files,
 )
 from products.data_modeling.backend.temporal.activities.materialize_view_managed_warehouse import (
     ManagedWarehouseShadowEligibilityInputs,
@@ -109,6 +113,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view_managed
     materialize_view_managed_warehouse_activity,
 )
 from products.data_modeling.backend.temporal.activities.notify_materialization_failure import _SavedQueryViewers
+from products.data_modeling.backend.temporal.activities.prepare_queryable_table import staged_size_mib
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_quality.backend.facade.enums import (
     CheckRunStatus,
@@ -1660,6 +1665,44 @@ class TestSucceedMaterializationActivity:
         assert result.enrichment_needed is True
 
 
+def test_a_failed_size_lookup_leaves_the_files_without_sizes():
+    delta_table = unittest.mock.MagicMock()
+    delta_table.file_uris.return_value = ["s3://bucket/model/part-0.parquet"]
+    delta_table._table.get_add_file_sizes.side_effect = OSError("log read failed")
+
+    files = live_files(delta_table)
+
+    assert (files.uris, files.sizes_by_relative_path) == (["s3://bucket/model/part-0.parquet"], {})
+
+
+@pytest.mark.parametrize("files_written,expected_files", [(2, 2), (3, 1)])
+async def test_a_table_is_compacted_only_above_the_file_threshold(tmp_path, files_written, expected_files):
+    table_uri = str(tmp_path / "model")
+    for value in range(files_written):
+        deltalake.write_deltalake(table_uri, pa.table({"id": [value]}), mode="append")
+    delta_table = deltalake.DeltaTable(table_uri)
+
+    with unittest.mock.patch(
+        "products.data_modeling.backend.temporal.activities.materialize_view.COMPACT_FILE_THRESHOLD", 2
+    ):
+        await _compact_when_fragmented(delta_table, LOGGER, _AttemptProgress(job_id="job", attempt=1))
+
+    assert len(delta_table.file_uris()) == expected_files
+
+
+@pytest.mark.parametrize(
+    "file_uris,expected_mib",
+    [
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/part-1.parquet"], 3.0),
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/empty.parquet"], None),
+    ],
+)
+def test_staged_size_needs_a_logged_size_for_every_staged_file(file_uris, expected_mib):
+    sizes = {"part-0.parquet": 1024 * 1024, "part-1.parquet": 2 * 1024 * 1024}
+    files = LiveFiles(uris=file_uris, sizes_by_relative_path=sizes)
+    assert staged_size_mib("s3://bucket/model", files) == expected_mib
+
+
 class TestPrepareQueryableTableActivity:
     @pytest.mark.parametrize("incremental,expected_row_count", [(False, 100), (True, None)])
     async def test_creates_warehouse_table_from_saved_query(
@@ -1670,9 +1713,10 @@ class TestPrepareQueryableTableActivity:
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
             incremental=incremental,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1699,6 +1743,7 @@ class TestPrepareQueryableTableActivity:
                 ateam.pk,
                 "test-bucket/queryable_folder",
                 row_count=expected_row_count,
+                size_in_s3_mib=2.0,
             )
         await database_sync_to_async(warehouse_table.delete)()
 
@@ -1713,8 +1758,9 @@ class TestPrepareQueryableTableActivity:
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1724,6 +1770,13 @@ class TestPrepareQueryableTableActivity:
         refreshed_file_uris = ["s3://test-bucket/test_table/compacted.parquet"]
         mock_delta_table = unittest.mock.MagicMock()
         mock_delta_table.file_uris.return_value = refreshed_file_uris
+        mock_delta_table._table.get_add_file_sizes.return_value = {"compacted.parquet": 1024 * 1024}
+        file_lists_read_during_copy: list[list[str]] = []
+
+        async def copy_that_loses_a_source_file(**kwargs: Any) -> str:
+            file_lists_read_during_copy.append(await kwargs["refresh_file_uris"]())
+            return "test-bucket/queryable_folder"
+
         with (
             unittest.mock.patch(
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.prepare_s3_files_for_querying"
@@ -1740,15 +1793,15 @@ class TestPrepareQueryableTableActivity:
                 return_value=mock_delta_table,
             ) as mock_delta_table_cls,
         ):
-            mock_prepare.return_value = "test-bucket/queryable_folder"
+            mock_prepare.side_effect = copy_that_loses_a_source_file
             mock_create_table.return_value = CreateTableResult(
                 table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
             )
             await activity_environment.run(prepare_queryable_table_activity, inputs)
 
-            refresh_file_uris = mock_prepare.call_args.kwargs["refresh_file_uris"]
-            assert await refresh_file_uris() == refreshed_file_uris
+            assert file_lists_read_during_copy == [refreshed_file_uris]
             mock_delta_table_cls.assert_called_once_with(inputs.table_uri, storage_options={})
+            assert mock_create_table.call_args.kwargs["size_in_s3_mib"] is None
         await database_sync_to_async(warehouse_table.delete)()
 
     async def test_updates_saved_query_with_table_reference(self, activity_environment, ateam, asaved_query, ajob):
@@ -1922,6 +1975,53 @@ class TestMaterializeViewActivity:
         with pytest.raises(InvalidNodeTypeException, match="Cannot materialize a TABLE node"):
             await activity_environment.run(materialize_view_activity, inputs)
         await database_sync_to_async(table_node.delete)()
+
+    @pytest.mark.parametrize("shadow", [False, True])
+    async def test_retires_an_endpoint_saved_query_no_version_points_at(
+        self, activity_environment, ateam, anode, asaved_query, ajob, adag, shadow
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        asaved_query.is_materialized = True
+        await database_sync_to_async(asaved_query.save)()
+        ids = {"team_id": ateam.pk, "dag_id": str(adag.id), "node_id": str(anode.id), "job_id": str(ajob.id)}
+        with pytest.raises(ApplicationError) as error:
+            if shadow:
+                await activity_environment.run(
+                    materialize_view_managed_warehouse_activity, ManagedWarehouseShadowInputs(**ids)
+                )
+            else:
+                await activity_environment.run(materialize_view_activity, MaterializeViewInputs(**ids))
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.deleted
+        assert not asaved_query.is_materialized
+        assert not await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+
+    async def test_keeps_an_endpoint_saved_query_with_no_version_that_a_view_reads_by_name(
+        self, activity_environment, ateam, auser, anode, asaved_query, ajob, adag
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        await database_sync_to_async(asaved_query.save)()
+        # Nothing in the DAG links the reader to the orphan, so only the name check can protect it.
+        reader = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+            team=ateam,
+            name="reads_the_orphan",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {asaved_query.name}"},
+            created_by=auser,
+        )
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+
+        with pytest.raises(ApplicationError) as error:
+            await activity_environment.run(materialize_view_activity, inputs)
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert not asaved_query.deleted
+        assert await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+        await database_sync_to_async(reader.delete)()
 
     async def test_materializes_view_to_delta_table(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag

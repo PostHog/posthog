@@ -181,7 +181,9 @@ def test_baseline_tool_citations_still_resolve() -> None:
 def repo_invariants_filter(workflow: str) -> list[str]:
     parsed = yaml.safe_load((REPO_ROOT / workflow).read_text())
     [step] = [step for step in parsed["jobs"]["changes"]["steps"] if step.get("id") == "filter"]
-    return yaml.safe_load(step["with"]["filters"])["repo_invariants"]
+    entries = yaml.safe_load(step["with"]["filters"])["repo_invariants"]
+    # A change-status entry such as `deleted: '**'` never fires when a citation input is edited.
+    return [entry for entry in entries if isinstance(entry, str)]
 
 
 def citation_inputs() -> list[PurePosixPath]:

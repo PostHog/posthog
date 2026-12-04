@@ -77,6 +77,7 @@ function response(overrides: Partial<SourceFilterPreviewResponseApi>): SourceFil
         malformed_count: 0,
         passing: [],
         excluded: [],
+        skipped_table_count: 0,
         ...overrides,
     }
 }

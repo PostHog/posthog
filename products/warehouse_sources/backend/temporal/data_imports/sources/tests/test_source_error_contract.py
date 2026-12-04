@@ -107,6 +107,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GcpCloudBilling": "no-request",
     "Ghost": "no-request",
     "Github": "no-request",
+    "GoogleAdMob": "database",
     "GoogleAds": "driver",
     "GoogleAnalytics": "database",
     "GoogleCloudStorage": "schemas",
@@ -141,6 +142,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "PlanetScalePostgres": "driver",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
+    "R2DataCatalog": "schemas",
     "RedditAds": "database",
     "Redshift": "driver",
     "SFTP": "schemas",
@@ -508,9 +510,23 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "Squarespace",
             "402 Client Error: Payment Required for url: https://api.squarespace.com/v2/commerce/products",
         ),
+        # Sleekplan's `/v1` plan-gated endpoints (e.g. Promoter) answer a raw 402, unlike the `/v2`
+        # `upgrade_required` JSON body (observed in production, mid-pagination).
+        (
+            "Sleekplan",
+            "402 Client Error: Payment Required for url: "
+            "https://api.sleekplan.com/v1/promoter?per_page=100&date_start=1970-01-01&page=2",
+        ),
         (
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
+        ),
+        # A Stripe account on a custom plan without billing credit grants in live mode, matched on
+        # the stable phrase, ignoring the request id prefix.
+        (
+            "Stripe",
+            "Request req_abc123: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
         ),
     ],
 )

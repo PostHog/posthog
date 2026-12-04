@@ -21,9 +21,10 @@ import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { SkillInvocation } from '@/tools/exec-learn'
 import { EXECUTE_SQL_TOOL_NAME } from '@/tools/posthogAiTools/executeSql'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
+import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
-import { MCP_INBOX_FIRST_FLAG } from './constants'
+import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -264,6 +265,7 @@ export async function trackToolCall(
                 ...extraProperties,
                 [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
                 [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
+                [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
                 is_impersonated: state.isImpersonated === true,
                 suppress_analytics: state.suppressAnalytics === true,
             },
@@ -305,7 +307,7 @@ export async function trackExecuteSqlGeneration(
         const sessionUuid = await state.reqCtx.getEffectiveSessionUuid(state.requestContext)
         const { properties, groups } = buildBaseProperties(state, analyticsContext)
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_generation',
             groups,
@@ -372,6 +374,7 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'identity-provider-configs-create-execute',
     'identity-provider-configs-partial-update-execute',
     'skill-store-install-command',
+    GET_STARTED_TOOL_NAME,
     'external-data-destinations-connect-link',
 ]
 
@@ -675,7 +678,7 @@ export async function trackToolSpan(toolName: string, state: ResolvedState, meta
             state.clientProfile.consumer === 'posthog_ai' ? omitAppData(meta.output) : meta.output
         )
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_span',
             groups,
@@ -807,6 +810,7 @@ export async function trackSkillInvoked(state: ResolvedState, invocation: SkillI
                 skill_identifier: `${invocation.source}:${invocation.skill}`,
                 skill_read_kind: invocation.readKind,
                 ...(invocation.path ? { skill_file_path: invocation.path } : {}),
+                ...(invocation.requestedAlias ? { skill_requested_alias: invocation.requestedAlias } : {}),
             },
         })
     } catch {

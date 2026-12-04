@@ -11,6 +11,7 @@ from django.test import override_settings
 import pyarrow as pa
 import pymssql
 from parameterized import parameterized
+from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.models.ssh_tunnel import (
     SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
@@ -52,6 +53,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.sour
     _CONNECTION_DROPPED_ERROR,
     _FIREWALL_BLOCKED_ERROR,
     _LOCK_TIMEOUT_VALIDATION_ERROR,
+    _SSH_GATEWAY_UNREACHABLE_ERROR,
+    _SSH_TUNNEL_GENERIC_ERROR,
     MSSQLSource,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
@@ -926,18 +929,34 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _FIREWALL_BLOCKED_ERROR
         capture.assert_not_called()
 
-    def test_ssh_gateway_closed_before_banner_returns_actionable_message_without_capturing(self, source, mocker):
+    @pytest.mark.parametrize(
+        "ssh_error, expected_error, captured",
+        [
+            (SSHGatewayClosedBeforeBannerError(), SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE, False),
+            (
+                BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
+                _SSH_GATEWAY_UNREACHABLE_ERROR,
+                False,
+            ),
+            (
+                BaseSSHTunnelForwarderError("Could not resolve IP address for ssh.example.com, aborting!"),
+                _SSH_TUNNEL_GENERIC_ERROR,
+                True,
+            ),
+        ],
+    )
+    def test_ssh_tunnel_errors_return_actionable_message(self, source, mocker, ssh_error, expected_error, captured):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
-        mocker.patch.object(source, "get_schemas", side_effect=SSHGatewayClosedBeforeBannerError())
+        mocker.patch.object(source, "get_schemas", side_effect=ssh_error)
 
         valid, error = source.validate_credentials(_make_config(), team_id=1)
 
         assert valid is False
-        assert error == SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
-        capture.assert_not_called()
+        assert error == expected_error
+        assert capture.called is captured
 
     def test_lock_timeout_returns_actionable_message_without_capturing(self, source, mocker):
         capture = mocker.patch(
@@ -1007,6 +1026,7 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
+                # FreeTDS 1.5 wording of the case above.
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),

@@ -12,6 +12,7 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 import structlog
+import posthoganalytics
 from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from slack_sdk.errors import SlackApiError
@@ -83,6 +84,7 @@ from products.signals.backend.rated_usage_tasks import (
     enqueue_signals_rated_usage as enqueue_signals_rated_usage,
     report_signals_rated_usage as report_signals_rated_usage,
 )
+from products.signals.backend.report_auto_close import close_inactive_reports
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_KEEP_WARM_WINDOW,
     rebuild_repository_activity,
@@ -97,6 +99,7 @@ from products.signals.backend.report_note_mentions import (
 from products.signals.backend.reviewer_pr_assignment import deliver_pull_request_assignment
 from products.signals.backend.reviewer_pr_ready import open_pull_request_ready_for_review
 from products.signals.backend.scout_harness.background_bands import refresh_background_bands
+from products.signals.backend.scout_harness.fleet_sweep import run_fleet_sweep
 from products.signals.backend.scout_harness.inactivity import sweep_inactive_scouts
 from products.signals.backend.scout_harness.slack_delivery import (
     DELIVERABLE_REPORT_STATUSES,
@@ -484,6 +487,51 @@ def close_dismissed_report_pr(
         )
 
 
+# Lets a retry find the comment an earlier attempt left, so a pull request is not told twice.
+_INACTIVE_CLOSE_COMMENT_MARKER = "<!-- signals-inactive-close -->"
+
+
+@shared_task(
+    name="products.signals.backend.tasks.close_inactive_report_pr",
+    bind=True,
+    ignore_result=True,
+    max_retries=5,
+)
+@with_team_scope()
+def close_inactive_report_pr(self: Task, report_id: str, team_id: int) -> None:
+    """Close the pull requests of a report that the inactivity sweep dismissed.
+
+    Nobody waits on these closes and one run can queue many of them, so they use the batch lane
+    and retry. A close that fails once would otherwise stay open, because the sweep never selects
+    a dismissed report again.
+    """
+
+    def still_dismissed() -> bool:
+        return SignalReport.objects.filter(
+            team_id=team_id, id=report_id, status=SignalReport.Status.SUPPRESSED
+        ).exists()
+
+    if not still_dismissed():
+        return
+    try:
+        closed = close_implementation_pr_for_report(
+            team_id,
+            report_id,
+            reason="inactive",
+            comment_marker=_INACTIVE_CLOSE_COMMENT_MARKER,
+            before_close=still_dismissed,
+            priority=Priority.BATCH,
+            require_all=True,
+        )
+    except GitHubRateLimitError as error:
+        raise self.retry(exc=error, countdown=max(error.retry_after or 0, 60))
+    except GitHubEgressBudgetExhausted as error:
+        delay = github_installation_pace_seconds(error.scope, priority=Priority.BATCH) if error.scope else 0
+        raise self.retry(exc=error, countdown=max(int(delay), 60))
+    if not closed:
+        raise self.retry(countdown=min(60 * (2**self.request.retries), 900))
+
+
 @shared_task(
     name="products.signals.backend.tasks.close_report_tracker_issue",
     ignore_result=True,
@@ -533,6 +581,12 @@ def sweep_stuck_research_reports() -> None:
     )
 
     recover_stuck_research_reports()
+
+
+@shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
+@skip_team_scope_audit
+def sweep_inactive_reports() -> None:
+    close_inactive_reports(deadline=time.monotonic() + 240)
 
 
 @shared_task(
@@ -1469,6 +1523,37 @@ def refresh_signal_scout_background_bands() -> None:
     """
     outcome = refresh_background_bands()
     logger.info("signals_scout background bands refreshed", written=outcome.written, removed=outcome.removed)
+
+
+@shared_task(
+    name="products.signals.backend.tasks.sweep_signal_scout_fleet",
+    ignore_result=True,
+    max_retries=0,
+    soft_time_limit=270,
+    time_limit=300,
+)
+@skip_team_scope_audit
+def sweep_signal_scout_fleet() -> None:
+    """Every 10 minutes: sync the canonical scout fleet to wildcard projects after the fleet changes.
+
+    Runs here rather than on the coordinator tick, which skips this work for wildcard projects to
+    keep dispatch cheap. See `scout_harness/fleet_sweep.py`.
+    """
+    try:
+        outcome = run_fleet_sweep()
+    finally:
+        # Each sync captures `signals_scout_fleet_synced` through the global client, and a recycled
+        # worker child exits without flushing that client's queue.
+        posthoganalytics.flush()
+    if outcome.status in ("disabled", "not_wildcard", "up_to_date"):
+        return
+    logger.info(
+        "signals_scout fleet sweep ran",
+        status=outcome.status,
+        synced=outcome.synced,
+        failed=outcome.failed,
+        remaining=outcome.remaining,
+    )
 
 
 @shared_task(

@@ -51,6 +51,7 @@ rules:
           - '/PropertyFilters/*.test.*'
           - '/PropertyFilters/components/*.test.*'
           - '/QuickFilters/*.test.*'
+          - '/QuillHoverCard/*.test.*'
           - '/ReleaseStageTag/*.test.*'
           - '/SceneDashboardChoice/*.test.*'
           - '/Search/*.test.*'

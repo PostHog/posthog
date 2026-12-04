@@ -1979,6 +1979,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -2177,6 +2185,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -4650,6 +4660,7 @@ export const IntegrationKindApi = {
     GooglePubsub: 'google-pubsub',
     GoogleCloudServiceAccount: 'google-cloud-service-account',
     GoogleCloudStorage: 'google-cloud-storage',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -4691,6 +4702,7 @@ export const IntegrationKindApi = {
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -9159,6 +9171,17 @@ export interface DashboardTileBasicApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -9202,6 +9225,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */

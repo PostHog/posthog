@@ -334,6 +334,15 @@ pub struct WrappedEvent {
     /// Set by the gateway-provenance step when a valid signature was verified;
     /// read by the quota shim to exempt the event from the llm_events limiter.
     pub is_gateway_verified: bool,
+    /// Gateway signature result for `options`. `None` for non-AI events.
+    pub gateway_provenance: Option<GatewayProvenance>,
+}
+
+/// Whether an `$ai_*` event's request carried a fresh, valid gateway signature with a request id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayProvenance {
+    Verified,
+    Unverified,
 }
 
 impl WrappedEvent {
@@ -366,6 +375,7 @@ impl ValidatedEvent {
             force_disable_person_processing: self.force_disable_person_processing,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         }
     }
 
@@ -447,7 +457,6 @@ impl Publishable for WrappedEvent {
             dlq_step,
             dlq_timestamp,
             content_encoding: None,
-            legacy_property_splice: None,
         }
     }
 
@@ -522,7 +531,12 @@ impl Publishable for WrappedEvent {
             timestamp,
             is_cookieless_mode: self.options.cookieless_mode.unwrap_or(false),
             historical_migration: ctx.historical_migration,
-            options: self.outbound_options(sdk_lib),
+            options: self.outbound_options(
+                sdk_lib,
+                ctx.gateway_signature
+                    .as_ref()
+                    .map(|sig| sig.request_id.as_str()),
+            ),
         };
 
         let mut buf = Vec::with_capacity(data.len() + 512);
@@ -536,7 +550,13 @@ impl WrappedEvent {
     fn outbound_options<'a>(
         &'a self,
         sdk_lib: Option<(&'a str, &'a str)>,
+        gateway_request_id: Option<&'a str>,
     ) -> Option<OutboundOptions<'a>> {
+        let (ai_gateway_verified, ai_gateway_request_id) = match self.gateway_provenance {
+            Some(GatewayProvenance::Verified) => (Some(true), gateway_request_id),
+            Some(GatewayProvenance::Unverified) => (Some(false), None),
+            None => (None, None),
+        };
         let opts = OutboundOptions {
             session_id: self.event.session_id.as_deref(),
             window_id: self.event.window_id.as_deref(),
@@ -546,6 +566,8 @@ impl WrappedEvent {
             process_person_profile: self.options.process_person_profile,
             req_lib: sdk_lib.map(|(lib, _)| lib),
             req_lib_version: sdk_lib.map(|(_, version)| version),
+            ai_gateway_verified,
+            ai_gateway_request_id,
         };
         (!opts.is_empty()).then_some(opts)
     }
@@ -621,6 +643,10 @@ pub struct OutboundOptions<'a> {
     pub req_lib: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub req_lib_version: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_gateway_verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_gateway_request_id: Option<&'a str>,
 }
 
 impl OutboundOptions<'_> {
@@ -653,6 +679,7 @@ pub struct IngestionData<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[test]
     fn parse_valid_batch() {
@@ -1381,7 +1408,6 @@ mod tests {
         assert!(h.force_disable_person_processing.is_none());
         assert!(h.session_id.is_none());
         assert!(h.dlq_reason.is_none());
-        assert!(h.legacy_property_splice.is_none());
     }
 
     #[test]
@@ -1649,6 +1675,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         }
     }
 
@@ -1743,6 +1770,44 @@ mod tests {
         let options = captured.options.expect("options ship on every v1 event");
         assert_eq!(options["req_lib"], "posthog-rs");
         assert_eq!(options["req_lib_version"], "1.0.0");
+    }
+
+    #[rstest]
+    #[case::verified(
+        Some(GatewayProvenance::Verified),
+        Some(Value::Bool(true)),
+        Some("signed-request")
+    )]
+    #[case::unverified(Some(GatewayProvenance::Unverified), Some(Value::Bool(false)), None)]
+    #[case::not_decided(None, None, None)]
+    fn serialize_publishes_gateway_provenance_as_options(
+        #[case] provenance: Option<GatewayProvenance>,
+        #[case] expected_verified: Option<Value>,
+        #[case] expected_request_id: Option<&str>,
+    ) {
+        let mut wrapped = pageview_event();
+        wrapped.gateway_provenance = provenance;
+        // A client option of the same name is never relayed: only capture's decision is.
+        wrapped.event.options = RawOptions(
+            serde_json::json!({"ai_gateway_verified": true, "ai_gateway_request_id": "client"}),
+        );
+        let mut ctx = serialize_ctx();
+        ctx.gateway_signature = Some(crate::v1::gateway_provenance::GatewaySignature {
+            signature: "sig".to_string(),
+            signed_at: "2026-03-19T14:30:00Z".to_string(),
+            request_id: "signed-request".to_string(),
+        });
+
+        let options = captured_options(&wrapped, &ctx);
+
+        assert_eq!(
+            options.get("ai_gateway_verified").cloned(),
+            expected_verified
+        );
+        assert_eq!(
+            options.get("ai_gateway_request_id").and_then(Value::as_str),
+            expected_request_id
+        );
     }
 
     #[test]
@@ -1903,6 +1968,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -1955,6 +2021,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -1974,7 +2041,7 @@ mod tests {
     #[test]
     fn serialize_empty_properties_no_options() {
         let uuid = Uuid::new_v4();
-        let wrapped = WrappedEvent {
+        let mut wrapped = WrappedEvent {
             event: Event {
                 event: "$pageview".to_string(),
                 uuid: uuid.to_string(),
@@ -1999,6 +2066,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let mut ctx = serialize_ctx();
@@ -2015,6 +2083,13 @@ mod tests {
         assert!(
             raw.get("options").is_none(),
             "options must be omitted when no value is present: {raw}"
+        );
+
+        wrapped.gateway_provenance = Some(GatewayProvenance::Unverified);
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(
+            captured.options.map(Value::Object),
+            Some(serde_json::json!({"ai_gateway_verified": false}))
         );
     }
 
@@ -2046,6 +2121,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -2092,6 +2168,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -2239,6 +2316,7 @@ mod tests {
             force_disable_person_processing: true,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -2283,6 +2361,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();
@@ -2326,6 +2405,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         };
 
         let ctx = serialize_ctx();

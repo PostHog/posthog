@@ -7,6 +7,273 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface WizardScanSignalApi {
+    /**
+     * Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.
+     * @maxLength 32
+     */
+    source: string
+    /**
+     * The package name, `.env` key name or script host that matched. Never a `.env` value.
+     * @maxLength 255
+     */
+    name: string
+    /**
+     * Path of the file the signal came from, relative to the scanned directory.
+     * @maxLength 512
+     * @nullable
+     */
+    file?: string | null
+}
+
+export interface WizardScanToolApi {
+    /**
+     * The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`.
+     * @maxLength 64
+     */
+    kind: string
+    /**
+     * The signals that matched this tool.
+     * @maxItems 50
+     */
+    signals: WizardScanSignalApi[]
+    /**
+     * Path of the app that uses the tool, from the workspace root. `.` is that root.
+     * @maxLength 512
+     * @nullable
+     */
+    app?: string | null
+}
+
+/**
+ * * `monorepo` - monorepo
+ * * `single` - single
+ */
+export type WizardRepoTypeEnumApi = (typeof WizardRepoTypeEnumApi)[keyof typeof WizardRepoTypeEnumApi]
+
+export const WizardRepoTypeEnumApi = {
+    Monorepo: 'monorepo',
+    Single: 'single',
+} as const
+
+/**
+ * * `static` - static
+ * * `decisions` - decisions
+ * * `agentic` - agentic
+ * * `person` - person
+ */
+export type WizardAppTraitSourceEnumApi = (typeof WizardAppTraitSourceEnumApi)[keyof typeof WizardAppTraitSourceEnumApi]
+
+export const WizardAppTraitSourceEnumApi = {
+    Static: 'static',
+    Decisions: 'decisions',
+    Agentic: 'agentic',
+    Person: 'person',
+} as const
+
+export interface WizardAppTraitSourceAnswerApi {
+    /** The trait source: static rules, the Decisions model, an agent, or a person.
+     *
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person */
+    source: WizardAppTraitSourceEnumApi
+    /** The value this source gave the trait. */
+    value: unknown
+    /**
+     * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+     * @minimum 0
+     * @maximum 1
+     * @nullable
+     */
+    confidence?: number | null
+}
+
+/**
+ * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
+ */
+export type WizardDiscoveredAppApiTraits = { [key: string]: unknown }
+
+/**
+ * The value each trait source gave, keyed by trait name.
+ */
+export type WizardDiscoveredAppApiSources = { [key: string]: WizardAppTraitSourceAnswerApi[] }
+
+export interface WizardDiscoveredAppApi {
+    /**
+     * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+     * @maxLength 512
+     */
+    path: string
+    /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+    traits: WizardDiscoveredAppApiTraits
+    /** The value each trait source gave, keyed by trait name. */
+    sources: WizardDiscoveredAppApiSources
+    /**
+     * Names of the traits whose sources disagree.
+     * @maxItems 64
+     * @items.maxLength 64
+     */
+    unsettled: string[]
+}
+
+export interface WizardAppOptionApi {
+    /**
+     * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+     * @maxLength 512
+     */
+    path: string
+    /**
+     * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
+     * @maxLength 64
+     * @nullable
+     */
+    framework?: string | null
+    /**
+     * Display name of the framework, such as `Next.js`.
+     * @maxLength 128
+     * @nullable
+     */
+    framework_name?: string | null
+    /** Whether the program can run in this app. */
+    eligible: boolean
+    /**
+     * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
+     * @maxLength 50
+     * @nullable
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    exclusion_reason?: string | null
+    /** Whether a source named this app the repository's main app. */
+    is_main_app: boolean
+}
+
+/**
+ * * `person` - person
+ * * `caller` - caller
+ * * `default` - default
+ */
+export type WizardAppPickedByEnumApi = (typeof WizardAppPickedByEnumApi)[keyof typeof WizardAppPickedByEnumApi]
+
+export const WizardAppPickedByEnumApi = {
+    Person: 'person',
+    Caller: 'caller',
+    Default: 'default',
+} as const
+
+export interface WizardAppDiscoverySelectionApi {
+    /**
+     * The program whose app selection this is, such as `posthog-integration`.
+     * @maxLength 50
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    program_id: string
+    /**
+     * The options: each app as this program sees it, eligible or not.
+     * @maxItems 25
+     */
+    apps: WizardAppOptionApi[]
+    /**
+     * Path of the app the run takes when nobody picks another.
+     * @maxLength 512
+     */
+    default_app: string
+    /**
+     * Path of the app the run works in.
+     * @maxLength 512
+     */
+    selected_app: string
+    /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+     *
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default */
+    picked_by: WizardAppPickedByEnumApi
+}
+
+export interface WizardAppDiscoveryApi {
+    /** Whether the repository holds several apps or one.
+     *
+     * * `monorepo` - monorepo
+     * * `single` - single */
+    repo_type: WizardRepoTypeEnumApi
+    /**
+     * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+     * @maxLength 64
+     * @nullable
+     */
+    workspace_tool?: string | null
+    /** False when the setup agent could not look at the whole repository, so apps can be missing. */
+    complete: boolean
+    /**
+     * How many apps the setup agent found. This can be more than the number of apps listed.
+     * @minimum 0
+     * @maximum 100000
+     */
+    app_count: number
+    /**
+     * The apps the setup agent found, with their traits.
+     * @maxItems 25
+     */
+    apps: WizardDiscoveredAppApi[]
+    /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+    selection?: WizardAppDiscoverySelectionApi | null
+}
+
+export interface RecordWizardScanRequestApi {
+    /**
+     * The wizard run that made the scan.
+     * @maxLength 255
+     */
+    session_id: string
+    /**
+     * The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.
+     * @maxLength 50
+     */
+    program: string
+    /**
+     * Version of the wizard that made the scan.
+     * @maxLength 32
+     */
+    wizard_version: string
+    /**
+     * sha256 hex digest that identifies the scanned repository without naming it.
+     * @maxLength 64
+     * @pattern ^[0-9a-f]{64}$
+     */
+    workspace_fingerprint: string
+    /** When the wizard scanned the codebase. */
+    scanned_at: string
+    /**
+     * Every tool the scan found. An empty list is a scan that found nothing.
+     * @maxItems 300
+     */
+    tools: WizardScanToolApi[]
+    /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
+    complete?: boolean
+    /** The apps the scan found, their traits, and the app the run works in. */
+    discovery?: WizardAppDiscoveryApi | null
+}
+
+export interface WizardScanResultApi {
+    /** ID of the stored scan. */
+    id: string
+    /** False when this session had already reported its scan, so nothing changed. */
+    created: boolean
+}
+
+export interface WizardDetectedWarehouseSourceApi {
+    /** The tool's kind in the wizard tool catalog, such as `Stripe`. */
+    kind: string
+    /** The data warehouse source type that imports this tool's data, such as `Stripe` or `Postgres`. */
+    warehouse_source_type: string
+    /** When a wizard scan first found the tool. */
+    first_seen_at: string
+    /** When a wizard scan last found the tool. */
+    last_seen_at: string
+}
+
 export interface WizardInstallStartRequestApi {
     /**
      * GitHub repository to set up, in owner/name format. The project's GitHub connection must have access to it.
@@ -75,6 +342,7 @@ export interface WizardRunErrorApi {
  * * `dispatching` - dispatching
  * * `provisioning` - provisioning
  * * `preparing_workspace` - preparing_workspace
+ * * `selecting_app` - selecting_app
  * * `executing_wizard` - executing_wizard
  * * `creating_artifacts` - creating_artifacts
  */
@@ -84,6 +352,7 @@ export const WizardRunStageEnumApi = {
     Dispatching: 'dispatching',
     Provisioning: 'provisioning',
     PreparingWorkspace: 'preparing_workspace',
+    SelectingApp: 'selecting_app',
     ExecutingWizard: 'executing_wizard',
     CreatingArtifacts: 'creating_artifacts',
 } as const
@@ -129,6 +398,7 @@ export interface WizardInstallStatusApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -244,6 +514,77 @@ export interface GitRepositoryWorkspaceApi {
 
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
+export interface WizardRunAppOptionApi {
+    /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
+    readonly path: string
+    /**
+     * Framework the setup agent detected, or null.
+     * @nullable
+     */
+    readonly framework: string | null
+    /**
+     * Display name of that framework, or null.
+     * @nullable
+     */
+    readonly framework_name: string | null
+    /** Whether the program can run in this app. */
+    readonly eligible: boolean
+    /** Whether a person can pick this app although the program is not known to run in it. */
+    readonly pickable: boolean
+    /**
+     * Why the app is not eligible, as a code. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_reason: string | null
+    /**
+     * Why the app is not eligible, in words. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_label: string | null
+    /** Whether the setup agent ranked this app as the main app. */
+    readonly is_main_app: boolean
+    /** Whether the run started in this app. For a cloud run it is the repository root. */
+    readonly is_run_app: boolean
+}
+
+export interface WizardRunAppSelectionApi {
+    /** Program the options were worked out for. */
+    readonly program_id: string
+    /** The options: each app the setup agent found, as this program sees it. At most 25. */
+    readonly apps: readonly WizardRunAppOptionApi[]
+    /**
+     * App the run takes when nobody picks one.
+     * @nullable
+     */
+    readonly default_app: string | null
+    /**
+     * App the run works in. Null until that is settled.
+     * @nullable
+     */
+    readonly selected_app: string | null
+    /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
+     *
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default */
+    readonly picked_by: WizardAppPickedByEnumApi | null
+    /**
+     * When the run stops waiting for a pick. Null when the run is not waiting.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /**
+     * Why the run has nothing to set up, as a code. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_reason: string | null
+    /**
+     * Why the run has nothing to set up, in words. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_message: string | null
+}
+
 export interface WizardRunApi {
     /** Unique ID of the Wizard run. */
     readonly id: string
@@ -288,6 +629,7 @@ export interface WizardRunApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -313,6 +655,8 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
+    /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+    readonly app_selection: WizardRunAppSelectionApi | null
 }
 
 export interface PaginatedWizardRunListApi {
@@ -373,6 +717,14 @@ export interface PatchedWizardRunStatusUpdateRequestApi {
      * @nullable
      */
     error_code?: string | null
+}
+
+export interface WizardRunAppPickRequestApi {
+    /**
+     * Path of the app to work in, as one of the selection's options gives it.
+     * @maxLength 512
+     */
+    app_path: string
 }
 
 /**
@@ -486,7 +838,113 @@ export interface WizardRunPullRequestArtifactApi {
     readonly closed_at: string | null
 }
 
-export type WizardRunArtifactApi = WizardRunGitDiffArtifactApi | WizardRunPullRequestArtifactApi
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `notebook` - Notebook
+ */
+export type WizardRunNotebookArtifactApiArtifactType =
+    (typeof WizardRunNotebookArtifactApiArtifactType)[keyof typeof WizardRunNotebookArtifactApiArtifactType]
+
+export const WizardRunNotebookArtifactApiArtifactType = {
+    Notebook: 'notebook',
+} as const
+
+export interface WizardRunNotebookArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook */
+    readonly artifact_type: WizardRunNotebookArtifactApiArtifactType
+    /** Short ID of the notebook the run created. */
+    readonly short_id: string
+    /** IDs of the dashboards the run created in the project. */
+    readonly dashboard_ids: readonly number[]
+    /** IDs of the insights the run created in the project. */
+    readonly insight_ids: readonly number[]
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `spend_projection` - Spend projection
+ */
+export type WizardRunSpendProjectionArtifactApiArtifactType =
+    (typeof WizardRunSpendProjectionArtifactApiArtifactType)[keyof typeof WizardRunSpendProjectionArtifactApiArtifactType]
+
+export const WizardRunSpendProjectionArtifactApiArtifactType = {
+    SpendProjection: 'spend_projection',
+} as const
+
+export interface WizardSpendRangeApi {
+    /** Lower end of the range. */
+    readonly low: number
+    /** Upper end of the range. */
+    readonly high: number
+}
+
+export interface WizardSpendProjectionItemApi {
+    /** Stable ID of the recommendation within the run. */
+    readonly id: string
+    /** What to change, in one line. */
+    readonly title: string
+    /** Billed product or add-on the change reduces. */
+    readonly billing_type: string
+    /** Billable unit of the volume, such as events. */
+    readonly unit: string
+    /** Measured monthly volume before the change. */
+    readonly volume_before: number
+    /** Expected monthly volume after the change. */
+    readonly volume_after: WizardSpendRangeApi
+    /** Monthly saving in USD, priced from the organization's billing tiers. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** The measurement the saving is based on. */
+    readonly evidence: string
+    /** What the customer gives up with the change. */
+    readonly tradeoff: string
+    /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+    readonly effort: string
+    /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+    readonly fixed_in: string
+}
+
+export interface WizardRunSpendProjectionArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection */
+    readonly artifact_type: WizardRunSpendProjectionArtifactApiArtifactType
+    /** Currency of every amount. Always USD. */
+    readonly currency: string
+    /** Projected monthly bill of the organization before the changes. */
+    readonly baseline_monthly: number
+    /** Projected monthly saving if every recommendation ships. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** Recommendations ordered by saving, largest first. */
+    readonly items: readonly WizardSpendProjectionItemApi[]
+    /** Time when the savings were priced. */
+    readonly priced_at: string
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+export type WizardRunArtifactApi =
+    | WizardRunGitDiffArtifactApi
+    | WizardRunPullRequestArtifactApi
+    | WizardRunNotebookArtifactApi
+    | WizardRunSpendProjectionArtifactApi
 
 export interface PaginatedWizardRunArtifactListApi {
     count: number
@@ -554,89 +1012,6 @@ export interface UpdateWizardRunTaskApi {
 export interface UpdateWizardRunTaskListApi {
     /** Complete task snapshot. An empty list clears the run's tasks. */
     tasks: UpdateWizardRunTaskApi[]
-}
-
-export interface WizardScanSignalApi {
-    /**
-     * Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.
-     * @maxLength 32
-     */
-    source: string
-    /**
-     * The package name, `.env` key name or script host that matched. Never a `.env` value.
-     * @maxLength 255
-     */
-    name: string
-    /**
-     * Path of the file the signal came from, relative to the scanned directory.
-     * @maxLength 512
-     * @nullable
-     */
-    file?: string | null
-}
-
-export interface WizardScanToolApi {
-    /**
-     * The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`.
-     * @maxLength 64
-     */
-    kind: string
-    /**
-     * The signals that matched this tool.
-     * @maxItems 50
-     */
-    signals: WizardScanSignalApi[]
-}
-
-export interface RecordWizardScanRequestApi {
-    /**
-     * The wizard run that made the scan.
-     * @maxLength 255
-     */
-    session_id: string
-    /**
-     * The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.
-     * @maxLength 50
-     */
-    program: string
-    /**
-     * Version of the wizard that made the scan.
-     * @maxLength 32
-     */
-    wizard_version: string
-    /**
-     * sha256 hex digest that identifies the scanned repository without naming it.
-     * @maxLength 64
-     * @pattern ^[0-9a-f]{64}$
-     */
-    workspace_fingerprint: string
-    /** When the wizard scanned the codebase. */
-    scanned_at: string
-    /**
-     * Every tool the scan found. An empty list is a scan that found nothing.
-     * @maxItems 300
-     */
-    tools: WizardScanToolApi[]
-    /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
-    complete?: boolean
-}
-
-export interface WizardScanResultApi {
-    /** ID of the stored scan. */
-    id: string
-    /** False when this session had already reported its scan, so nothing changed. */
-    created: boolean
-}
-
-export interface WizardDetectedWarehouseSourceApi {
-    /** The tool's kind in the wizard tool catalog, such as `Stripe`. */
-    kind: string
-    /** The data warehouse source type that imports this tool's data, such as `Stripe` or `Postgres`. */
-    warehouse_source_type: string
-    /** When a wizard scan first found the tool. */
-    first_seen_at: string
-    /** When a wizard scan last found the tool. */
-    last_seen_at: string
 }
 
 /**
@@ -930,6 +1305,33 @@ export const WizardRunPullRequestArtifactArtifactTypeEnumApi = {
     PullRequest: 'pull_request',
 } as const
 
+/**
+ * * `notebook` - Notebook
+ */
+export type WizardNotebookArtifactTypeEnumApi =
+    (typeof WizardNotebookArtifactTypeEnumApi)[keyof typeof WizardNotebookArtifactTypeEnumApi]
+
+export const WizardNotebookArtifactTypeEnumApi = {
+    Notebook: 'notebook',
+} as const
+
+/**
+ * * `spend_projection` - Spend projection
+ */
+export type WizardSpendProjectionArtifactTypeEnumApi =
+    (typeof WizardSpendProjectionArtifactTypeEnumApi)[keyof typeof WizardSpendProjectionArtifactTypeEnumApi]
+
+export const WizardSpendProjectionArtifactTypeEnumApi = {
+    SpendProjection: 'spend_projection',
+} as const
+
+export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string
+}
+
 export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -986,13 +1388,6 @@ export type WizardRunsArtifactsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
-}
-
-export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string
 }
 
 export type WizardSessionsListParams = {

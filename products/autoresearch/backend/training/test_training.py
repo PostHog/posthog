@@ -6,6 +6,8 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
 from posthog.models.organization import Organization
@@ -32,6 +34,7 @@ from products.autoresearch.backend.training.realized_context import (
     build_realized_context,
 )
 from products.autoresearch.backend.training.runner import UNTRUSTED_DATA_TAG, build_agent_description, run_training
+from products.tasks.backend.facade.profiles import GithubAccess, GithubResolution, NetworkAccess, get_task_profile
 
 _UNSCORABLE = UnscorableChampion(failure_kind="limit_exceeded", onset=date(2026, 9, 2))
 
@@ -338,6 +341,17 @@ class TestBuildAgentDescription(TeamScopedTestMixin, BaseTest):
         )
         assert "No realized results yet" in prompt
         assert "| date |" not in prompt
+
+
+class TestTrainingProfile(SimpleTestCase):
+    def test_registered_profile_limits_network_and_attaches_no_github(self) -> None:
+        profile = get_task_profile(TRAINING.key)
+
+        assert profile.network.levels == (NetworkAccess.CUSTOM,)
+        assert profile.network.allowed_domains == ()
+        assert profile.github_resolution == GithubResolution.NEVER
+        assert profile.github_access == GithubAccess.NONE
+        assert profile.create_pr is False
 
 
 @patch("products.autoresearch.backend.training.runner.tasks_facade")

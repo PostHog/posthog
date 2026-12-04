@@ -1,26 +1,34 @@
+import './MetricViz.css'
+
+import { useContext } from 'react'
+
 import { useResolvedChartTheme } from '@posthog/quill-charts'
 import { Metric, MetricDelta, MetricSparkline, MetricSubtitle, MetricValue } from '@posthog/quill-components/metric'
 
-import type { DataFrame } from '../../../../query/queryTypes'
-import { latestValue } from '../../data/frameShapes'
-import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
-import type { MetricOptions } from './metricSpec'
+import { dayjs } from 'lib/dayjs'
 
-const FORMATTERS: Record<NonNullable<MetricOptions['format']>, (value: number) => string> = {
-    number: (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 }),
-    currency: (value) => value.toLocaleString(undefined, { style: 'currency', currency: 'USD' }),
-    percentage: (value) => `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
-}
+import type { DataFrame } from '../../../../query/queryTypes'
+import { PanelHostContext } from '../../../core/panelHostContext'
+import { latestValue, splitPrevious } from '../../data/frameShapes'
+import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
+import { formatMetricValue, type MetricOptions, thresholdColor } from './metricSpec'
+import { useElementSize } from './useElementSize'
 
 /** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
     const theme = useResolvedChartTheme()
-    const first = frames.slice(0, 1)
+    const { timezone } = useContext(PanelHostContext)
+    const [ref, { width }] = useElementSize<HTMLDivElement>()
+    const { thresholds } = options
+    const { current, compared, change } = splitPrevious(frames)
+    const first = current.slice(0, 1)
     const latest = latestValue(first)
     if (latest === null) {
-        return <span className="text-2xl font-semibold">-</span>
+        return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
+    // A compared query's change is from its previous period; otherwise the card measures it across the sparkline.
+    const comparedChange = change === null ? null : { value: change }
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
     return (
@@ -28,19 +36,53 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             value={latest}
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
-            formatValue={FORMATTERS[options.format ?? 'number']}
+            formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
+            {...(compared ? { change: comparedChange } : {})}
+            goodDirection={options.lowerIsBetter ? 'down' : 'up'}
+            valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
+            formatValue={(value) => formatMetricValue(value, options.format, (text) => textWidth(text) <= width)}
             theme={theme}
             sparklineFill
             // The tile already pads its content, so the card's own padding would inset the number past the title.
-            className="flex min-h-0 w-full flex-1 flex-col px-0"
+            className="MetricViz px-0"
         >
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
-            <div className="flex flex-wrap items-center gap-x-2">
+            <div className="MetricViz__headline" ref={ref}>
                 <MetricValue />
-                {trend && <MetricDelta />}
+                {(trend || compared) && <MetricDelta />}
             </div>
-            {trend && <MetricSubtitle className="mt-1" />}
-            {trend && <MetricSparkline className="mt-2 min-h-0 flex-1" />}
+            {trend && <MetricSubtitle className="MetricViz__subtitle" />}
+            {trend ? (
+                <MetricSparkline className="MetricViz__sparkline" />
+            ) : (
+                <div className="MetricViz__noTrend">
+                    <span className="MetricViz__noTrendHint">Not enough data for a trend</span>
+                </div>
+            )}
         </Metric>
     )
+}
+
+let measureContext: CanvasRenderingContext2D | null = null
+
+// Matches MetricValue's text-4xl bold, so the full value is only shown when it would not be truncated.
+function textWidth(text: string): number {
+    measureContext ??= document.createElement('canvas').getContext('2d')
+    if (!measureContext) {
+        return 0
+    }
+    measureContext.font = `700 36px ${getComputedStyle(document.body).fontFamily}`
+    return measureContext.measureText(text).width
+}
+
+const DATE_INTERVALS = new Set(['day', 'week', 'month'])
+
+function formatTimeLabel(label: string, interval: string | null | undefined, timezone: string | undefined): string {
+    // A bare date has no time to shift, so reading it in a timezone behind UTC would land on the evening before.
+    if (!label.includes('T')) {
+        return dayjs.utc(label).format('MMM D, YYYY')
+    }
+    // Trends buckets are midnight in the project's timezone, so they are read there to keep their date.
+    const time = timezone ? dayjs.utc(label).tz(timezone) : dayjs.utc(label).local()
+    return time.format(interval && DATE_INTERVALS.has(interval) ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm')
 }

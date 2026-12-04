@@ -1,5 +1,7 @@
 import json
+import random
 import datetime
+import dataclasses
 from contextlib import ExitStack
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -27,7 +29,9 @@ from products.signals.backend.anomaly_scores.read import (
     ChartShare,
     FlaggedPoint,
     JudgeVerdict,
+    SeriesImportance,
     SeriesSummary,
+    chart_share_series,
     chart_shares,
     judge_verdict,
     rank_series,
@@ -205,6 +209,38 @@ class TestAnomalyRanking(SimpleTestCase):
         ranked = rank_series(series, chart_shares={}, importance={}, recent_first=True)
 
         assert [summary.series_key for summary in ranked] == expected
+
+    @parameterized.expand([("unusual", False), ("recent", True)])
+    def test_ranks_the_same_with_only_the_chart_shares_that_can_change_the_order(
+        self, _name: str, recent_first: bool
+    ) -> None:
+        rng = random.Random(0)
+        late = datetime.timedelta(hours=23)
+        flag_times = {IntervalType.HOUR: [_day(21) + late, _day(22) + late], IntervalType.DAY: [_day(21), _day(22)]}
+        flag_times[IntervalType.WEEK] = [_day(15)]
+        for _ in range(300):
+            series = []
+            for index in range(rng.randint(2, 8)):
+                interval, flagged = rng.choice(list(flag_times)), rng.choice([0, 1, 3])
+                last_flagged = rng.choice(flag_times[interval]) if flagged else None
+                summary = _summary(
+                    f"s{index}", scored=20, flagged=flagged, last_flagged=last_flagged, interval=interval
+                )
+                series.append(dataclasses.replace(summary, insight_id=rng.choice([1, 2])))
+            shares = {
+                (summary.insight_id, summary.series_key): ChartShare(
+                    scored_buckets=rng.choice([5, 20]), flagged_buckets=rng.randint(0, 5)
+                )
+                for summary in series
+                if summary.flagged_buckets
+            }
+            importance = {1: SeriesImportance(on_dashboard=rng.random() < 0.5, viewers=rng.randint(0, 2))}
+            keys = chart_share_series(series, recent_first=recent_first)
+            needed = {key: share for key, share in shares.items() if key in keys}
+
+            ranked = rank_series(series, chart_shares=needed, importance=importance, recent_first=recent_first)
+
+            assert ranked == rank_series(series, chart_shares=shares, importance=importance, recent_first=recent_first)
 
     def test_rollup_sums_buckets_instead_of_averaging_rates(self) -> None:
         insight = rollup(
@@ -563,24 +599,38 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unusual", "unusual", ["blip", "steady", "burst"]),
-            ("recent", "recent", ["blip", "steady", "burst"]),
+            ("unusual_series", "unusual", "series", ["blip", "steady", "alert", "burst"]),
+            ("recent_series", "recent", "series", ["blip", "alert", "steady", "burst"]),
+            ("unusual_insight", "unusual", "insight", ["blip", "steady", "alert", "burst"]),
+            ("recent_insight", "recent", "insight", ["blip", "alert", "steady", "burst"]),
         ]
     )
     def test_search_pages_through_rows_in_the_requested_order(
-        self, _name: str, order: str, expected: list[str]
+        self, _name: str, order: str, group_by: str, expected: list[str]
     ) -> None:
         # Before the range but inside the daily chart window, burst also flagged often, so it sorts last as unusual.
-        flagged_days = {"burst": {1, 2, 3, 4, 5, 6, 7, 15, 16, 17}, "steady": {19, 20}, "blip": {22}}
+        # Alert and blip were both last flagged on Oct 22, so only the chart share puts blip before the older alert.
+        flagged_days = {
+            "alert": {5, 6, 7, 8, 9, 10, 11, 12, 22},
+            "burst": {1, 2, 3, 4, 5, 6, 7, 15, 16, 17},
+            "steady": {19, 20},
+            "blip": {22},
+        }
         for series_key, days in flagged_days.items():
+            insight = Insight.objects.create(team=self.team, name=series_key, saved=True)
             for day in range(1, 23):
-                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key)
+                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key, insight=insight)
 
         pages = [
-            self._get("search", date_from="2026-10-15", order=order, limit=2, offset=offset).json() for offset in (0, 2)
+            self._get("search", date_from="2026-10-15", order=order, group_by=group_by, limit=2, offset=offset).json()
+            for offset in (0, 2)
         ]
 
-        assert [row["series_key"] for page in pages for row in page["series"]] == expected
+        assert [
+            row["series_key"] if group_by == "series" else row["insight_name"]
+            for page in pages
+            for row in page[group_by if group_by == "series" else "insights"]
+        ] == expected
         assert [(page["order"], page["has_more"], page["series_capped"], page["message"]) for page in pages] == [
             (order, True, False, None),
             (order, False, False, None),
@@ -621,6 +671,18 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             expected_capped,
             expected_capped,
         )
+
+    def test_search_reads_chart_shares_only_for_series_of_insights_the_user_can_read(self) -> None:
+        self._score(_day(22), score=0.99, flag=1)
+        missing = Insight(id=2_000_000_000, team=self.team)
+        self._score(_day(22), score=0.99, flag=1, series_key="forged_series_key", insight=missing)
+
+        with self.capture_select_queries() as queries:
+            self._get("search", date_from="2026-10-19")
+
+        shares_queries = [query for query in queries if "'signups'" in query]
+        assert len(shares_queries) == 1
+        assert "forged_series_key" not in shares_queries[0]
 
     def test_chart_shares_count_each_requested_series_in_the_window_of_its_requested_interval(self) -> None:
         # The insight was hourly before it turned daily, and its series kept the same key.
@@ -807,9 +869,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         assert "AnomalyScoresScoredDays" not in [call.kwargs["query_type"] for call in query.call_args_list]
 
     @parameterized.expand([("cache_up", False, 1), ("cache_down", True, 2)])
-    def test_search_reads_watched_insights_from_a_short_lived_cache(
-        self, _name: str, cache_down: bool, expected: int
-    ) -> None:
+    def test_search_stores_the_watched_set_it_computes(self, _name: str, cache_down: bool, expected: int) -> None:
         query = trends_metric_query(series=[{"kind": "EventsNode", "event": "$pageview"}])
         Insight.objects.create(team=self.team, name="Pageviews", saved=True, query=query)
         assert self._get("search").json()["watched_insights"] == 1
@@ -817,7 +877,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
         with ExitStack() as stack:
             if cache_down:
-                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.search.cache"))
+                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.watched.cache"))
                 down.get.side_effect = down.set.side_effect = ConnectionError
             response = self._get("search")
 

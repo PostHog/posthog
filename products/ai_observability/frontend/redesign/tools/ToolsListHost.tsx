@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { HTMLAttributes, useMemo } from 'react'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
@@ -17,6 +16,7 @@ import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { ToolsSetupState } from './components/ToolsSetupState'
 import { toolsTableColumns } from './components/ToolsTableColumns'
@@ -40,6 +40,7 @@ export function ToolsListHost(): JSX.Element {
         pageIndex,
         sortedBy,
         nothingCaptured,
+        lastBucketPartial,
         rangeTooLongDetail,
     } = useValues(toolsListLogic)
     const { setPageIndex, setOrder, reload } = useActions(toolsListLogic)
@@ -49,8 +50,8 @@ export function ToolsListHost(): JSX.Element {
     const { setPropertyFilters, setSearchDraft, toggleQuickFilter, clearFilters } = useActions(
         listFiltersLogic(TOOLS_LIST_FILTERS)
     )
-    const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { filterTestAccounts } = useValues(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
 
     const maxCalls = counts?.maxCalls ?? 0
@@ -61,10 +62,11 @@ export function ToolsListHost(): JSX.Element {
                 order: sortedBy,
                 onOrder: setOrder,
                 onOpen: openTool,
+                lastBucketPartial,
                 traceShares,
                 'data-attr': DATA_ATTR,
             }),
-        [maxCalls, sortedBy, setOrder, openTool, traceShares]
+        [maxCalls, sortedBy, setOrder, openTool, lastBucketPartial, traceShares]
     )
 
     return (
@@ -107,54 +109,54 @@ export function ToolsListHost(): JSX.Element {
                         size="small"
                     />
                 }
-                dateRange={<DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />}
+                dateRange={<ShellDateRangeHost />}
                 onReload={reload}
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}
             />
-            <ListTable<ToolListItemApi>
-                state={state}
-                columns={columns}
-                rows={items}
-                rowKey={(item) => item.key}
-                refreshing={refreshing}
-                onRow={(item) => ({ ...ROW_PROPS, className: 'cursor-pointer', onClick: () => openTool(item) })}
-                onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
-                onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
-                emptyState={
-                    nothingCaptured ? (
-                        <ToolsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
-                    ) : (
+            {state === 'empty' && nothingCaptured ? (
+                <ToolsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
+            ) : (
+                <ListTable<ToolListItemApi>
+                    state={state}
+                    columns={columns}
+                    rows={items}
+                    rowKey={(item) => item.key}
+                    refreshing={refreshing}
+                    onRow={(item) => ({ ...ROW_PROPS, className: 'cursor-pointer', onClick: () => openTool(item) })}
+                    onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
+                    onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
+                    emptyState={
                         <ListEmptyState
                             title="No tool calls in this date range"
                             description="Pick a wider date range to see older tool calls."
                         />
-                    )
-                }
-                emptyFilteredState={
-                    <ListEmptyState
-                        title="No tools match"
-                        description="Change or clear the filters to see more tools."
-                        action={{
-                            label: 'Clear filters',
-                            onClick: clearFilters,
-                            'data-attr': `${DATA_ATTR}-clear-filters`,
-                        }}
-                    />
-                }
-                errorState={
-                    rangeTooLongDetail ? (
-                        <HomeRangeTooLong detail={rangeTooLongDetail} />
-                    ) : (
-                        <ListErrorState
-                            title="Could not load tools"
-                            description="Try again. If it keeps happening, contact support."
-                            retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                    }
+                    emptyFilteredState={
+                        <ListEmptyState
+                            title="No tools match"
+                            description="Change or clear the filters to see more tools."
+                            action={{
+                                label: 'Clear filters',
+                                onClick: clearFilters,
+                                'data-attr': `${DATA_ATTR}-clear-filters`,
+                            }}
                         />
-                    )
-                }
-                data-attr={DATA_ATTR}
-            />
+                    }
+                    errorState={
+                        rangeTooLongDetail ? (
+                            <HomeRangeTooLong detail={rangeTooLongDetail} />
+                        ) : (
+                            <ListErrorState
+                                title="Could not load tools"
+                                description="Try again. If it keeps happening, contact support."
+                                retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                            />
+                        )
+                    }
+                    data-attr={DATA_ATTR}
+                />
+            )}
             <ToolDrawerHost />
         </div>
     )

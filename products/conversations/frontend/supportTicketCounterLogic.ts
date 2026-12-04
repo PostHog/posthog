@@ -7,6 +7,7 @@ import { sceneRenderedLogic } from 'lib/logic/sceneRenderedLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { TeamPublicType, TeamType } from '../../../frontend/src/types'
+import { aiHandoffsLandingLogic } from './aiHandoffsLandingLogic'
 import { browserNotificationLogic } from './browserNotificationLogic'
 
 const POLL_INTERVAL = 5 * 1000 // 5 seconds - backend is cached so frequent polling is cheap
@@ -116,6 +117,9 @@ export const supportTicketCounterLogic = kea<supportTicketCounterLogicType>([
             ['sceneHasRendered'],
         ],
         actions: [browserNotificationLogic, ['showNotification'], sceneRenderedLogic, ['sceneRendered']],
+        // This logic is mounted for the whole app. The landing logic must see the page a
+        // person leaves before they open Support, so it is mounted here and not by a Support scene.
+        logic: [aiHandoffsLandingLogic],
     })),
     actions({
         incrementErrorCount: true,

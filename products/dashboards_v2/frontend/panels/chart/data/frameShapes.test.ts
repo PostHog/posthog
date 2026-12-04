@@ -7,6 +7,7 @@ import {
     flowsFromFrames,
     scatterFromFrames,
     slopeFromFrames,
+    splitPrevious,
 } from './frameShapes'
 
 const rows = (labels: string[], values: unknown[]): DataFrame => ({
@@ -92,10 +93,14 @@ describe('frameShapes', () => {
         expect(root.children?.[0].children?.map((child) => child.name)).toEqual(['render', 'fetch'])
     })
 
-    it('keeps a gap at a slope end the series has no value for', () => {
-        const { series: slopes } = slopeFromFrames([series('a', [null, 10, 20])])
+    it('starts a slope at the first date any series was measured, keeping a gap for a series missing there', () => {
+        const { labels, series: slopes } = slopeFromFrames([series('a', [null, 10, 20]), series('b', [null, null, 5])])
 
-        expect(slopes[0].data).toEqual([NaN, 20])
+        expect(labels).toEqual(['2026-11-02', '2026-11-03'])
+        expect(slopes.map((one) => one.data)).toEqual([
+            [10, 20],
+            [NaN, 5],
+        ])
     })
 
     it('keeps the root of a fallback flow apart from a category named like it', () => {
@@ -126,5 +131,21 @@ describe('frameShapes', () => {
         }
         expect(ids.length).toBeLessThanOrEqual(256)
         expect(Math.max(...ids.map((id) => id.length))).toBeLessThan(20)
+    })
+
+    it.each([
+        { case: 'growth', previous: [2, 2], change: 50 },
+        { case: 'a drop', previous: [4, 4], change: -25 },
+        { case: 'a previous total of 0', previous: [0, 0], change: null },
+    ])('measures the first series against its previous period: $case', ({ previous, change }) => {
+        const result = splitPrevious([
+            series('a', [3, 3]),
+            series('b', [100, 100]),
+            { ...series('b (previous)', [1, 1]), meta: { previous: true } },
+            { ...series('a (previous)', previous), meta: { previous: true } },
+        ])
+
+        expect(result.current.map((frame) => frame.name)).toEqual(['a', 'b'])
+        expect(result.change).toBe(change)
     })
 })

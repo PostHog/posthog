@@ -11,7 +11,7 @@ from products.experiments.backend.facade import testing
 from products.experiments.backend.models.experiment import Experiment, ExperimentQuerySet
 from products.feature_flags.backend.facade.api import create_flag
 
-ALL_DELETED_STATES: frozenset[bool | None] = frozenset({False, True, None})
+ALL_DELETED_STATES: frozenset[bool] = frozenset({False, True})
 
 Scope = Callable[[ExperimentQuerySet, "TestExperimentLookups"], ExperimentQuerySet]
 
@@ -38,18 +38,17 @@ SCOPES: list[tuple[str, Scope, set[str]]] = [
     ),
 ]
 
-DELETED_FILTERS: list[tuple[str, Callable[[ExperimentQuerySet], ExperimentQuerySet], frozenset[bool | None]]] = [
-    ("not_deleted", lambda rows: rows.not_deleted(), frozenset({False, None})),
+DELETED_FILTERS: list[tuple[str, Callable[[ExperimentQuerySet], ExperimentQuerySet], frozenset[bool]]] = [
+    ("not_deleted", lambda rows: rows.not_deleted(), frozenset({False})),
     ("no_deleted_filter", lambda rows: rows, ALL_DELETED_STATES),
-    ("deleted_is_false", lambda rows: rows.deleted_is_false(), frozenset({False})),
 ]
 
 
 class TestExperimentLookups(BaseTest):
     environment: Team
     other_project: Team
-    ids: dict[tuple[str, bool | None], int]
-    flags: dict[tuple[str, bool | None], int]
+    ids: dict[tuple[str, bool], int]
+    flags: dict[tuple[str, bool], int]
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -82,7 +81,7 @@ class TestExperimentLookups(BaseTest):
     def flag_ids(self, *placements: str) -> list[int]:
         return [id for (placement, _), id in self.flags.items() if placement in placements]
 
-    def labels(self, rows: ExperimentQuerySet) -> set[tuple[str, bool | None]]:
+    def labels(self, rows: ExperimentQuerySet) -> set[tuple[str, bool]]:
         label_of = {id: label for label, id in self.ids.items()}
         return {label_of[id] for id in rows.values_list("id", flat=True)}
 
@@ -99,15 +98,15 @@ class TestExperimentLookups(BaseTest):
         scope: Scope,
         placements: set[str],
         deleted_filter: Callable[[ExperimentQuerySet], ExperimentQuerySet],
-        deleted_states: frozenset[bool | None],
+        deleted_states: frozenset[bool],
     ) -> None:
         rows = deleted_filter(scope(Experiment.objects.all(), self))
 
         assert self.labels(rows) == {(placement, deleted) for placement in placements for deleted in deleted_states}
 
-    @parameterized.expand([("objects", ALL_DELETED_STATES), ("live_objects", frozenset({False, None}))])
+    @parameterized.expand([("objects", ALL_DELETED_STATES), ("live_objects", frozenset({False}))])
     def test_managers_resolve_an_environment_to_its_root_team(
-        self, manager_name: str, deleted_states: frozenset[bool | None]
+        self, manager_name: str, deleted_states: frozenset[bool]
     ) -> None:
         rows = getattr(Experiment, manager_name).filter(team_id=self.environment.id)
 

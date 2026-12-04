@@ -551,6 +551,8 @@ class TestBillingExemptions(BaseTest):
             ("health_checks", "signals-scout-health-checks", SignalReport.BillingExemptReason.POSTHOG_HEALTH_CHECK),
             # Runs are free, but its follow-up reports are about the team's product and stay billable.
             ("inbox_validation", "signals-scout-inbox-validation", None),
+            # Free by its operational role alone, with no entry in the hand-kept list.
+            ("memory_upkeep", "signals-scout-dreaming", None),
         ]
     )
     def test_system_policy_exempts_canonical_scout_runs_and_their_reports_per_skill(

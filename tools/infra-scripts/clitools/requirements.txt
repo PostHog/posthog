@@ -1,5 +1,6 @@
 # PostHog Python SDK — used by toolbox/telemetry.py to capture usage events.
 # https://posthog.com/docs/libraries/python
 # >=3 required: the `Posthog` client class doesn't exist in older 1.x/2.x releases.
+# toolbox.py has its own inline metadata for `uv run`, with a lower floor. See the comment there.
 -c constraints.txt
-posthog>=8.6.0
+posthog>=8.11.1

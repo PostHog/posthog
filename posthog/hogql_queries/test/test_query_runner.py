@@ -61,6 +61,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import QueryError, ResolutionError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query_stats import get_active, notify_query_started, record
@@ -667,11 +668,15 @@ class TestQueryRunner(BaseTest):
         assert first_snapshot is not second_snapshot
         assert second_database.user_access_control is second_snapshot
 
-    def test_shared_database_kill_switch_disables_sharing(self):
+    @parameterized.expand([("alone", False), ("inside_a_batch_sharing_scope", True)])
+    def test_shared_database_kill_switch_disables_sharing(self, _name: str, in_batch: bool):
         TestQueryRunner = self.setup_test_query_runner_class()
         runner = TestQueryRunner(query={"some_attr": "bla"}, team=self.team)
 
-        with override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False):
+        with (
+            override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False),
+            sharing_databases(SharedDatabases()) if in_batch else nullcontext(),
+        ):
             first = runner.shared_database
             second = runner.shared_database
 
@@ -1848,6 +1853,32 @@ class TestQueryRunner(BaseTest):
             if call.kwargs["data"]["app_source"] == "property_usage"
         ]
         self.assertEqual(len(property_payloads), expected_payloads)
+
+    @mock.patch("posthog.hogql_queries.utils.event_usage.get_producer")
+    def test_usage_rows_carry_the_source_of_each_run(self, mock_get_producer: mock.MagicMock) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        query = {
+            "some_attr": "bla",
+            "other_attr": [{"key": "plan", "type": "person", "value": "pro", "operator": "exact"}],
+        }
+
+        with mock.patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == PROPERTY_USAGE_TRACKING_FLAG,
+        ):
+            TestQueryRunner(query=query, team=self.team).run(
+                execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, analytics_props={"source": EventSource.ALERT}
+            )
+            with tags_context(source="mcp"):
+                response = TestQueryRunner(query=query, team=self.team).run(
+                    execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
+        assert isinstance(response, TheTestCachedBasicQueryResponse)
+        assert response.is_cached
+
+        # The fresh run logs first, and the cache hit logs the same definitions again for its own reader.
+        payloads = [call.kwargs["data"] for call in mock_get_producer.return_value.produce.call_args_list]
+        assert [payload["metric_kind"] for payload in payloads] == ["alert", "mcp"]
 
 
 class TestSeriesCustomNameCaching(BaseTest):

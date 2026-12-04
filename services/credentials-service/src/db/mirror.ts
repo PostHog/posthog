@@ -207,6 +207,64 @@ export async function softDeleteMirrored(
     )
 }
 
+export interface DigestPageQuery {
+    kind: string
+    /** Keyset mode: rows after this legacy id. Ignored when `legacyIds` is set. */
+    afterLegacyId: number | null
+    limit: number
+    /** Exact mode: these legacy ids only. */
+    legacyIds: readonly number[] | null
+}
+
+export async function listDigestSizes(
+    db: Queryable,
+    page: DigestPageQuery
+): Promise<{ legacyId: number; bytes: number; isSourceRow: boolean }[]> {
+    const result = await query<{ legacy_id: string; bytes: string; is_source_row: boolean }>(
+        db,
+        `SELECT i.legacy_id, i.is_source_row, (octet_length(i.config::text) + octet_length(i.errors)
+                + COALESCE(octet_length(s.ciphertext), 0)
+                + COALESCE(octet_length(s.legacy_unreadable_keys::text), 0))::text AS bytes
+         FROM integrations i LEFT JOIN integration_secrets s ON s.integration_id = i.id
+         WHERE i.kind = $1 AND i.legacy_id IS NOT NULL AND i.source_version IS NOT NULL
+           AND ($2::bigint IS NULL OR i.legacy_id > $2)
+           AND ($3::bigint[] IS NULL OR i.legacy_id = ANY($3::bigint[]))
+         ORDER BY i.legacy_id LIMIT $4`,
+        [page.kind, page.afterLegacyId, page.legacyIds, page.limit]
+    )
+    return result.rows.map((row) => ({
+        legacyId: Number(row.legacy_id),
+        bytes: Number(row.bytes),
+        isSourceRow: row.is_source_row,
+    }))
+}
+
+/**
+ * Rows of one kind that the mirror wrote (`source_version` set), live and deleted, of every
+ * owner, ordered by legacy id. Only the reconcile route may call it: it binds no owner.
+ */
+export async function listMirroredForDigest(db: Queryable, page: DigestPageQuery): Promise<MirrorRow[]> {
+    const result =
+        page.legacyIds === null
+            ? await query<MirrorDbRow>(
+                  db,
+                  `SELECT ${MIRROR_COLUMNS} FROM integrations
+                   WHERE kind = $1 AND legacy_id IS NOT NULL AND source_version IS NOT NULL
+                     AND ($2::bigint IS NULL OR legacy_id > $2::bigint)
+                   ORDER BY legacy_id
+                   LIMIT $3`,
+                  [page.kind, page.afterLegacyId, page.limit]
+              )
+            : await query<MirrorDbRow>(
+                  db,
+                  `SELECT ${MIRROR_COLUMNS} FROM integrations
+                   WHERE kind = $1 AND legacy_id = ANY($2::bigint[]) AND source_version IS NOT NULL
+                   ORDER BY legacy_id`,
+                  [page.kind, page.legacyIds]
+              )
+    return result.rows.map(toMirrorRow)
+}
+
 /** A row the mirror wrote: it has a legacy id and a source version. */
 export interface MirrorOwnedRow {
     id: string
