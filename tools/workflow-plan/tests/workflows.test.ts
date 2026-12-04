@@ -2509,6 +2509,43 @@ describe('CI workflow run plans', () => {
         expect(gate.status, gate.stdout).toBe(0)
     })
 
+    it.each([
+        ['ready PR, backend Python only', pullRequest(), { mcp: false, 'mcp-backend': true }, false, false],
+        ['ready PR, MCP change', pullRequest(), { mcp: true, 'mcp-backend': false }, true, true],
+        ['merge queue, backend Python only', mergeQueue(), { mcp: false, 'mcp-backend': true }, false, true],
+        ['merge queue, nothing MCP reads', mergeQueue(), { mcp: false, 'mcp-backend': false }, false, false],
+    ] as const)('MCP CI on a %s', (name, github, changed, unitRuns, integrationRuns) => {
+        const wf = workflow('ci-mcp.yml')
+        const plan = planWorkflow(wf, {
+            name,
+            github,
+            steps: { changes: { filter: pathsFilter({ ...changed, 'mcp-typescript': false }) } },
+        })
+        expect(plan.errors).toEqual([])
+        for (const job of ['build', 'unit-tests']) {
+            expect(plan.jobs[job]?.result, job).toBe(unitRuns ? 'success' : 'skipped')
+        }
+        expect(plan.jobs['integration-tests']?.result).toBe(integrationRuns ? 'success' : 'skipped')
+        // The gate must still read a failed integration run when only mcp-backend matched,
+        // or a backend change that breaks MCP passes the merge queue green.
+        const needs = Object.fromEntries(
+            ['changes', 'build', 'unit-tests', 'integration-tests', 'handle-snapshots'].map((job) => [
+                job,
+                {
+                    result: job === 'integration-tests' && integrationRuns ? 'failure' : plan.jobs[job]?.result,
+                    outputs: plan.jobs[job]?.outputs ?? {},
+                },
+            ])
+        )
+        const script = evaluateValue(
+            wf.jobs.mcp_tests?.steps?.find((step) => step.name === 'Check all MCP jobs')?.run,
+            { needs },
+            planFunctions({ dependenciesSucceeded: false, dependenciesFailed: true, cancelled: false })
+        )
+        const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
+        expect(gate.status, gate.stdout).toBe(integrationRuns ? 1 : 0)
+    })
+
     it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
         '%s builds a PR image once the PR is ready, never for a draft',
         (file) => {
