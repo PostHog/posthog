@@ -971,11 +971,13 @@ def hogql_cohort_subquery_sql(
     *,
     team: Team,
     bypass_warehouse_access_control: bool = False,
+    bypass_property_access_control: bool = False,
 ) -> tuple[str, HogQLContext]:
     from posthog.hogql_queries.hogql_cohort_query import HogQLCohortQuery
 
     executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(
-        bypass_warehouse_access_control=bypass_warehouse_access_control
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+        bypass_property_access_control=bypass_property_access_control,
     )
     sql, hogql_context = executor.generate_clickhouse_sql()
 
@@ -997,11 +999,13 @@ def _recalculate_cohortpeople_for_team_hogql(
         history.save(update_fields=["finished_at", "count", "error", "error_code"])
         return 0
     else:
-        # SECURITY-SENSITIVE: recalculation always executes without warehouse access control.
+        # SECURITY-SENSITIVE: recalculation always executes without warehouse or property access control.
         # It is internal maintenance of a team-owned definition with no acting user - access is
         # enforced when the filters are saved (CohortSerializer), and failing here would only
         # silently freeze the cohort's membership.
-        cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+        cohort_query, hogql_context = hogql_cohort_subquery_sql(
+            cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+        )
         cohort_params = hogql_context.values
 
     recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(cohort_filter=cohort_query)
@@ -1431,8 +1435,10 @@ def build_static_cohort_filters_query(cohort: Cohort, *, team: Team) -> tuple[st
     # it's being populated for the first time, so we evaluate the criteria rather than reading the
     # (still-empty) static cohort table — HogQLCohortQuery builds from cohort.properties regardless of is_static.
     # SECURITY-SENSITIVE: background population of a saved, team-owned definition with no acting
-    # user - warehouse access is enforced when the definition is saved (CohortSerializer).
-    cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+    # user - warehouse and property access are enforced when the definition is saved (CohortSerializer).
+    cohort_query, hogql_context = hogql_cohort_subquery_sql(
+        cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+    )
 
     # Params live on hogql_context.values, which the consumer already spreads — pass {} to avoid spreading twice.
     return f"SELECT id AS actor_id FROM ({cohort_query})", {}, hogql_context
