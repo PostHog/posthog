@@ -284,6 +284,11 @@ class TestDashboardV2Boards(APIBaseTest):
                 "panels": {"p1": recordings},
             }
         )
+        renamed_type = self._create(
+            _board(
+                tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**recordings, "type": "query"}}]}]
+            )
+        )
         odd_type = self._create(
             _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
         )
@@ -292,6 +297,7 @@ class TestDashboardV2Boards(APIBaseTest):
         assert changed.status_code == status.HTTP_403_FORBIDDEN
         assert renamed.status_code == status.HTTP_200_OK
         assert shared.status_code == status.HTTP_403_FORBIDDEN
+        assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
         assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:

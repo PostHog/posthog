@@ -14,6 +14,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 
 from posthog.paging import Page, PageRequest
+from posthog.scopes.catalog import APIScopeObject
 
 from products.board_specs.backend.facade.api import folder_of, prepare, tags_of, title_of, upgrade
 from products.board_specs.backend.facade.contracts import BoardSpecInvalid
@@ -38,6 +39,9 @@ MAX_BOARD_VERSIONS = 50
 
 # Panel types that show one product's data, and the access resource that gates them, as v1 widgets' registry does.
 PANEL_PRODUCT_ACCESS = {"session_recordings": "session_recording"}
+# Query kinds that read one product's data. The save gate also checks these, because the server doesn't validate a
+# panel's `type`, so a recordings query under any other type would otherwise skip the gate.
+QUERY_KIND_PRODUCT_ACCESS: dict[str, APIScopeObject] = {"RecordingsQuery": "session_recording"}
 
 CanAccess = Callable[[str], bool]
 
@@ -63,11 +67,27 @@ def _gated_panels(spec: Any) -> set[tuple[str, str]]:
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
         if "type" not in panel and isinstance(shared.get(panel.get("ref")), dict):
             panel = {**shared[panel["ref"]], **panel}
-        panel_type = panel.get("type")
-        product = PANEL_PRODUCT_ACCESS.get(panel_type) if isinstance(panel_type, str) else None
+        product = _panel_product(panel)
         if product:
             found.add((product, json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
     return found
+
+
+def _panel_product(panel: dict[str, Any]) -> str | None:
+    panel_type = panel.get("type")
+    if isinstance(panel_type, str) and panel_type in PANEL_PRODUCT_ACCESS:
+        return PANEL_PRODUCT_ACCESS[panel_type]
+    stack: list[Any] = [panel]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            kind = node.get("kind")
+            if isinstance(kind, str) and kind in QUERY_KIND_PRODUCT_ACCESS:
+                return QUERY_KIND_PRODUCT_ACCESS[kind]
+            stack.extend(node.values())
+    return None
 
 
 def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:

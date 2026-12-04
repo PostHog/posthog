@@ -59,7 +59,6 @@ from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.query_cache.results import decoded_size, prefetched_size
 from posthog.renderers import SafeJSONRenderer
-from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.authorization.backend.facade import api as authorization
@@ -73,6 +72,7 @@ from products.dashboards.backend.facade.enums import (
     ResultFormat,
 )
 from products.dashboards.backend.v2 import observability
+from products.dashboards.backend.v2.boards import QUERY_KIND_PRODUCT_ACCESS
 from products.dashboards.backend.v2.cached_tiles import planned_cache_reads
 from products.dashboards.backend.v2.frames import frames_for, shape_kind
 from products.dashboards.backend.v2.telemetry import (
@@ -287,10 +287,6 @@ _EXPOSED_ERRORS = (
     UserAccessControlError,
     TelemetryTargetError,
 )
-
-
-# Query kinds that read one product's data, by the access resource that gates them, as the product's own API does.
-_PRODUCT_QUERY_ACCESS: dict[str, APIScopeObject] = {"RecordingsQuery": "session_recording"}
 
 
 class InvalidTarget(ValueError):
@@ -950,7 +946,7 @@ class QueryBatch:
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
         for index, query in list(resolved.items()):
-            resource = _PRODUCT_QUERY_ACCESS.get(query.query["kind"])
+            resource = QUERY_KIND_PRODUCT_ACCESS.get(query.query["kind"])
             if resource and not authorization.check(
                 resource=Resource(type=ResourceType(resource), project_id=self._team.pk),
                 action=Action.VIEW,
