@@ -15,6 +15,7 @@ compatibility: >
 scout-tags:
   - feature-flags
 metadata:
+  audience: scout
   owner_team: feature_flags
   scope: feature_flags
 scout-precheck-query: |
