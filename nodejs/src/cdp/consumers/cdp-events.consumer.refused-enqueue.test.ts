@@ -370,6 +370,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             plan = { refuses, lostCommitReplies }
             const events = eventsOfDistinctPeople(2)
             if (commitWaitsForRefusal) {
+                // The lost reply must reach the consumer after the refusal, or the refused chunk is still mid-insert.
                 const lock = await admin.connect()
                 await lock.query(`BEGIN; LOCK TABLE ${schema}.cyclotron_jobs IN SHARE MODE`)
                 onRefusalAnswered = (refusals) => {
@@ -408,10 +409,12 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             try {
                 return await enqueue(...args)
             } catch (error) {
+                // Fails the destination queue once the consumer holds the refusal, while the chunk backs off.
                 setImmediate(failDestinationQueue)
                 throw error
             }
         })
+        // A slow release lets the replay claim first unless the batch waits for the release before it fails.
         const redis = consumer['hogMasker']['redis']
         const usePipeline = redis.usePipeline.bind(redis)
         jest.spyOn(redis, 'usePipeline').mockImplementation(async (options, callback) => {
@@ -457,6 +460,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             const events = eventsOfDistinctPeople(eventCount)
             plan = {
                 refuses: (enqueue) => {
+                    // The first insert reaches the edge and then waits on the lock.
                     setImmediate(failDestinationQueue)
                     return refuses(enqueue)
                 },

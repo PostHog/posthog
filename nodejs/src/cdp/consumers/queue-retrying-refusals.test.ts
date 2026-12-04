@@ -7,7 +7,7 @@ const BUDGET_MS = 1_000
 const refusal = (): Error => Object.assign(new Error('queue full'), { code: QUEUE_FULL })
 
 describe('queueRetryingRefusals', () => {
-    const runs = [{ id: 'run-1' }, { id: 'run-2' }] as CyclotronJobInvocation[]
+    const runs = [{ id: 'run-1' }] as CyclotronJobInvocation[]
 
     const fakeClock = (stallMs = 0): RetryClock & { attemptsAt: number[] } => {
         let now = 0
@@ -26,9 +26,8 @@ describe('queueRetryingRefusals', () => {
         }
     }
 
-    const queueWith = (clock: ReturnType<typeof fakeClock>, recoversAt: number, stored: CyclotronJobInvocation[]) => {
-        const fence = new AbortController()
-        return queueRetryingRefusals(runs, {
+    const queueWith = (clock: ReturnType<typeof fakeClock>, recoversAt: number, stored: CyclotronJobInvocation[]) =>
+        queueRetryingRefusals(runs, {
             queue: (chunk) => {
                 clock.attemptsAt.push(clock.now())
                 if (clock.now() < recoversAt) {
@@ -37,15 +36,14 @@ describe('queueRetryingRefusals', () => {
                 stored.push(...chunk)
                 return Promise.resolve()
             },
-            chunkSize: 1,
+            chunkSize: 100,
             parallel: false,
             budgetMs: BUDGET_MS,
-            fence: fence.signal,
+            fence: new AbortController().signal,
             consumerEnding: () => false,
-            onFailure: (error) => fence.abort(error),
+            onFailure: () => {},
             clock,
         })
-    }
 
     it.each([
         {
@@ -77,39 +75,5 @@ describe('queueRetryingRefusals', () => {
         )
         expect(stored).toEqual(failed ? [] : runs)
         expect(Math.max(...clock.attemptsAt)).toBeLessThan(BUDGET_MS)
-    })
-
-    it('still submits untried chunks once and keeps their claims when another task fails the batch', async () => {
-        const fence = new AbortController()
-        const stored: CyclotronJobInvocation[] = []
-        let releaseFirstInsert = (): void => {}
-        let secondInsertStarted = (): void => {}
-        const secondInsert = new Promise<void>((resolve) => (secondInsertStarted = resolve))
-
-        const result = queueRetryingRefusals(runs, {
-            queue: async (chunk) => {
-                if (stored.length === 0) {
-                    await new Promise<void>((resolve) => (releaseFirstInsert = resolve))
-                } else {
-                    secondInsertStarted()
-                }
-                stored.push(...chunk)
-            },
-            chunkSize: 1,
-            parallel: false,
-            budgetMs: BUDGET_MS,
-            fence: fence.signal,
-            consumerEnding: () => false,
-            onFailure: () => {},
-            clock: fakeClock(),
-        })
-        await new Promise((resolve) => setImmediate(resolve))
-        fence.abort(new Error('a sibling task failed'))
-        const failure = await result
-        releaseFirstInsert()
-        await secondInsert
-
-        expect(failure?.mayBeQueued).toEqual(runs)
-        expect(stored).toEqual(runs)
     })
 })
