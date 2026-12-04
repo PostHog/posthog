@@ -76,6 +76,7 @@ class ShadowComparison:
     live_breached: bool | None = None
     decision_error: str | None = None
     as_served_buckets: int | None = None
+    as_served_split_bucket: bool | None = None
     as_served_settled_hours: float | None = None
 
 
@@ -310,12 +311,10 @@ def _with_decision(
         comparison,
         as_served_settled_hours=as_served.settled_hours,
         as_served_buckets=len(as_served.stored_buckets) + (as_served.split_bucket is not None),
+        as_served_split_bucket=as_served.split_bucket is not None,
     )
     if not comparison.as_served_buckets:
         return comparison
-    candidates = _as_served_candidates(request, precomputed.values, as_served)
-    if not candidates:
-        return replace(comparison, decision_changed=False)
     settings = TrendsThresholdSettings(
         alert_id=request.alert_id,
         config=request.threshold.config,
@@ -331,7 +330,10 @@ def _with_decision(
 
     try:
         live_breached = breached(tuple(request.live_values))
-        decision_changed = any(breached(values) != live_breached for values in candidates)
+        decision_changed = any(
+            breached(values) != live_breached
+            for values in _as_served_candidates(request, precomputed.values, as_served)
+        )
     except _CANCELLATION:
         raise
     except (AlertExtractionError, DelayedEvaluationUnavailable) as err:
@@ -489,6 +491,7 @@ def _record(
                 "live_breached": comparison.live_breached,
                 "decision_error": comparison.decision_error,
                 "as_served_buckets": comparison.as_served_buckets,
+                "as_served_split_bucket": comparison.as_served_split_bucket,
                 "as_served_settled_hours": comparison.as_served_settled_hours,
             },
             groups=groups(team.organization, team),

@@ -287,11 +287,11 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("stored_values_inside_the_limit", None, "absolute_value", {"upper": 100}, 1, False, False),
-            ("stored_values_past_the_upper_limit", None, "absolute_value", {"upper": 100}, 200, True, False),
-            ("stored_values_back_above_the_lower_limit", None, "absolute_value", {"lower": 4}, 1, True, True),
-            ("stored_values_make_a_rise_larger", None, "relative_increase", {"upper": 2}, 1, True, False),
-            ("detector", _THRESHOLD_DETECTOR, "absolute_value", {"upper": 100}, 1, None, None),
+            ("stored_values_inside_the_limit", None, "absolute_value", {"upper": 100}, 1, False),
+            ("stored_values_past_the_upper_limit", None, "absolute_value", {"upper": 100}, 200, True),
+            ("stored_values_back_above_the_lower_limit", None, "absolute_value", {"lower": 4}, 1, True),
+            ("stored_values_make_a_rise_larger", None, "relative_increase", {"upper": 2}, 1, True),
+            ("detector", _THRESHOLD_DETECTOR, "absolute_value", {"upper": 100}, 1, None),
         ]
     )
     def test_a_mismatch_never_changes_the_check_and_records_whether_stored_values_would(
@@ -302,7 +302,6 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         bounds: dict[str, float],
         added_to_stored_day: int,
         decision_changed: bool | None,
-        live_breached: bool | None,
     ) -> None:
         alert = self._alert(detector=detector, condition=condition, bounds=bounds)
         live = check_alert_for_insight(alert)
@@ -313,7 +312,10 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         assert shadowed == live
         assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", float(added_to_stored_day))
-        assert (properties["decision_changed"], properties["live_breached"]) == (decision_changed, live_breached)
+        assert (properties["decision_changed"], properties["live_breached"]) == (
+            decision_changed,
+            None if detector else bool(live.breaches),
+        )
 
     def test_a_failing_decision_replay_still_records_the_comparison(self) -> None:
         alert = self._alert(detector=None)
@@ -723,18 +725,29 @@ class TestAsServedDecision(BaseTest):
                 (True, False, None, 1),
             ),
             (
+                "stored_bucket_before_one_read_partly_from_stored_values",
+                _stored(
+                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    {_EARLIER: 18.0, _LATER: 40.0},
+                ),
+                (True, False, None, 2),
+            ),
+            (
                 "stored_values_equal_events_where_served",
                 _stored(
                     SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
                     {_EARLIER: 18.0, _LATER: 20.0},
                 ),
-                (False, None, None, 1),
+                (False, False, None, 1),
             ),
             ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, None, 0)),
             ("no_serving_asked_about", _stored(None), (None, None, None, None)),
             (
                 "settings_the_check_fails_on",
-                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}))),
+                _stored(
+                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
+                    {_EARLIER: 18.0, _LATER: 20.0},
+                ),
                 (None, None, "AlertExtractionError", 1),
                 {"type": "percentage", "bounds": {"upper": 0.5}},
                 "absolute_value",

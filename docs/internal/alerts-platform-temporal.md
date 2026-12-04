@@ -678,7 +678,9 @@ It then runs the alert's own decision on the stored values for those buckets and
 `as_served_buckets` counts the buckets a served check would have read from stored values, and `as_served_settled_hours` is the `settled_hours` used.
 A day bucket in a project that is not on UTC can be read partly from stored values and partly from events.
 The comparison tries that bucket both ways, and `decision_changed` is true when either one changes the decision.
-`decision_changed` is empty when a served check would have read no stored bucket, when the comparison has no stored values, and when the decision cannot be run again.
+That is an estimate, because the comparison has no hourly values for the bucket, so `as_served_split_bucket` marks those comparisons.
+The replay does not ask whether the query's filter kinds are trusted, because its answer is what decides which kinds to trust.
+`decision_changed` is empty when a served check would have read no stored bucket, when the comparison has no stored values, and when the check's own decision cannot be run again.
 `decision_error` names the failure in the last case.
 A query with modifiers is never served, so its comparison records no decision.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.

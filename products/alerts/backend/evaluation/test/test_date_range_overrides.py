@@ -213,18 +213,21 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 _trends_alert(AlertConditionType.ABSOLUTE_VALUE, check_ongoing=True),
                 _clipped_trends_query(),
                 ONGOING_PERIOD_EXCLUDED_MESSAGE,
+                False,
             ),
             (
                 "relative increase on a non time series insight",
                 _trends_alert(AlertConditionType.RELATIVE_INCREASE),
                 {**_clipped_trends_query(), "trendsFilter": {"display": "BoldNumber"}},
                 RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
+                False,
             ),
             (
                 "relative decrease on a non time series insight",
                 _trends_alert(AlertConditionType.RELATIVE_DECREASE),
                 {**_clipped_trends_query(), "trendsFilter": {"display": "ActionsPie"}},
                 RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
+                False,
             ),
             (
                 "absolute value with check ongoing period and no upper bound",
@@ -235,6 +238,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE,
+                True,
             ),
             (
                 "relative increase with check ongoing period and no upper bound",
@@ -245,6 +249,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE,
+                True,
             ),
             (
                 "absolute value with a percentage threshold",
@@ -254,16 +259,20 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE,
+                False,
             ),
             (
                 "funnel settings on an insight changed to trends",
                 _trends_alert(AlertConditionType.ABSOLUTE_VALUE, config_type="FunnelsAlertConfig"),
                 _ongoing_trends_query(),
                 INSIGHT_TYPE_CHANGED_MESSAGE,
+                False,
             ),
         ]
     )
-    def test_a_config_the_insight_no_longer_fits_is_a_broken_config(self, _name, alert, query, expected_message):
+    def test_a_config_the_insight_no_longer_fits_is_a_broken_config(
+        self, _name, alert, query, expected_message, queried
+    ):
         with patch(TRENDS_CALC_PATH) as calc:
             calc.return_value = MagicMock(result=[{"data": [1.0, 2.0], "days": ["d1", "d2"], "label": "series"}])
             with self.assertRaises(AlertExtractionError) as raised:
@@ -272,6 +281,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 )
         self.assertNotIsInstance(raised.exception, AlertDataUnavailableError)
         self.assertEqual(str(raised.exception), expected_message)
+        self.assertIs(calc.called, queried)
 
     @parameterized.expand(
         [
@@ -313,6 +323,17 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 [],
                 True,
+            ),
+            (
+                "no rows with an ongoing period and no upper bound",
+                _trends_alert(
+                    AlertConditionType.ABSOLUTE_VALUE,
+                    check_ongoing=True,
+                    threshold_configuration={"type": "absolute", "bounds": {"lower": 1}},
+                ),
+                [],
+                True,
+                _ongoing_trends_query(),
             ),
             (
                 "ongoing period without an upper bound",
