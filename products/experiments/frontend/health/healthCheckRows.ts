@@ -4,7 +4,7 @@ import { capitalizeFirstLetter } from 'lib/utils/strings'
 import type { FeatureFlagFilters } from '~/types'
 
 import type { ExperimentHealthCheckResultApiRowsItem } from '../generated/api.schemas'
-import { formatHealthPercentage, formatHours } from './healthCheckValues'
+import { formatHealthPValue, formatHealthPercentage, formatHours } from './healthCheckValues'
 import type { HealthPanelCheck } from './healthPanelChecks'
 
 type HealthRow = ExperimentHealthCheckResultApiRowsItem
@@ -107,6 +107,36 @@ function significanceTable(rows: HealthRow[]): HealthRowsTable {
                 significant: text(row.significant === true ? 'Yes' : 'No'),
             },
         })),
+    }
+}
+
+function points(value: number | null): string {
+    if (value === null) {
+        return ''
+    }
+    const sign = value > 0 ? '+' : ''
+    return `${sign}${Number(value.toFixed(1))} points`
+}
+
+function preExposureTable(rows: HealthRow[]): HealthRowsTable {
+    return {
+        columns: [
+            { key: 'variant', title: 'Variant' },
+            { key: 'difference', title: 'Difference before exposure', align: 'right' },
+            { key: 'p_value', title: 'p-value', align: 'right' },
+            { key: 'cuped_shift', title: 'Moved by CUPED', align: 'right' },
+        ],
+        rows: rows.map((row) => {
+            const pValue = numberOf(row, 'pre_exposure_p_value')
+            return {
+                cells: {
+                    variant: { variant: stringOf(row, 'variant') ?? '' },
+                    difference: text(percentage(numberOf(row, 'pre_exposure_difference_percentage'), true)),
+                    p_value: text(pValue === null ? '' : formatHealthPValue(pValue)),
+                    cuped_shift: text(points(numberOf(row, 'cuped_shift_percentage'))),
+                },
+            }
+        }),
     }
 }
 
@@ -225,6 +255,8 @@ export function healthCheckRowsTable(check: HealthPanelCheck, units: string): He
     switch (check.key) {
         case 'early_significance':
             return significanceTable(rows)
+        case 'pre_exposure_difference':
+            return preExposureTable(rows)
         case 'forced_variant_release_condition':
             return forcedTable(rows, units)
         case 'metric_all_zero':

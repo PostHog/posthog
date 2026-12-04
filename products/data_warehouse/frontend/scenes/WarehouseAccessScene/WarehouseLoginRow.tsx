@@ -10,6 +10,7 @@ import {
     DropdownMenuTrigger,
     TableCell,
     TableRow,
+    Text,
 } from '@posthog/quill'
 
 import type { WarehouseLoginApi } from 'products/data_warehouse/frontend/generated/api.schemas'
@@ -36,6 +37,11 @@ export function WarehouseLoginRow({ login }: { login: WarehouseLoginApi }): JSX.
             </TableCell>
             <TableCell className="max-w-56 truncate" title={login.scope_label}>
                 {login.kind === 'root' ? 'Root, full access' : login.scope_label}
+                {!login.works_with_trino ? (
+                    <Text size="xs" variant="muted" className="ml-2 whitespace-nowrap">
+                        Not usable with Trino yet
+                    </Text>
+                ) : null}
             </TableCell>
             <TableCell>
                 <WarehouseStatusBadge status={login.disabled ? 'disabled' : 'active'} />

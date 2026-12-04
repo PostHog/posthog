@@ -41090,7 +41090,8 @@
                 "keyword_gap",
                 "spend_without_conversions",
                 "striking_distance",
-                "keyword_tracking"
+                "keyword_tracking",
+                "conversion_mismatch"
             ],
             "type": "string"
         },
@@ -63586,6 +63587,12 @@
                 "annotationsScope": {
                     "$ref": "#/definitions/AnnotationScope",
                     "description": "Render only annotations with this scope. Unset renders every scope."
+                },
+                "annotationsStyle": {
+                    "default": "markers",
+                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered.",
+                    "enum": ["markers", "lines", "hover"],
+                    "type": "string"
                 },
                 "breakdown_histogram_bin_count": {
                     "type": "number"

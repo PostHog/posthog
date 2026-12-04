@@ -689,6 +689,14 @@ export const LastMessageFromEnumApi = {
     Workflow: 'workflow',
 } as const
 
+export type AiHandoffReasonEnumApi = (typeof AiHandoffReasonEnumApi)[keyof typeof AiHandoffReasonEnumApi]
+
+export const AiHandoffReasonEnumApi = {
+    ReplyReady: 'reply_ready',
+    QuestionReady: 'question_ready',
+    NeedsAnswer: 'needs_answer',
+} as const
+
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
 /**
@@ -765,6 +773,13 @@ export interface TicketApi {
      * @nullable
      */
     readonly last_message_author_id: number | null
+    /** What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer. */
+    readonly ai_handoff_reason: AiHandoffReasonEnumApi | null
+    /**
+     * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+     * @nullable
+     */
+    readonly ai_note_preview: string | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */
@@ -1098,6 +1113,122 @@ export interface TicketAttachmentApi {
 }
 
 /**
+ * * `github` - GitHub
+ * * `gitlab` - GitLab
+ * * `linear` - Linear
+ * * `jira` - Jira
+ */
+export type TicketExternalReferenceProviderEnumApi =
+    (typeof TicketExternalReferenceProviderEnumApi)[keyof typeof TicketExternalReferenceProviderEnumApi]
+
+export const TicketExternalReferenceProviderEnumApi = {
+    Github: 'github',
+    Gitlab: 'gitlab',
+    Linear: 'linear',
+    Jira: 'jira',
+} as const
+
+export interface TicketExternalReferenceApi {
+    /** UUID of the link between the ticket and the issue. */
+    readonly id: string
+    /** The tracker the issue is in.
+     *
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira */
+    readonly provider: TicketExternalReferenceProviderEnumApi
+    /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+    readonly external_id: string
+    /** Link to the issue in the tracker. */
+    readonly url: string
+    /** The issue title when it was linked. Can be empty. */
+    readonly title: string
+    /** When the issue was linked to the ticket. */
+    readonly created_at: string
+}
+
+export interface ExternalIssueCreateConfigApi {
+    /**
+     * Title (Jira: summary) of the new issue.
+     * @maxLength 500
+     */
+    title: string
+    /**
+     * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+     * @maxLength 20000
+     */
+    body?: string
+    /**
+     * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+     * @maxLength 20000
+     */
+    description?: string
+    /**
+     * GitHub only: the repository name to create the issue in, without the owner.
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * Linear only: the ID of the Linear team.
+     * @maxLength 100
+     */
+    team_id?: string
+    /**
+     * Jira only: the key of the Jira project.
+     * @maxLength 100
+     */
+    project_key?: string
+}
+
+export interface ExternalIssueIdentifiersApi {
+    /**
+     * GitHub only: the repository name, without the owner.
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * GitHub only: the issue number.
+     * @minimum 1
+     */
+    number?: number
+    /**
+     * GitLab only: the issue's number in the project (iid).
+     * @minimum 1
+     */
+    issue_id?: number
+    /**
+     * Linear only: the issue identifier, such as 'ENG-42'.
+     * @maxLength 100
+     */
+    id?: string
+    /**
+     * Jira only: the issue key, such as 'PROJ-7'.
+     * @maxLength 100
+     */
+    key?: string
+}
+
+export interface TicketExternalReferenceCreateRequestApi {
+    /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+    integration_id: number
+    /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+    new_issue?: ExternalIssueCreateConfigApi
+    /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+    existing_issue?: ExternalIssueIdentifiersApi
+    /**
+     * With existing_issue: the issue title to show on the ticket.
+     * @maxLength 500
+     */
+    title?: string
+}
+
+export interface TicketExternalReferenceErrorApi {
+    /** Why the request failed. */
+    detail: string
+}
+
+/**
  * * `customer_message` - Customer message
  * * `sent_reply` - Sent reply
  * * `internal_note` - Internal note
@@ -1200,6 +1331,34 @@ export interface TicketReplyRequestApi {
     is_private?: boolean
     /** Optional TipTap rich content JSON for formatted messages. When set, channels deliver this instead of message. Images need it: add a node {"type": "image", "attrs": {"src": <url>, "alt": <text>}} to the "doc" content. Each src must be the url of an image uploaded to this project, or the request fails with a 400. */
     rich_content?: unknown
+}
+
+export interface TicketAiHandoffCountsResponseApi {
+    /**
+     * Tickets the AI agent has handed to a teammate and that nobody has replied to since.
+     * @minimum 0
+     */
+    total: number
+    /**
+     * Handoffs with a drafted reply to review and send.
+     * @minimum 0
+     */
+    reply_ready: number
+    /**
+     * Handoffs with a drafted clarifying question to review and send.
+     * @minimum 0
+     */
+    question_ready: number
+    /**
+     * Handoffs where the AI agent could not draft a reply.
+     * @minimum 0
+     */
+    needs_answer: number
+    /**
+     * New or open tickets the AI agent is still working on.
+     * @minimum 0
+     */
+    in_progress: number
 }
 
 export interface BulkUpdateStatusRequestApi {
@@ -1307,6 +1466,22 @@ export interface ComposeTicketResponseApi {
     id: string
     /** Human-readable ticket number. */
     ticket_number: number
+}
+
+export interface ExternalIssueSearchResultApi {
+    /** The issue's identifier in the tracker. */
+    id: string
+    /** The issue title. */
+    title: string
+    /** Link to the issue in the tracker. */
+    url: string
+    /** Pass this as existing_issue to link the issue. */
+    external_context: ExternalIssueIdentifiersApi
+}
+
+export interface ExternalIssueSearchResponseApi {
+    /** Matching issues, best match first. */
+    results: ExternalIssueSearchResultApi[]
 }
 
 export interface SetupTestTicketApi {
@@ -1657,6 +1832,10 @@ export type ConversationsMacrosListParams = {
 
 export type ConversationsTicketsListParams = {
     /**
+     * Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.
+     */
+    ai_handoff?: string
+    /**
      * Filter by AI triage outcome. Accepts a single value or a comma-separated list. Valid values: `persisted`, `suggested`, `escalated_with_findings`, `escalated_with_best`, `escalated_no_reply`, `skipped_unactionable`, `skipped_team_replied`, `skipped_channel_excluded`, `blocked_unsafe`, `blocked_unsafe_reply`, `clarified`, `suggested_clarification`, `in_progress`.
      */
     ai_triage_result?: string
@@ -1787,6 +1966,24 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string
 }
 
 export type ConversationsTicketsTagsListParams = {

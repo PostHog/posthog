@@ -2419,9 +2419,11 @@ export type _ExperimentApiMetricsListApi = ExperimentApiMetricApi[]
  * * `early_significance` - Early Significance
  * * `metrics_not_matured` - Metrics Not Matured
  * * `result_ready` - Result Ready
+ * * `secondary_significance` - Secondary Significance
  * * `flag_shared` - Flag Shared
  * * `stale_experiment` - Stale Experiment
  * * `exposure_rows_left_out` - Exposure Rows Left Out
+ * * `pre_exposure_difference` - Pre Exposure Difference
  */
 export type ExperimentHealthFindingCodeEnumApi =
     (typeof ExperimentHealthFindingCodeEnumApi)[keyof typeof ExperimentHealthFindingCodeEnumApi]
@@ -2456,9 +2458,11 @@ export const ExperimentHealthFindingCodeEnumApi = {
     EarlySignificance: 'early_significance',
     MetricsNotMatured: 'metrics_not_matured',
     ResultReady: 'result_ready',
+    SecondarySignificance: 'secondary_significance',
     FlagShared: 'flag_shared',
     StaleExperiment: 'stale_experiment',
     ExposureRowsLeftOut: 'exposure_rows_left_out',
+    PreExposureDifference: 'pre_exposure_difference',
 } as const
 
 /**
@@ -2528,6 +2532,7 @@ export const ExperimentHealthFindingActionKindEnumApi = {
  * * `early_significance` - Early Significance
  * * `metrics_not_matured` - Metrics Not Matured
  * * `result_ready` - Result Ready
+ * * `secondary_significance` - Secondary Significance
  * * `stale_experiment` - Stale Experiment
  * * `zero_exposures` - Zero Exposures
  * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -2538,6 +2543,7 @@ export const ExperimentHealthFindingActionKindEnumApi = {
  * * `events_billing_limit` - Events Billing Limit
  * * `feature_flags_billing_limit` - Feature Flags Billing Limit
  * * `exposure_rows_left_out` - Exposure Rows Left Out
+ * * `pre_exposure_difference` - Pre Exposure Difference
  */
 export type ExperimentHealthCheckKeyEnumApi =
     (typeof ExperimentHealthCheckKeyEnumApi)[keyof typeof ExperimentHealthCheckKeyEnumApi]
@@ -2563,6 +2569,7 @@ export const ExperimentHealthCheckKeyEnumApi = {
     EarlySignificance: 'early_significance',
     MetricsNotMatured: 'metrics_not_matured',
     ResultReady: 'result_ready',
+    SecondarySignificance: 'secondary_significance',
     StaleExperiment: 'stale_experiment',
     ZeroExposures: 'zero_exposures',
     TestAccountFilterRemovesExposures: 'test_account_filter_removes_exposures',
@@ -2573,6 +2580,7 @@ export const ExperimentHealthCheckKeyEnumApi = {
     EventsBillingLimit: 'events_billing_limit',
     FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
     ExposureRowsLeftOut: 'exposure_rows_left_out',
+    PreExposureDifference: 'pre_exposure_difference',
 } as const
 
 /**
@@ -2612,9 +2620,11 @@ export interface ExperimentHealthFindingApi {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
-     * * `exposure_rows_left_out` - Exposure Rows Left Out */
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference */
     code: ExperimentHealthFindingCodeEnumApi
     /**
      * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -2667,6 +2677,7 @@ export interface ExperimentHealthFindingApi {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -2676,7 +2687,8 @@ export interface ExperimentHealthFindingApi {
      * * `multiple_variants_share` - Multiple Variants Share
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-     * * `exposure_rows_left_out` - Exposure Rows Left Out */
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference */
     check: ExperimentHealthCheckKeyEnumApi
 }
 
@@ -2711,6 +2723,9 @@ export const ExperimentHealthCheckStatusEnumApi = {
  * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
  * * `primary_metric_count` - Primary metrics of the experiment
  * * `secondary_metric_count` - Secondary metrics of the experiment
+ * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+ * * `stats_method` - The statistics method of the results: bayesian or frequentist
+ * * `confidence_level_percentage` - The confidence level of the results
  * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
  * * `metric_count` - Metrics that the calculation computes
  * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -2770,6 +2785,10 @@ export const ExperimentHealthCheckStatusEnumApi = {
  * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
  * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
  * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+ * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+ * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+ * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+ * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
  */
 export type ExperimentHealthValueKeyEnumApi =
     (typeof ExperimentHealthValueKeyEnumApi)[keyof typeof ExperimentHealthValueKeyEnumApi]
@@ -2789,6 +2808,9 @@ export const ExperimentHealthValueKeyEnumApi = {
     OnlyCountMaturedUsers: 'only_count_matured_users',
     PrimaryMetricCount: 'primary_metric_count',
     SecondaryMetricCount: 'secondary_metric_count',
+    SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+    StatsMethod: 'stats_method',
+    ConfidenceLevelPercentage: 'confidence_level_percentage',
     WaitingMetricCount: 'waiting_metric_count',
     MetricCount: 'metric_count',
     CompletedMetricCount: 'completed_metric_count',
@@ -2848,6 +2870,10 @@ export const ExperimentHealthValueKeyEnumApi = {
     LeftOutRowCount: 'left_out_row_count',
     UnknownVariantRowCount: 'unknown_variant_row_count',
     EmptyIdRowCount: 'empty_id_row_count',
+    PreExposureDays: 'pre_exposure_days',
+    PreExposureDifferencePercentage: 'pre_exposure_difference_percentage',
+    PreExposurePValue: 'pre_exposure_p_value',
+    CupedShiftPercentage: 'cuped_shift_percentage',
 } as const
 
 /**
@@ -2864,12 +2890,14 @@ export const ExperimentHealthRuleSideEnumApi = {
 
 /**
  * * `chi_squared` - Chi-squared goodness-of-fit test
+ * * `welch` - Welch's test of two means
  */
 export type ExperimentHealthRuleTestEnumApi =
     (typeof ExperimentHealthRuleTestEnumApi)[keyof typeof ExperimentHealthRuleTestEnumApi]
 
 export const ExperimentHealthRuleTestEnumApi = {
     ChiSquared: 'chi_squared',
+    Welch: 'welch',
 } as const
 
 export interface ExperimentHealthRuleMinimumApi {
@@ -2889,6 +2917,9 @@ export interface ExperimentHealthRuleMinimumApi {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -2947,7 +2978,11 @@ export interface ExperimentHealthRuleMinimumApi {
      * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
     value: ExperimentHealthValueKeyEnumApi
     /** The value that the key must reach. Below it, the check reports no finding. */
     threshold: number
@@ -2970,6 +3005,9 @@ export interface ExperimentHealthCheckRuleApi {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -3028,7 +3066,11 @@ export interface ExperimentHealthCheckRuleApi {
      * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
     value: ExperimentHealthValueKeyEnumApi
     /** The threshold, in the unit that the suffix of the key gives. */
     threshold: number
@@ -3039,7 +3081,8 @@ export interface ExperimentHealthCheckRuleApi {
     warns: ExperimentHealthRuleSideEnumApi
     /** The statistical test that computes the value, for example chi_squared. Null for a count or a share.
      *
-     * * `chi_squared` - Chi-squared goodness-of-fit test */
+     * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means */
     test: ExperimentHealthRuleTestEnumApi | null
     /** What the check needs before it judges. Null when the check judges from the first value. */
     minimum: ExperimentHealthRuleMinimumApi | null
@@ -3086,6 +3129,7 @@ export interface ExperimentHealthCheckResultApi {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -3095,7 +3139,8 @@ export interface ExperimentHealthCheckResultApi {
      * * `multiple_variants_share` - Multiple Variants Share
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-     * * `exposure_rows_left_out` - Exposure Rows Left Out */
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference */
     key: ExperimentHealthCheckKeyEnumApi
     /** The problem the check looks for, for example 'Metrics not set up'. */
     name: string

@@ -1,6 +1,8 @@
 .BigNumberViz {
     display: flex;
     flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.25rem;
     align-items: center;
     justify-content: center;
     width: 100%;
@@ -10,9 +12,25 @@
 }
 
 .BigNumberViz__value {
-    font-size: max(1.5rem, min(70cqh, calc(170cqw / var(--chars))));
+    font-size: max(0.75rem, min(50cqh, calc(150cqw / var(--chars))));
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     line-height: 1;
     white-space: nowrap;
+}
+
+.BigNumberViz__change {
+    max-width: 100%;
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.BigNumberViz__change[data-tone='good'] {
+    color: var(--success-foreground);
+}
+
+.BigNumberViz__change[data-tone='bad'] {
+    color: var(--destructive-foreground);
 }

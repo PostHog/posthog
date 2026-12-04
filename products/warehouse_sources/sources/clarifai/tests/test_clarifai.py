@@ -19,8 +19,11 @@ from products.warehouse_sources.sources.sdk.testing import (
     scripted_network,
 )
 
-USER_URL = "https://api.clarifai.com/v2/users/example-user/"
-BASE_URL = USER_URL + "apps/example-app/"
+USER_PATH = "/v2/users/example-user/"
+APP_PATH = USER_PATH + "apps/example-app/"
+USER_URL = "https://api.clarifai.com" + USER_PATH
+BASE_URL = "https://api.clarifai.com" + APP_PATH
+ROOT_URL = "https://api.clarifai.com/v2/"
 
 
 @pytest.fixture
@@ -55,6 +58,10 @@ class TestClarifaiTransport:
             ("collaborators", BASE_URL + "collaborators", "collaborators", {"list_all_collaborators": ["true"]}),
             ("pipelines", BASE_URL + "pipelines", "pipelines", {}),
             ("apps", USER_URL + "apps", "apps", {}),
+            ("searches", BASE_URL + "searches", "searches", {}),
+            ("label_orders", BASE_URL + "label_orders", "label_orders", {}),
+            ("compute_clusters", USER_URL + "compute_clusters", "compute_clusters", {}),
+            ("deployments", USER_URL + "deployments", "deployments", {}),
         ],
     )
     @pytest.mark.parametrize("resume_page", [None, 4])
@@ -97,11 +104,38 @@ class TestClarifaiTransport:
             response.on_complete()
             manager.clear_state.assert_called_once_with()
 
+    @pytest.mark.parametrize("probe", [False, True])
+    def test_status_codes_read_one_unpaginated_page_at_the_root(
+        self, config: ClarifaiSourceConfig, manager: MagicMock, probe: bool
+    ) -> None:
+        statuses = [
+            {"code": 10000, "description": "Ok"},
+            {"code": 11007, "description": "Insufficient scopes", "details": "", "http_status_code": 403},
+        ]
+        with requests_mock.Mocker() as http:
+            # A second request, which only a paginated read sends, fails at once.
+            http.get(
+                ROOT_URL + "status_codes",
+                [{"json": {"status": {"code": 10000}, "statuses": statuses}}, {"json": {"status": {"code": 11101}}}],
+            )
+            if probe:
+                assert ClarifaiSource().validate_credentials(config, 42, "status_codes") == (True, None)
+            else:
+                response = ClarifaiClient(config, 42, "v2").source("status_codes", "test-job", manager)
+                rows = [row for page in cast(Iterable[list[dict[str, Any]]], response.items()) for row in page]
+                assert rows == statuses
+                assert response.primary_keys == ["code"]
+                manager.save_state.assert_not_called()
+            assert len(http.request_history) == 1
+            assert http.request_history[0].qs == {}
+            assert http.request_history[0].headers["Authorization"] == "Key fake-clarifai-pat"
+
     @pytest.mark.parametrize(
-        ("endpoint", "parent", "parent_key", "child_suffix", "data_key", "child_row", "expected_row"),
+        ("endpoint", "prefix", "parent", "parent_key", "child_suffix", "data_key", "child_row", "expected_row"),
         [
             (
                 "dataset_inputs",
+                APP_PATH,
                 "datasets",
                 "dataset_id",
                 "inputs",
@@ -111,6 +145,7 @@ class TestClarifaiTransport:
             ),
             (
                 "model_versions",
+                APP_PATH,
                 "models",
                 "model_id",
                 "versions",
@@ -120,12 +155,23 @@ class TestClarifaiTransport:
             ),
             (
                 "pipeline_versions",
+                APP_PATH,
                 "pipelines",
                 "pipeline_id",
                 "versions",
                 "pipeline_versions",
                 {"id": "version-1"},
                 {"id": "version-1"},
+            ),
+            (
+                "nodepools",
+                USER_PATH,
+                "compute_clusters",
+                "compute_cluster_id",
+                "nodepools",
+                "nodepools",
+                {"id": "pool-1", "compute_cluster": {"id": "parent", "key": {"id": "fake-cluster-key"}}},
+                {"id": "pool-1", "compute_cluster": {"id": "parent"}},
             ),
         ],
     )
@@ -134,6 +180,7 @@ class TestClarifaiTransport:
         self,
         config: ClarifaiSourceConfig,
         endpoint: str,
+        prefix: str,
         parent: str,
         parent_key: str,
         child_suffix: str,
@@ -142,8 +189,6 @@ class TestClarifaiTransport:
         expected_row: dict[str, Any],
         resumed: bool,
     ) -> None:
-        prefix = "/v2/users/example-user/apps/example-app/"
-
         def ok(key: str, rows: list[dict[str, Any]]) -> ScriptedResponse:
             return ScriptedResponse(json={"status": {"code": 10000}, key: rows})
 
@@ -224,6 +269,58 @@ class TestClarifaiTransport:
         ]
         assert not any("main-pipe" in request.path for request in result.requests)
         assert all(request.param("per_page") == "128" for request in result.requests)
+
+    @pytest.mark.parametrize(
+        ("endpoint", "row", "expected_row"),
+        [
+            (
+                "compute_clusters",
+                {"id": "cluster-1", "region": "us-east-1", "key": {"id": "fake-cluster-key"}},
+                {"id": "cluster-1", "region": "us-east-1"},
+            ),
+            (
+                "deployments",
+                {
+                    "id": "deploy-1",
+                    "metadata": {"key": {"name": "kept"}},
+                    "nodepools": [{"id": "pool-1", "compute_cluster": {"id": "c1", "key": {"id": "fake-key-1"}}}],
+                    "deployment_nodepools": [
+                        {
+                            "compute_cluster": {"id": "c1", "key": {"id": "fake-key-2"}},
+                            "nodepool": {"id": "pool-1", "compute_cluster": {"id": "c1", "key": {"id": "fake-key-3"}}},
+                        }
+                    ],
+                },
+                {
+                    "id": "deploy-1",
+                    "metadata": {"key": {"name": "kept"}},
+                    "nodepools": [{"id": "pool-1", "compute_cluster": {"id": "c1"}}],
+                    "deployment_nodepools": [
+                        {"compute_cluster": {"id": "c1"}, "nodepool": {"id": "pool-1", "compute_cluster": {"id": "c1"}}}
+                    ],
+                },
+            ),
+        ],
+    )
+    def test_compute_cluster_keys_are_dropped(
+        self,
+        config: ClarifaiSourceConfig,
+        manager: MagicMock,
+        endpoint: str,
+        row: dict[str, Any],
+        expected_row: dict[str, Any],
+    ) -> None:
+        with requests_mock.Mocker() as http:
+            http.get(
+                USER_URL + endpoint,
+                [
+                    {"json": {"status": {"code": 10000}, endpoint: [row]}},
+                    {"json": {"status": {"code": 10000}, endpoint: []}},
+                ],
+            )
+            response = ClarifaiClient(config, 42, "v2").source(endpoint, "test-job", manager)
+            rows = [item for page in cast(Iterable[list[dict[str, Any]]], response.items()) for item in page]
+        assert rows == [expected_row]
 
     @pytest.mark.parametrize(
         ("http_status", "api_status", "message"),

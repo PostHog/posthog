@@ -4,6 +4,14 @@
     left: var(--annotations-overlay-chart-area-left);
 }
 
+.AnnotationsReferenceLine {
+    position: absolute;
+    bottom: 0;
+    height: var(--annotations-overlay-plot-height);
+    pointer-events: none;
+    border-left: 1px dashed var(--data-color-1);
+}
+
 .AnnotationsBadge {
     position: absolute;
     display: flex;
