@@ -29,7 +29,6 @@ from products.session_replay.backend.facade.contracts import (
     RecordingBlock,
     RecordingsSystemStatus,
     ReplayBlocksToken,
-    RequestThrottle,
     SavedFilterViews,
 )
 from products.session_replay.backend.logic import external_references, playlists, recordings
@@ -39,6 +38,7 @@ from products.session_replay.backend.recording_deletion_form import (
     normalize_date_filter,
     session_ids_from_csv,
 )
+from products.session_replay.backend.recordings.replay_proxy_jwt import mint_replay_proxy_token
 from products.session_replay.backend.temporal.rasterize_recording.activities import stuck_counter
 from products.session_replay.backend.temporal.rasterize_recording.render_input import rasterization_input_from_context
 from products.session_replay.backend.temporal.rasterize_recording.storage_keys import content_location_from_s3_uri
@@ -59,7 +59,6 @@ __all__ = [
     "compute_params_fingerprint",
     "console_logs",
     "content_location_from_s3_uri",
-    "count_rate_limited",
     "create_default_playlists",
     "delete_recordings",
     "describe_query",
@@ -70,7 +69,6 @@ __all__ = [
     "list_recording_blocks_uncached",
     "list_recordings_payload",
     "listing_rate_limit_error",
-    "listing_rate_limits",
     "mark_recordings_viewed",
     "matching_events",
     "navigation_from_export_context",
@@ -78,7 +76,6 @@ __all__ = [
     "parse_feature_to_entitlement",
     "parse_recordings_query",
     "rasterization_input_from_context",
-    "rate_limit_auth_type",
     "read_stuck_session_ids",
     "recording_access_ref",
     "recording_access_satisfied",
@@ -98,9 +95,6 @@ __all__ = [
     "session_id_lower_bound",
     "session_ids_from_csv",
     "shared_recording_data",
-    "sharing_rate_limits",
-    "snapshot_blob_rate_limits",
-    "snapshot_rate_limits",
     "soon_to_expire_session_counts",
     "store_pinned_recording_metadata",
     "suggest_regex",
@@ -520,15 +514,14 @@ def replay_blocks_token(*, team_id: int, session_id: str, viewer: str) -> Replay
 
 def replay_proxy_token(*, team_id: int) -> str | None:
     """A token for the player's font and script requests to the replay asset proxy, or None without a signing key."""
-    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
-        recording_snapshots,
-    )
-
-    return recording_snapshots.replay_proxy_token(team_id)
+    return mint_replay_proxy_token(team_id)
 
 
 def delete_recordings(*, team_id: int, session_ids: list[str], deleted_by: str) -> list[str]:
-    """Delete recordings for good through recording-api. Returns the session ids that failed to delete."""
+    """Delete recordings for good through recording-api. Returns the session ids that failed to delete.
+
+    Callers must check that the user has edit access to each recording first, because this does not.
+    """
     from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
         recording_deletion,
     )
@@ -543,57 +536,3 @@ def suggest_regex(*, team_id: int, distinct_id: str, description: str) -> JsonVa
     )
 
     return ai_regex.suggest_regex(team_id=team_id, distinct_id=distinct_id, description=description)
-
-
-def listing_rate_limits() -> list[RequestThrottle]:
-    """The recordings list rate limits, tiered by the organization's plan."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return [rate_limits.ListingBurstRateThrottle(), rate_limits.ListingSustainedRateThrottle()]
-
-
-def snapshot_rate_limits() -> list[RequestThrottle]:
-    """The snapshots rate limits, tiered by the organization's plan."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return [rate_limits.SnapshotsBurstRateThrottle(), rate_limits.SnapshotsSustainedRateThrottle()]
-
-
-def snapshot_blob_rate_limits() -> list[RequestThrottle]:
-    """The per-user rate limits on reading blocks, for browser sessions and OAuth agents."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return [rate_limits.SnapshotsUserBurstRateThrottle(), rate_limits.SnapshotsUserSustainedRateThrottle()]
-
-
-def sharing_rate_limits() -> list[RequestThrottle]:
-    """The per-token rate limit on requests made with a share link, in place of every other rate limit."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return [rate_limits.SharingTokenReplayThrottle()]
-
-
-def rate_limit_auth_type(request: RateLimitedRequest) -> str:
-    """How the request authenticated, as the rate limits and their metrics label it."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return rate_limits.request_auth_type(request)
-
-
-def count_rate_limited(*, location: str, auth_type: str) -> None:
-    """Count a request the recordings API turned away under load, in the throttled metric."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    rate_limits.count_session_recording_throttled(location=location, auth_type=auth_type)

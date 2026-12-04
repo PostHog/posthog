@@ -24,6 +24,7 @@ from products.session_replay.backend.facade.testing import produce_replay_summar
 from products.session_replay.backend.logic.recording_snapshots import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.recordings.errors import BlockFetchError
 from products.session_replay.backend.session_recording_v2_service import RecordingBlock, listing_cache_key
 
 
@@ -1054,8 +1055,22 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
 
         assert offset == len(response_bytes)
 
-    # Tests for 410 Gone response when recording is deleted
-
+    @parameterized.expand(
+        [
+            (
+                "recording_deleted",
+                RecordingDeletedError("recording deleted", deleted_at=1700000000),
+                status.HTTP_410_GONE,
+                {"error": "recording_deleted", "deleted_at": 1700000000},
+            ),
+            (
+                "block_fetch_failed",
+                BlockFetchError("recording-api returned 503"),
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                {"error": "An unexpected error has occurred. Please try again later."},
+            ),
+        ]
+    )
     @patch("products.session_replay.backend.logic.recording_snapshots.recording_api_client")
     @patch("products.session_replay.backend.session_recording_v2_service.list_blocks_async", new_callable=AsyncMock)
     @patch(
@@ -1063,8 +1078,12 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         return_value=True,
     )
     @patch("products.session_replay.backend.models.session_recording.SessionRecording.get_or_build")
-    def test_blob_v2_returns_410_when_recording_deleted(
+    def test_blob_v2_maps_block_fetch_errors_to_responses(
         self,
+        _name,
+        fetch_error,
+        expected_status,
+        expected_body,
         mock_get_session_recording,
         _mock_exists,
         mock_list_blocks,
@@ -1085,17 +1104,14 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         ]
 
         mock_storage = MagicMock()
-        mock_storage.fetch_block = AsyncMock(
-            side_effect=RecordingDeletedError("recording deleted", deleted_at=1700000000)
-        )
+        mock_storage.fetch_block = AsyncMock(side_effect=fetch_error)
         mock_recording_api_client.return_value.__aenter__.return_value = mock_storage
 
         url = f"/api/projects/{self.team.pk}/session_recordings/{session_id}/snapshots/?source=blob_v2&start_blob_key=0&end_blob_key=0"
         response = self.client.get(url)
 
-        assert response.status_code == status.HTTP_410_GONE
-        assert response.json()["error"] == "recording_deleted"
-        assert response.json()["deleted_at"] == 1700000000
+        assert response.status_code == expected_status
+        assert response.json().items() >= expected_body.items()
 
     @parameterized.expand(
         [("enforced", True, status.HTTP_429_TOO_MANY_REQUESTS), ("log_only", False, status.HTTP_200_OK)]

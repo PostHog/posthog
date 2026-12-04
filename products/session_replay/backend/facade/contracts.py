@@ -494,14 +494,6 @@ class RateLimitedView(Protocol):
     """The DRF view serving that request; the rate limit reads the project from it."""
 
 
-class RequestThrottle(Protocol):
-    """One of the recordings rate limits, as a DRF throttle the view serving the request applies."""
-
-    def allow_request(self, request: RateLimitedRequest, view: RateLimitedView) -> bool: ...
-
-    def wait(self) -> float | None: ...
-
-
 @frozen
 class MatchedEvents:
     # Quoted: the generated query schema is too heavy to import with the contracts.

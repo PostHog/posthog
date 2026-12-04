@@ -76,6 +76,7 @@ from products.session_replay.backend.facade.contracts import (
 )
 from products.session_replay.backend.logic import recording_listing
 from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.presentation import rate_limits
 from products.session_replay.backend.presentation.rate_limits import OTEL_PLAYBACK
 from products.session_replay.backend.presentation.views.external_references import (
     SessionRecordingExternalReferenceSerializer,
@@ -102,11 +103,6 @@ SNAPSHOT_SOURCE_REQUESTED = Counter(
     "session_snapshots_requested_counter",
     "When calling the API and providing a concrete snapshot type to load.",
     labelnames=["source", "is_personal_api_key", "auth_type"],
-)
-
-GENERATE_PRE_SIGNED_URL_HISTOGRAM = Histogram(
-    "session_snapshots_generate_pre_signed_url_histogram",
-    "Time taken to generate a pre-signed URL for a session snapshot",
 )
 
 GATHER_RECORDING_SOURCES_HISTOGRAM = Histogram(
@@ -677,16 +673,18 @@ class SessionRecordingViewSet(
             SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
         ):
             # Sharing-token requests get a per-token cap instead of per-IP / per-team.
-            return cast(builtins.list[BaseThrottle], session_replay_api.sharing_rate_limits())
+            return [rate_limits.SharingTokenReplayThrottle()]
         if self.action == "list":
             return [
                 *super().get_throttles(),
-                *cast(builtins.list[BaseThrottle], session_replay_api.listing_rate_limits()),
+                rate_limits.ListingBurstRateThrottle(),
+                rate_limits.ListingSustainedRateThrottle(),
             ]
         if self.action == "snapshots":
             return [
                 *super().get_throttles(),
-                *cast(builtins.list[BaseThrottle], session_replay_api.snapshot_rate_limits()),
+                rate_limits.SnapshotsBurstRateThrottle(),
+                rate_limits.SnapshotsSustainedRateThrottle(),
             ]
         return super().get_throttles()
 
@@ -694,7 +692,7 @@ class SessionRecordingViewSet(
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
         user_distinct_id = cast(User, request.user).distinct_id
-        auth_type = session_replay_api.rate_limit_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
 
         try:
             with tracer.start_as_current_span("list_recordings", kind=trace.SpanKind.SERVER):
@@ -742,7 +740,7 @@ class SessionRecordingViewSet(
 
                     return response
         except ClickHouseAtCapacity as e:
-            session_replay_api.count_rate_limited(location="clickhouse_at_capacity", auth_type=auth_type)
+            rate_limits.count_session_recording_throttled(location="clickhouse_at_capacity", auth_type=auth_type)
             raise SessionRecordingAtCapacity(wait=e.wait) from e
         except (ExposedHogQLError, ExposedCHQueryError) as e:
             # A bad filter or query (e.g. a property referencing a field that doesn't exist on the
@@ -756,7 +754,7 @@ class SessionRecordingViewSet(
             raise
         except (ServerException, Exception) as e:
             if isinstance(e, ServerException) and "CHQueryErrorTimeoutExceeded" in str(e):
-                session_replay_api.count_rate_limited(location="query_timeout_exceeded", auth_type=auth_type)
+                rate_limits.count_session_recording_throttled(location="query_timeout_exceeded", auth_type=auth_type)
                 raise Throttled(detail="Query timeout exceeded. Try again later.")
 
             posthoganalytics.capture_exception(
@@ -962,7 +960,9 @@ class SessionRecordingViewSet(
         recording = self.get_object()
 
         deleted_by = cast(User, request.user).email
-        failed_ids = self._delete_via_recording_api([recording.session_id], deleted_by=deleted_by)
+        failed_ids = session_replay_api.delete_recordings(
+            team_id=self.team.id, session_ids=[recording.session_id], deleted_by=deleted_by
+        )
         if failed_ids:
             logger.warning(
                 "single_delete_recording_api_failure",
@@ -1042,7 +1042,11 @@ class SessionRecordingViewSet(
 
         session_ids = [r.session_id for r in accessible_recordings]
         deleted_by = cast(User, request.user).email
-        failed_ids = self._delete_via_recording_api(session_ids, deleted_by=deleted_by) if session_ids else []
+        failed_ids = (
+            session_replay_api.delete_recordings(team_id=self.team.id, session_ids=session_ids, deleted_by=deleted_by)
+            if session_ids
+            else []
+        )
         deleted_count = len(session_ids) - len(failed_ids)
 
         if failed_ids:
@@ -1202,7 +1206,7 @@ class SessionRecordingViewSet(
         trace.get_current_span().set_attribute("team_id", self.team_id)
         trace.get_current_span().set_attribute("session_id", str(recording.session_id))
 
-        auth_type = session_replay_api.rate_limit_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
         is_personal_api_key = auth_type == "personal_api_key"
         serializer = SessionRecordingSnapshotsRequestSerializer(
             data=request.GET.dict(),
@@ -1251,7 +1255,10 @@ class SessionRecordingViewSet(
                 # The tier limits cover only personal API keys, so cap browser sessions and OAuth agents here. Exports and
                 # ID-JAG tokens also resolve to a real user, but they must not share that user's quota.
                 if isinstance(request.successful_authenticator, SessionAuthentication | OAuthAccessTokenAuthentication):
-                    for throttle in session_replay_api.snapshot_blob_rate_limits():
+                    for throttle in (
+                        rate_limits.SnapshotsUserBurstRateThrottle(),
+                        rate_limits.SnapshotsUserSustainedRateThrottle(),
+                    ):
                         if not throttle.allow_request(request, self):
                             raise Throttled(wait=throttle.wait())
                 response = self._stream_blob_v2_to_client(
@@ -1434,16 +1441,6 @@ class SessionRecordingViewSet(
             raise exceptions.NotFound("Block index out of range")
 
         return blocks
-
-    def _delete_via_recording_api(self, session_ids: builtins.list[str], deleted_by: str) -> builtins.list[str]:
-        """Delete recordings via recording-api.
-
-        Returns list of session IDs that failed to delete.
-        """
-
-        return session_replay_api.delete_recordings(
-            team_id=self.team.id, session_ids=session_ids, deleted_by=deleted_by
-        )
 
     async def _fetch_blocks(
         self,

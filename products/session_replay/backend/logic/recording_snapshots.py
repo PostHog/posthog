@@ -17,7 +17,6 @@ from products.session_replay.backend.recordings.replay_blocks_jwt import (
     is_direct_blocks_enabled,
     mint_replay_blocks_token,
 )
-from products.session_replay.backend.recordings.replay_proxy_jwt import mint_replay_proxy_token
 from products.session_replay.backend.session_recording_v2_service import list_blocks
 
 logger = structlog.get_logger(__name__)
@@ -90,7 +89,3 @@ def replay_blocks_token(team_id: int, session_id: str, viewer: str) -> ReplayBlo
     if not is_direct_blocks_enabled(team_id):
         return None
     return mint_replay_blocks_token(team_id, session_id, viewer, "browser")
-
-
-def replay_proxy_token(team_id: int) -> str | None:
-    return mint_replay_proxy_token(team_id)
