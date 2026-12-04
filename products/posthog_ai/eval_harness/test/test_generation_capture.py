@@ -1,10 +1,15 @@
 import json
+import socket
+import logging
 import http.client
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
+from posthog.test.waiting import wait_until
+
+from products.posthog_ai.eval_harness.harness import generation_capture
 from products.posthog_ai.eval_harness.harness.generation_capture import GenerationCapture
 
 GENERATION = {
@@ -98,3 +103,34 @@ def test_rejects_requests_that_are_not_capture_v1_ai_batches(tmp_path: Path, pat
     assert status == 400
     assert capture.path.read_text() == ""
     assert (capture.recorded, capture.rejected) == (0, 1)
+
+
+def test_a_stalled_request_times_out_as_rejected(tmp_path: Path) -> None:
+    capture = GenerationCapture(tmp_path / "run.generations.jsonl", request_timeout_seconds=0.2).start()
+    url = urlsplit(capture.url)
+    client = socket.create_connection((url.hostname or "127.0.0.1", url.port or 0))
+    try:
+        client.sendall(b"POST /i/v1/ai/events HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{")
+        wait_until(lambda: capture.rejected == 1, message="the stalled request was never rejected")
+    finally:
+        client.close()
+        capture.stop()
+
+    assert (capture.recorded, capture.rejected) == (0, 1)
+
+
+def test_hints_to_pull_the_gateway_clone_even_after_another_rejection(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Django's logging config disables loggers imported before it runs, which depends on test order.
+    monkeypatch.setattr(generation_capture.logger, "disabled", False)
+    capture = GenerationCapture(tmp_path / "run.generations.jsonl").start()
+    try:
+        with caplog.at_level(logging.WARNING):
+            _post(capture, "/i/v1/ai/events", b"{not json")
+            _post(capture, "/i/v0/ai", b"")
+    finally:
+        capture.stop()
+
+    assert "pull the ai-gateway clone" in caplog.text
+    assert capture.rejected == 2

@@ -26,6 +26,9 @@ LEGACY_CAPTURE_AI_PATH = "/i/v0/ai"
 
 _DROPPED_PROPERTIES = frozenset({"$ai_input", "$ai_output", "$ai_output_choices", "$ai_tools"})
 
+# The gateway sends each request in one write on localhost, so a read that waits this long is stalled.
+REQUEST_TIMEOUT_SECONDS = 30.0
+
 
 def parse_batch(body: bytes) -> list[dict[str, Any]] | None:
     """Read a capture v1 request body into one record per event, or None when it is not a valid batch."""
@@ -56,24 +59,33 @@ def results_body(records: list[dict[str, Any]]) -> bytes:
 
 class _CaptureServer(ThreadingHTTPServer):
     # ThreadingHTTPServer runs handlers on daemon threads, which server_close() does not join.
-    # Joining them makes the counts final when stop() returns.
+    # Joining them makes the counts final when stop() returns. Python also joins them at exit
+    # before atexit hooks run, so the handler's socket timeout bounds both waits.
     daemon_threads = False
 
 
 class GenerationCapture:
     """Accepts capture v1 POSTs on localhost, appends each generation to `path`, and counts rejected requests."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, request_timeout_seconds: float = REQUEST_TIMEOUT_SECONDS) -> None:
         self.path = path
         self.recorded = 0
         self.rejected = 0
         self._lock = threading.Lock()
+        self._warned_paths: set[str] = set()
         capture = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = request_timeout_seconds
+
             def do_POST(self) -> None:
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 path = self.path.split("?", 1)[0]
+                try:
+                    body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                except TimeoutError:
+                    capture.reject(path)
+                    self.close_connection = True
+                    return
                 records = parse_batch(body) if path == CAPTURE_AI_PATH else None
                 if records is None:
                     capture.reject(path)
@@ -109,7 +121,8 @@ class GenerationCapture:
     def reject(self, path: str) -> None:
         with self._lock:
             self.rejected += 1
-            first = self.rejected == 1
+            first = path not in self._warned_paths
+            self._warned_paths.add(path)
         if first and path == LEGACY_CAPTURE_AI_PATH:
             logger.warning(
                 "The eval ai-gateway posted to %s, which this endpoint no longer serves. "
