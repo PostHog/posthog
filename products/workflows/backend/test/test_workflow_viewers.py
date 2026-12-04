@@ -28,16 +28,16 @@ class TestWorkflowViewers(BaseTest):
 
     @parameterized.expand(
         [
-            ("allowed",),
-            ("denied_workflows",),
-            ("denied_project",),
-            ("denied_this_workflow",),
-            ("granted_only_this_workflow",),
-            ("creator_of_one_workflow_in_a_closed_project",),
-            ("outside_the_verified_domains",),
+            ("allowed", {"flow", "other"}),
+            ("denied_workflows", set()),
+            ("denied_project", set()),
+            ("denied_this_workflow", {"other"}),
+            ("granted_only_this_workflow", {"flow"}),
+            ("creator_of_one_workflow_in_a_closed_project", set()),
+            ("outside_the_verified_domains", set()),
         ]
     )
-    def test_the_batched_check_agrees_with_the_single_check(self, case: str) -> None:
+    def test_the_batched_check_agrees_with_the_single_check(self, case: str, visible: set[str]) -> None:
         member = self.membership_id
         if case == "denied_workflows":
             create_access_control(
@@ -82,5 +82,5 @@ class TestWorkflowViewers(BaseTest):
             if users_who_can_view_workflow(self.team, workflow_id, created_by_id, [self.member])
         }
 
+        assert single == {str(getattr(self, name).id) for name in visible}
         assert workflows_user_can_view(self.team, self.member, workflows) == single
-        assert single != {str(self.flow.id), str(self.other.id)} or case == "allowed"

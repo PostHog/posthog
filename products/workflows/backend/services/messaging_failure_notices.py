@@ -115,14 +115,15 @@ def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[s
     wanted: set[tuple[int, str]] = set()
     with authorization.authorization_session():
         for environment in environments:
-            if not notices_enabled(environment):
+            workflows = [
+                (str(workflow_id), created_by_id)
+                for workflow_id, created_by_id in HogFlow.objects.filter(
+                    team_id=environment.id, id__in=workflow_ids
+                ).values_list("id", "created_by_id")
+            ]
+            if not workflows or not notices_enabled(environment):
                 continue
-            workflows = HogFlow.objects.filter(team_id=environment.id, id__in=workflow_ids).values_list(
-                "id", "created_by_id"
-            )
-            readable = workflows_user_can_view(
-                environment, user, [(str(workflow_id), created_by_id) for workflow_id, created_by_id in workflows]
-            )
+            readable = workflows_user_can_view(environment, user, workflows)
             entry_team_id = environment.parent_team_id or environment.id
             wanted.update((entry_team_id, workflow_id) for workflow_id in readable)
     return wanted
