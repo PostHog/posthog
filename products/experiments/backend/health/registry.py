@@ -113,6 +113,10 @@ from products.experiments.backend.health.checks.pre_exposure_difference import (
     pre_exposure_difference_values,
 )
 from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
+from products.experiments.backend.health.checks.secondary_significance import (
+    secondary_significance,
+    secondary_significance_values,
+)
 from products.experiments.backend.health.checks.shared_flag import flag_shared, flag_shared_values
 from products.experiments.backend.health.checks.split_changed import (
     split_changed_mid_run,
@@ -389,6 +393,19 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         ),
         run=result_ready,
         read=result_ready_values,
+    ),
+    HealthCheck(
+        key=ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE,
+        name="Significant secondary metrics that chance can explain",
+        description=(
+            "Counts the secondary metrics that show a significant result while the primary metric shows none. The "
+            "results test each secondary metric and variant on its own, so the more of them an experiment has, the "
+            "more often one turns significant when no variant changes anything. The check says how often, and stays "
+            "quiet when a result is too strong for chance to explain. It waits "
+            f"{SIGNIFICANT_DAYS} days after launch, and doesn't run while a warning says that the results can be biased."
+        ),
+        run=secondary_significance,
+        read=secondary_significance_values,
     ),
     HealthCheck(
         key=ExperimentHealthCheckKey.STALE_EXPERIMENT,
