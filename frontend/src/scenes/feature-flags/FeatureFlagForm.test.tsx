@@ -13,11 +13,6 @@ import { initKeaTests } from '~/test/init'
 
 import { FeatureFlagForm } from './FeatureFlagForm'
 
-jest.mock('lib/components/AutoSizer', () => ({
-    AutoSizer: ({ renderProp }: { renderProp: (size: { height: number; width: number }) => React.ReactNode }) =>
-        renderProp({ height: 400, width: 400 }),
-}))
-
 describe('FeatureFlagForm', () => {
     afterEach(() => {
         cleanup()

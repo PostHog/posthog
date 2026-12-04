@@ -83,7 +83,7 @@ describe('PersonalAPIKeys', () => {
         renderKeys()
 
         const row = (await screen.findByText('Reports bot')).closest('tr')!
-        fireEvent.click(within(row).getAllByRole('button').at(-1)!)
+        fireEvent.click(within(row.querySelector<HTMLElement>('td:last-child')!).getByRole('button'))
         fireEvent.click(await screen.findByText('Delete'))
         fireEvent.click(await screen.findByText('Permanently delete'))
 

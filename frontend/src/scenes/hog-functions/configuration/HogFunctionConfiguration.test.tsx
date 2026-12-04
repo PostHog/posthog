@@ -11,11 +11,6 @@ import { HogFunctionTemplateType } from '~/types'
 
 import { HogFunctionConfiguration } from './HogFunctionConfiguration'
 
-jest.mock('lib/components/AutoSizer', () => ({
-    AutoSizer: ({ renderProp }: { renderProp: (size: { height: number; width: number }) => React.ReactNode }) =>
-        renderProp({ height: 400, width: 400 }),
-}))
-
 // The test panel's logic reads the team id from the app context when its module loads, before
 // initKeaTests sets one, and the panel takes no part in saving.
 jest.mock('./HogFunctionTest', () => ({ HogFunctionTest: () => null, HogFunctionTestPlaceholder: () => null }))

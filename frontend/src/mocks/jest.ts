@@ -45,7 +45,11 @@ async function readBody(request: Request): Promise<unknown> {
         return Object.fromEntries((await request.formData()).entries())
     }
     const text = await request.text()
-    return text ? JSON.parse(text) : null
+    try {
+        return text ? JSON.parse(text) : null
+    } catch {
+        return text
+    }
 }
 
 // A fake endpoint that keeps every request it answers, so a test can assert the method, path and body
