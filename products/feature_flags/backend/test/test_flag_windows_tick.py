@@ -179,12 +179,23 @@ def _no_baseline(_team: Team, kinds: list[int | None], day: date) -> dict[int | 
     return {kind: [BaselineHour(start=midnight + hour * HOUR, weeks=()) for hour in range(24)] for kind in kinds}
 
 
+def _errors_on_the_edit_day(_team: Team, kinds: list[int | None], day: date) -> dict[int | None, list[HourErrors]]:
+    errors = 100 if day == EDITED_AT.date() else 0
+    return {kind: [HourErrors(active=1000, with_errors=errors)] * 24 for kind in kinds}
+
+
+def _baseline_of_the_edit_day(_team: Team, kinds: list[int | None], day: date) -> dict[int | None, list[BaselineHour]]:
+    midnight = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+    weeks = (HourErrors(active=1000, with_errors=10), HourErrors(active=1000, with_errors=14))
+    return {kind: [BaselineHour(start=midnight + hour * HOUR, weeks=weeks) for hour in range(24)] for kind in kinds}
+
+
 class TestScoreTeam(_FlagEdits):
     def setUp(self) -> None:
         super().setUp()
         baseline = patch("products.feature_flags.backend.flag_windows.scoring.error_baseline", side_effect=_no_baseline)
         hours = patch("products.feature_flags.backend.flag_windows.scoring.errors_by_hour", side_effect=_no_errors)
-        baseline.start()
+        self.error_baseline = baseline.start()
         self.errors_by_hour = hours.start()
         self.addCleanup(baseline.stop)
         self.addCleanup(hours.stop)
@@ -329,15 +340,20 @@ class TestScoreTeam(_FlagEdits):
         assert (window.state, window.scored_until) == ("open", None)
 
     def test_reads_the_errors_of_a_complete_day_once(self) -> None:
+        self.errors_by_hour.side_effect = _errors_on_the_edit_day
+        self.error_baseline.side_effect = _baseline_of_the_edit_day
+        scores = []
         with _read_counts(_window_data(0)):
-            score_team(self.team.pk, SCORED_AT)
-            score_team(self.team.pk, SCORED_AT + HOUR)
+            for now in (SCORED_AT, SCORED_AT + HOUR):
+                score_team(self.team.pk, now)
+                scores.append(self._window().score)
 
         assert [call.args[2] for call in self.errors_by_hour.call_args_list] == [
             date(2026, 10, 1),
             date(2026, 10, 2),
             date(2026, 10, 2),
         ]
+        assert 0 < scores[0] == scores[1]
 
 
 class TestWatchedTeamIds(SimpleTestCase):
