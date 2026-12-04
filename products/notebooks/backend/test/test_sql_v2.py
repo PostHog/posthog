@@ -652,7 +652,10 @@ class TestSQLV2Run(APIBaseTest):
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     @patch("products.notebooks.backend.sql_v2_dispatch.enqueue_direct_run")
-    def test_a_run_abandoned_in_running_stops_blocking_its_notebook(self, _mock_enqueue, _mock_start):
+    @time_machine.travel("2026-07-01T00:00:00Z", tick=False)
+    def test_a_run_abandoned_in_running_stops_blocking_its_notebook(
+        self, _mock_enqueue: Mock, _mock_start: Mock
+    ) -> None:
         # A direct (hogql) run only turns terminal when a client polls it, and nothing sweeps
         # one server-side. Left RUNNING for good, it would block its notebook for good — a
         # permanent outage rather than a wait — so a row past every watchdog budget must stop
