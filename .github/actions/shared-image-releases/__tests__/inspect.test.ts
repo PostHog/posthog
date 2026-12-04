@@ -168,8 +168,76 @@ describe('publisher input gates', () => {
       jest.mocked(core.getInput).mockImplementation(name => publishInputs[name] || '')
       await run()
       expect(publish).toHaveBeenCalledTimes(1)
-      if (blocked) expect(core.setFailed).toHaveBeenCalledWith('One or more shared-image channels are blocked; inspect publication evidence')
+      if (blocked) expect(core.setFailed).toHaveBeenCalledWith('Shared-image channels blocked (inspect publication evidence): posthog-cloud/worker')
       else expect(core.setFailed).not.toHaveBeenCalled()
+    } finally {
+      publish.mockRestore()
+      process.env = environment
+      rmSync(scratch, {recursive: true, force: true})
+    }
+  })
+
+  test('lists multiple blocked channels in result order in one annotation and omits non-blocked channels', async () => {
+    const environment = {...process.env}
+    const scratch = mkdtempSync(path.join(tmpdir(), 'shared-image-multi-blocked-'))
+    const publish = jest.spyOn(publisher, 'publishChannels').mockResolvedValue([
+      {channel: 'posthog-cloud/second', decision: 'blocked', reason: 'timeout'},
+      {channel: 'posthog-cloud/unchanged', decision: 'unchanged'},
+      {channel: 'posthog-cloud/present', decision: 'present'},
+      {channel: 'posthog-cloud/first', decision: 'blocked', reason: 'denied'},
+      {channel: 'posthog-cloud/older', decision: 'older-revision'}
+    ])
+    try {
+      const event = path.join(scratch, 'event.json')
+      writeFileSync(event, JSON.stringify({repository: {default_branch: 'main'}}))
+      process.env.GITHUB_EVENT_PATH = event
+      process.env.GITHUB_REF = 'refs/heads/main'
+      process.env.GITHUB_EVENT_NAME = 'push'
+      const publishInputs: Record<string, string> = {
+        ...inputs, 'shared-image-operation': 'publish',
+        'shared-image-registry': '123456789012.dkr.ecr.us-east-1.amazonaws.com',
+        'shared-image-budgets': '{}'
+      }
+      jest.mocked(core.getInput).mockImplementation(name => publishInputs[name] || '')
+      await run()
+      expect(core.setFailed).toHaveBeenCalledTimes(1)
+      expect(core.setFailed).toHaveBeenCalledWith(
+        'Shared-image channels blocked (inspect publication evidence): posthog-cloud/second, posthog-cloud/first'
+      )
+    } finally {
+      publish.mockRestore()
+      process.env = environment
+      rmSync(scratch, {recursive: true, force: true})
+    }
+  })
+
+  test('shortens the blocked-channel annotation with a remainder count when the full list exceeds 4096 characters', async () => {
+    const environment = {...process.env}
+    const scratch = mkdtempSync(path.join(tmpdir(), 'shared-image-long-blocked-'))
+    const longImage = 'a'.repeat(256)
+    const longChannels = Array.from({length: 100}, (_, index) => `${longImage}/${String(index).padStart(3, '0')}-${'b'.repeat(59)}`)
+    const publish = jest.spyOn(publisher, 'publishChannels').mockResolvedValue(
+      longChannels.map(channel => ({channel, decision: 'blocked' as const}))
+    )
+    try {
+      const event = path.join(scratch, 'event.json')
+      writeFileSync(event, JSON.stringify({repository: {default_branch: 'main'}}))
+      process.env.GITHUB_EVENT_PATH = event
+      process.env.GITHUB_REF = 'refs/heads/main'
+      process.env.GITHUB_EVENT_NAME = 'push'
+      const publishInputs: Record<string, string> = {
+        ...inputs, 'shared-image-operation': 'publish',
+        'shared-image-registry': '123456789012.dkr.ecr.us-east-1.amazonaws.com',
+        'shared-image-budgets': '{}'
+      }
+      jest.mocked(core.getInput).mockImplementation(name => publishInputs[name] || '')
+      await run()
+      expect(core.setFailed).toHaveBeenCalledTimes(1)
+      const message = jest.mocked(core.setFailed).mock.calls[0][0] as string
+      expect(message.length).toBeLessThanOrEqual(4096)
+      expect(message).toBe(
+        `Shared-image channels blocked (inspect publication evidence): ${longChannels.slice(0, 12).join(', ')} (+88 more)`
+      )
     } finally {
       publish.mockRestore()
       process.env = environment

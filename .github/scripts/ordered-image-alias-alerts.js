@@ -8,6 +8,10 @@ const HISTORY_PAGES = 10
 const MAX_RUN_DURATION_MS = 6 * 60 * 60 * 1000
 const STALE_INDEX_RETRY_MS = 2000
 const SLACK_CHANNEL = 'C0B11J29GP9'
+const BLOCKED_CHANNELS_PREFIX = 'Shared-image channels blocked (inspect publication evidence): '
+const ANNOTATIONS_PER_PAGE = 50
+const MAX_NAMED_CHANNELS = 10
+const CHANNEL_NAME = /^[a-z0-9._/-]{1,320}$/
 
 const ALIAS_JOB = 'Publish ordered image alias'
 const aliasConsequence = (image, deploys = 'deploys') =>
@@ -18,6 +22,7 @@ const LANES = {
         {
             job: 'Publish eligible shared-image channels',
             image: 'PostHog shared-image channels',
+            blockedChannelsPrefix: BLOCKED_CHANNELS_PREFIX,
             consequence:
                 'Shared-image channel publication did not complete cleanly. Workers on channels that were not verified may remain on their previous image. Check the linked run for the failure and any channel results.',
         },
@@ -71,25 +76,73 @@ const LANES = {
     ],
 }
 
-function laneConclusion(jobs, jobName) {
-    const conclusion = jobs.find((job) => job.name === jobName)?.conclusion
-    if (conclusion === 'timed_out') {
+function jobConclusion(job) {
+    if (job?.conclusion === 'timed_out') {
         return 'failure'
     }
-    if (conclusion === 'success' || conclusion === 'failure') {
-        return conclusion
+    if (job?.conclusion === 'success' || job?.conclusion === 'failure') {
+        return job.conclusion
     }
 }
 
-async function streakMessages({ run, jobs }, olderRuns) {
+function laneConclusion(jobs, jobName) {
+    return jobConclusion(jobs.find((job) => job.name === jobName))
+}
+
+function parseBlockedChannels(annotations, prefix) {
+    if (!Array.isArray(annotations)) {
+        return null
+    }
+    const match = annotations.find(
+        (annotation) => typeof annotation?.message === 'string' && annotation.message.startsWith(prefix)
+    )
+    if (!match) {
+        return null
+    }
+    let body = match.message.slice(prefix.length)
+    let extra = 0
+    const overflow = / \(\+([1-9][0-9]{0,6}) more\)$/.exec(body)
+    if (overflow) {
+        extra = Number(overflow[1])
+        body = body.slice(0, overflow.index)
+    }
+    const names = body.split(', ')
+    if (!names.every((name) => CHANNEL_NAME.test(name))) {
+        return null
+    }
+    return { names, extra }
+}
+
+function formatChannelList(names, extra = 0) {
+    const shown = names.slice(0, MAX_NAMED_CHANNELS)
+    const remaining = names.length - shown.length + extra
+    return remaining > 0 ? `${shown.join(', ')} (+${remaining} more)` : shown.join(', ')
+}
+
+async function readBlockedChannels(checks, coordinates, jobId, prefix) {
+    try {
+        const { data } = await checks.listAnnotations({
+            ...coordinates,
+            check_run_id: jobId,
+            per_page: ANNOTATIONS_PER_PAGE,
+        })
+        return parseBlockedChannels(data, prefix)
+    } catch {
+        return null
+    }
+}
+
+async function streakMessages({ run, jobs }, olderRuns, readAnnotations) {
     const pending = (LANES[run.name] ?? []).flatMap((lane) => {
-        const conclusion = laneConclusion(jobs, lane.job)
+        const job = jobs.find((entry) => entry.name === lane.job)
+        const conclusion = jobConclusion(job)
         if (!conclusion) {
             return []
         }
         return [
             {
                 ...lane,
+                jobId: job.id,
                 conclusion,
                 count: conclusion === 'failure' ? 1 : 0,
                 firstFailure: run,
@@ -123,7 +176,7 @@ async function streakMessages({ run, jobs }, olderRuns) {
         }
     }
 
-    for (const { image, job, consequence, conclusion, count, firstFailure, settled } of pending) {
+    for (const { image, job, jobId, consequence, blockedChannelsPrefix, conclusion, count, firstFailure, settled } of pending) {
         if (count < INITIAL_FAILURES) {
             continue
         }
@@ -131,8 +184,10 @@ async function streakMessages({ run, jobs }, olderRuns) {
         if (conclusion === 'success') {
             messages.push(`${job} for ${lane} succeeded after at least ${INITIAL_FAILURES} consecutive failures (<${run.html_url}|successful run>).`)
         } else if (settled && (count - INITIAL_FAILURES) % REPEAT_INTERVAL === 0) {
+            const blocked = blockedChannelsPrefix ? await readAnnotations(jobId, blockedChannelsPrefix) : null
+            const detail = blocked ? `\nBlocked channels: ${formatChannelList(blocked.names, blocked.extra)}` : ''
             messages.push(
-                `${lane} failed in ${count} consecutive runs (<${run.html_url}|newest failure>, <${firstFailure.html_url}|first failure>). ${consequence}`
+                `${lane} failed in ${count} consecutive runs (<${run.html_url}|newest failure>, <${firstFailure.html_url}|first failure>). ${consequence}${detail}`
             )
         }
     }
@@ -224,6 +279,7 @@ module.exports = async (
     }
 
     const actions = github.rest.actions
+    const checks = github.rest.checks
     const coordinates = context.repo
     const readJobs = async ({ id, jobsAttempt }) => {
         const jobs = []
@@ -242,7 +298,8 @@ module.exports = async (
         }
     }
     const jobs = await readJobs({ ...run, jobsAttempt: FIRST_ATTEMPT })
-    const messages = await streakMessages({ run, jobs }, loadOlderRuns(actions, coordinates, run, readJobs, delay))
+    const readAnnotations = (jobId, prefix) => readBlockedChannels(checks, coordinates, jobId, prefix)
+    const messages = await streakMessages({ run, jobs }, loadOlderRuns(actions, coordinates, run, readJobs, delay), readAnnotations)
     if (!messages.length) {
         return
     }

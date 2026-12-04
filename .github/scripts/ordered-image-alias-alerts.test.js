@@ -29,7 +29,8 @@ function entry(id, laneResults, name = NODE, conclusion = 'success') {
             updated_at: time,
             html_url: `https://example.com/runs/${id}`,
         },
-        jobs: Object.entries(laneResults).map(([jobName, jobConclusion]) => ({
+        jobs: Object.entries(laneResults).map(([jobName, jobConclusion], index) => ({
+            id: id * 100 + index + 1,
             name: jobName,
             conclusion: jobConclusion,
         })),
@@ -46,7 +47,13 @@ function failingHistory(count) {
 
 function fakeHistory(
     entries,
-    { firstAttempts = [], stalePages = 0, addedAfterFirstPage, slackResponse = { ok: true, json: async () => ({ ok: true }) } } = {}
+    {
+        firstAttempts = [],
+        stalePages = 0,
+        addedAfterFirstPage,
+        annotations,
+        slackResponse = { ok: true, json: async () => ({ ok: true }) },
+    } = {}
 ) {
     const calls = []
     const delays = []
@@ -57,6 +64,18 @@ function fakeHistory(
     const jobsPage = (available, page, perPage) => {
         const start = (page - 1) * perPage
         return { data: { jobs: available.slice(start, start + perPage), total_count: available.length } }
+    }
+    const checks = {
+        async listAnnotations({ check_run_id, per_page, ...repo }) {
+            calls.push(`list annotations ${check_run_id}`)
+            assert.deepEqual(repo, { owner: 'example', repo: 'images' })
+            assert.equal(per_page, 50)
+            const result = annotations?.[check_run_id]
+            if (result instanceof Error) {
+                throw result
+            }
+            return { data: result ?? [] }
+        },
     }
     const github = {
         rest: {
@@ -95,6 +114,7 @@ function fakeHistory(
                     return { data: { workflow_runs: matching.slice(start, start + params.per_page).map((run) => ({ ...run })) } }
                 },
             },
+            checks,
         },
     }
     return {
@@ -578,7 +598,9 @@ test('the alert trigger and lane names match the publisher workflows', () => {
         'cd-agent-proxy-image.yml',
         'cd-aeo-image.yml',
     ].map(workflow)
-    const trigger = workflow('ordered-image-alias-alerts.yml').on.workflow_run.workflows
+    const alertWorkflow = workflow('ordered-image-alias-alerts.yml')
+    const trigger = alertWorkflow.on.workflow_run.workflows
+    assert.equal(alertWorkflow.permissions.checks, 'read', 'alert workflow must request checks: read for annotations')
     const names = publishers.map(({ name }) => name).sort()
 
     assert.deepEqual([...trigger].sort(), names, 'workflow_run names must match the publisher workflows')
@@ -598,4 +620,192 @@ test('the alert trigger and lane names match the publisher workflows', () => {
             `lane job names must match ${name}`
         )
     }
+})
+
+const BLOCKED_PREFIX = 'Shared-image channels blocked (inspect publication evidence): '
+const CHANNELS_BASE_LINE =
+    'PostHog shared-image channels (Container Images CD) failed in 3 consecutive runs (<https://example.com/runs/103|newest failure>, <https://example.com/runs/101|first failure>). Shared-image channel publication did not complete cleanly. Workers on channels that were not verified may remain on their previous image. Check the linked run for the failure and any channel results.'
+
+function channelRun(id, conclusion = 'failure', aliasConclusion = 'success') {
+    return entry(id, { [ALIAS]: aliasConclusion, [CHANNELS]: conclusion }, CONTAINERS)
+}
+
+function channelJobId(runEntry) {
+    return runEntry.jobs.find((job) => job.name === CHANNELS).id
+}
+
+test('adds one blocked-channels line from the matching annotation and keeps the rest of the message unchanged', async () => {
+    const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const history = fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [
+                { message: `${BLOCKED_PREFIX}posthog-cloud/wizard, posthog-cloud/billing` },
+            ],
+        },
+    })
+    const messages = await history.process(entries[0].run)
+
+    assert.deepEqual(messages, [`${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/wizard, posthog-cloud/billing`])
+    assert.deepEqual(
+        history.calls.filter((call) => String(call).startsWith('list annotations')),
+        [`list annotations ${channelJobId(entries[0])}`]
+    )
+
+    const streak13 = [...Array.from({ length: 13 }, (_, i) => channelRun(113 - i)), channelRun(100, 'success')]
+    const history13 = fakeHistory(streak13, {
+        annotations: {
+            [channelJobId(streak13[0])]: [{ message: `${BLOCKED_PREFIX}posthog-cloud/wizard` }],
+        },
+    })
+    const messages13 = await history13.process(streak13[0].run)
+    assert.equal(messages13.length, 1)
+    assert.ok(messages13[0].includes('failed in 13 consecutive runs'))
+    assert.ok(messages13[0].endsWith('\nBlocked channels: posthog-cloud/wizard'))
+    assert.deepEqual(
+        history13.calls.filter((call) => String(call).startsWith('list annotations')),
+        [`list annotations ${channelJobId(streak13[0])}`]
+    )
+})
+
+test('selects the matching blocked-channel annotation among several annotations on the job', async () => {
+    const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const history = fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [
+                { message: 'Ordered alias publication exited with status 1' },
+                { message: 'The ordered image alias could not be read back from ECR.' },
+                { message: `${BLOCKED_PREFIX}posthog-cloud/billing, posthog-cloud/wizard` },
+            ],
+        },
+    })
+    const messages = await history.process(entries[0].run)
+
+    assert.deepEqual(messages, [`${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/billing, posthog-cloud/wizard`])
+})
+
+test('caps displayed channel names to ten with a count of the rest, including an action remainder count', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `posthog-cloud/c${i + 1}`)
+    const twelve = Array.from({ length: 12 }, (_, i) => `posthog-cloud/c${i + 1}`)
+    const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+
+    const exact = await fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${ten.join(', ')}` }],
+        },
+    }).process(entries[0].run)
+    assert.deepEqual(exact, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')}`])
+
+    const direct = await fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${twelve.join(', ')}` }],
+        },
+    }).process(entries[0].run)
+    assert.deepEqual(direct, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')} (+2 more)`])
+
+    const actionShortened = await fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${twelve.join(', ')} (+88 more)` }],
+        },
+    }).process(entries[0].run)
+    assert.deepEqual(actionShortened, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')} (+90 more)`])
+})
+
+test('rejects the whole annotation when any token is outside the allowed channel-name pattern', async () => {
+    const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const valid = await fakeHistory(entries, {
+        annotations: {
+            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}posthog-cloud/good-1, team/posthog_cloud.v2/a` }],
+        },
+    }).process(entries[0].run)
+    assert.deepEqual(valid, [`${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/good-1, team/posthog_cloud.v2/a`])
+
+    for (const badBody of [
+        'posthog-cloud/good-1, <!here>',
+        'posthog-cloud/good-1, PostHog/upper',
+        `posthog-cloud/good-1, ${'a'.repeat(321)}`,
+        'posthog-cloud/good-1, has space',
+        '<!here>, UPPER/bad',
+        '',
+        '(+5 more)',
+    ]) {
+        const fallback = await fakeHistory(entries, {
+            annotations: {
+                [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${badBody}` }],
+            },
+        }).process(entries[0].run)
+        assert.deepEqual(fallback, [CHANNELS_BASE_LINE])
+    }
+})
+
+test('posts the unchanged message without throwing when the failure is not about a channel, annotations are empty, or the API call fails (including 403)', async () => {
+    const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const cases = [
+        [{ message: 'Channels could not be evaluated because no ordered tag was generated. Check the tag step and retry.' }],
+        [],
+        Object.assign(new Error('Resource not accessible by integration'), { status: 403 }),
+        new Error('HTTP 500'),
+    ]
+    for (const annotationResult of cases) {
+        const messages = await fakeHistory(entries, {
+            annotations: { [channelJobId(entries[0])]: annotationResult },
+        }).process(entries[0].run)
+        assert.deepEqual(messages, [CHANNELS_BASE_LINE])
+    }
+})
+
+test('makes zero annotation calls when no failure message is posted, on recovery, on other lanes, or on skipped, cancelled, and rerun triggers', async () => {
+    const sampleAnnotations = (id) => ({ [id]: [{ message: `${BLOCKED_PREFIX}posthog-cloud/wizard` }] })
+
+    const streakOf2 = [channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const h2 = fakeHistory(streakOf2, { annotations: sampleAnnotations(channelJobId(streakOf2[0])) })
+    assert.deepEqual(await h2.process(streakOf2[0].run), [])
+    assert.deepEqual(h2.calls.filter((call) => String(call).startsWith('list annotations')), [])
+
+    const streakOf4 = [channelRun(104), channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const h4 = fakeHistory(streakOf4, { annotations: sampleAnnotations(channelJobId(streakOf4[0])) })
+    assert.deepEqual(await h4.process(streakOf4[0].run), [])
+    assert.deepEqual(h4.calls.filter((call) => String(call).startsWith('list annotations')), [])
+
+    const recovery = [channelRun(104, 'success'), channelRun(103), channelRun(102), channelRun(101)]
+    const hRec = fakeHistory(recovery, { annotations: sampleAnnotations(channelJobId(recovery[0])) })
+    const recMessages = await hRec.process(recovery[0].run)
+    assert.equal(recMessages.length, 1)
+    assert.match(recMessages[0], /succeeded after at least 3 consecutive failures/)
+    assert.deepEqual(hRec.calls.filter((call) => String(call).startsWith('list annotations')), [])
+
+    const aliasOnly = [channelRun(103, 'success', 'failure'), channelRun(102, 'success', 'failure'), channelRun(101, 'success', 'failure')]
+    const hAlias = fakeHistory(aliasOnly, { annotations: sampleAnnotations(aliasOnly[0].jobs[0].id) })
+    const aliasMessages = await hAlias.process(aliasOnly[0].run)
+    assert.equal(aliasMessages.length, 1)
+    assert.match(aliasMessages[0], /^PostHog \(Container Images CD\) failed in 3/)
+    assert.deepEqual(hAlias.calls.filter((call) => String(call).startsWith('list annotations')), [])
+
+    const [nodeTrigger, ...nodeOlder] = failingHistory(3)
+    const hNode = fakeHistory([nodeTrigger, ...nodeOlder], { annotations: sampleAnnotations(nodeTrigger.jobs[0].id) })
+    assert.equal((await hNode.process(nodeTrigger.run)).length, 1)
+    assert.deepEqual(hNode.calls.filter((call) => String(call).startsWith('list annotations')), [])
+
+    for (const conclusion of ['skipped', 'cancelled']) {
+        const trigger = channelRun(104, conclusion)
+        const hSkip = fakeHistory([trigger, channelRun(103), channelRun(102), channelRun(101)], {
+            annotations: sampleAnnotations(channelJobId(trigger)),
+        })
+        assert.deepEqual(await hSkip.process(trigger.run), [])
+        assert.deepEqual(hSkip.calls.filter((call) => String(call).startsWith('list annotations')), [])
+    }
+
+    const rerun = channelRun(104)
+    rerun.run.run_attempt = 2
+    const hRerun = fakeHistory([rerun, channelRun(103), channelRun(102), channelRun(101)], {
+        annotations: sampleAnnotations(channelJobId(rerun)),
+    })
+    assert.deepEqual(await hRerun.process(rerun.run), [])
+    assert.deepEqual(hRerun.calls, [])
+})
+
+test('only the channels lane carries blockedChannelsPrefix in LANES', () => {
+    const withPrefix = Object.entries(notify.LANES).flatMap(([workflowName, lanes]) =>
+        lanes.filter((lane) => lane.blockedChannelsPrefix).map((lane) => [workflowName, lane.job, lane.blockedChannelsPrefix])
+    )
+    assert.deepEqual(withPrefix, [[CONTAINERS, CHANNELS, BLOCKED_PREFIX]])
 })
