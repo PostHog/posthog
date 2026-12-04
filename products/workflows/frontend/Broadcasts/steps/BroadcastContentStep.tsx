@@ -28,6 +28,7 @@ import {
 import { BroadcastChannelSwitch } from './BroadcastChannelSwitch'
 import { isMissingContentError } from './broadcastContentErrors'
 import { BroadcastPushComposer } from './BroadcastPushComposer'
+import { BroadcastSandboxTest } from './BroadcastSandboxTest'
 
 export function BroadcastContentStep(): JSX.Element {
     const {
@@ -160,6 +161,7 @@ export function BroadcastContentStep(): JSX.Element {
                     send until its domain is verified.
                 </LemonBanner>
             ) : null}
+            <BroadcastSandboxTest />
             {senderSetup ? (
                 <EmailSetupModal
                     integration={senderSetup === 'new' ? undefined : senderSetup}

@@ -6,7 +6,7 @@ import { hogFlowsRetrieve, workflowEmailSandboxProvision, workflowEmailSandboxSt
 import type { WorkflowEmailSandboxStatusApi } from '../generated/api.schemas'
 import type { HogFlow } from '../Workflows/hogflows/types'
 
-export type SandboxSenderSurface = 'first_run' | 'inserted_step' | 'sender_control' | 'channels'
+export type SandboxSenderSurface = 'first_run' | 'inserted_step' | 'sender_control' | 'channels' | 'broadcast_test'
 
 export function canAdoptSandboxSender(status: WorkflowEmailSandboxStatusApi | null | undefined): boolean {
     return !!status?.adoption_enabled && !status.organization_blocked && !!status.from_address
