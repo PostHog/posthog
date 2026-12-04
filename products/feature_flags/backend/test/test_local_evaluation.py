@@ -1977,6 +1977,20 @@ class TestVerifyFlagDefinitions(BaseTest):
 
         assert result["status"] == "match"
 
+    def test_verify_detects_an_absent_timezone_for_a_team_on_another_timezone(self):
+        Team.objects.filter(pk=self.team.pk).update(timezone="Europe/Oslo")
+        self.team.refresh_from_db()
+        update_flag_definitions_cache(self.team)
+        cached, _ = flag_definitions_hypercache.get_from_cache_with_source(self.team)
+        assert cached is not None and cached["timezone"] == "Europe/Oslo"
+        flag_definitions_hypercache.set_cache_value(self.team, {k: v for k, v in cached.items() if k != "timezone"})
+
+        result = verify_team_flag_definitions(self.team, verbose=True)
+
+        assert result["status"] == "mismatch"
+        assert {"type": "TIMEZONE_MISMATCH", "flag_key": "timezone"} in result["diffs"]
+        assert result["db_data"]["timezone"] == "Europe/Oslo"
+
     def test_verify_detects_a_stale_timezone(self):
         update_flag_definitions_cache(self.team)
         Team.objects.filter(pk=self.team.pk).update(timezone="Europe/Oslo")
