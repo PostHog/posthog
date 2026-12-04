@@ -7,13 +7,19 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_expr, parse_select
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.team import Team
 from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.models import (
@@ -182,16 +188,14 @@ def fetch_item_embeddings_for_clustering(
     return item_ids, embeddings_map, batch_run_ids_map
 
 
-def _daily_trend_sample_sql() -> str:
-    from posthog.hogql.escape_sql import escape_clickhouse_identifier
-
-    from posthog.clickhouse.materialized_columns import get_materialized_column_for_property
-
-    trace_column = get_materialized_column_for_property("events", "properties", "$ai_trace_id")
-    trace_id = (
-        escape_clickhouse_identifier(trace_column.name)
-        if trace_column
-        else "JSONExtractString(properties, '$ai_trace_id')"
+def _daily_trend_sample_sql(context: HogQLContext, source_events: tuple[str, ...]) -> str:
+    events_sql, _ = prepare_and_print_ast(
+        parse_select(
+            "SELECT uuid, timestamp, properties.$ai_trace_id AS trace_id FROM events WHERE event IN {source_events}",
+            placeholders={"source_events": ast.Tuple(exprs=[ast.Constant(value=event) for event in source_events])},
+        ),
+        context=context,
+        dialect="clickhouse",
     )
     return f"""
         WITH eligible_embeddings AS (
@@ -204,10 +208,10 @@ def _daily_trend_sample_sql() -> str:
                 AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND endsWith(document_id, %(suffix)s)
                 AND length(embedding) = 3072
         ), sampled_items AS (
-            SELECT if(%(is_generation)s, toString(uuid), {trace_id}) AS item_id,
-                argMin({trace_id}, timestamp) AS parent_id, min(timestamp) AS started
-            FROM events
-            WHERE team_id = %(team)s AND event IN %(source_events)s AND timestamp < %(end)s
+            SELECT if(%(is_generation)s, toString(uuid), trace_id) AS item_id,
+                argMin(trace_id, timestamp) AS parent_id, min(timestamp) AS started
+            FROM ({events_sql})
+            WHERE timestamp < %(end)s
                 AND (NOT %(is_generation)s OR timestamp >= %(start)s)
                 AND item_id GLOBAL IN (SELECT DISTINCT item_id FROM eligible_embeddings)
             GROUP BY item_id
@@ -237,15 +241,26 @@ def fetch_daily_trend_sample(
     from products.ai_observability.backend.facade.cluster_trends import TrendItem
 
     is_generation = analysis_level == "generation"
+    context = HogQLContext(
+        team=team,
+        team_id=team.id,
+        database=Database.create_for_posthog_tables(team),
+        modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
+        enable_select_queries=True,
+        limit_top_select=False,
+        emit_top_level_settings=False,
+        property_type_overrides={"$ai_trace_id": "String"},
+    )
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
+        sql = _daily_trend_sample_sql(context, ("$ai_generation",) if is_generation else AI_EVENT_TYPES)
         rows = sync_execute(
-            _daily_trend_sample_sql(),
+            sql,
             {
+                **context.values,
                 "team": team.id,
                 "job": job_id,
                 "scope": job_scope,
                 "is_generation": is_generation,
-                "source_events": ("$ai_generation",) if is_generation else AI_EVENT_TYPES,
                 "suffix": f"::{job_id}::{job_scope}",
                 "product": constants.LLMA_TRACE_PRODUCT,
                 "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE
@@ -258,7 +273,10 @@ def fetch_daily_trend_sample(
             },
             team_id=team.id,
             workload=Workload.OFFLINE,
-            settings={"max_execution_time": CLUSTERING_QUERY_MAX_EXECUTION_TIME},
+            settings={
+                "max_execution_time": CLUSTERING_QUERY_MAX_EXECUTION_TIME,
+                **events_read_settings(context.uses_new_events_schema()),
+            },
         )
     return [
         TrendItem(

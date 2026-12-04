@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
+from posthog.models.event.util import events_only_in_active_schema
 from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.data import (
     fetch_daily_trend_sample,
@@ -22,6 +23,7 @@ from posthog.temporal.ai_observability.trace_clustering.models import AnalysisLe
 
 class TestDailyTrendSample(ClickhouseTestMixin, BaseTest):
     @parameterized.expand([("generation",), ("trace",)])
+    @events_only_in_active_schema()
     def test_samples_only_job_members_from_the_requested_day(self, level: AnalysisLevel) -> None:
         start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=2)
         end = start + timedelta(days=1)

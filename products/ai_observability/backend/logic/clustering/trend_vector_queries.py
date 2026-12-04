@@ -8,6 +8,8 @@ from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 
 from ...models.cluster_trends import ClusterTrend
 
+_VECTOR_SOCKET_TIMEOUT_SECONDS = 60
+
 
 def load_vectors(team_id: int, trends: list[ClusterTrend]) -> dict[int, np.ndarray]:
     if not trends:
@@ -26,6 +28,7 @@ def load_vectors(team_id: int, trends: list[ClusterTrend]) -> dict[int, np.ndarr
             {"team": team_id, "dates": tuple({t.vector_date for t in trends}), "ids": tuple(numbers)},
             team_id=team_id,
             workload=Workload.OFFLINE,
+            send_receive_timeout=_VECTOR_SOCKET_TIMEOUT_SECONDS,
         )
     if len(rows) != len(numbers):
         raise RuntimeError("Missing a founding vector for an active cluster trend")
@@ -58,4 +61,5 @@ def store_vectors(team_id: int, stored_on: date, vectors: dict[str, np.ndarray])
             settings={"insert_distributed_sync": 1},
             team_id=team_id,
             workload=Workload.OFFLINE,
+            send_receive_timeout=_VECTOR_SOCKET_TIMEOUT_SECONDS,
         )
