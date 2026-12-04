@@ -199,6 +199,17 @@ To change a section:
 A new section, or a change to where or when a section appears, is a change to the formatter.
 Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
 
+## Product guidance rules
+
+A product owns its guidance rules in `products/<name>/mcp/guidance/`.
+Its own team reviews edits there, and a new file needs no change to core.
+
+1. Read [the guidance guide](src/hono/guidance/AGENTS.md) before you add a rule.
+2. After you add or remove a file, run `pnpm generate-guidance-rules` from `services/mcp` and commit `src/tools/generated/guidance-rules.ts`. `tests/hono/guidance-engine.test.ts` fails until you do.
+3. Test each call shape in `tests/hono/guidance-<product>.test.ts`.
+
+The engine, the rule schema, the shared helpers and the core rules stay in `src/hono/guidance/`, and a change there is a core change.
+
 ## Combining query tools
 
 A query wrapper file, such as `products/product_analytics/mcp/query-wrappers.yaml`, can define a tool that runs several query kinds.

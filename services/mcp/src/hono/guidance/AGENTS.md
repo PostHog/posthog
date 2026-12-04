@@ -1,7 +1,8 @@
 # MCP guidance
 
 A guidance rule adds one short notice to a tool result when a call matches the rule.
-The engine in `engine.ts` evaluates the rules in `rules/` after each tool call.
+The engine in `engine.ts` evaluates the rules after each tool call.
+Core rules live in `rules/`, and product rules live in `products/<name>/mcp/guidance/`.
 
 ## Where a fact goes
 
@@ -46,7 +47,7 @@ So a cross-sell rule must clear a higher bar than other rules:
 
 ## How a rule runs
 
-- Rules run in the order of `rules/index.ts`, and the first rule that matches takes the call.
+- Rules run in the order of `rules/index.ts`: core rules first, then product files sorted by path. The first rule that matches takes the call.
 - The feature flag in `flag` decides only whether the text is sent.
   A matching call is stamped either way, with `mcp_guidance_rule` and `mcp_guidance_outcome` (`shown`, `flag_off`, `holdout`, `suppressed`, `no_consent`, or `already_shown`) on the `$mcp_tool_call` event.
   `flag_off` calls are the control group, and `holdout` calls are the control of an experiment rule.
@@ -69,9 +70,10 @@ This process is young. Change this section when the practice changes.
    Often the result is a description change or a response field, and no rule.
    When a description changes, put the evidence in the pull request: the call that agents make first, and the call that they correct it to.
    Use shares, not counts, because the repository is public.
-3. **Put the rule in the file of the product that its notice points to**, `rules/<product>.ts`, also when another product's tool triggers it.
+3. **Put the rule in the file of the product that its notice points to**, `products/<name>/mcp/guidance/<name>.ts`, also when another product's tool triggers it.
    Name it `<product>-<state>-to-<target>`, such as `replay-empty-to-range` or `replay-sql-to-vision`.
-   A new product gets a new file, registered in `rules/index.ts`.
+   A new file is registered by `pnpm --filter=@posthog/mcp run generate-guidance-rules`, and `guidance-engine.test.ts` fails until it is.
+   Import core helpers such as `emptyResultRule` by relative path, because the `@/` alias does not resolve from `products/`.
    Write the rules out, and share a helper only when it is obvious.
 4. **Pick the flag.**
    A rule for an empty result uses `emptyResultRule`, which sets the shared flag `mcp-guidance-empty-states`.

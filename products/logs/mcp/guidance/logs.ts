@@ -1,5 +1,5 @@
-import { emptyResultRule } from '../empty-result-rule'
-import type { GuidanceRule } from '../rule-schema'
+import { emptyResultRule } from '../../../../services/mcp/src/hono/guidance/empty-result-rule'
+import type { GuidanceRule } from '../../../../services/mcp/src/hono/guidance/rule-schema'
 
 const QUERY_LOGS_TOOL = 'query-logs'
 

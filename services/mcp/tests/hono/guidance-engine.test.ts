@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
@@ -865,18 +865,31 @@ describe('GuidanceEngine', () => {
         expect(triggerMatches(rule, { toolName: 'execute-sql', args, isError: false })).toBe(false)
     })
 
-    it('registers the rules of every file in the rules folder', async () => {
-        const folder = new URL('../../src/hono/guidance/rules/', import.meta.url)
-        const files = readdirSync(folder).filter((file) => file !== 'index.ts')
+    it('registers the rules of every core and product rule file', async () => {
+        const coreFolder = new URL('../../src/hono/guidance/rules/', import.meta.url)
+        const productsFolder = new URL('../../../../products/', import.meta.url)
+        const files = [
+            ...readdirSync(coreFolder)
+                .filter((file) => file !== 'index.ts')
+                .map((file) => new URL(file, coreFolder)),
+            ...readdirSync(productsFolder).flatMap((product) => {
+                const folder = new URL(`${product}/mcp/guidance/`, productsFolder)
+                return existsSync(folder)
+                    ? readdirSync(folder)
+                          .filter((file) => !file.endsWith('.test.ts'))
+                          .map((file) => new URL(file, folder))
+                    : []
+            }),
+        ]
         const registered = new Set(GUIDANCE_RULES.map((r) => r.id))
         for (const file of files) {
-            const rules: GuidanceRule[] = (await import(new URL(file, folder).href)).default
+            const rules: GuidanceRule[] = (await import(file.href)).default
             expect(
                 rules.filter((r) => !registered.has(r.id)).map((r) => r.id),
-                file
+                `${file.pathname} is not registered: run pnpm --filter=@posthog/mcp run generate-guidance-rules`
             ).toEqual([])
         }
-        expect(files.length).toBeGreaterThan(0)
+        expect(files.filter((file) => file.pathname.includes('/products/')).length).toBeGreaterThan(0)
     })
 
     it('ships every rule with a distinct id', () => {
