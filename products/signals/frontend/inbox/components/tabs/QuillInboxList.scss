@@ -98,6 +98,7 @@
     line-height: 22px;
     color: var(--today-ink);
     text-wrap: pretty;
+    overflow-wrap: anywhere;
 }
 
 .QuillReportRow__reason {
