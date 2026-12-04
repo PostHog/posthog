@@ -1,11 +1,11 @@
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from posthog.utils_cors import cors_response
 
 
 @csrf_exempt
-def product_tours(request):
+def product_tours(request: HttpRequest) -> HttpResponse:
     if request.method == "OPTIONS":
         return cors_response(request, HttpResponse(""))
 
