@@ -744,6 +744,12 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 False,
             ),
             (
+                # Validation drops an input with no value, and saving then keeps the stored one
+                "new url with the headers sent without a value",
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"templating": "hog"}},
+                False,
+            ),
+            (
                 "new url with the headers masked entry by entry",
                 {
                     "url": {"value": "https://other.example.com"},

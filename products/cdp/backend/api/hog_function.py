@@ -744,11 +744,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             for schema in attrs.get("inputs_schema") or []
             if isinstance(schema, dict) and schema.get("secret") and "key" in schema
         }
-        carried = sorted(
-            key
-            for key in secret_keys & (instance.encrypted_inputs or {}).keys()
-            if key in inputs and key not in entered
-        )
+        carried = sorted(key for key in secret_keys & (instance.encrypted_inputs or {}).keys() if key not in entered)
         if carried:
             raise serializers.ValidationError(
                 {
