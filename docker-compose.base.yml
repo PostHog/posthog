@@ -59,9 +59,17 @@ services:
             CADDY_TLS_BLOCK: ''
             CADDY_HOST: 'http://localhost:8000'
             CADDY_EXTRA_CONFIG: ''
+            # CADDY_TRUSTED_PROXIES names a reverse proxy in front of Caddy whose X-Forwarded-*
+            # headers Caddy keeps, such as that proxy's CIDR. Empty by default: Caddy replaces the
+            # headers with what it sees, so no client can set its own address or scheme. Avoid
+            # private_ranges where Docker's own gateway connects to Caddy (Docker Desktop, or the
+            # userland proxy on Linux), because every client then arrives from a private address.
             CADDYFILE: |
                 {
                 ${CADDY_TLS_BLOCK:-}
+                servers {
+                    trusted_proxies static ${CADDY_TRUSTED_PROXIES:-}
+                }
                 }
                 ${CADDY_HOST:-http://localhost:8000} {
                     @replay-capture {
