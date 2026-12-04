@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.dagster_cloud.settings import (
     DAGSTER_CLOUD_INSIGHTS_GRANULARITY,
     DAGSTER_CLOUD_INSIGHTS_LOOKBACK_DAYS,
     DAGSTER_CLOUD_PAGE_SIZE,
+    INSTIGATION_STATE_PARENTS_CONFIG,
     REPOSITORIES_PARENT_CONFIG,
     DagsterCloudEndpointConfig,
     DagsterCloudFanOutConfig,
@@ -246,6 +247,7 @@ def _extract_rows(
     payload: dict[str, Any],
     endpoint_config: DagsterCloudEndpointConfig,
     logger: FilteringBoundLogger | None = None,
+    skip_context: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
     """Unwrap the OrError union member holding the rows.
 
@@ -264,7 +266,17 @@ def _extract_rows(
         return None
     if typename != endpoint_config.success_typename:
         message = container.get("message", "")
-        if any(substring in message for substring in endpoint_config.skip_message_substrings):
+        # Restricted to PythonError: every OrError union here also has a domain-specific member
+        # (RepositoryNotFoundError, RunNotFoundError, ...) that exposes the same `message` field,
+        # and a substring meant for a vendor-internal failure must not also match one of those.
+        if typename == "PythonError" and any(
+            substring in message for substring in endpoint_config.skip_message_substrings
+        ):
+            if logger is not None:
+                logger.warning(
+                    f"Dagster Cloud {endpoint_config.response_field}: skipping {skip_context or 'a parent'} "
+                    f"({typename}: {message})"
+                )
             return None
         raise Exception(f"Dagster Cloud {endpoint_config.response_field} returned {typename}: {message}")
     return container, list(container.get(endpoint_config.results_key) or []) + extra_rows
@@ -420,7 +432,9 @@ def _iter_run_parents(
 
 
 def _iter_instigation_state_parents(sess: requests.Session, url: str) -> Iterator[dict[str, Any]]:
-    endpoint_config = DAGSTER_CLOUD_ENDPOINTS["instigation_states"]
+    # INSTIGATION_STATE_PARENTS_CONFIG, not the instigation_states table's own config: see its
+    # definition for why this parent walk must not skip a repository the way the table does.
+    endpoint_config = INSTIGATION_STATE_PARENTS_CONFIG
     for repository in _iter_repository_parents(sess, url):
         payload = _execute_query(sess, url, endpoint_config.query, {"repositoryID": repository["repositoryId"]})
         extracted = _extract_rows(payload, endpoint_config)
@@ -543,6 +557,7 @@ def _iter_child_pages(
     parent: dict[str, Any],
     watermark_epoch: float | None,
     start_window: str,
+    logger: FilteringBoundLogger | None = None,
 ) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
     """Yield one parent's child rows, page by page, with the window bound that follows each page."""
     fan_out = endpoint_config.fan_out
@@ -577,7 +592,9 @@ def _iter_child_pages(
 
     while True:
         payload = _execute_query(sess, url, endpoint_config.query, variables)
-        extracted = _extract_rows(payload, endpoint_config)
+        extracted = _extract_rows(
+            payload, endpoint_config, logger, skip_context=f"parent {parent.get('repositoryName') or parent}"
+        )
         if extracted is None:
             return
         _, rows = extracted
@@ -658,7 +675,7 @@ def _iter_fanout_rows(
         # Only the parent the saved state stopped inside resumes mid-window; the ones after it
         # start from their newest event.
         window = start_window if index == parents_done else ""
-        for page, next_window in _iter_child_pages(sess, url, endpoint_config, parent, watermark_epoch, window):
+        for page, next_window in _iter_child_pages(sess, url, endpoint_config, parent, watermark_epoch, window, logger):
             yield page
             # Save after yielding, so a crash re-reads the last page instead of skipping it.
             if next_window is not None:

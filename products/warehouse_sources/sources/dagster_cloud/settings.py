@@ -581,3 +581,9 @@ REPOSITORIES_PARENT_CONFIG = DagsterCloudEndpointConfig(
 )
 
 ASSET_CHECK_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["assets"], query=ASSET_CHECK_PARENTS_QUERY)
+
+# instigation_ticks fans out over instigation_states as its parent and resumes by parent index.
+# Letting that walk skip a repository the way the instigation_states table does would shrink its
+# parent list between runs, shifting the index-based resume and the shared incremental watermark
+# onto the wrong parent, so this config keeps the message-based skip off.
+INSTIGATION_STATE_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["instigation_states"], skip_message_substrings=())
