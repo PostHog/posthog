@@ -4,13 +4,13 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from products.messaging.backend.provider_imports.push_devices import ImportedPushDevice
+from products.messaging.backend.provider_imports.push_devices import ImportedPushDevice, PushOptOut
 from products.messaging.backend.services.braze_client import MAX_IDS_PER_REQUEST, BrazeClient
 from products.workflows.backend.facade.people_import import StagedContact
 
 EXTERNAL_ID_PROPERTY = "braze_external_id"
 BRAZE_ID_PROPERTY = "braze_id"
-_FIELDS = ("external_id", "braze_id", "push_subscribe", "push_tokens")
+_FIELDS = ("external_id", "braze_id", "email_subscribe", "push_subscribe", "push_tokens")
 # Kindle and web push go through services PostHog doesn't send to.
 _PLATFORMS = frozenset({"ios", "android"})
 # Braze names a device's app by the name in its dashboard. Only a name shaped like a bundle ID can match an Apple
@@ -44,14 +44,27 @@ def _devices(users: list[dict[str, Any]], id_field: str, distinct_ids: Mapping[s
         distinct_id = distinct_ids.get(str(user.get(id_field) or ""))
         if distinct_id is None:
             continue
-        opted_out = str(user.get("push_subscribe") or "").lower() == "unsubscribed"
+        opted_out = _push_opt_out(user)
         for token in user.get("push_tokens") or []:
             if device := _device(distinct_id, token, opted_out=opted_out):
                 devices.append(device)
     return devices
 
 
-def _device(distinct_id: str, token: Any, *, opted_out: bool) -> ImportedPushDevice | None:
+def _push_opt_out(user: Mapping[str, Any]) -> PushOptOut:
+    """Braze keeps one subscription state per channel: `opted_in`, `subscribed` or `unsubscribed`.
+
+    Someone unsubscribed from push gets no marketing push. Unsubscribed from email too, they get no marketing at all,
+    which matches the opt-out the contacts step gives their email.
+    """
+    if str(user.get("push_subscribe") or "").lower() != "unsubscribed":
+        return PushOptOut.NONE
+    if str(user.get("email_subscribe") or "").lower() == "unsubscribed":
+        return PushOptOut.ALL
+    return PushOptOut.PUSH
+
+
+def _device(distinct_id: str, token: Any, *, opted_out: PushOptOut) -> ImportedPushDevice | None:
     if not isinstance(token, dict) or str(token.get("platform") or "").lower() not in _PLATFORMS:
         return None
     value = token.get("token")

@@ -198,13 +198,19 @@ class TestBrazeContacts(ClickhouseTestMixin, _BrazeTestCase):
         Integration.objects.create(team=self.team, kind="apns", config={"bundle_id": "com.example.app"})
         Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
         _create_person(team=self.team, distinct_ids=["app-ada"], properties={"email": "ada@example.com"})
+        _create_person(team=self.team, distinct_ids=["app-pushoff"], properties={"email": "pushoff@example.com"})
         flush_persons_and_events()
         run = self._start([*CONTACT_RUN, "push_devices"])
         with self.captureOnCommitCallbacks(execute=True):
             for step in run.steps:
                 if step == "push_devices":
                     # Ingestion creates the new people before the run's workflow starts the next step.
-                    for distinct_id in ("grace@example.com", "left@example.com", "noid@example.com"):
+                    for distinct_id in (
+                        "grace@example.com",
+                        "left@example.com",
+                        "noid@example.com",
+                        "pushoff-new@example.com",
+                    ):
                         _create_person(team=self.team, distinct_ids=[distinct_id])
                     flush_persons_and_events()
                 runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -222,11 +228,22 @@ class TestBrazeContacts(ClickhouseTestMixin, _BrazeTestCase):
                 (device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN),
             },
             "noid@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-5"), FCM_TOKEN + "-5")},
+            # Unsubscribed from email and push, so opted out of all marketing, and their device still takes
+            # transactional push.
+            "left@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-3"), FCM_TOKEN + "-3")},
+            "app-pushoff": {(device_subscription_key("example-project", FCM_TOKEN + "-7"), FCM_TOKEN + "-7")},
         }
-        assert progress["counts"]["other_app"] == 1
-        assert progress["counts"]["disabled"] == 1
-        assert progress["counts"]["unsubscribed"] == 1
+        counts = progress["counts"]
+        assert (counts["other_app"], counts["disabled"], counts["push_off_email_id"]) == (1, 1, 1)
+        assert counts["marketing_opt_outs"] == 1
+        assert "unsubscribed" not in counts
         assert "com.other.app" in " ".join(progress["warnings"])
+        preferences = {
+            row.identifier: row.preferences for row in MessageRecipientPreference.objects.filter(team_id=self.team.id)
+        }
+        assert preferences["app-pushoff"] == {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"}
+        assert preferences["left@example.com"] == {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"}
+        assert "pushoff-new@example.com" not in preferences
 
 
 class TestBrazeTemplates(_BrazeTestCase):

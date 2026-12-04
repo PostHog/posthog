@@ -115,7 +115,20 @@ def example_workspace(users: int = 12) -> Workspace:
         user(4, "", external_id="no-email-user", push_tokens=[push_token(FCM_TOKEN + "-4", "android", "x")]),
         user(5, "noid@example.com", external_id=None, push_tokens=[push_token(FCM_TOKEN + "-5", "android", "x")]),
         user(6, "not-an-email"),
-        *(user(number) for number in range(7, users + 1)),
+        # Unsubscribed from push only. PostHog knows the first by an app ID, and the second only by their email.
+        user(
+            7,
+            "pushoff@example.com",
+            push_subscribe="unsubscribed",
+            push_tokens=[push_token(FCM_TOKEN + "-7", "android", "x")],
+        ),
+        user(
+            8,
+            "pushoff-new@example.com",
+            push_subscribe="unsubscribed",
+            push_tokens=[push_token(FCM_TOKEN + "-8", "android", "x")],
+        ),
+        *(user(number) for number in range(9, users + 1)),
     ]
     everyone = [person["braze_id"] for person in people]
     return Workspace(
