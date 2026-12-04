@@ -929,15 +929,20 @@ CACHES["aeo_prompt_suggestions"] = {
 }
 
 
+# Anonymous requests read the provisioning caches one small key at a time, so a stalled Redis must fail them in
+# about a second instead of holding a worker for the central client's blocking-read deadline.
+PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
+
+
 def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[str, dict[str, Any]]:
     # Provisioning reads these caches before authentication, so the serializer refuses classes. Other aliases on
-    # the same URL set shorter socket deadlines, so the factory keeps these on pools with their own deadlines.
+    # the same URL set other socket deadlines, so the factory keeps these on pools with their own deadlines.
     options = {
         **default.get("OPTIONS", {}),
         "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
         "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
-        "SOCKET_CONNECT_TIMEOUT": REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
-        "SOCKET_TIMEOUT": REDIS_SOCKET_TIMEOUT_SECONDS,
+        "SOCKET_CONNECT_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+        "SOCKET_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
     }
     return {
         # A partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging

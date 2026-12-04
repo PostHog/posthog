@@ -33,5 +33,5 @@ class TestDeadlineKeyedConnectionFactory(SimpleTestCase):
 
         self.assertEqual(
             (pool.connection_kwargs.get("socket_connect_timeout"), pool.connection_kwargs.get("socket_timeout")),
-            (settings.REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS, settings.REDIS_SOCKET_TIMEOUT_SECONDS),
+            (settings.PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS, settings.PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS),
         )
