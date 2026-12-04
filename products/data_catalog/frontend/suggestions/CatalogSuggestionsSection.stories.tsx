@@ -113,11 +113,7 @@ const meta: Meta<typeof DataCatalogScene> = {
     parameters: {
         pageUrl: urls.dataCatalog('suggestions'),
         mockDate: '2026-09-15T10:30:00Z',
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS],
         msw: { mocks: suggestionsMocks(MIXED_SUGGESTIONS, ACTIVE_STATUS) },
         testOptions: { snapshotBrowsers: [] },
     },

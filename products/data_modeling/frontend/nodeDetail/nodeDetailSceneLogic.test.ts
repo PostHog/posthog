@@ -3,8 +3,6 @@ import { combineUrl, router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { createElement } from 'react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 import { SQLEditorMode } from 'scenes/data-warehouse/editor/sqlEditorModes'
 import {
@@ -540,34 +538,14 @@ describe('nodeDetailSceneLogic', () => {
     // The delete runs from a shared component that also renders in the SQL editor, so the page the
     // deleted view owns is the one that has to leave — and only for its own view.
     it.each([
-        ['its own view', SAVED_QUERY_ID, '/project/997/models'],
+        ['its own view', SAVED_QUERY_ID, `/project/997${urls.dataCatalog('tables')}`],
         ['another view', 'saved-query-2', `/project/997${urls.nodeDetail(NODE_ID, 'query')}`],
-    ])('leaves for Models when %s is deleted', async (_name, deletedId, expectedPath) => {
+    ])('leaves for the data catalog tables when %s is deleted', async (_name, deletedId, expectedPath) => {
         await mountScene(urls.nodeDetail(NODE_ID))
 
         dataWarehouseViewsLogic.actions.deleteDataWarehouseSavedQuerySuccess([], deletedId)
 
-        expect(router.values.location.pathname).toEqual(expectedPath)
-    })
-
-    it('leads back to Data catalog tables instead of Models on the catalog restructure path', async () => {
-        featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
-            [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE]: true,
-        })
-        await mountScene(urls.nodeDetail(NODE_ID))
-
-        expect(logic.values.breadcrumbs.map(({ name, path }) => [name, path])).toEqual([
-            ['Data catalog', urls.dataCatalog()],
-            ['Tables & views', urls.dataCatalog('tables')],
-            ['orders', undefined],
-        ])
-
-        dataWarehouseViewsLogic.actions.deleteDataWarehouseSavedQuerySuccess([], SAVED_QUERY_ID)
-
-        expect(router.values.location.pathname + router.values.location.search).toEqual(
-            `/project/997${urls.dataCatalog('tables')}`
-        )
+        expect(router.values.location.pathname + router.values.location.search).toEqual(expectedPath)
     })
 
     // Reverting and cancelling materialization only announce themselves through this action. Without
