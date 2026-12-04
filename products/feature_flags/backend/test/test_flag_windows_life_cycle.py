@@ -1,6 +1,7 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from django.test import SimpleTestCase
 
@@ -30,6 +31,10 @@ def _flag(rollout: float, aggregation: int | None = None) -> FlagExposureConfig:
         bucketing_identifier=None,
         ensure_experience_continuity=False,
     )
+
+
+def _unreadable(filters: object) -> FlagExposureConfig:
+    return replace(_flag(25), filters=cast(Any, filters))
 
 
 def _history(
@@ -156,6 +161,22 @@ class TestPlanTick(SimpleTestCase):
                 current=_flag(50),
                 opened=[("b", "25%", "50%", "a")],
                 closed=[("a", CloseReason.SUPERSEDED, 3 * HOUR)],
+            ),
+            param(
+                "a_config_that_is_not_a_mapping_opens_no_window_and_closes_the_window_as_unreadable",
+                histories=[
+                    FlagHistory(
+                        flag_id=FLAG_ID,
+                        versions=(
+                            FlagVersion(since=None, config=_flag(25)),
+                            FlagVersion(
+                                since=EDITED_AT + HOUR, config=_unreadable(["not", "a", "config"]), activity_log_id="b"
+                            ),
+                        ),
+                    )
+                ],
+                windows=[_window("a", 10, 25)],
+                closed=[("a", CloseReason.UNREADABLE_CONFIG, HOUR)],
             ),
             param(
                 "a_change_without_an_entry_closes_the_window_without_a_successor",
