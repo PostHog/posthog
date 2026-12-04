@@ -214,8 +214,8 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             name: 'a refusal that clears shorter than the next backoff before the deadline',
             events: 1,
             chunkSize: 100,
-            retryBudgetMs: SHORT_BUDGET_MS,
-            refuses: (enqueue: number) => enqueue < 4,
+            retryBudgetMs: 2 * SHORT_BUDGET_MS,
+            refuses: (enqueue: number) => enqueue < 5,
         },
     ])('queues each run exactly once after $name', async ({ events, chunkSize, retryBudgetMs, refuses }) => {
         await insertEventFlow()
@@ -278,7 +278,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             name: 'the consumer is stopping',
             retryBudgetMs: LONG_BUDGET_MS,
             atRefusal: 2,
-            failure: { message: 'consumer stopping' },
+            failure: { code: UNDEFINED_TABLE },
             stop: (consumer: CdpEventsConsumer) => {
                 processor = undefined
                 return consumer.stop()
@@ -313,6 +313,26 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
 
         expect(batch.failure).toMatchObject(failure)
         expect(enqueuesSeen).toBe(atRefusal)
+    })
+
+    it('lets an enqueue still in flight when the consumer stops finish', async () => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS })
+        let stopping: Promise<void> | undefined
+        plan = {
+            refuses: () => {
+                processor = undefined
+                stopping ??= consumer.stop()
+                return false
+            },
+            lostCommitReplies: 0,
+        }
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+        await stopping
+
+        expect(batch.failure).toBeNull()
+        expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id))
     })
 
     it('stops retrying once another batch of the consumer has failed', async () => {

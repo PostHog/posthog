@@ -70,6 +70,7 @@ export class CdpEventsConsumer<
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
     private readonly retryFence = new AbortController()
+    private stopping = false
 
     constructor(
         config: TConfig,
@@ -227,7 +228,7 @@ export class CdpEventsConsumer<
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs,
             fence: this.retryFence.signal,
-            consumerFailed: () => this.kafkaConsumer.hasFailed(),
+            consumerEnding: () => this.stopping || this.kafkaConsumer.hasFailed(),
             onFailure: (error) => this.retryFence.abort(error),
         })
         if (!failure) {
@@ -456,7 +457,7 @@ export class CdpEventsConsumer<
 
     public override async stop(): Promise<void> {
         logger.info('💤', 'Stopping consumer...')
-        this.retryFence.abort(new Error('consumer stopping'))
+        this.stopping = true
         await this.kafkaConsumer.disconnect()
         logger.info('💤', 'Stopping job queues...')
         await this.stopQueueProducers()

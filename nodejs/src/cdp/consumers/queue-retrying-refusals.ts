@@ -15,7 +15,7 @@ export type RetryingEnqueue = {
     parallel: boolean
     budgetMs: number
     fence: AbortSignal
-    consumerFailed: () => boolean
+    consumerEnding: () => boolean
     onFailure: (error: unknown) => void
 }
 
@@ -47,7 +47,7 @@ export async function queueRetryingRefusals(
     const failOnFence = (): void => fail(options.fence.reason)
     options.fence.addEventListener('abort', failOnFence, { once: true })
 
-    const retriesStopped = (): boolean => failure !== null || options.fence.aborted || options.consumerFailed()
+    const retriesStopped = (): boolean => failure !== null || options.fence.aborted || options.consumerEnding()
     const timeLeft = (): number => deadline - performance.now()
 
     const queueChunk = async (c: (typeof chunks)[number]): Promise<void> => {
