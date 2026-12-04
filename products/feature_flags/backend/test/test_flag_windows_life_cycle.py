@@ -107,6 +107,14 @@ class TestPlanTick(SimpleTestCase):
                 closed=[("a", CloseReason.SUPERSEDED, HOUR)],
             ),
             param(
+                "an_edit_in_the_config_before_its_entry_supersedes_the_window_of_the_edit_before_it",
+                histories=[_history((None, 10, None), (timedelta(0), 25, "a"), (HOUR, 50, "b"))],
+                windows=[_window("a", 10, 50)],
+                known=frozenset({"a"}),
+                opened=[("b", "25%", "50%", "a")],
+                closed=[("a", CloseReason.SUPERSEDED, HOUR)],
+            ),
+            param(
                 "a_partial_revert_watches_what_is_left_of_the_edit",
                 histories=[_history((None, 50, None), (HOUR, 25, "b"))],
                 windows=[_window("a", 10, 50)],
