@@ -12,7 +12,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.contracts import PushSendStatus
 from products.messaging.backend.facade.transactional_push_log import (
@@ -115,7 +115,7 @@ class TransactionalPushLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return None
 
     def _workflow_access(self) -> WorkflowViewAccess:
-        return get_workflow_view_access(team_id=self.team_id, user_access_control=self.user_access_control)
+        return get_workflow_view_access(team_id=self.team_id, subject=Subject(user_id=self.user_access_control.user.pk))
 
     @validated_request(
         query_serializer=TransactionalPushLogListQuerySerializer,
