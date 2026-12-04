@@ -82,6 +82,8 @@ export type IngestionApiServerConfig = BaseServerConfig &
         | 'LOG_LEVEL'
         | 'PLUGIN_SERVER_MODE'
         | 'CLOUD_DEPLOYMENT'
+        | 'CREDENTIALS_SERVICE_URL'
+        | 'CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH'
         | 'ENCRYPTION_SALT_KEYS'
         | 'MMDB_FILE_LOCATION'
         | 'CAPTURE_INTERNAL_URL'

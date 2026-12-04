@@ -170,7 +170,7 @@ describe('integration source construction sites', () => {
     it.each([
         'server.ts',
         'servers/error-tracking-server.ts',
-        'servers/ingestion-api-server.ts',
+        'servers/analytics-ingestion.ts',
         'servers/ingestion-general-server.ts',
         'common/utils/db/hub.ts',
     ])('%s builds the source with the factory', (file) => {
