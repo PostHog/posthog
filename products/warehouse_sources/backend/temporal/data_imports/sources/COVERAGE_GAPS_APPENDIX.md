@@ -4521,10 +4521,10 @@ Diffed against: <https://docs.datahub.com/docs/generated/metamodel/entities/char
 - [x] `query` — SQL queries associated with datasets, the source of column-level lineage and usage (medium)
 - [x] `mlModel, mlModelGroup, mlFeature, mlFeatureTable, mlPrimaryKey, mlModelDeployment` — ML metadata entities, entirely absent while their analytics counterparts are synced (medium)
 - [x] `dataPlatformInstance` — lookup resolving the platform-instance URNs carried on datasets, charts and dashboards (medium)
-- [ ] `structuredProperty and businessAttribute` — lookup resolving custom structured property definitions applied across entities (medium)
-- [ ] `dataContract` — contract definitions and their assertion bindings per dataset (medium)
-- [ ] `application, service, api, semanticModel, metric` — newer catalog entity types not covered by the current set (low)
-- [ ] `notebook` — notebook assets and their dataset references (low)
+- [x] `structuredProperty and businessAttribute` — lookup resolving custom structured property definitions applied across entities (medium) — added as `structured_properties` and `business_attributes`
+- [x] `dataContract` — contract definitions and their assertion bindings per dataset (medium) — added as `data_contracts`
+- [x] `application, service, api, semanticModel, metric` — newer catalog entity types not covered by the current set (low) — added as `applications`, `services`, `apis`, `semantic_models` and `metrics`; `service`, `api`, `semanticModel` and `metric` need DataHub v1.7.0 or later
+- [x] `notebook` — notebook assets and their dataset references (low) — added as `notebooks`
 
 Note: The metamodel index lists 71 entity types; the source syncs 22. The run-event, profile, usage and operation tables read the OpenAPI v2 timeseries scroll (`/openapi/v2/timeseries/{entity}/{aspect}`) — the v3 entity scroll returns versioned aspects only. `schemaField` returns materialized field entities only; a dataset's full column list stays in its `schemaMetadata` aspect on `datasets`. I confirmed the dataset timeseries aspects (datasetProfile, datasetUsageStatistics, operation) exist on the dataset entity page. Excluded as config/plumbing: dataHubPolicy, dataHubRole, dataHubSecret, dataHubAccessToken, dataHubIngestionSource, inviteToken, globalSettings, dataHubView, form, post, dataHubUpgrade.
 
