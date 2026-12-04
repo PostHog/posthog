@@ -445,7 +445,7 @@ tools:
         description: >
             List the projects that the current project sends feature flags to, or the project it receives them from. A
             flag replicates only to projects that this list links, after the flag opts in with `replicate_to` in
-            `update-feature-flag`.
+            `feature-flag-set-replication`.
         feature_flag: feature-flag-replication
     feature-flag-replication-preview:
         operation: feature_flags_replication_preview_retrieve
@@ -453,9 +453,9 @@ tools:
         title: Preview flag replication to a project
         description: >
             Show what replicating a feature flag to a linked project writes there, next to the flag with the same key
-            that is there now. Use it before `update-feature-flag` with `replicate_to` and `take_over_existing_flags`,
-            and show the user what changes in that project: the release conditions, variants and payloads change, while
-            on/off and the rollout of each condition that matches stay.
+            that is there now. Use it before `feature-flag-set-replication` with `replicate_to` and
+            `take_over_existing_flags`, and show the user what changes in that project: the release conditions,
+            variants and payloads change, while on/off and the rollout of each condition that matches stay.
         param_overrides:
             id:
                 cast: string-int

@@ -1045,7 +1045,7 @@ export const FeatureFlagsPartialUpdateBody = () => zod.object({
         )
         .optional()
         .describe(
-            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part.'
+            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.'
         ),
     take_over_existing_flags: zod
         .boolean()

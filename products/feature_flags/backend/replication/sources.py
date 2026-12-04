@@ -151,20 +151,33 @@ def _definition(
 
 
 def _validate_source_edit(
-    flag: FeatureFlag, save: SourceSave, *, user: User, attached: list[FeatureFlagReplica], parts: Collection[str]
+    flag: FeatureFlag,
+    save: SourceSave,
+    *,
+    user: User,
+    attached: list[FeatureFlagReplica],
+    parts: Collection[str],
+    condition_ids: list[str],
 ) -> None:
     if save.key != flag.key:
         raise ValidationError({"key": "A flag that replicates to other projects can't be renamed."})
+    parts_before = {part for row in attached for part in row.replicated_parts}
+    before = _definition(flag.key, flag.name, flag.bucketing_identifier, flag.v1_filters(), parts_before)
+    after = _definition(save.key, save.name, save.bucketing_identifier, save.filters, parts)
+    # The sync matches each replica's rollouts by condition ID, so new IDs alone change the replicas.
+    if (
+        before == after
+        and save.is_remote_configuration == flag.is_remote_configuration
+        and condition_ids == flag.condition_ids
+    ):
+        return
+    # After the check above, so a source that got a blocker elsewhere, such as an experiment, can still change its
+    # own on/off and rollout.
     blockers = replication_blockers(save.filters, used_by_experiment=flag_used_by_experiment(flag))
     if blockers:
         raise ValidationError(
             {"filters": [f"{blocker} This flag replicates to other projects." for blocker in blockers]}
         )
-    parts_before = {part for row in attached for part in row.replicated_parts}
-    before = _definition(flag.key, flag.name, flag.bucketing_identifier, flag.v1_filters(), parts_before)
-    after = _definition(save.key, save.name, save.bucketing_identifier, save.filters, parts)
-    if before == after and save.is_remote_configuration == flag.is_remote_configuration:
-        return
     check_targets_writable(attached, user=user, reachable_project_ids=save.reachable_project_ids)
 
 
@@ -221,7 +234,9 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
     parts = (
         _ordered_parts(save.replicated_parts)
         if save.replicated_parts is not None
-        else stored_parts or _ordered_parts(ALL_REPLICATED_PARTS)
+        else stored_parts
+        if stored_parts is not None
+        else _ordered_parts(ALL_REPLICATED_PARTS)
     )
 
     added: dict[int, int | None] = {}
@@ -231,8 +246,10 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
         added = _validate_new_targets(
             flag, save, team=team, user=user, target_ids=save.replicate_to, existing_rows=existing_rows
         )
+    condition_ids: list[str] | None = None
     if flag is not None and attached and user is not None:
-        _validate_source_edit(flag, save, user=user, attached=attached, parts=parts)
+        condition_ids = _condition_ids(flag, save)
+        _validate_source_edit(flag, save, user=user, attached=attached, parts=parts, condition_ids=condition_ids)
 
     removed = (
         [row.pk for row in existing_rows if row.target_team_id not in set(save.replicate_to)]
@@ -244,7 +261,7 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
     return SourceSavePlan(
         added=added,
         removed=removed,
-        condition_ids=_condition_ids(flag, save),
+        condition_ids=condition_ids if condition_ids is not None else _condition_ids(flag, save),
         replicated_parts=parts if added or parts != stored_parts else None,
     )
 

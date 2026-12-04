@@ -16,15 +16,20 @@ from products.feature_flags.backend.replication.blockers import (
 )
 
 
+def can_access_project(team: Team, user: User) -> bool:
+    # The flag rules don't check project membership, so a member locked out of a private project passes them.
+    return authorization.check(resource=Resource.project(team.pk), action=Action.VIEW, subject=Subject(user_id=user.pk))
+
+
 def can_edit_flag(flag: FeatureFlag, *, team: Team, user: User) -> bool:
     # The sync runs outside a request, so the check names the user.
-    return authorization.check(
+    return can_access_project(team, user) and authorization.check(
         resource=resource_for_object(flag, team=team), action=Action.EDIT, subject=Subject(user_id=user.pk)
     )
 
 
 def can_create_flags(*, team: Team, user: User) -> bool:
-    return authorization.check(
+    return can_access_project(team, user) and authorization.check(
         resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team.pk),
         action=Action.CREATE,
         subject=Subject(user_id=user.pk),

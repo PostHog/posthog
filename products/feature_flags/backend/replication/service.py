@@ -9,6 +9,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from posthog.models import Team, User
 
+from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.replication_contracts import (
     ReplicaSource,
     ReplicationLink,
@@ -25,7 +26,12 @@ from products.feature_flags.backend.replication import (
     links as _links,
     sources as _sources,
 )
-from products.feature_flags.backend.replication.access import can_edit_flag, replica_blockers, v1_filters_or_none
+from products.feature_flags.backend.replication.access import (
+    can_access_project,
+    can_edit_flag,
+    replica_blockers,
+    v1_filters_or_none,
+)
 from products.feature_flags.backend.replication.blockers import CONFIG_VERSION_BLOCKER
 from products.feature_flags.backend.replication.conditions import new_condition_id
 from products.feature_flags.backend.replication.replica_data import replicated_flag_data
@@ -127,7 +133,7 @@ def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) 
     flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id)
     rows = _sources.apply_source_save(flag, plan, user=user)
     if rows:
-        enqueue_sync(flag_id, replica_ids=rows)
+        enqueue_sync(flag_id, acting_user_id=user.pk if user is not None else None, replica_ids=rows)
 
 
 def check_can_sync(team_id: int, flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
@@ -146,14 +152,21 @@ def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids
     )
 
 
-def replication_preview(flag_id: int, *, team_id: int, target: Team, user: User) -> ReplicationPreview:
+def _redact_payloads(filters: dict) -> dict:
+    payloads = filters.get("payloads")
+    return {**filters, "payloads": dict.fromkeys(payloads, REDACTED_PAYLOAD_VALUE)} if payloads else filters
+
+
+def replication_preview(
+    flag_id: int, *, team_id: int, target: Team, user: User, reveal_encrypted_payloads: bool
+) -> ReplicationPreview:
     """What replicating the flag to ``target`` writes there, next to the flag with the same key there now, if any."""
     flag = FeatureFlag.objects.get(pk=flag_id, team_id=team_id)
     if (
         not FeatureFlagReplicationLink.objects.unscoped()
         .filter(team_id=flag.team_id, target_team_id=target.pk)
         .exists()
-    ):
+    ) or not can_access_project(target, user):
         raise NotFound("That project doesn't receive flags from this project.")
     existing = FeatureFlag.objects.filter(team=target, key=flag.key).first()
     # The preview shows the flag in the target, so it needs the access that taking it over needs.
@@ -171,6 +184,13 @@ def replication_preview(flag_id: int, *, team_id: int, target: Team, user: User)
     data, _ = replicated_flag_data(
         source, existing if existing_filters is not None else None, parts=_sources.replicated_parts_of(flag)
     )
+    replicated_filters = data["filters"]
+    # replicated_flag_data decrypts payloads for the sync's write. The flag API shows them only to a personal API key.
+    if not reveal_encrypted_payloads and (
+        flag.has_encrypted_payloads or (existing is not None and existing.has_encrypted_payloads)
+    ):
+        replicated_filters = _redact_payloads(replicated_filters)
+        existing_filters = _redact_payloads(existing_filters) if existing_filters is not None else None
     return ReplicationPreview(
         project_id=target.pk,
         existing_flag=None
@@ -178,6 +198,6 @@ def replication_preview(flag_id: int, *, team_id: int, target: Team, user: User)
         else ReplicationPreviewFlag(
             id=existing.pk, name=existing.name, active=existing.active, filters=existing_filters or {}
         ),
-        replicated=ReplicationPreviewFlag(name=data["name"], filters=data["filters"]),
+        replicated=ReplicationPreviewFlag(name=data["name"], filters=replicated_filters),
         blockers=replica_blockers(existing) if existing is not None else [],
     )

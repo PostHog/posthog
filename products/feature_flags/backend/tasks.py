@@ -762,9 +762,10 @@ def sync_feature_flag_replicas(
     )
     if retry_ids:
         # Callers pass flag_id positionally, and a retry without args reuses the first call's args, so it goes in
-        # args here too.
+        # args here too. The first attempt stored the acting user on the rows, and a save during the backoff may
+        # have stored a newer one, so the retry leaves it as it is.
         raise self.retry(
             args=(flag_id,),
-            kwargs={"acting_user_id": acting_user_id, "replica_ids": retry_ids},
+            kwargs={"acting_user_id": None, "replica_ids": retry_ids},
             countdown=min(30 * 2**self.request.retries, 900),
         )
