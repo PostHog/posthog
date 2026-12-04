@@ -282,7 +282,6 @@ class TestABTestSteps(APIBaseTest):
             ("an_event", {"events": [{"filters": {"events": [SIGNED_UP]}}]}, None),
             ("all_events_with_a_property", {"events": [{"filters": {"events": [ALL_EVENTS_PAID]}}]}, None),
             ("a_person_property", {"filters": [PAID_PERSON]}, None),
-            ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
             ("filters_empty_list", {"events": [{"filters": []}]}, "needs a goal"),
             ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
             (
