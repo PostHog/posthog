@@ -426,12 +426,6 @@ class LazyTableSlot:
         self.index = index
         self.join_targets = join_targets
 
-    def __getstate__(self) -> tuple[LazyTableGroup, int, tuple[tuple[str, bool], ...]]:
-        return (self.group, self.index, self.join_targets)
-
-    def __setstate__(self, state: tuple[LazyTableGroup, int, tuple[tuple[str, bool], ...]]) -> None:
-        self.group, self.index, self.join_targets = state
-
     def load(self) -> "FieldOrTable":
         with _lazy_table_lock:
             return self.group.load()[self.index]
