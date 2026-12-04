@@ -272,8 +272,7 @@ strip_env=(
 
 # One include the sandbox cannot read makes every sandboxed git command fail, because
 # git reads all config first. Only then does sandboxed git get an empty global config.
-# The probes run from / outside any repo, where git reads only what it reads in every
-# directory, so git commands that work in the sandbox today are unchanged. The host
+# The probes run from /, so an includeIf for one repo does not trigger this. The host
 # probe uses the pinned git.
 sandbox_gitcfg=""
 if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
