@@ -111,6 +111,28 @@ describe('SQL table rendering', () => {
         }
     )
 
+    it('wraps cell text only while wrap text is on', () => {
+        const result: HogQLQueryResponse = {
+            columns: ['notes'],
+            types: [['notes', 'String']],
+            results: [['First line.']],
+        }
+        const node: VisualizationNode = { ...query, tableSettings: {} }
+        const { logic, props, sourceProps } = mountResult(node, result)
+        const { container } = render(
+            <BindLogic logic={dataNodeLogic} props={sourceProps}>
+                <BindLogic logic={dataVisualizationLogic} props={props}>
+                    <Table query={node} uniqueKey={props.key} context={{}} cachedResults={result} />
+                </BindLogic>
+            </BindLogic>
+        )
+        expect(container.querySelector('td .truncate')).toHaveTextContent('First line.')
+
+        act(() => logic.actions.setTextWrapped(true))
+        expect(container.querySelector('td .truncate')).toBeNull()
+        expect(container.querySelector('td .whitespace-pre-wrap')).toHaveTextContent('First line.')
+    })
+
     it.each([false, true])('renders harness names and custom icons, transpose=%s', async (transpose) => {
         const icon = 'data:image/png;base64,iVBORw0KGgo='
         useMocks({
