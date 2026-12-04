@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-12-03 10:05:11 UTC
+// Generated at: 2026-12-04 10:04:06 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -82,7 +82,6 @@ export type CanonicalProvider =
     | 'doubleword-mxfp4'
     | 'doubleword-nvfp4'
     | 'featherless'
-    | 'featherless-fp4'
     | 'featherless-fp8'
     | 'featherless-mxfp4'
     | 'fireworks'
@@ -124,8 +123,6 @@ export type CanonicalProvider =
     | 'io-net-nvfp4'
     | 'ionstream'
     | 'ionstream-fp8'
-    | 'krea-fp4'
-    | 'krea-fp8'
     | 'kt'
     | 'liquid'
     | 'makora'
@@ -145,8 +142,6 @@ export type CanonicalProvider =
     | 'modal-fp4'
     | 'modal-mxfp4'
     | 'modal-nvfp4'
-    | 'modelrun-bf16'
-    | 'modelrun-fp4'
     | 'moonshotai'
     | 'moonshotai-highspeed'
     | 'moonshotai-mxfp4'
@@ -161,7 +156,6 @@ export type CanonicalProvider =
     | 'nebius-bf16'
     | 'nebius-fp4'
     | 'nebius-fp8'
-    | 'nex-agi-fast'
     | 'nex-agi-mxfp4'
     | 'nextbit-fp4'
     | 'nextbit-fp8'
@@ -188,6 +182,7 @@ export type CanonicalProvider =
     | 'pareto-inference-nvfp4'
     | 'particle-ai-nvfp4'
     | 'particle-ai-us'
+    | 'particle-ai-us-fast'
     | 'particle-ai-us-flex'
     | 'pearl-research-fp4'
     | 'pearl-research-fp8'
@@ -197,6 +192,7 @@ export type CanonicalProvider =
     | 'primalabs'
     | 'primalabs-fp8'
     | 'primalabs-mxfp4'
+    | 'primalabs-nvfp4'
     | 'primeintellect'
     | 'primeintellect-bf16'
     | 'primeintellect-fast'
