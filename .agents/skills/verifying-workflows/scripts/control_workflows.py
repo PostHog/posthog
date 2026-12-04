@@ -575,7 +575,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     if not state.get("workflow_id"):
         raise ControlError("Not seeded: run `control seed` first.")
     require_own_stack(run_dir())
-    subject = args.subject or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
+    subject = (args.subject or "").strip() or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
     if any(sent["subject"] == subject for sent in state["sends"]):
         raise ControlError(f"send {subject!r} exists in this run: give each send a unique subject")
     team = state["team_id"]
@@ -826,6 +826,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             archived = status == 404 or (status == 200 and isinstance(body, dict) and body.get("status") == "archived")
             print(f"archive request: HTTP {status}, workflow {'archived' if archived else 'not archived'}")
             state["workflow_archived"] = archived
+            save_state(state)
             if not archived:
                 failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
     keep_running = own and bool(failures)
