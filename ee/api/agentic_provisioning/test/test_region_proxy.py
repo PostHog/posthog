@@ -25,7 +25,7 @@ from ee.api.agentic_provisioning.test.base import (
     UnreachableCache,
     planted_redis_value,
 )
-from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
+from ee.api.agentic_provisioning.throttling import RegionProxyThrottle, process_forwarding_budget
 
 factory = APIRequestFactory()
 
@@ -70,6 +70,11 @@ class TestShouldProxyTokenLookup(SimpleTestCase):
     def test_proxies_when_auth_code_not_in_cache(self):
         request = _make_drf_request({"grant_type": "authorization_code", "code": "unknown_code"})
         assert _should_proxy_token_lookup(request, "US") is True
+
+    def test_proxies_when_the_auth_code_cache_is_unreachable(self):
+        request = _make_drf_request({"grant_type": "authorization_code", "code": "unknown_code"})
+        with patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()):
+            assert _should_proxy_token_lookup(request, "US") is True
 
     def test_skips_when_auth_code_in_cache(self):
         cache.set(f"{AUTH_CODE_CACHE_PREFIX}known_code", {"user_id": 1}, timeout=300)
@@ -320,6 +325,30 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
     def setUp(self):
         super().setUp()
         cache.clear()
+        process_forwarding_budget().clear()
+
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch.object(RegionProxyThrottle, "rate", "2/minute")
+    @patch.object(RegionProxyThrottle, "outage_rate", "1/minute")
+    @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
+    def test_redis_outage_still_forwards_codes_under_the_cap(self, mock_proxy):
+        mock_proxy.return_value = JsonResponse({"access_token": "pha_from_the_other_region"})
+        exchange = {"grant_type": "authorization_code", "code": "code_minted_in_the_other_region"}
+
+        with (
+            patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()),
+            patch.object(RegionProxyThrottle, "cache", UnreachableCache()),
+        ):
+            forwarded = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.1")
+            mock_proxy.reset_mock()
+            capped = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.2")
+            capped_reached_the_other_region = mock_proxy.called
+            other_caller = self._post_api("/api/agentic/oauth/token", data=exchange, REMOTE_ADDR="203.0.113.7")
+
+        assert forwarded.json()["access_token"] == "pha_from_the_other_region"
+        assert capped.status_code == 429
+        assert not capped_reached_the_other_region
+        assert other_caller.json()["access_token"] == "pha_from_the_other_region"
 
     @parameterized.expand(
         [
@@ -339,16 +368,18 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
     def test_forwarding_is_capped_per_ip(self, _name, url, data, envelope_key, mock_proxy):
         mock_proxy.return_value = JsonResponse({"status": "ok"})
 
-        def call():
+        def call(forwarded_for: str):
             if data is None:
-                return self._get_with_bearer(url, token="unknown_token_from_the_other_region")
-            return self._post_api(url, data=data)
+                return self._get_with_bearer(
+                    url, token="unknown_token_from_the_other_region", HTTP_X_FORWARDED_FOR=forwarded_for
+                )
+            return self._post_api(url, data=data, HTTP_X_FORWARDED_FOR=forwarded_for)
 
-        assert call().status_code == 200
+        assert call("198.51.100.1").status_code == 200
         assert mock_proxy.called
 
         mock_proxy.reset_mock()
-        rejected = call()
+        rejected = call("198.51.100.2")
 
         assert not mock_proxy.called, "over-budget requests must not reach the other region"
         assert rejected.status_code == 429

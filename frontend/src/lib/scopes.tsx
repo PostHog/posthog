@@ -226,6 +226,8 @@ export const PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION = [
     'session_recording:read',
     'hog_flow:read',
     'hog_flow:write',
+    'messaging:read',
+    'messaging:write',
     'messaging_preference:write',
     'transactional_email:read',
     'transactional_email:write',
@@ -354,6 +356,7 @@ export const PROJECT_SECRET_API_KEY_SCOPE_PRESETS: ProjectSecretAPIKeyScopePrese
     { value: 'llm_gateway', label: 'AI gateway access', scopes: ['llm_gateway:read'] },
     { value: 'recipient_preferences', label: 'Set recipient preferences', scopes: ['messaging_preference:write'] },
     { value: 'transactional_email', label: 'Send transactional email', scopes: ['transactional_email:write'] },
+    { value: 'push_notifications', label: 'Send push notifications', scopes: ['messaging:write'] },
 ]
 
 // The product areas that the scope pickers use to group objects, in display order. Each scope object

@@ -16,9 +16,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.contrib.auth import login as auth_login
 from django.http import HttpResponseBase, HttpResponseRedirect
 from django.utils.http import urlencode
+from django.views.decorators.http import require_GET
 
 import structlog
 
@@ -26,6 +26,7 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
+from posthog.models.oauth import has_live_oauth_connection, login_with_live_oauth_connection
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -107,6 +108,7 @@ def _redirect_path(team_id: int | None, path: str | None) -> str:
     return "/"
 
 
+@require_GET
 def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     token = request.GET.get("token", "")
     if not token:
@@ -164,6 +166,11 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         logger.warning("stripe_provisioning.login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
 
+    if not has_live_oauth_connection(user, link_data.get("application_id"), link_data.get("token_family")):
+        _capture("application_disconnected", user_id=user_id)
+        logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
+
     if account_refused(request, user, call_site="stripe_deep_link", impersonated=False):
         _capture("access_blocked", user_id=user_id)
         return HttpResponseRedirect(ACCOUNT_BLOCKED_LOGIN_URL)
@@ -174,7 +181,12 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     if refusal is not None:
         return refusal
 
-    auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    if not login_with_live_oauth_connection(
+        request, user, link_data.get("application_id"), link_data.get("token_family")
+    ):
+        _capture("application_disconnected", user_id=user_id)
+        logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     _capture("success", user_id=user_id, team_id=team_id, purpose=purpose)
     logger.info("stripe_provisioning.login.success", user_id=user_id, team_id=team_id, purpose=purpose)

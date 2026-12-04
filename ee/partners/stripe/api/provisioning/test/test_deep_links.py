@@ -4,9 +4,11 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models.oauth import OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
@@ -19,16 +21,103 @@ LOGIN_URL = f"{BASE_PATH}/login"
 
 class TestDeepLinks(StripeProvisioningTestBase):
     def _cache_deep_link_token(self, token: str) -> None:
+        self._get_bearer_token()
+        connection = OAuthRefreshToken.objects.get(user=self.user, application=self.stripe_app, revoked__isnull=True)
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id},
+            {
+                "application_id": str(self.stripe_app.id),
+                "token_family": str(connection.token_family),
+                "user_id": self.user.id,
+                "team_id": self.team.id,
+            },
             timeout=600,
         )
+
+    def test_bearer_without_a_live_connection_mints_no_link(self):
+        token = self._get_bearer_token()
+        OAuthRefreshToken.objects.filter(user=self.user, application=self.stripe_app).update(revoked=timezone.now())
+        res = self._post_signed_with_bearer(DEEP_LINKS_URL, data={"purpose": "dashboard"}, token=token)
+        assert res.status_code == 401
+
+    @parameterized.expand([("reconnect", False), ("refresh", True)])
+    def test_link_logs_in_only_while_the_connection_that_minted_it_lives(self, change: str, logs_in: bool) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        tokens = self._request_bearer_token().json()
+        minted = self._post_signed_with_bearer(
+            DEEP_LINKS_URL, data={"purpose": "dashboard"}, token=tokens["access_token"]
+        )
+        link_token = parse_qs(urlparse(minted.json()["url"]).query)["token"][0]
+        if change == "reconnect":
+            revoke_oauth_session(
+                access_token=live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+            )
+            self._get_bearer_token()
+        else:
+            refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+            res = self._post_signed(
+                f"{BASE_PATH}/oauth/token", refresh, content_type="application/x-www-form-urlencoded"
+            )
+            assert res.status_code == 200
+        self.client.logout()
+
+        res = self.client.get(f"{LOGIN_URL}?token={link_token}")
+
+        assert res["Location"] == (f"/project/{self.team.id}" if logs_in else "/?error=expired_or_invalid_token")
+        assert ("_auth_user_id" in self.client.session) is logs_in
 
     def test_malformed_token_is_rejected_without_a_cache_read(self):
         with patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()):
             res = self.client.get(f"{LOGIN_URL}?token={'a' * 129}")
         assert res["Location"] == "/?error=expired_or_invalid_token"
+
+    @parameterized.expand(
+        [("without_slash", LOGIN_URL), ("with_slash", f"{LOGIN_URL}/"), ("extra_slashes", f"{BASE_PATH}//login//")]
+    )
+    def test_login_link_spends_the_token(self, _name: str, login_url: str) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_login_token")
+        res = self.client.get(f"{login_url}?token=stripe_login_token")
+        assert res.status_code == 302
+        assert res["Location"].startswith(f"/project/{self.team.id}")
+        assert cache.get(f"{DEEP_LINK_CACHE_PREFIX}stripe_login_token") is None
+
+    @parameterized.expand([("HEAD",), ("OPTIONS",)])
+    def test_request_that_is_not_a_get_leaves_the_link_unspent(self, method: str) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_prefetched_token")
+        self.client.generic(method, f"{LOGIN_URL}/?token=stripe_prefetched_token")
+        res = self.client.get(f"{LOGIN_URL}?token=stripe_prefetched_token")
+        assert res["Location"] == f"/project/{self.team.id}"
+
+    def test_link_from_a_disconnected_app_is_refused(self):
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_disconnected_token")
+        revoke_oauth_session(
+            access_token=live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+        )
+        res = self.client.get(f"{LOGIN_URL}?token=stripe_disconnected_token")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
+
+    def test_disconnect_after_the_link_checks_still_stops_the_login(self):
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_racing_disconnect_token")
+
+        def disconnect_the_app(*_args: object, **_kwargs: object) -> bool:
+            app_token = live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+            revoke_oauth_session(access_token=app_token)
+            return False
+
+        with patch("ee.partners.stripe.api.provisioning.login.account_refused", side_effect=disconnect_the_app):
+            res = self.client.get(f"{LOGIN_URL}?token=stripe_racing_disconnect_token")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
 
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (

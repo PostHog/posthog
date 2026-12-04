@@ -14,14 +14,13 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import (
-    MAX_BOARD_SPEC_BYTES,
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
     BoardReadOnly,
-    BoardSpecInvalid,
     BoardSummary,
     BoardUidTaken,
     BoardVersionConflict,

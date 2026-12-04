@@ -36,10 +36,7 @@ export async function fillInstallContext(run: SetupRun): Promise<void> {
 
 async function productReads(run: SetupRun): Promise<Product[]> {
     const products = await run.productsContext()
-    return products.filter(
-        (product) =>
-            product.chosen && product.id !== 'product-analytics' && product.command.startsWith('hog skills read ')
-    )
+    return products.filter((product) => product.chosen && product.id !== 'product-analytics')
 }
 
 function productNote(picked: readonly Product[]): string {
@@ -47,7 +44,7 @@ function productNote(picked: readonly Product[]): string {
         return ''
     }
     const skills = picked.map((product) => `${product.label} with \`${product.command}\``).join(', ')
-    return ` The user picked more products. Once PostHog is installed, read the skill for each one in full and set the product up in the app and in PostHog as it describes: ${skills}.`
+    return ` The user picked more products. Once PostHog is installed, read the skill for each one in full, or the skill its search finds, and set the product up in the app and in PostHog as it describes: ${skills}.`
 }
 
 // `hog skills read` records the reads. Both files count only when read whole.

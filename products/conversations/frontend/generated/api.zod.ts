@@ -299,6 +299,9 @@ export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
     })
     .describe('Fields accepted when updating a ticket.')
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
 
 export const conversationsTicketsPartialUpdateBodyTagsModeDefault = `set`
@@ -432,6 +435,100 @@ export const ConversationsTicketsAiHumanOutcomeCreateBody = /* @__PURE__ */ zod
  */
 export const ConversationsTicketsAttachmentsCreateBody = /* @__PURE__ */ zod.object({
     file: zod.instanceof(File).describe('File to attach. Must be under 20 MiB.'),
+})
+
+/**
+ * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ *
+ * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
+ */
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneTitleMax = 500
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneBodyMax = 20000
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneDescriptionMax = 20000
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneRepositoryMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneTeamIdMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectKeyMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneKeyMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyTitleMax = 500
+
+export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ zod.object({
+    integration_id: zod.number().describe("ID of the project's GitHub, GitLab, Linear or Jira integration to use."),
+    new_issue: zod
+        .object({
+            title: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneTitleMax)
+                .describe('Title (Jira: summary) of the new issue.'),
+            body: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneBodyMax)
+                .optional()
+                .describe('GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.'),
+            description: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneDescriptionMax)
+                .optional()
+                .describe(
+                    'Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.'
+                ),
+            repository: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneRepositoryMax)
+                .optional()
+                .describe('GitHub only: the repository name to create the issue in, without the owner.'),
+            team_id: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneTeamIdMax)
+                .optional()
+                .describe('Linear only: the ID of the Linear team.'),
+            project_key: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectKeyMax)
+                .optional()
+                .describe('Jira only: the key of the Jira project.'),
+        })
+        .optional()
+        .describe('Create a new issue with these fields. Send either new_issue or existing_issue, not both.'),
+    existing_issue: zod
+        .object({
+            repository: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax)
+                .optional()
+                .describe('GitHub only: the repository name, without the owner.'),
+            number: zod.number().min(1).optional().describe('GitHub only: the issue number.'),
+            issue_id: zod.number().min(1).optional().describe("GitLab only: the issue's number in the project (iid)."),
+            id: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax)
+                .optional()
+                .describe("Linear only: the issue identifier, such as 'ENG-42'."),
+            key: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneKeyMax)
+                .optional()
+                .describe("Jira only: the issue key, such as 'PROJ-7'."),
+        })
+        .optional()
+        .describe(
+            'Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both.'
+        ),
+    title: zod
+        .string()
+        .max(conversationsTicketsExternalReferencesCreateBodyTitleMax)
+        .optional()
+        .describe('With existing_issue: the issue title to show on the ticket.'),
 })
 
 /**

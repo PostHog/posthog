@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import math
+import uuid
 import base64
 import hashlib
 import secrets
@@ -35,7 +36,7 @@ from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -252,6 +253,7 @@ class AccountRequestsView(StripeProvisioningAPIView):
                 handle_existing_user(
                     request_id,
                     existing_user,
+                    email,
                     scopes,
                     partner_account_id,
                     region,
@@ -420,6 +422,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -560,6 +563,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(
@@ -1029,11 +1033,18 @@ class DeepLinksView(StripeResourceAPIView):
         region = get_instance_region() or "US"
         host = region_to_host(region)
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise SpecError("invalid_token", "This access token no longer belongs to a live connection.", status=401)
+
         token = secrets.token_urlsafe(32)
         provisioning_cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

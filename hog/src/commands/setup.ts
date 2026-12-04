@@ -59,12 +59,29 @@ function joinBlocks(blocks: readonly (readonly string[])[]): string[] {
 }
 
 function contextLines(out: Output, result: SetupResult): string[][] {
-    const { token, apiHost, events, products = [], skills = [], agentsMd = [], mcp } = result.context
+    const {
+        token,
+        apiHost,
+        events,
+        products = [],
+        skills = [],
+        sources = [],
+        sourcesIndexUrl,
+        agentsMd = [],
+        mcp,
+    } = result.context
     const finished = result.status === 'connected' && products.length > 0
 
     return [
         token && apiHost ? [`Project token: ${escapeControls(token)}`, `Host for the SDK: ${apiHost}`] : [],
-        events?.count != null && events.count > 0 ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
+        events?.status === 'found' ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
+        finished && sources.length > 0
+            ? [
+                  out.style('Tools in this app whose data PostHog can import. Open a link to connect one:', 'bold'),
+                  ...(sourcesIndexUrl ? [`  All of them: ${escapeControls(sourcesIndexUrl)}`] : []),
+                  ...sources.map(({ label, url }) => `  ${label}: ${escapeControls(url)}`),
+              ]
+            : [],
         finished
             ? [
                   out.style('What else PostHog can do:', 'bold'),
@@ -126,7 +143,7 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
     const warnings = [
         ...(result.status === 'connected' && !context.loggedIn ? ['Not logged in'] : []),
         ...context.warnings.map(escapeControls),
-        ...(context.events?.count === 0 ? [`No events since ${context.events.since}`] : []),
+        ...(context.events?.status === 'none' ? [`No events since ${context.events.since}`] : []),
     ]
     const notes = joinBlocks([...contextLines(out, result), nextBlock(out, result)])
 

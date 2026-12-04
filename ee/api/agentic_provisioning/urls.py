@@ -61,5 +61,5 @@ urlpatterns = [
     path("api/agentic/authorize/pending/", views.AuthorizePendingView.as_view(), name="agentic_authorize_pending"),
     path("api/agentic/authorize/confirm/", views.AuthorizeConfirmView.as_view(), name="agentic_authorize_confirm"),
     # APPEND_SLASH is off, so a link that gains a trailing slash would otherwise render the app with the token unspent.
-    re_path(r"^agentic/login/?$", views.agentic_login, name="agentic_login"),
+    re_path(r"^agentic/+login/*$", views.agentic_login, name="agentic_login"),
 ]

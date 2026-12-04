@@ -431,6 +431,7 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "stripe_login": f"/api/partners/stripe/login?team_id=2&token={RESET_TOKEN}",
                 "encoded_login": f"/agentic/login?to%6Ben={RESET_TOKEN}%2Dx#{RESET_TOKEN}",
                 "quoted_login": f"/agentic/login?utm=it's&token={RESET_TOKEN}",
+                "slashed_login": f"/api/partners//stripe//login//?token={RESET_TOKEN}",
                 "kept": 1,
             },
         }
@@ -451,6 +452,7 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "stripe_login": "/api/partners/stripe/login?:query",
                 "encoded_login": "/agentic/login?:query",
                 "quoted_login": "/agentic/login?:query",
+                "slashed_login": "/api/partners//stripe//login//?:query",
                 "kept": 1,
             },
         )

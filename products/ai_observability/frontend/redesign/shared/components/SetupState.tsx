@@ -44,33 +44,29 @@ export function SetupState({
     example,
 }: SetupStateProps): JSX.Element {
     return (
-        <div className="flex flex-col gap-2">
-            {/* The example and the card share one grid cell, so the section grows to whichever is taller. */}
-            <div className="grid">
-                <div
-                    aria-hidden="true"
-                    className="pointer-events-none col-start-1 row-start-1 min-h-40 select-none overflow-hidden opacity-40"
-                    {...INERT}
-                >
-                    {example}
-                </div>
-                <div className="relative col-start-1 row-start-1 flex items-center justify-center p-2">
-                    <div className="flex max-w-96 flex-col items-center gap-2 rounded border bg-surface-primary p-4 text-center">
-                        <h4 className="m-0 text-base font-semibold">{title}</h4>
-                        <div className="text-sm text-secondary">{description}</div>
-                        {primaryAction || secondaryAction ? (
-                            <div className="flex flex-wrap justify-center gap-2">
-                                {primaryAction ? <ActionButton action={primaryAction} type="primary" /> : null}
-                                {secondaryAction ? <ActionButton action={secondaryAction} type="tertiary" /> : null}
-                            </div>
-                        ) : null}
-                    </div>
-                </div>
+        // The example and the card share one grid cell, so the section grows to whichever is taller.
+        <div className="grid">
+            <div
+                aria-hidden="true"
+                className="pointer-events-none col-start-1 row-start-1 min-h-40 select-none overflow-hidden opacity-40"
+                {...INERT}
+            >
+                {example}
             </div>
-            <div className="flex justify-end">
-                <LemonTag type="muted" size="small">
-                    Example data
-                </LemonTag>
+            <div className="relative col-start-1 row-start-1 flex items-center justify-center p-2">
+                <div className="flex max-w-96 flex-col items-center gap-2 rounded border bg-surface-primary p-4 text-center">
+                    <LemonTag type="muted" size="small">
+                        Example data
+                    </LemonTag>
+                    <h4 className="m-0 text-base font-semibold">{title}</h4>
+                    <div className="text-sm text-secondary">{description}</div>
+                    {primaryAction || secondaryAction ? (
+                        <div className="flex flex-wrap justify-center gap-2">
+                            {primaryAction ? <ActionButton action={primaryAction} type="primary" /> : null}
+                            {secondaryAction ? <ActionButton action={secondaryAction} type="tertiary" /> : null}
+                        </div>
+                    ) : null}
+                </div>
             </div>
         </div>
     )

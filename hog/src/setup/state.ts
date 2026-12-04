@@ -22,6 +22,7 @@ export const STEP_IDS = [
     'install',
     'review',
     'verify',
+    'sources',
     'products',
     'mcp',
     'connected',

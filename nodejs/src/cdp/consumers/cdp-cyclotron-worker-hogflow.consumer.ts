@@ -1,5 +1,10 @@
 import { HogFlow } from '~/cdp/schema/hogflow'
 import {
+    cancelInactiveHogFlowResult,
+    frequencyCapHoldLines,
+    unreadableStateResult,
+} from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
+import {
     HogFlowPersonLookup,
     hogFlowPersonLookup,
     loadHogFlowPerson,
@@ -11,31 +16,11 @@ import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
-import { FrequencyCapLine } from '../services/messaging/recipient-preferences.service'
-import {
-    CyclotronJobInvocation,
-    CyclotronJobInvocationHogFlow,
-    CyclotronJobInvocationResult,
-    HogFlowInvocationContext,
-} from '../types'
+import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
-import { createCanceledInvocationResult, createInvocationResult } from '../utils/invocation-utils'
+import { createCanceledInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
-
-// Read before the run executes, which replaces the current action state in place.
-export function frequencyCapHoldLines(
-    invocations: CyclotronJobInvocation[]
-): Map<string, { teamId: number; line: FrequencyCapLine }> {
-    const lines = new Map<string, { teamId: number; line: FrequencyCapLine }>()
-    for (const item of invocations) {
-        const line = (item.state as HogFlowInvocationContext | undefined)?.currentAction?.frequencyCapHoldLine
-        if (line) {
-            lines.set(item.id, { teamId: item.teamId, line })
-        }
-    }
-    return lines
-}
 
 type LoadHogFlowsResult = {
     loadedInvocations: CyclotronJobInvocationHogFlow[]
@@ -57,27 +42,8 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const executed = await Promise.all(loadedInvocations.map((item) => this.hogFlowExecutor.execute(item)))
         const results = [...canceledResults, ...executed]
-        await this.releaseLeftFrequencyCapHolds(heldLines, results)
-        results.forEach(countPendingTrigger)
+        await this.hogFlowInvocationRunner.finalizeResults(heldLines, results)
         return results
-    }
-
-    protected async releaseLeftFrequencyCapHolds(
-        heldLines: Map<string, { teamId: number; line: FrequencyCapLine }>,
-        results: CyclotronJobInvocationResult[]
-    ): Promise<void> {
-        const resultsById = new Map(results.map((result) => [result.invocation.id, result]))
-        await Promise.all(
-            [...heldLines].map(async ([id, { teamId, line }]) => {
-                const result = resultsById.get(id)
-                const lineNow = (result?.invocation.state as HogFlowInvocationContext | undefined)?.currentAction
-                    ?.frequencyCapHoldLine
-                // A run dropped while loading has no result and leaves its step too.
-                if (!result || result.finished || lineNow?.member !== line.member || lineNow.key !== line.key) {
-                    await this.recipientPreferencesService.releaseFrequencyCapHold(teamId, line)
-                }
-            })
-        )
     }
 
     protected async hogFlowsFor(invocations: CyclotronJobInvocation[]): Promise<Record<HogFlow['id'], HogFlow | null>> {
@@ -111,21 +77,12 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
 
                 // The plaintext fields of an unreadable sealed state are enough to end the run as failed through the
                 // result pipeline, which closes its lifecycle row and its email status.
-                if (item.stateUnreadable) {
-                    logger.error('⚠️', 'Hog flow invocation has no readable state', { id: item.id })
-                    const hogFlow = hogFlows[item.functionId] ?? ({ id: item.functionId } as HogFlow)
-                    canceledResults.push(
-                        createInvocationResult<CyclotronJobInvocationHogFlow>(
-                            // Marked sensitive so its snapshot, which lacks the sealed fields, is never re-run.
-                            {
-                                ...item,
-                                state: { ...item.state, sensitive: true },
-                                hogFlow,
-                            } as CyclotronJobInvocationHogFlow,
-                            {},
-                            { error: 'The run state could not be decrypted' }
-                        )
-                    )
+                const unreadableResult = unreadableStateResult(
+                    item,
+                    hogFlows[item.functionId] ?? ({ id: item.functionId } as HogFlow)
+                )
+                if (unreadableResult) {
+                    canceledResults.push(unreadableResult)
                     return
                 }
 
@@ -145,16 +102,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 // A run waking while its workflow is disabled/archived is canceled rather
                 // than executed. Runs that wake while the workflow is active proceed
                 // normally, so re-enabling before a parked run's wake time releases it.
-                if (hogFlow.status !== 'active') {
-                    logger.info('⏭️', 'Cancelling hog flow invocation - workflow is no longer active', {
-                        id: item.functionId,
-                        status: hogFlow.status,
-                    })
-
-                    canceledResults.push(
-                        createCanceledInvocationResult(item, 'Run canceled: the workflow is no longer active', hogFlow)
-                    )
-
+                const inactiveResult = cancelInactiveHogFlowResult(item, hogFlow)
+                if (inactiveResult) {
+                    canceledResults.push(inactiveResult)
                     return
                 }
 
@@ -247,25 +197,4 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }
     }
-}
-
-// The transactional email API and the intake consumer queue runs that skip the trigger pipeline, so the worker counts
-// them as triggered when it first runs them.
-// The flag is cleared on the state that the job queue persists, so a throttled or rate-limited reschedule of the
-// same job does not count it again. A canceled run counts too, because the API accepted it.
-export function countPendingTrigger(result: CyclotronJobInvocationResult): void {
-    const state = result.invocation.state as CyclotronJobInvocationHogFlow['state'] | null | undefined
-    if (!state?.triggerMetricPending) {
-        return
-    }
-    delete state.triggerMetricPending
-    result.metrics.push({
-        team_id: result.invocation.teamId,
-        app_source_id: result.invocation.functionId,
-        metric_kind: 'other',
-        metric_name: 'triggered',
-        count: 1,
-        // A send can wait past the hour it was queued, and `conversion_by_start` files the run under that hour.
-        timestamp: result.invocation.queueCreatedAt,
-    })
 }

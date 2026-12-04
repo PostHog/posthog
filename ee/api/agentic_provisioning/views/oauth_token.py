@@ -7,6 +7,7 @@ shape on this endpoint).
 
 from __future__ import annotations
 
+import uuid
 import base64
 import hashlib
 from datetime import datetime, timedelta
@@ -294,6 +295,7 @@ class OAuthTokenView(ProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -453,6 +455,7 @@ class OAuthTokenView(ProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(

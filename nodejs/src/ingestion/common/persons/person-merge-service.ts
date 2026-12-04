@@ -1,12 +1,9 @@
-import { ConnectError } from '@connectrpc/connect'
+import { Code, ConnectError } from '@connectrpc/connect'
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
 import { isDistinctIdUnmergeable } from '~/common/persons/person-utils'
-import {
-    PersonClaimedByLifecycleOpError,
-    PersonTombstoneBlockedError,
-} from '~/common/persons/repositories/person-repository'
+import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
 import { timeoutGuard } from '~/common/utils/db/utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
@@ -86,15 +83,34 @@ export const mergeNotAppliedRetriesCounter = new Counter({
     labelNames: ['call', 'outcome'],
 })
 
-const NOT_APPLIED_FIRST_SLEEP_MS = 250
-const NOT_APPLIED_MAX_SLEEP_MS = 2_000
+export const mergeUnavailableRetriesCounter = new Counter({
+    name: 'person_merge_unavailable_retries_total',
+    help: 'Merges whose call failed with the leader unavailable through every bounded retry: recovered once a re-send answered, failed when a re-send failed another way, exhausted when the wait gave up and the merge settled as lost.',
+    labelNames: ['call', 'outcome'],
+})
+
+const RESEND_FIRST_SLEEP_MS = 250
+const RESEND_MAX_SLEEP_MS = 2_000
 
 /** One wait budget per batch: merges for one distinct id run serially, so per-event budgets would add up past the stall threshold. */
-const batchNotAppliedDeadlines = new WeakMap<PersonsStoreForBatch, number>()
+const batchResendDeadlines = new WeakMap<PersonsStoreForBatch, number>()
+
+type ResendOutcome<E extends Error> =
+    | { kind: 'recovered'; result: PersonMergeResult }
+    | { kind: 'failed'; error: unknown }
+    | { kind: 'exhausted'; last: E; waited: boolean }
+
+function isLeaderUnavailable(error: unknown): error is PersonMergeCallFailedError {
+    return (
+        error instanceof PersonMergeCallFailedError &&
+        error.failure instanceof ConnectError &&
+        error.failure.code === Code.Unavailable
+    )
+}
 
 /** Maps a thrown fold failure to the fallback counter's reason label. */
 function foldAbandonReason(error: unknown): MergeFoldAbortReason {
-    if (error instanceof PersonClaimedByLifecycleOpError || error instanceof PersonTombstoneBlockedError) {
+    if (error instanceof PersonClaimedByLifecycleOpError) {
         return 'conflict'
     }
     if ((error as { code?: string })?.code === '40P01') {
@@ -119,7 +135,7 @@ export class PersonMergeService {
      * stay here, because only this side knows its retries and policy.
      */
     private identityOwnsVerdictWarnings(): boolean {
-        return this.context.personStore.backend === 'personhog' && this.context.identityEmitsMergeWarnings
+        return this.context.identityEmitsMergeWarnings
     }
 
     async handleIdentifyOrAlias(): Promise<PersonMergeResult> {
@@ -197,10 +213,10 @@ export class PersonMergeService {
                 throw e
             }
             // PersonMergeCallFailedError falls through: bounded retries ran,
-            // so it takes the same give-up the Postgres path has always had.
+            // so the merge is given up.
             mergeFinalFailuresCounter
                 .labels({
-                    backend: this.context.personStore.backend,
+                    backend: 'personhog',
                     call: this.context.event.event,
                     error: e instanceof Error ? e.constructor.name : 'unknown',
                 })
@@ -231,7 +247,7 @@ export class PersonMergeService {
                 }).then(() => undefined)
                 return mergeSuccess(undefined, warningAck, true)
             } else if (e instanceof PersonMergeCallFailedError) {
-                // Bounded retries ran; give up as Postgres does, but warned.
+                // Bounded retries ran; give up with a warning.
                 logger.warn('🤔', 'merge call failed through every retry; given up with a warning', {
                     team_id: this.context.team.id,
                     distinctId: this.context.distinctId,
@@ -312,8 +328,8 @@ export class PersonMergeService {
             [{ distinctId: otherPersonDistinctId, eventUuid: this.context.event.uuid }],
             timestamp
         )
-        // The store owns the whole merge; retryable Postgres conflicts
-        // surface as throws and each re-entry runs against fresh state. A
+        // The store owns the whole merge; retryable conflicts surface as
+        // throws and each re-entry runs against fresh state. A
         // raw ConnectError is a deterministic refusal the store
         // deliberately unwrapped; retrying re-runs the same comparison.
         // Mapping inside the retry lets an unsettled verdict re-present the
@@ -331,9 +347,8 @@ export class PersonMergeService {
                 throw error
             }
             // Retries exhausted without a settled answer, or a creation race that
-            // outlasted them: dropped with the race warning, as Postgres drops a
-            // persistent conflict. The drop also counts on the claim-drop series,
-            // so the drop rate reads whole across both backends.
+            // outlasted them: dropped with the race warning. The drop also counts
+            // on the claim-drop series, so that series carries the whole drop rate.
             if (error instanceof PersonMergeUnsettledError) {
                 mergeUnsettledCounter.inc()
             }
@@ -361,74 +376,132 @@ export class PersonMergeService {
     private async mergeWithRetries(attempt: () => Promise<PersonMergeResult>): Promise<PersonMergeResult> {
         const bounded = (nonRetriable: (new (...args: any[]) => Error)[]): Promise<PersonMergeResult> =>
             promiseRetry(attempt, 'merge_distinct_ids', undefined, undefined, undefined, nonRetriable)
+        const resend = (): Promise<PersonMergeResult> =>
+            bounded([ConnectError, PersonMergeResponseMismatchError, PersonMergeNotAppliedError])
+        // A call that fails with no verdict ends the run at once. Otherwise each re-send would retry a
+        // leader that is still unavailable through the whole bounded run, and the backoff of the wait
+        // would not pace the calls.
+        const pacedResend = (): Promise<PersonMergeResult> =>
+            bounded([
+                ConnectError,
+                PersonMergeResponseMismatchError,
+                PersonMergeNotAppliedError,
+                PersonMergeCallFailedError,
+            ])
         try {
             return await bounded([ConnectError, PersonMergeResponseMismatchError])
         } catch (error) {
-            if (!(error instanceof PersonMergeNotAppliedError)) {
-                throw error
+            if (error instanceof PersonMergeNotAppliedError) {
+                // Each re-send is a full bounded run, so a verdict the accepted
+                // call answers keeps the retries it would have had without the wait.
+                return await this.waitOutNotApplied(resend, pacedResend, error)
             }
-            // Each re-send is a full bounded run, so a verdict the accepted
-            // call answers keeps the retries it would have had without the wait.
-            return await this.waitOutNotApplied(
-                () => bounded([ConnectError, PersonMergeResponseMismatchError, PersonMergeNotAppliedError]),
-                error
-            )
+            if (isLeaderUnavailable(error)) {
+                return await this.waitOutLeaderUnavailable(pacedResend, error)
+            }
+            throw error
         }
     }
 
     /** The wait is for capacity, not for a saga, so it cannot stack on a saga deadline. */
     private async waitOutNotApplied(
         attempt: () => Promise<PersonMergeResult>,
+        unavailableAttempt: () => Promise<PersonMergeResult>,
         refusal: PersonMergeNotAppliedError
     ): Promise<PersonMergeResult> {
         const call = this.context.event.event
-        const deadline = this.batchNotAppliedDeadline()
-        let sleepMs = NOT_APPLIED_FIRST_SLEEP_MS
-        let last = refusal
-        let waited = false
-        for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
-            waited = true
-            // Jittered so a fleet waiting out one burst does not re-herd the backend.
-            await sleep(Math.min(remaining, sleepMs * (0.5 + Math.random() * 0.5)))
-            sleepMs = Math.min(sleepMs * 2, NOT_APPLIED_MAX_SLEEP_MS)
-            try {
-                const result = await attempt()
-                mergeNotAppliedRetriesCounter.labels({ call, outcome: 'recovered' }).inc()
-                return result
-            } catch (error) {
-                if (!(error instanceof PersonMergeNotAppliedError)) {
-                    mergeNotAppliedRetriesCounter.labels({ call, outcome: 'accepted_failed' }).inc()
-                    throw error
-                }
-                last = error
+        const outcome = await this.resendUntilBatchDeadline(
+            attempt,
+            refusal,
+            (error): error is PersonMergeNotAppliedError => error instanceof PersonMergeNotAppliedError
+        )
+        if (outcome.kind === 'recovered') {
+            mergeNotAppliedRetriesCounter.labels({ call, outcome: 'recovered' }).inc()
+            return outcome.result
+        }
+        if (outcome.kind === 'failed') {
+            if (isLeaderUnavailable(outcome.error)) {
+                // The refusal cleared and the leader then went away. Both waits share the batch
+                // deadline, so this continues the same wait and adds no time to it.
+                return await this.waitOutLeaderUnavailable(unavailableAttempt, outcome.error, true)
             }
+            mergeNotAppliedRetriesCounter.labels({ call, outcome: 'accepted_failed' }).inc()
+            throw outcome.error
         }
         // A spent budget is re-entered by every pipeline step retry of the same
         // event, so counting those would report one escalation as five.
-        if (waited) {
+        if (outcome.waited) {
             mergeNotAppliedRetriesCounter.labels({ call, outcome: 'escalated' }).inc()
             logger.warn('🤔', 'merge refused before it ran through every re-send; escalated to the pipeline retry', {
                 team_id: this.context.team.id,
                 distinctId: this.context.distinctId,
                 event_name: call,
-                reason: last.reason,
+                reason: outcome.last.reason,
             })
         }
-        throw Object.assign(last, { isRetriable: true as const })
+        throw Object.assign(outcome.last, { isRetriable: true as const })
     }
 
-    private batchNotAppliedDeadline(): number {
+    private async waitOutLeaderUnavailable(
+        attempt: () => Promise<PersonMergeResult>,
+        failure: PersonMergeCallFailedError,
+        // A merge handed over from the refused wait has waited, even when no budget is left to wait here.
+        alreadyWaited = false
+    ): Promise<PersonMergeResult> {
+        const call = this.context.event.event
+        const outcome = await this.resendUntilBatchDeadline(attempt, failure, isLeaderUnavailable)
+        if (outcome.kind === 'recovered') {
+            mergeUnavailableRetriesCounter.labels({ call, outcome: 'recovered' }).inc()
+            return outcome.result
+        }
+        if (outcome.kind === 'failed') {
+            mergeUnavailableRetriesCounter.labels({ call, outcome: 'failed' }).inc()
+            throw outcome.error
+        }
+        if (outcome.waited || alreadyWaited) {
+            mergeUnavailableRetriesCounter.labels({ call, outcome: 'exhausted' }).inc()
+        }
+        throw outcome.last
+    }
+
+    private async resendUntilBatchDeadline<E extends Error>(
+        attempt: () => Promise<PersonMergeResult>,
+        first: E,
+        keepsWaiting: (error: unknown) => error is E
+    ): Promise<ResendOutcome<E>> {
+        const deadline = this.batchResendDeadline()
+        let sleepMs = RESEND_FIRST_SLEEP_MS
+        let last = first
+        let waited = false
+        for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
+            waited = true
+            // Jittered so a fleet waiting out one burst does not re-herd the backend.
+            await sleep(Math.min(remaining, sleepMs * (0.5 + Math.random() * 0.5)))
+            sleepMs = Math.min(sleepMs * 2, RESEND_MAX_SLEEP_MS)
+            try {
+                return { kind: 'recovered', result: await attempt() }
+            } catch (error) {
+                if (!keepsWaiting(error)) {
+                    return { kind: 'failed', error }
+                }
+                last = error
+            }
+        }
+        return { kind: 'exhausted', last, waited }
+    }
+
+    private batchResendDeadline(): number {
         const store = this.context.personStore
-        let deadline = batchNotAppliedDeadlines.get(store)
+        let deadline = batchResendDeadlines.get(store)
         if (deadline === undefined) {
-            deadline = Date.now() + this.context.mergeNotAppliedWaitMs
-            batchNotAppliedDeadlines.set(store, deadline)
+            deadline = Date.now() + this.context.mergeResendWaitMs
+            batchResendDeadlines.set(store, deadline)
         }
         return deadline
     }
 
     /**
-     * One request for either backend, single-source or folded. The event
+     * One request, single-source or folded. The event
      * uuid doubles as the op id: retries re-enter with the same id and
      * must not merge twice.
      */
@@ -448,8 +521,8 @@ export class PersonMergeService {
             allowIdentifiedSources: this.context.event.event === '$merge_dangerously',
             mergeMode: this.context.mergeMode,
             // Passed as the event stated it, pre-epoch values included:
-            // clamping here would rewrite the created_at Postgres records
-            // for a merge-born person.
+            // clamping here would rewrite the created_at recorded for a
+            // merge-born person.
             createdAtMs: timestamp.toMillis(),
         }
     }

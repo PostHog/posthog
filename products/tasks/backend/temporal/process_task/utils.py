@@ -27,6 +27,7 @@ from posthog.models.github_integration_base import (
     GitHubIntegrationError,
 )
 from posthog.models.integration import GitHubIntegration
+from posthog.models.oauth import OAuthAccessToken
 from posthog.models.user import User
 from posthog.models.user_integration import (
     NEEDS_REAUTHORIZATION_Q,
@@ -644,6 +645,12 @@ def include_personal_mcp_for_task(task: Task, state: dict[str, Any] | None) -> b
     return not task.internal
 
 
+def _token_may_run_write_tools(token: str) -> bool:
+    # Read from the minted token, not the requested scopes, so a workflow's or trial's scope ceiling binds the
+    # gateway credential too; `project:write` is the bar the member proxy applies, narrower than `has_write_scopes`.
+    return OAuthAccessToken.with_scope("project:write").filter(token=token).exists()
+
+
 def get_user_mcp_server_configs(
     token: str,
     team_id: int,
@@ -712,6 +719,7 @@ def get_user_mcp_server_configs(
         credential_owner_id=credential_owner_id,
         allowed_installation_ids=allowed_installation_ids,
         allowed_gateway_server_ids=allowed_gateway_server_ids,
+        may_run_write_tools=_token_may_run_write_tools(token),
     )
     api_base = get_sandbox_api_url().rstrip("/")
     consumer = _resolve_mcp_consumer(

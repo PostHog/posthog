@@ -7,11 +7,11 @@ import secrets
 from datetime import timedelta
 from typing import Any, cast
 
-from django.contrib.auth import login as auth_login
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
+from django.views.decorators.http import require_GET
 
 import structlog
 from rest_framework.request import Request
@@ -21,7 +21,12 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
-from posthog.models.oauth import OAuthAccessToken
+from posthog.models.oauth import (
+    OAuthAccessToken,
+    has_live_oauth_connection,
+    login_with_live_oauth_connection,
+    oauth_connection_family,
+)
 from posthog.models.oauth_provisioning import PartnerTier
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -104,12 +109,21 @@ class DeepLinksView(BearerResourceAPIView):
 
         host = current_region_host()
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise ProvisioningError(
+                "invalid_token", "This access token no longer belongs to a live connection.", status=401
+            )
+
         token = secrets.token_urlsafe(32)
         cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
         provisioning_cache.set(
             cache_key,
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,
@@ -136,6 +150,7 @@ class DeepLinksView(BearerResourceAPIView):
         )
 
 
+@require_GET
 def agentic_login(request: Any) -> HttpResponseBase:
     """GET /agentic/login — deep link login for agentic provisioning users."""
     token = request.GET.get("token", "")
@@ -197,6 +212,11 @@ def agentic_login(request: Any) -> HttpResponseBase:
         logger.warning("agentic_login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
 
+    if not has_live_oauth_connection(user, link_data.get("application_id"), link_data.get("token_family")):
+        capture_deep_link_event("application_disconnected", user_id=user_id)
+        logger.warning("agentic_login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
+
     if account_refused(request, user, call_site="agentic_deep_link", impersonated=False):
         capture_deep_link_event("access_blocked", user_id=user_id)
         return HttpResponseRedirect(ACCOUNT_BLOCKED_LOGIN_URL)
@@ -207,7 +227,12 @@ def agentic_login(request: Any) -> HttpResponseBase:
     if refusal is not None:
         return refusal
 
-    auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    if not login_with_live_oauth_connection(
+        request, user, link_data.get("application_id"), link_data.get("token_family")
+    ):
+        capture_deep_link_event("application_disconnected", user_id=user_id)
+        logger.warning("agentic_login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     capture_deep_link_event("success", user_id=user_id, team_id=team_id, purpose=purpose)
     logger.info("agentic_login.success", user_id=user_id, team_id=team_id, purpose=purpose)

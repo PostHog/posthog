@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+from unittest import mock
+
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
@@ -18,6 +20,7 @@ from parameterized import parameterized
 from posthog.llm.system_one import JsonValue, NoulAnswer, Question, RefusalAnswer, SystemOneResult
 from posthog.llm.system_one_client import SystemOneClient
 
+from products.mcp_analytics.backend.agent_evals import model_graders
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolCallRecord, TrialUsage
 from products.mcp_analytics.backend.agent_evals.grading import (
     GradedReport,
@@ -138,6 +141,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("answered_reaches_the_grader", "answered", Verdict(grader="g", passed=True, score=1.0, rationale="ok")),
             ("mcp_error_is_not_gradable", "mcp_error", Verdict(grader="g", passed=None, score=None, rationale="mcp_error: infrastructure failure")),
+            ("model_error_is_not_gradable", "model_error", Verdict(grader="g", passed=None, score=None, rationale="model_error: infrastructure failure")),
             ("turn_limit_fails", "turn_limit", Verdict(grader="g", passed=False, score=None, rationale="turn_limit")),
         ]
     )  # fmt: skip
@@ -150,7 +154,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("clean_calls_pass_without_an_answer", "turn_limit", (_call("flag-list"),), True),
             ("an_errored_call_fails_without_an_answer", "truncated", (_call("flag-list", is_error=True),), False),
-            ("no_calls_is_not_graded", "model_error", (), None),
+            ("no_calls_is_not_graded", "refused", (), None),
         ]
     )
     def test_tool_errors_grades_the_calls_whatever_the_outcome(
@@ -278,7 +282,7 @@ class TestSummary(SimpleTestCase):
     def test_pass_rates_errors_and_disagreement_over_answered_trials_only(self) -> None:
         report = GradedReport(
             server_origin="u", model="m", effort="low", trials_per_scenario=2, max_turns=3, max_tokens=10,
-            started_at="t", tool_names=(), scenarios_digest="",
+            started_at="t", tool_names=(), scenarios_digest="", run_digest="",
             grader_models={"expected_tools": "deterministic", "judge": "claude-sonnet-5-5", "jev": "jev-latest"},
             grades=(
                 _grade("a", 1, expected_tools=True, judge=True, jev=False),
@@ -296,13 +300,13 @@ class TestSummary(SimpleTestCase):
         )
 
 
-def _report_json(scenario_id: str) -> str:
+def _report_json(scenario_id: str, scenario: Scenario = SCENARIO) -> str:
     trials = (
         _trial((_exec("call --json feature-flag-get-all {}"),), scenario_id=scenario_id),
         _trial(outcome="turn_limit", scenario_id=scenario_id),
     )
     return AgentRunReport(
-        server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(SCENARIO,), model="m",
+        suite="flags", server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(scenario,), model="m",
         effort="low", system_prompt="s", trials_per_scenario=1, max_turns=3, max_tokens=10, started_at="t0",
         finished_at="t1", trials=trials,
     ).to_json()  # fmt: skip
@@ -314,10 +318,12 @@ class TestGradeCommand(SimpleTestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def _run(self, report_json: str, graders: str | None = None, out: str = "graded.json") -> tuple[str, str]:
+    def _run(
+        self, report_json: str, graders: str | None = None, out: str = "graded.json", **extra: object
+    ) -> tuple[str, str]:
         (self.directory / "run.json").write_text(report_json)
         stdout, stderr = StringIO(), StringIO()
-        options: dict[str, object] = {"report": self.directory / "run.json", "out": self.directory / out}
+        options: dict[str, object] = {"report": self.directory / "run.json", "out": self.directory / out, **extra}
         if graders is not None:
             options["graders"] = graders
         call_command("grade_mcp_evals", stdout=stdout, stderr=stderr, **options)
@@ -346,6 +352,7 @@ class TestGradeCommand(SimpleTestCase):
             ("unknown_grader", _report_json(SCENARIO.id), "expected_tools,bogus", "graded.json", "unknown graders: bogus"),
             ("not_a_report", '{"trials": []}', "expected_tools", "graded.json", "is not a run_mcp_evals report"),
             ("out_overwrites_report", _report_json(SCENARIO.id), "expected_tools", "run.json", "--out would overwrite the report"),
+            ("jev_on_scenarios_drafted_from_recorded_usage", _report_json(SCENARIO.id, SCENARIO.model_copy(update={"source": "recorded"})), "expected_tools,jev", "graded.json", "jev cannot grade flags-list-active"),
         ]
     )  # fmt: skip
     def test_bad_input_fails_before_grading(
@@ -358,10 +365,30 @@ class TestGradeCommand(SimpleTestCase):
         with self.assertRaisesMessage(CommandError, "cannot read"):
             call_command("grade_mcp_evals", report=self.directory / "gone.json", out=self.directory / "graded.json")
 
-    @override_settings(ANTHROPIC_API_KEY=None)
-    def test_by_default_jev_stays_off_and_a_grader_without_credentials_is_skipped(self) -> None:
-        _, stderr = self._run(_report_json(SCENARIO.id))
+    @parameterized.expand(
+        [
+            ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
+            ("whose_url_does_not_parse", "https://[::1/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
+            ("whose_port_is_not_a_number", "https://gateway.example.com:abc/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
+            ("whose_credential_records_prompts", "https://gateway.example.com/v1", "phe_invented", "AI_GATEWAY_API_KEY cannot keep prompts off"),
+        ]
+    )  # fmt: skip
+    def test_by_default_jev_stays_off_and_the_judge_is_skipped_for_a_gateway(
+        self, _name: str, url: str, key: str, reason: str
+    ) -> None:
+        with override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY=key):
+            _, stderr = self._run(_report_json(SCENARIO.id))
 
         written = json.loads((self.directory / "graded.json").read_text())
-        assert stderr.strip() == "skipping grader judge: judge needs ANTHROPIC_API_KEY"
+        assert stderr.startswith(f"skipping grader judge: {reason}")
         assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}
+
+    @override_settings(AI_GATEWAY_URL="https://gateway.example.com/v1", AI_GATEWAY_API_KEY="phe_invented")
+    def test_the_judge_grades_on_a_credential_that_records_prompts_once_the_record_is_accepted(self) -> None:
+        judge = _judge(_FakeMessages(_judge_reply('{"passed": true, "rationale": "ok"}')))
+        with mock.patch.object(model_graders, "make_judge", lambda client, model: judge):
+            _, stderr = self._run(_report_json(SCENARIO.id), "judge", allow_recorded_prompts=True)
+
+        written = json.loads((self.directory / "graded.json").read_text())
+        assert (stderr, list(written["grader_models"])) == ("", ["judge"])

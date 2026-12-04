@@ -39,6 +39,7 @@ from posthog.resource_limits import LimitKey, check_count_limit
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.board_specs.backend.facade import api as board_specs_api
 from products.dashboards.backend.facade import contracts
 from products.dashboards.backend.facade.contracts import (
     AppliedDashboard,
@@ -86,7 +87,6 @@ from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_templates import DashboardTemplate
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.v2 import (
-    board_schema as v2_board_schema,
     board_stream as v2_board_stream,
     boards as v2_boards,
     cached_tiles as v2_cached_tiles,
@@ -1591,7 +1591,7 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
 
     Safe on any parsed JSON, however deep: run it before anything that serializes the document recursively.
     """
-    v2_board_schema.check_storable(spec)
+    board_specs_api.check_storable(spec)
 
 
 def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
