@@ -1,9 +1,10 @@
 from collections import Counter
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from django.utils import timezone
 
 import structlog
+from langchain_core.runnables import RunnableConfig
 from posthoganalytics import capture_exception
 from pydantic import BaseModel, Field
 from rest_framework.exceptions import Throttled
@@ -21,6 +22,7 @@ from posthog.scopes.catalog import APIScopeObject
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
@@ -70,6 +72,8 @@ from products.replay_vision.backend.scanner_config import scanner_config_error
 from products.replay_vision.backend.scanner_lifecycle import SCANNER_DELETED_EVENT, delete_scanner
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN, RetryOutcome, retry_observation
+from products.replay_vision.backend.scope.experiment import VariantsSource
+from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.search import (
     DEFAULT_SEARCH_LIMIT,
@@ -80,7 +84,10 @@ from products.replay_vision.backend.search import (
 )
 from products.session_replay.backend.facade import api as session_replay_api
 
+from ee.hogai.context.context import AssistantContextManager
 from ee.hogai.tool import MaxTool
+from ee.hogai.utils.types import AssistantState
+from ee.hogai.utils.types.base import NodePath
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
 
 logger = structlog.get_logger(__name__)
@@ -1382,6 +1389,30 @@ def _first_error(errors: Any) -> str:
     return neutralize_markup(str(errors))
 
 
+def _scope_for(team: Team, experiment_id: int | None, variants: list[str] | None) -> dict[str, Any] | None:
+    """The `scope` for a scanner the caller asked to watch an experiment, or None for no experiment.
+
+    The API refuses a new scope that names no variant, because an absent list would mean the wildcard
+    the scope replaces. So naming none here resolves the experiment's own set, which is also what
+    makes the list `all_at_creation`: only that is extended when the experiment gains a variant.
+    """
+    if experiment_id is None:
+        return None
+    scope: dict[str, Any] = {"kind": "experiment", "experiment_id": experiment_id}
+    if variants:
+        scope["variants"] = list(dict.fromkeys(variants))
+        scope["variants_source"] = VariantsSource.USER.value
+        return scope
+    targetable = targetable_experiments(team, experiment_ids=[experiment_id])
+    every = next((list(e.variants) for e in targetable if e.id == experiment_id), [])
+    if every:
+        scope["variants"] = every
+        scope["variants_source"] = VariantsSource.ALL_AT_CREATION.value
+    # An experiment with no readable variants falls through without them, so the serializer answers
+    # with its own message rather than this tool inventing one.
+    return scope
+
+
 def _scanner_config_for(
     scanner_type: ScannerType,
     prompt: str,
@@ -1457,7 +1488,7 @@ def _has_recording_filter(scanner: ReplayScanner) -> bool:
     return any(query.get(key) for key in SCANNER_QUERY_FILTER_KEYS) or experiment_id_of(scanner) is not None
 
 
-CREATE_SCANNER_TOOL_DESCRIPTION = """
+_CREATE_SCANNER_TOOL_BODY = """
 Use this tool to create a Replay Vision scanner: a standing watch that scans every future recording
 matching a filter.
 
@@ -1493,12 +1524,26 @@ estimate_replay_vision_scanner. Never extrapolate monthly cost from a sample of 
 The new scanner's id, whether it's running, its sampling rate, and its estimated monthly volume when one
 is known. Use the id with update_replay_vision_scanner and estimate_replay_vision_scanner.
 
+"""
+
+_EXPERIMENTS_LEGACY = """
 # Experiments
 To watch an A/B test, create an `experiment` scanner with the experiment's `experiment_id`. It scans only
 the experiment's exposed sessions, records each session's variant from the exposure data, and samples the
 variants evenly. Use compare_replay_vision_variants to read its results per variant. Don't scope another
 scanner type to an experiment.
 """
+
+_EXPERIMENTS_SCOPED = """
+# Experiments
+To watch an A/B test, pass the experiment's `experiment_id` and pick the `scanner_type` that answers the
+user's question, the same way you would without an experiment. The scanner then scans only the
+experiment's exposed sessions, records each session's variant from the exposure data, and samples the
+variants evenly. Use compare_replay_vision_variants to read its results per variant.
+"""
+
+CREATE_SCANNER_TOOL_DESCRIPTION = _CREATE_SCANNER_TOOL_BODY + _EXPERIMENTS_LEGACY
+CREATE_SCANNER_TOOL_DESCRIPTION_SCOPED = _CREATE_SCANNER_TOOL_BODY + _EXPERIMENTS_SCOPED
 
 
 class CreateScannerArgs(BaseModel):
@@ -1572,10 +1617,70 @@ class CreateScannerArgs(BaseModel):
     )
 
 
+class CreateScannerScopedArgs(CreateScannerArgs):
+    """The create args with `vision-scanner-scope` on, where an experiment is a scope.
+
+    The experiment no longer picks the answer format, so the retired `experiment` type is gone from
+    `scanner_type` and `experiment_id` reads as something any format may carry.
+    """
+
+    scanner_type: str = Field(
+        default="monitor",
+        description=(
+            "What each observation produces: 'monitor' for a yes/no answer with a reason, 'classifier' "
+            "to assign tags from a fixed vocabulary, 'scorer' for a number on a scale, 'summarizer' for "
+            "a free-text summary. Pass `experiment_id` alongside any of them to watch one A/B test."
+        ),
+    )
+    length: str | None = Field(
+        default=None,
+        description="Summarizers only, optional: 'short', 'medium' (the default) or 'long'.",
+    )
+    experiment_id: int | None = Field(
+        default=None,
+        description="Optional: the id of an experiment to watch, which narrows the scan to its exposed sessions.",
+    )
+    variants: list[str] | None = Field(
+        default=None,
+        description=(
+            "Only with `experiment_id`, optional: the variant keys to watch. Leave it empty to watch "
+            "every variant, which is what a comparison needs."
+        ),
+    )
+
+
 class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
     name: str = "create_replay_vision_scanner"
     description: str = CREATE_SCANNER_TOOL_DESCRIPTION
     args_schema: type[BaseModel] = CreateScannerArgs
+    _scope_enabled: bool = False
+
+    @classmethod
+    async def create_tool_class(
+        cls,
+        *,
+        team: Team,
+        user: User,
+        node_path: tuple[NodePath, ...] | None = None,
+        state: AssistantState | None = None,
+        config: RunnableConfig | None = None,
+        context_manager: AssistantContextManager | None = None,
+    ) -> Self:
+        # The API refuses the experiment scanner type under the flag, so a tool that still named it
+        # would have the model build a scanner every create fails to save.
+        scoped = await database_sync_to_async(scope_api_enabled)(team, user)
+        tool = cls(
+            team=team,
+            user=user,
+            node_path=node_path,
+            state=state,
+            config=config,
+            context_manager=context_manager,
+            description=CREATE_SCANNER_TOOL_DESCRIPTION_SCOPED if scoped else CREATE_SCANNER_TOOL_DESCRIPTION,
+            args_schema=CreateScannerScopedArgs if scoped else CreateScannerArgs,
+        )
+        tool._scope_enabled = scoped
+        return tool
 
     def get_required_resource_access(self) -> list[tuple[APIScopeObject, AccessControlLevel]]:
         return [("replay_scanner", "editor"), ("session_recording", "viewer")]
@@ -1656,6 +1761,10 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         recordings_filters: MaxRecordingUniversalFilters | None,
     ) -> tuple[str, dict[str, JsonValue]]:
         resolved_type = scanner_type if scanner_type in VALID_SCANNER_TYPES else ScannerType.MONITOR
+        # A request naming the refused type falls back to the format that answers in prose as it did.
+        scope = _scope_for(self._team, experiment_id, variants) if self._scope_enabled else None
+        if scope is not None and resolved_type == ScannerType.EXPERIMENT:
+            resolved_type = ScannerType.SUMMARIZER
         # Through the serializer, not ReplayScanner.objects.create: it owns the sampling-rate floor below
         # which a scanner silently never scans, the unique-name race, the estimate refresh, the built-in
         # featured digest, and the lifecycle event. A scanner Max makes should be the same object the UI makes.
@@ -1670,9 +1779,10 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
                     scale_min=scale_min,
                     scale_max=scale_max,
                     length=length,
-                    experiment_id=experiment_id,
-                    variants=variants,
+                    experiment_id=None if scope is not None else experiment_id,
+                    variants=None if scope is not None else variants,
                 ),
+                **({"scope": scope} if scope is not None else {}),
                 "model": DEFAULT_SCAN_MODEL,
                 "query": _scanner_query_for(recordings_filters),
                 "sampling_rate": sampling_rate,

@@ -72,6 +72,8 @@ from ee.hogai.tool import ApprovalResumePayload, MaxTool
 _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
     {"duration": [], "filter_group": {"type": "AND", "values": [{"type": "AND", "values": []}]}}
 )
+_MAX_TOOLS = "products.replay_vision.backend.max_tools"
+_SCANNER_SERIALIZER = "products.replay_vision.backend.api.scanners.scanner_serializer"
 _REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
@@ -1159,6 +1161,64 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         assert scanner.scanner_type == ScannerType.EXPERIMENT
         assert scanner.scanner_config["experiment_id"] == experiment.id
         assert scanner.experiment_targeting is None
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", None, None),
+            ("classifier", "classifier", ["abandoned cart"], None),
+            ("the retired experiment type", "experiment", None, "summarizer"),
+            ("a picked subset", "monitor", None, ["control"]),
+        ]
+    )
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_scoped_tool_writes_the_experiment_to_the_scope(self, _name, scanner_type, tags, variants_or_type):
+        experiment = await sync_to_async(create_experiment)(
+            self.team, f"scoped-{scanner_type}-flag", self.user, launched=True, variants=["control", "test"]
+        )
+        expected_type = variants_or_type if scanner_type == "experiment" else scanner_type
+        variants = variants_or_type if scanner_type != "experiment" else None
+
+        with (
+            patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True),
+            patch(f"{_SCANNER_SERIALIZER}.scope_api_enabled", return_value=True),
+        ):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            _, artifact = await tool._arun_impl(
+                name=f"scoped-{scanner_type}",
+                prompt="Did the user check out?",
+                scanner_type=scanner_type,
+                experiment_id=experiment.id,
+                tags=tags,
+                variants=variants,
+            )
+
+        assert "error" not in artifact, artifact
+        scanner = await sync_to_async(ReplayScanner.objects.get)(id=artifact["scanner_id"])
+        assert scanner.scanner_type == expected_type
+        assert "experiment_id" not in scanner.scanner_config
+        assert scanner.scope["experiment_id"] == experiment.id
+        if variants:
+            assert scanner.scope["variants"] == variants
+            assert scanner.scope["variants_source"] == "user"
+        else:
+            assert scanner.scope["variants"] == ["control", "test"]
+            assert scanner.scope["variants_source"] == "all_at_creation"
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_tool_offers_the_retired_type_only_while_the_flag_is_off(self):
+        # The model picks from the schema and the description it is given, so a tool that still named
+        # the experiment type under the flag would have it build a scanner the API refuses to save.
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
+            legacy = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            scoped = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        assert "'experiment'" in legacy.args_schema.model_fields["scanner_type"].description
+        assert "'experiment'" not in scoped.args_schema.model_fields["scanner_type"].description
+        assert "create an `experiment` scanner" in legacy.description
+        assert "create an `experiment` scanner" not in scoped.description
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
