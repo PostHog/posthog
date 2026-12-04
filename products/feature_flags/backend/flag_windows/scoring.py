@@ -137,7 +137,8 @@ def score_team(team_id: int, now: datetime) -> TeamScore:
             continue
         if flag is None:
             continue
-        outcome = _advance(windows[key], flag, until, data[key], actors[kind])
+        first_tick = (row.scored_until or start_of_hour(row.edited_at)) + HOUR
+        outcome = _advance(windows[key], flag, first_tick, until, data[key], actors[kind])
         if outcome is not None:
             outcomes[key] = outcome
 
@@ -157,21 +158,35 @@ def score_team(team_id: int, now: datetime) -> TeamScore:
 
 
 def _advance(
-    window: ObservationWindow, flag: FlagExposureConfig, until: datetime, data: WindowData, actor: ActorHours
+    window: ObservationWindow,
+    flag: FlagExposureConfig,
+    first_tick: datetime,
+    until: datetime,
+    data: WindowData,
+    actor: ActorHours,
 ) -> TickOutcome | None:
-    try:
-        outcome = advance_with_data(
-            window,
-            flag=flag,
-            now=until,
-            data=data,
-            actor=actor,
-            parameters=WEB_WINDOW_PARAMETERS,
-            condition_match=CONDITION_MATCH,
-        )
-    except ConfigFormatError:
-        return None
-    if outcome.state == WindowState.CLOSED and outcome.close_reason not in _SCORE_CLOSES:
+    """Ticks the window at the end of each hour from `first_tick` to `until`, as the backtest replays it, and gives the
+    outcome of the first tick that doesn't leave the window open, or of the tick at `until`. A failed read or a skipped
+    run can leave several hours unscored, and the evidence of an hour can weaken in the later hours."""
+    outcome: TickOutcome | None = None
+    tick = first_tick
+    while tick <= until:
+        try:
+            outcome = advance_with_data(
+                window,
+                flag=flag,
+                now=tick,
+                data=data,
+                actor=actor,
+                parameters=WEB_WINDOW_PARAMETERS,
+                condition_match=CONDITION_MATCH,
+            )
+        except ConfigFormatError:
+            return None
+        if outcome.state != WindowState.OPEN:
+            break
+        tick += HOUR
+    if outcome is None or (outcome.state == WindowState.CLOSED and outcome.close_reason not in _SCORE_CLOSES):
         return None
     return outcome
 
