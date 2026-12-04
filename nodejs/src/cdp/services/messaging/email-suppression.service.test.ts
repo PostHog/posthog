@@ -1239,6 +1239,7 @@ describe('EmailSuppressionService', () => {
                     clearGlobal: true,
                 })
 
+                expect(droppedOnce).toBe(true)
                 expect(await landed(address)).toBe(true)
                 expect((await droppedWrites())[operation]).toBe(before[operation])
             })
@@ -1380,7 +1381,8 @@ describe('EmailSuppressionService', () => {
                     if (emails.includes(email('hangs'))) {
                         now += 16_000
                     } else if (emails.includes(email('after-hang')) && ++afterHangTries > 1) {
-                        return landed()
+                        jest.mocked(global.setTimeout).mockRestore()
+                        return hub.postgres.query(...args)
                     }
                     return dropped()
                 }) as PostgresRouter['query'])
@@ -1389,7 +1391,7 @@ describe('EmailSuppressionService', () => {
                 await svc.recordHardBounces(team.id, [email('hangs')])
                 await svc.recordHardBounces(team.id, [email('after-hang')])
 
-                expect(afterHangTries).toBe(1)
+                expect(await stored(TEAM_LIST, email('after-hang'))).toBe(false)
             })
 
             it('holds the consumer for at most one budget per kind of write in one outage', async () => {
