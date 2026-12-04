@@ -19,21 +19,51 @@ const WORKFLOW_PATH = /^\/workflows\/[^/]+\/workflow$/
 const COHORT_PATH = /^\/cohorts\/\d+$/
 const OPT_OUTS_PATH = '/workflows/opt-outs'
 
-/** What to do after an import, read from the links each step gives the things it imported. */
-export function importNextActions({
-    run,
-    domainSenders,
-    domainStatuses,
-    domainStatusesLoading,
-    hasVerifiedSender,
-}: {
-    run: ProviderImportRunApi
+interface DomainInputs {
     domainSenders: ImportedDomainSender[]
     domainStatuses: Record<number, EmailDomainStatusApi> | null
     domainStatusesLoading: boolean
     /** `null` while the project's senders are still loading. */
     hasVerifiedSender: boolean | null
-}): ImportNextAction[] {
+}
+
+function domainAction({
+    domainSenders,
+    domainStatuses,
+    domainStatusesLoading,
+    hasVerifiedSender,
+}: DomainInputs): ImportNextAction | null {
+    // Until the statuses load, a verified domain can't be told from one that still needs work. A domain whose status
+    // read failed, such as one deleted since the import, gets no action.
+    const statusesPending =
+        domainSenders.some(({ integrationId }) => !domainStatuses?.[integrationId]) &&
+        (domainStatuses === null || domainStatusesLoading)
+    if (statusesPending) {
+        return null
+    }
+    const unverifiedSenders = domainSenders.filter(
+        ({ integrationId }) => domainStatuses?.[integrationId] && !domainStatuses[integrationId].verified
+    )
+    if (unverifiedSenders.length === 1) {
+        return {
+            key: 'verify-domain',
+            label: `Verify ${unverifiedSenders[0].domain}`,
+            to: urls.workflowsEmailDomain(unverifiedSenders[0].integrationId),
+        }
+    }
+    if (unverifiedSenders.length > 1) {
+        return { key: 'verify-domain', label: 'Verify sending domains', to: urls.workflows('channels') }
+    }
+    return hasVerifiedSender === false
+        ? { key: 'add-domain', label: 'Set up a sending domain', to: urls.workflows('channels') }
+        : null
+}
+
+/** What to do after an import, read from the links each step gives the things it imported. */
+export function importNextActions({
+    run,
+    ...domainInputs
+}: { run: ProviderImportRunApi } & DomainInputs): ImportNextAction[] {
     const urlsOfImportedItems = run.steps.flatMap((step) =>
         step.items
             .filter((item) => item.url && (item.status === 'created' || item.status === 'skipped'))
@@ -41,28 +71,8 @@ export function importNextActions({
     )
     const templateUrls = [...new Set(urlsOfImportedItems.filter((url) => TEMPLATE_PATH.test(url)))]
     const cohortUrl = urlsOfImportedItems.find((url) => COHORT_PATH.test(url))
-    const actions: ImportNextAction[] = []
-    // Until the statuses load, a verified domain can't be told from one that still needs work. A domain whose status
-    // read failed, such as one deleted since the import, gets no action.
-    const statusesPending =
-        domainSenders.some(({ integrationId }) => !domainStatuses?.[integrationId]) &&
-        (domainStatuses === null || domainStatusesLoading)
-    if (!statusesPending) {
-        const unverifiedSenders = domainSenders.filter(
-            ({ integrationId }) => domainStatuses?.[integrationId] && !domainStatuses[integrationId].verified
-        )
-        if (unverifiedSenders.length === 1) {
-            actions.push({
-                key: 'verify-domain',
-                label: `Verify ${unverifiedSenders[0].domain}`,
-                to: urls.workflowsEmailDomain(unverifiedSenders[0].integrationId),
-            })
-        } else if (unverifiedSenders.length > 1) {
-            actions.push({ key: 'verify-domain', label: 'Verify sending domains', to: urls.workflows('channels') })
-        } else if (hasVerifiedSender === false) {
-            actions.push({ key: 'add-domain', label: 'Set up a sending domain', to: urls.workflows('channels') })
-        }
-    }
+    const domain = domainAction(domainInputs)
+    const actions: ImportNextAction[] = domain ? [domain] : []
     if (templateUrls.length === 1) {
         actions.push({ key: 'templates', label: 'Review imported template', to: templateUrls[0] })
     } else if (templateUrls.length > 1) {

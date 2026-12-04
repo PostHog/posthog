@@ -214,6 +214,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
         link: urls.workflows(),
     }
     const showsNewWorkflowButton = isWorkflowListTab(currentTab)
+    const importEntryPoint = currentTab === 'templates' ? 'templates' : 'workflows'
     const onNewWorkflow = (): void => {
         void addProductIntent({
             product_type: ProductKey.WORKFLOWS,
@@ -245,7 +246,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                     <>
                         {showsNewWorkflowButton && (
                             <ImportFromAnotherToolButton
-                                entryPoint={currentTab === 'templates' ? 'templates' : 'workflows'}
+                                entryPoint={importEntryPoint}
                                 // pinned: data-attr predates the shared import window
                                 dataAttr="workflows-import-customerio"
                             />
@@ -278,7 +279,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                 }
             />
             <ProviderImportModal />
-            <ProviderImportRunBanner entryPoint={currentTab === 'templates' ? 'templates' : 'workflows'} />
+            <ProviderImportRunBanner entryPoint={importEntryPoint} />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<WorkflowsTopTab>
