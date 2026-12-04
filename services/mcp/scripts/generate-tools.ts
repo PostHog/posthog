@@ -2704,6 +2704,7 @@ function generateQueryWrapperDefinitionsJson(
             ...(toolConfig.redirect_hint ? { redirect_hint: toolConfig.redirect_hint } : {}),
             ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
             ...(toolConfig.search_keywords?.length ? { search_keywords: toolConfig.search_keywords } : {}),
+            ...('combines' in toolConfig ? { combines: toolConfig.combines } : {}),
         }
     }
     return definitions

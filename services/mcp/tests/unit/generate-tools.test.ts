@@ -2961,6 +2961,16 @@ describe('combined query wrappers', () => {
         )
     })
 
+    it('lists the wrappers it combines in its definition', () => {
+        const definitions = generateQueryWrapperDefinitionsJson(
+            { category: 'Query wrappers', feature: 'product_analytics', wrappers: {} },
+            [['query-analytics', combined(['query-trends', 'query-web-overview'])]],
+            '/tmp'
+        ) as Record<string, { combines?: string[] }>
+
+        expect(definitions['query-analytics']?.combines).toEqual(['query-trends', 'query-web-overview'])
+    })
+
     it('requires every scope of the wrappers it combines', () => {
         const resolved = resolveCombinedWrapper(
             'query-analytics',

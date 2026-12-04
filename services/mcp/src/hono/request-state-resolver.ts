@@ -23,6 +23,7 @@ import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import {
     type FlagGatedTool,
     getFlagGatedTools,
+    getHeldTools,
     getRequiredFeatureFlags,
     getScopeGatedTools,
     type ScopeGatedTool,
@@ -421,6 +422,9 @@ export class RequestStateResolver {
             ...(props.excludeTools ?? []),
         ]
 
+        // The held set is a server-derived ceiling on top of every other filter, so a tool
+        // outside it is neither listed nor offered as a gated hint the agent could chase.
+        const heldTools = _apiKey?.mcp_allowed_tools ? getHeldTools(_apiKey.mcp_allowed_tools) : undefined
         const filterOptions = {
             features,
             tools,
@@ -431,23 +435,18 @@ export class RequestStateResolver {
             aiConsentGiven: aiConsentGiven ?? undefined,
             availableFeatures,
             isCloud,
+            heldTools,
         }
-        // The held set is a server-derived ceiling on top of every other filter, so a tool
-        // outside it is neither listed nor offered as a gated hint the agent could chase.
-        const heldTools = _apiKey?.mcp_allowed_tools ? new Set(_apiKey.mcp_allowed_tools) : undefined
-        const isHeld = (tool: { name: string }): boolean => !heldTools || heldTools.has(tool.name)
 
         // Staff-only tools (OAuth-hidden scopes) need the extra explicit-scope +
         // is_staff gate on top of the catalog's plain scope filter.
-        const filteredTools = (
-            await timed('tool_filter', () =>
-                filterStaffOnlyTools(
-                    this.catalog.getFilteredTools({ ...filterOptions, scopes: apiKeyScopes }),
-                    _apiKey ?? { scopes: [] },
-                    () => context.stateManager.getUser()
-                )
+        const filteredTools = await timed('tool_filter', () =>
+            filterStaffOnlyTools(
+                this.catalog.getFilteredTools({ ...filterOptions, scopes: apiKeyScopes }),
+                _apiKey ?? { scopes: [] },
+                () => context.stateManager.getUser()
             )
-        ).filter(isHeld)
+        )
         const caller = {
             apiKeyScopes,
             distinctId,
@@ -504,17 +503,17 @@ export class RequestStateResolver {
         }
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
-        const scopeGatedTools = useSingleExec ? getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld) : []
+        const scopeGatedTools = useSingleExec ? getScopeGatedTools(apiKeyScopes, filterOptions) : []
         // A call to a gated tool reports the missing scope before the tool runs. Tools mode builds
         // the list only on the first miss instead of scanning the catalog on every request.
         let toolsModeScopeGatedTools: ScopeGatedTool[] | undefined
         const findScopeGatedTool = (name: string): ScopeGatedTool | undefined =>
             (useSingleExec
                 ? scopeGatedTools
-                : (toolsModeScopeGatedTools ??= getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld))
+                : (toolsModeScopeGatedTools ??= getScopeGatedTools(apiKeyScopes, filterOptions))
             ).find((tool) => tool.name === name)
         // Only exec redirects a call to a gated tool; tools mode just omits it.
-        const flagGatedTools = useSingleExec ? getFlagGatedTools(filterOptions).filter(isHeld) : []
+        const flagGatedTools = useSingleExec ? getFlagGatedTools(filterOptions) : []
 
         return {
             reqCtx,
