@@ -10,10 +10,9 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.models import Team, User
 
-from products.hogs.backend import authoring, replication, scouts
+from products.hogs.backend import authoring, replication, scouts, view_domain
 from products.hogs.backend.board import finish_board
 from products.hogs.backend.chat import finish_turn
-from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import FileData, TopicDetails
 from products.hogs.backend.files import write_file
 from products.hogs.backend.github import repository_catalog
@@ -169,7 +168,7 @@ def edit_view(
     view = WorkspaceView.objects.for_team(team_id).filter(pk=view_id, owner_id=owner_id).first()
     if view and ViewReceipt.objects.filter(view=view, command_id=command_id).exists():
         return view.state
-    state = transition("view", view.state if view else None, envelope)
+    state = view_domain.edit_view(view.state if view else None, envelope)
     if view is None:
         if WorkspaceView.objects.unscoped().filter(pk=view_id).exists():
             raise ValidationError("View unavailable.")
@@ -316,4 +315,4 @@ def view_source(team_id: int, owner_id: int, view_id: UUID, topic_id: UUID, tool
         return read_file(team_id, owner_id, topic_id, path, None).contents.decode()
     if tool not in ("tasks", "threads", "facts"):
         raise ValidationError("Unknown topic collection.")
-    return transition("topic-rows", state, {"tool": tool})["rows"]
+    return view_domain.topic_rows(state, tool)

@@ -8,15 +8,25 @@ Hogs starts empty for each project member. Creating a topic starts its mission i
 
 ## Local development
 
-Enable the Tasks and MCP intents with `bin/hogli dev:setup`. From the repository root, build the domain helper and start PostHog.
+Enable the Tasks and MCP intents with `bin/hogli dev:setup`. From the repository root, start PostHog.
 
 ```sh
-pnpm --filter=@posthog/products-hogs domain:build
 bin/hogli start -y -d
 bin/hogli wait
 ```
 
-Open Hogs in the Today navigation at `http://localhost:8010`. The Django API invokes `hogs-domain` to apply topic and view commands. To run the backend tests, build the helper first and run `pytest products/hogs/backend/tests`.
+Open Hogs in the Today navigation at `http://localhost:8010`.
+
+### Custom views
+
+Build the helper before editing or publishing desktop custom views and before running the backend suite that covers them.
+
+```sh
+pnpm --filter=@posthog/products-hogs domain:build
+pytest products/hogs/backend/tests
+```
+
+Django uses `hogs-domain` to apply view commands, validate authored scripts and project topic rows for views.
 
 ## Desktop
 

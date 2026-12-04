@@ -9,9 +9,9 @@ from rest_framework.exceptions import ValidationError
 from posthog.models import User
 
 from products.hogs.backend.chat import check_access, environment
-from products.hogs.backend.domain import transition
 from products.hogs.backend.models import ViewJob, WorkspaceView
 from products.hogs.backend.task_profiles import HOGS, HOGS_READ_SCOPES, agent_instructions
+from products.hogs.backend.view_domain import publish_view
 from products.hogs.backend.view_files import turn_inputs
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.contracts import TaskRunInputFile
@@ -115,9 +115,7 @@ def finish_view(run_id: UUID, team_id: int) -> None:
         message = "Stopped."
     elif run.status == "completed" and isinstance(output.get("source"), str):
         try:
-            view.state = transition(
-                "publish-view", view.state, {"source": output["source"], "expected": job.generation}
-            )
+            view.state = publish_view(view.state, output["source"], job.generation)
             if isinstance(output.get("title"), str) and output["title"].strip():
                 view.state["title"] = output["title"].strip()[:256]
             message = str(output.get("reply") or "View updated.")
