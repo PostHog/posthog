@@ -2891,19 +2891,24 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
 
 
 @pytest.mark.parametrize(
-    "change_kind, suggested_page_urls, expected_title",
+    "change_kind, suggested_page_urls, changed_page_keys, expected_title",
     [
-        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), "docs: update session-replay/retention"),
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), (), "docs: update session-replay/retention"),
         (
             DocsChangeKind.CREATE,
             (RETENTION_PAGE, "https://posthog.com/docs/session-replay/privacy", "https://posthog.com/docs/data"),
+            (),
             "docs: add session-replay/retention and 2 other pages",
         ),
-        (DocsChangeKind.UPDATE, (), f"docs: update for {RETENTION_PAGE}"),
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), ("libraries/laravel",), "docs: update libraries/laravel"),
+        (DocsChangeKind.UPDATE, (), (), "docs: update docs (posthog)"),
     ],
 )
 def test_a_request_without_a_source_title_is_titled_from_its_pages(
-    change_kind: DocsChangeKind, suggested_page_urls: tuple[str, ...], expected_title: str
+    change_kind: DocsChangeKind,
+    suggested_page_urls: tuple[str, ...],
+    changed_page_keys: tuple[str, ...],
+    expected_title: str,
 ) -> None:
     request = DocsRequest(
         source=DocsRequestSource.REPO_MERGE,
@@ -2913,6 +2918,7 @@ def test_a_request_without_a_source_title_is_titled_from_its_pages(
         suggested_page_urls=suggested_page_urls,
         trigger_instructions="",
         dedupe_id="knowledge_writer:docs_feedback:retention",
+        source_repository="PostHog/posthog",
     )
 
-    assert change_title([request]) == expected_title
+    assert change_title([request], changed_page_keys) == expected_title

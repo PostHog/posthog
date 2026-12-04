@@ -106,33 +106,35 @@ def source_authors_of(requests: Sequence[DocsRequest]) -> list[str | None]:
     return list(dict.fromkeys(request.source_author_login for request in requests))
 
 
-def change_title(requests: Sequence[DocsRequest]) -> str:
+def change_title(requests: Sequence[DocsRequest], changed_page_keys: Sequence[str]) -> str:
     extra_source_count = len(source_urls_of(requests)) - 1
-    subject = change_subject(requests[0])
+    subject = change_subject(requests[0], changed_page_keys)
     if extra_source_count == 0:
         return f"docs: {subject}"[:255]
     return f"docs: {subject} and {extra_source_count} more"[:255]
 
 
-def change_subject(request: DocsRequest) -> str:
-    subject = CONVENTIONAL_COMMIT_PREFIX.sub("", request.source_title or "").strip()
-    if not subject:
-        return page_subject(request) or f"update for {request.source_url}"
+def change_subject(request: DocsRequest, changed_page_keys: Sequence[str]) -> str:
+    title_subject = CONVENTIONAL_COMMIT_PREFIX.sub("", request.source_title or "").strip()
+    if title_subject:
+        return with_repository_name(title_subject, request)
+    verb = change_verb(request.change_kind)
+    page_keys = list(changed_page_keys) or suggested_page_keys(request)
+    if not page_keys:
+        return with_repository_name(f"{verb} docs", request)
+    if len(page_keys) == 1:
+        return f"{verb} {page_keys[0]}"
+    return f"{verb} {page_keys[0]} and {len(page_keys) - 1} other pages"
+
+
+def suggested_page_keys(request: DocsRequest) -> list[str]:
+    return [match.group(1).strip("/") for url in request.suggested_page_urls if (match := DOCS_PAGE_PATTERN.match(url))]
+
+
+def with_repository_name(subject: str, request: DocsRequest) -> str:
     if request.source_repository is None:
         return subject
     return f"{subject} ({request.source_repository.split('/')[-1]})"
-
-
-def page_subject(request: DocsRequest) -> str | None:
-    page_names = [
-        match.group(1).strip("/") for url in request.suggested_page_urls if (match := DOCS_PAGE_PATTERN.match(url))
-    ]
-    if not page_names:
-        return None
-    lead = f"{change_verb(request.change_kind)} {page_names[0]}"
-    if len(page_names) == 1:
-        return lead
-    return f"{lead} and {len(page_names) - 1} other pages"
 
 
 def change_verb(change_kind: DocsChangeKind) -> str:
