@@ -15,3 +15,24 @@ export const SAMPLE_FRAMES: DataFrame[] = [
     series('Pageviews', [34, 27, 41, 38, 52, 46, 61]),
     series('Sign-ups', [12, 16, 14, 22, 19, 26, 31]),
 ]
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+const FIRST_COHORT = Date.UTC(2026, 8, 28)
+const COHORT_SIZES = [966, 302, 358, 689, 378, 471, 311, 627]
+const WEEKLY_RETURN = [1, 0.45, 0.32, 0.27, 0.25, 0.22, 0.19, 0.18]
+
+/** Made-up weekly retention cohorts, shaped as the query batch backend sends a RetentionQuery's result. */
+export const RETENTION_SAMPLE_FRAMES: DataFrame[] = [
+    {
+        fields: [
+            { name: 'cohort', type: 'time', values: COHORT_SIZES.map((_, row) => FIRST_COHORT + row * WEEK_MS) },
+            ...WEEKLY_RETURN.map((share, week) => ({
+                name: `Week ${week}`,
+                type: 'number' as const,
+                values: COHORT_SIZES.map((size, row) =>
+                    week < COHORT_SIZES.length - row ? Math.round(size * share * (1 + ((row + week) % 3) * 0.05)) : null
+                ),
+            })),
+        ],
+    },
+]

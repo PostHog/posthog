@@ -237,7 +237,6 @@
             "playwright/e2e/shared-dashboard-unauthenticated.spec.ts"
         ],
         "products/notebooks/backend/**": ["playwright/e2e/shared-notebook-unauthenticated.spec.ts"],
-        "posthog/session_recordings/**": ["products/session_replay/frontend/e2e/"],
         "products/session_replay/backend/**": ["products/session_replay/frontend/e2e/"],
         "products/experiments/backend/**": ["playwright/e2e/experiments/"],
         "products/surveys/backend/**": ["products/surveys/frontend/e2e/"],

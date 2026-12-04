@@ -87,6 +87,36 @@ describe('renderEmailHtml', () => {
         expect(withVariable).toContain('{{ person.name }}')
     })
 
+    it('renders a menu with escaped text and safe links, hides its separator on phones, and lists each link in the plain text', () => {
+        const menu = doc({
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'A <b>"quote"</b>', url: 'https://example.com/?a=1&b="x"' },
+                    { text: 'Blog', url: "{{ person.properties.blog | default: 'https://example.com' }}" },
+                    { text: 'Nope', url: 'javascript:alert(1)' },
+                ],
+                separator: '•',
+                emailStyle: { linkColor: '#e8590c' },
+            },
+        })
+
+        const html = renderEmailHtml(menu)
+
+        expect(html).toContain('href="https://example.com/?a=1&amp;b=&quot;x&quot;"')
+        expect(html).toContain('A &lt;b&gt;"quote"&lt;/b&gt;')
+        expect(html).toContain(`href="{{ person.properties.blog | default: 'https://example.com' }}"`)
+        expect(html).not.toContain('javascript:')
+        expect(html).toContain('color:#e8590c;text-decoration:none">Blog</a>')
+        expect(html).toContain('<span class="ph-menu-sep"')
+        expect(html).toMatch(/@media \(max-width: 480px\) \{\n\.ph-menu-sep \{ display: none !important; \}/)
+        expect(html).toContain('<!--[if mso]><td style="padding:6px 12px"><![endif]-->')
+        expect(renderEmailText(menu)).toEqual(
+            `A <b>"quote"</b> (https://example.com/?a=1&b="x")\nBlog ({{ person.properties.blog | default: 'https://example.com' }})\nNope`
+        )
+        expect(renderEmailHtml(doc({ type: 'emailMenu', attrs: { items: [] } }))).not.toContain('ph-menu-sep')
+    })
+
     it('colors a spacer, ignoring a color that could break out of the attribute', () => {
         const spacer = (backgroundColor: string): JSONContent => ({
             type: 'emailSpacer',

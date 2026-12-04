@@ -133,7 +133,7 @@ class TestPageNumberPagination:
 
 
 class TestTokenPagination:
-    def test_chains_tokens_and_drops_window_filter_on_subsequent_requests(self) -> None:
+    def test_follow_up_pages_send_the_full_query_with_the_token(self) -> None:
         page1 = _response({"events": [{"id": "a"}], "next_page_token": "tok2"})
         page2 = _response({"events": [{"id": "b"}], "next_page_token": None})
         # audit_trail_events fans out over two regions; give each region a single terminal page after
@@ -142,11 +142,58 @@ class TestTokenPagination:
 
         result = _drive("audit_trail_events", [page1, page2, region2])
 
+        assert result.raised is None
         assert [row["id"] for row in result.rows] == ["a", "b"]
-        # First request carries the recorded_after window; the token follow-up must not (the token
-        # already encodes it server-side).
-        assert "recorded_after" in result.queries[0]
-        assert result.queries[1] == {"page_size": (str(PAGE_SIZE),), "page_token": ("tok2",)}
+        assert "page_token" not in result.queries[0]
+        # Scaleway rejects a token-only follow-up: organization_id must come with every page.
+        assert result.queries[1] == {**result.queries[0], "page_token": ("tok2",)}
+        assert result.queries[1]["organization_id"] == ("org-123",)
+        assert result.saved_states[0] == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
+
+    def test_rejected_resumed_token_restarts_the_region(self) -> None:
+        responses = [
+            _response({"message": "invalid page token"}, status=400),
+            _response({"events": [{"id": "a"}], "next_page_token": None}),
+            _response({"events": [{"id": "z"}], "next_page_token": None}),
+        ]
+
+        result = _drive(
+            "audit_trail_events", responses, ScalewayResumeConfig(scope_index=0, page_token="stale", scope_key="fr-par")
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/audit-trail/v1alpha1/regions/fr-par/events",
+            "/audit-trail/v1alpha1/regions/fr-par/events",
+            "/audit-trail/v1alpha1/regions/nl-ams/events",
+        ]
+        assert result.queries[0]["page_token"] == ("stale",)
+        assert "page_token" not in result.queries[1]
+        assert [row["id"] for row in result.rows] == ["a", "z"]
+
+    @parameterized.expand(
+        [
+            # (name, status, whether the failing token came from a fresh page or the saved state)
+            ("fresh_token_400", 400, None),
+            ("resumed_token_403", 403, "tok2"),
+        ]
+    )
+    def test_other_token_failures_still_raise(self, _name: str, status: int, resume_token: str | None) -> None:
+        if resume_token is None:
+            responses = [
+                _response({"events": [{"id": "a"}], "next_page_token": "tok2"}),
+                _response({"message": "bad request"}, status=status),
+            ]
+            resume = None
+        else:
+            responses = [_response({"message": "forbidden"}, status=status)]
+            resume = ScalewayResumeConfig(scope_index=0, page_token=resume_token, scope_key="fr-par")
+
+        result = _drive("audit_trail_events", responses, resume)
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.raised.response.status_code == status
+        assert len(result.requests) == len(responses)
 
 
 class TestFanOut:

@@ -260,6 +260,14 @@ const FeatureFlagReplicationSettings = lazy(() =>
     )
 )
 
+const ErrorTrackingPlatformAlerts = lazy(() =>
+    retryImport(() =>
+        import('@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/platform_alerts/ErrorTrackingPlatformAlerts').then(
+            (m) => ({ default: m.ErrorTrackingPlatformAlerts })
+        )
+    )
+)
+
 export const SETTINGS_MAP: SettingSection[] = [
     // ENVIRONMENT
     {
@@ -973,6 +981,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'stack trace',
                     'adaptive',
                     'sampling',
+                    'auto-resolve',
+                    'inactive issues',
                 ],
             },
             {
@@ -981,6 +991,18 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Configure alerts to get notified when new errors occur or error rates spike.',
                 component: <ErrorTrackingAlerting />,
                 keywords: ['notification', 'alert', 'threshold', 'spike'],
+            },
+            {
+                id: 'error-tracking-platform-alerts',
+                title: 'Alerts',
+                description: 'Get notified when an issue is created, reopened, or assigned.',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <ErrorTrackingPlatformAlerts />
+                    </Suspense>
+                ),
+                flag: 'PLATFORM_ALERTS_SOURCE_ERROR_TRACKING',
+                keywords: ['alert', 'notification', 'created', 'reopened', 'assigned'],
             },
             {
                 id: 'error-tracking-spike-detection',
