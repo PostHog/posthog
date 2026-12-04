@@ -419,7 +419,7 @@ class SelectQueryType(Type):
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
         # Used for scalar subqueries (single-column SELECT) and ast.Lambda nodes.
         if not self.is_lambda_type and len(self.columns) == 1:
-            return next(iter(self.columns.values())).resolve_constant_type(context)
+            return dataclasses.replace(next(iter(self.columns.values())).resolve_constant_type(context), nullable=True)
         return UnknownType()
 
 
@@ -449,7 +449,7 @@ class SelectSetQueryType(Type):
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
         if self.columns:
             first_column = next(iter(self.columns.values()))
-            return first_column.resolve_constant_type(context)
+            return dataclasses.replace(first_column.resolve_constant_type(context), nullable=True)
         return self.types[0].resolve_constant_type(context)
 
 
@@ -589,7 +589,7 @@ class StringArrayType(StringType):
         return "Array"
 
 
-@dataclass(kw_only=True, slots=True)
+@dataclass(kw_only=True, slots=True, frozen=False)
 class EnumType(StringType):
     """ClickHouse Enum value whose default 0 may not be a valid member."""
 

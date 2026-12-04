@@ -182,7 +182,7 @@ class EnumArrayDatabaseField(StringArrayDatabaseField):
     def get_constant_type(self) -> "ConstantType":
         from posthog.hogql.ast import ArrayType, EnumType
 
-        return ArrayType(nullable=self.is_nullable(), item_type=EnumType())
+        return ArrayType(nullable=self.is_nullable(), item_type=EnumType(nullable=False))
 
 
 class FloatArrayDatabaseField(DatabaseField):

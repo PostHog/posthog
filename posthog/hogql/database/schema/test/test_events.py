@@ -319,3 +319,22 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
         response = execute_hogql_query(query, team=self.team)
         assert response.clickhouse is not None
         assert "arrayMap(enum_item -> toString(enum_item)," not in response.clickhouse
+
+    def test_scalar_subquery_stays_nullable_under_type_aware_simplification(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+            enable_type_aware_cast_simplification=True,
+        )
+        sql, _ = prepare_and_print_ast(
+            parse_select("SELECT coalesce((SELECT event FROM events WHERE 0), 'fallback')"),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "coalesce(" in sql
+        response = execute_hogql_query(
+            "SELECT coalesce((SELECT event FROM events WHERE 0), 'fallback')",
+            team=self.team,
+        )
+        self.assertEqual(response.results, [("fallback",)])
