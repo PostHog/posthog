@@ -119,7 +119,10 @@ from products.slack_app.backend.services import (
     slack_welcome_messages,
     turn_feedback,
 )
-from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
+from products.slack_app.backend.services.channel_metadata import (
+    apply_channel_lifecycle_event,
+    schedule_channel_metadata_refresh,
+)
 from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX, mention_command_redirect
 from products.slack_app.backend.services.integration_resolver import (
@@ -222,7 +225,13 @@ HANDLED_EVENT_TYPES = [
     "app_home_opened",
     "app_uninstalled",
     "reaction_added",
+    "channel_archive",
+    "channel_unarchive",
+    "channel_deleted",
+    "channel_shared",
 ]
+
+CHANNEL_LIFECYCLE_EVENT_TYPES = frozenset({"channel_archive", "channel_unarchive", "channel_deleted", "channel_shared"})
 
 # The notifications Slack app (`slack`) install carries every scope the coding-agent flow
 # needs, so both surfaces share one kind.
@@ -3320,6 +3329,17 @@ def route_posthog_code_event_to_relevant_region(
             is_ext_shared_channel=is_ext_shared_channel,
         )
 
+    if event_type in CHANNEL_LIFECYCLE_EVENT_TYPES:
+        return _route_channel_lifecycle(
+            request,
+            event,
+            slack_team_id,
+            proxied=proxied,
+            other_domain=other_domain,
+            can_defer_to_other_region=can_defer_to_other_region,
+            incoming_host=incoming_host,
+        )
+
     if event_type == "team_join":
         return _route_team_join(
             request,
@@ -3669,6 +3689,29 @@ def _count_session_thread_messages(
         return None
 
 
+def _route_channel_lifecycle(
+    request: HttpRequest,
+    event: dict[str, Any],
+    slack_team_id: str,
+    *,
+    proxied: bool,
+    other_domain: str,
+    can_defer_to_other_region: bool,
+    incoming_host: str,
+) -> str:
+    """Record that a channel was archived, unarchived, deleted or shared, in the region that holds its row."""
+    channel_id = event.get("channel") if isinstance(event.get("channel"), str) else None
+    if not channel_id:
+        return ROUTE_HANDLED_LOCALLY
+    workspace_result = load_integrations(slack_team_id=slack_team_id, kinds=[SLACK_INTEGRATION_KIND])
+    if not workspace_result.candidates:
+        return _route_to_other_region_or_drop(request, slack_team_id, proxied=proxied, other_domain=other_domain)
+    if _us_should_handle_instead(slack_team_id, [SLACK_INTEGRATION_KIND], can_defer_to_other_region, incoming_host):
+        return _proxy_event_and_return_route(request, other_domain)
+    apply_channel_lifecycle_event(slack_team_id, channel_id, str(event.get("type")))
+    return ROUTE_HANDLED_LOCALLY
+
+
 def _route_member_joined_channel(
     request: HttpRequest,
     event: dict[str, Any],
@@ -3723,6 +3766,9 @@ def _route_member_joined_channel(
     # Anyone outside the home workspace would see the welcome message.
     if is_ext_shared_channel:
         return ROUTE_HANDLED_LOCALLY
+
+    # Joining is one of the two ways a channel enters context collection; a mention is the other.
+    schedule_channel_metadata_refresh(integration, channel_id)
 
     # The onboarding flow has its own messaging for the inbox channel — skip the generic welcome here.
     if inbox_channel.is_inbox_channel(integration, channel_id):

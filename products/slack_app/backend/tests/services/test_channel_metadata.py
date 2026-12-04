@@ -14,6 +14,7 @@ from products.slack_app.backend.services.channel_metadata import (
     GROUP_LOOKUP_RETRY_SECONDS,
     METADATA_REFRESH_SECONDS,
     OwnerGroup,
+    apply_channel_lifecycle_event,
     parse_owner_groups,
     refresh_channel_metadata,
     schedule_channel_metadata_refresh,
@@ -166,6 +167,51 @@ class TestRefreshChannelMetadata:
 
         channel = SlackChannel.objects.get(slack_channel_id="C01")
         assert (channel.topic, channel.owner_groups) == ("", [])
+
+    def test_an_archived_channel_keeps_its_description_and_is_marked_archived(self) -> None:
+        SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01", topic="Replays")
+
+        assert not refresh_channel_metadata(
+            _slack({"is_channel": True, "is_archived": True, "topic": {"value": "Old"}}),
+            slack_workspace_id="T01",
+            slack_channel_id="C01",
+        )
+
+        channel = SlackChannel.objects.get(slack_channel_id="C01")
+        assert channel.topic == "Replays"
+        assert channel.archived_at is not None
+
+    def test_a_channel_that_turned_the_notes_off_is_not_read(self) -> None:
+        SlackChannel.objects.create(
+            slack_workspace_id="T01", slack_channel_id="C01", context_opted_out_at=timezone.now()
+        )
+        slack = _slack({"is_channel": True, "topic": {"value": "Replays"}})
+
+        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        slack.client.conversations_info.assert_not_called()
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
+    @pytest.mark.parametrize(
+        "event_type,archived,expected_topic",
+        [
+            ("channel_archive", True, "Replays"),
+            ("channel_unarchive", False, "Replays"),
+            ("channel_deleted", True, ""),
+            ("channel_shared", True, ""),
+        ],
+    )
+    def test_lifecycle_events_mark_archives_and_forget_descriptions(
+        self, event_type: str, archived: bool, expected_topic: str
+    ) -> None:
+        # Start archived, so the shared case shows an event that only clears the description leaves the rest alone.
+        SlackChannel.objects.create(
+            slack_workspace_id="T01", slack_channel_id="C01", topic="Replays", archived_at=timezone.now()
+        )
+
+        apply_channel_lifecycle_event("T01", "C01", event_type)
+
+        channel = SlackChannel.objects.get(slack_channel_id="C01")
+        assert (channel.archived_at is not None, channel.topic) == (archived, expected_topic)
 
     @pytest.mark.parametrize(
         "error,expected_topic",
