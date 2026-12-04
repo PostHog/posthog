@@ -3619,6 +3619,9 @@ importers:
       kea-router:
         specifier: 'catalog:'
         version: 3.4.2(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
+      mdast-util-from-markdown:
+        specifier: '*'
+        version: 2.1.0(supports-color@10.2.2)
       papaparse:
         specifier: ^5.7.1
         version: 5.7.1
@@ -3634,6 +3637,12 @@ importers:
       react-grid-layout:
         specifier: ^2.3.0
         version: 2.3.0(patch_hash=0fd37ef7be73646ac1d9299d7f6a57c3e79d375332687b05df556366e9f45615)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      react-markdown:
+        specifier: '*'
+        version: 10.1.0(@types/react@18.3.31)(react@18.3.1)(supports-color@10.2.2)
+      remark-gfm:
+        specifier: '*'
+        version: 4.0.1(supports-color@10.2.2)
     devDependencies:
       '@storybook/react':
         specifier: 'catalog:'

@@ -36,6 +36,7 @@ import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
 import { DescriptionIcon } from './core/DescriptionIcon'
+import { DescriptionMarkdown } from './core/DescriptionMarkdown'
 import { TapTooltip } from './core/TapTooltip'
 import { TileActions } from './core/TileActions'
 import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
@@ -124,8 +125,12 @@ export function SectionTile({
                         description={
                             description &&
                             descriptionMode === 'below' && (
-                                <TapTooltip text={description} className="SectionTile__description TileGrid__text">
-                                    {description}
+                                <TapTooltip
+                                    text={description}
+                                    markdown
+                                    className="SectionTile__description TileGrid__text"
+                                >
+                                    <DescriptionMarkdown text={description} disableLinks />
                                 </TapTooltip>
                             )
                         }
@@ -153,7 +158,7 @@ export function SectionTile({
                                         'SectionTile__inline-description TileGrid__text'
                                     )}
                                 >
-                                    {description}
+                                    <DescriptionMarkdown text={description} />
                                 </span>
                             </>
                         )}
