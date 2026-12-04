@@ -101,6 +101,21 @@ class InsufficientScope(PermissionDenied):
         }
 
 
+class OrganizationAccessRequired(PermissionDenied):
+    """A 403 for a key or token limited to some projects that calls an endpoint without a project.
+
+    It keeps `code: permission_denied` and adds `extra.reason`, so a client such as the MCP can tell
+    the user to give the key organization access without parsing `detail`. The reason value is a
+    contract with those clients: do not rename it.
+    """
+
+    default_detail = "API keys with scoped projects are only supported on project-based endpoints."
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.extra = {"reason": "organization_access_required"}
+
+
 class Conflict(APIException):
     status_code = status.HTTP_409_CONFLICT
     default_code = "conflict"

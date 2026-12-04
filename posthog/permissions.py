@@ -30,7 +30,13 @@ from posthog.auth import (
 )
 from posthog.cloud_utils import is_cloud
 from posthog.constants import AvailableFeature
-from posthog.exceptions import Conflict, EnterpriseFeatureException, InsufficientScope, PaidFeatureException
+from posthog.exceptions import (
+    Conflict,
+    EnterpriseFeatureException,
+    InsufficientScope,
+    OrganizationAccessRequired,
+    PaidFeatureException,
+)
 from posthog.helpers.two_factor_session import enforce_two_factor
 from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR, is_enforcement_disable_request
 from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Project, Team, User
@@ -1252,7 +1258,7 @@ class APIScopePermission(ScopeBasePermission):
                 if team.id not in scoped_teams:
                     raise PermissionDenied(f"API key does not have access to the requested project: ID {team.id}.")
             except (KeyError, AttributeError):
-                raise PermissionDenied("API keys with scoped projects are only supported on project-based endpoints.")
+                raise OrganizationAccessRequired()
 
         if scoped_organizations and not skip_team_and_org:
             # The flag also opts out of org enforcement — INTERNAL views aren't
