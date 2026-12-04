@@ -365,16 +365,18 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
     def test_forwarding_is_capped_per_ip(self, _name, url, data, envelope_key, mock_proxy):
         mock_proxy.return_value = JsonResponse({"status": "ok"})
 
-        def call():
+        def call(forwarded_for: str):
             if data is None:
-                return self._get_with_bearer(url, token="unknown_token_from_the_other_region")
-            return self._post_api(url, data=data)
+                return self._get_with_bearer(
+                    url, token="unknown_token_from_the_other_region", HTTP_X_FORWARDED_FOR=forwarded_for
+                )
+            return self._post_api(url, data=data, HTTP_X_FORWARDED_FOR=forwarded_for)
 
-        assert call().status_code == 200
+        assert call("198.51.100.1").status_code == 200
         assert mock_proxy.called
 
         mock_proxy.reset_mock()
-        rejected = call()
+        rejected = call("198.51.100.2")
 
         assert not mock_proxy.called, "over-budget requests must not reach the other region"
         assert rejected.status_code == 429

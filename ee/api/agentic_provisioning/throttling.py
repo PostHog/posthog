@@ -34,6 +34,7 @@ from rest_framework.views import APIView
 from posthog.api.oauth import cimd
 from posthog.models.oauth import OAuthApplication
 from posthog.rate_limit import IPThrottle
+from posthog.utils import get_trusted_client_ip
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
@@ -107,11 +108,13 @@ class RegionProxyThrottle(IPThrottle):
     counts_per_address = True
 
     def get_cache_key(self, request: Request, view: APIView) -> str:
-        if self.counts_per_address:
-            return super().get_cache_key(request, view)
-        # A per-process count can't rely on the request's address, which a client can set when the ingress
-        # doesn't overwrite X-Forwarded-For, so every caller shares one count.
-        return self.cache_format % {"scope": self.scope, "ident": "process"}
+        if not self.counts_per_address:
+            # Each process counts alone without Redis, so one count for every caller keeps the total bounded.
+            return self.cache_format % {"scope": self.scope, "ident": "process"}
+        # The left-most X-Forwarded-For entry is the client's own claim unless every proxy hop is trusted, so an
+        # untrusted chain counts against the transport peer instead.
+        ident = get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR", "")
+        return self.cache_format % {"scope": self.scope, "ident": ident}
 
     def allow_http_request(self, request: HttpRequest) -> bool:
         """Count a request from the proxy's ``dispatch``, where DRF's ``Request`` doesn't exist yet.
