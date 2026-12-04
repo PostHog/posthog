@@ -351,7 +351,7 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     source_kind = _SourceKindQueryField(
         required=False,
         child=serializers.ChoiceField(choices=PlatformAlertConfigurationSourceKind.choices),
-        help_text="Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
+        help_text="Only alerts of these source kinds, such as metrics. Pass one kind or more. "
         "A kind the caller cannot read returns no alerts.",
     )
     created_by = serializers.UUIDField(
