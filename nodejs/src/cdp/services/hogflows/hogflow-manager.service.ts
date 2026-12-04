@@ -65,15 +65,15 @@ const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 // Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
 // named `design`. Workers never send the design; the editor reads it through Django, not through here.
-const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array' THEN (
-    SELECT COALESCE(jsonb_agg(
-        CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
-                  AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
-             THEN a #- '{config,inputs,email,value,design}'
-             ELSE a END
-        ORDER BY ord), '[]'::jsonb)
+// An array rebuilt with to_jsonb(ARRAY(...)) costs Postgres less than one rebuilt with jsonb_agg.
+const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array' THEN to_jsonb(ARRAY(
+    SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
+                     AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
+                THEN a #- '{config,inputs,email,value,design}'
+                ELSE a END
     FROM jsonb_array_elements(f.actions) WITH ORDINALITY AS e(a, ord)
-) ELSE f.actions END`
+    ORDER BY ord
+)) ELSE f.actions END`
 
 const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
     HOG_FLOW_FIELDS.map((field) => {
