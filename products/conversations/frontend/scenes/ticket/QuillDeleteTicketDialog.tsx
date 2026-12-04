@@ -39,7 +39,7 @@ export function QuillDeleteTicketDialog({
                         Cancel
                     </AlertDialogClose>
                     <Button
-                        variant="destructive"
+                        variant="destructive-outline"
                         loading={deleting}
                         onClick={onDelete}
                         data-attr="ticket-delete-confirm"
