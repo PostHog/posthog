@@ -5,10 +5,14 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { defaultConfig } from '~/common/config/config'
+import {
+    KAFKA_EVENTS_JSON,
+    KAFKA_EVENTS_PLUGIN_INGESTION_DLQ,
+    KAFKA_INGESTION_WARNINGS,
+} from '~/common/config/kafka-topics'
 import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
 import { parseJSON } from '~/common/utils/json-parse'
 import { AnalyticsTestIngester } from '~/tests/helpers/analytics-test-ingester'
-import { Clickhouse } from '~/tests/helpers/clickhouse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import {
     EventBuilder,
@@ -16,11 +20,8 @@ import {
     TeamIngesterTestContext,
     createKafkaMessages,
     createTestWithTeamIngester,
-    ensureIngestionE2EInfraReady,
-    fetchEvents,
-    fetchIngestionWarnings,
-    waitForKafkaMessages,
 } from '~/tests/helpers/ingestion-e2e'
+import { KafkaTopicTail, ensureKafkaTopics, tailKafkaTopic } from '~/tests/helpers/kafka'
 import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
 import { fetchPostgresPersons } from '~/tests/helpers/sql'
 
@@ -46,10 +47,12 @@ interface ContractPerson {
     created_at?: string
 }
 
+type Disposition = 'stored' | 'dropped' | 'dead_lettered'
+
 interface ContractOutcome {
     persons: ContractPerson[]
     warnings: string[]
-    when_events?: 'dropped' | 'dead_lettered'
+    when_events?: Exclude<Disposition, 'stored'>
 }
 
 interface ContractCase {
@@ -60,7 +63,6 @@ interface ContractCase {
     when: ContractEvent[]
     then: ContractOutcome
     mirrors?: { feature: string; scenario: string }
-    /** What the mirrored SDK scenario means to produce, present only where ingestion does something else. */
     intended?: ContractOutcome
 }
 
@@ -89,7 +91,42 @@ const personhogStack = (): Promise<PersonhogTestStack> =>
         kafkaHosts: defaultConfig.KAFKA_HOSTS,
     }))
 
+interface OutputTails {
+    warnings: KafkaTopicTail
+    stored: KafkaTopicTail
+    deadLettered: KafkaTopicTail
+}
+
+// Opened on first use, not in a hook: jest-circus starts every `test.concurrent` body before any hook finishes.
+let openedTails: Promise<OutputTails> | undefined
+const outputTails = (): Promise<OutputTails> =>
+    (openedTails ??= (async () => {
+        const topics = [KAFKA_INGESTION_WARNINGS, KAFKA_EVENTS_JSON, KAFKA_EVENTS_PLUGIN_INGESTION_DLQ]
+        await ensureKafkaTopics(topics)
+        const [warnings, stored, deadLettered] = await Promise.all(topics.map((topic) => tailKafkaTopic(topic)))
+        return { warnings, stored, deadLettered }
+    })())
+
+// The concurrent tests share one consumer per topic, and a consumer serves one read at a time.
+let tailReads: Promise<unknown> = Promise.resolve()
+function readOutputs(): Promise<Record<keyof OutputTails, Record<string, any>[]>> {
+    const read = tailReads.then(async () => {
+        const tails = await outputTails()
+        const values = async (tail: KafkaTopicTail): Promise<Record<string, any>[]> =>
+            (await tail.readToEnd()).map((message) => parseJSON(message.value!.toString()))
+        return {
+            warnings: await values(tails.warnings),
+            stored: await values(tails.stored),
+            deadLettered: await values(tails.deadLettered),
+        }
+    })
+    tailReads = read.catch(() => undefined)
+    return read
+}
+
 afterAll(async () => {
+    const tails = await openedTails?.catch(() => undefined)
+    await Promise.allSettled(Object.values(tails ?? {}).map((tail) => tail.close()))
     await (await startedStack)?.stop()
 })
 
@@ -102,7 +139,8 @@ function serverConfig(config: ContractCase['config']): Partial<IngestionTestConf
 }
 
 /** One batch per event, because the contract defines an outcome for events processed in order. */
-async function replay({ ingester, team, token, kafkaProducer }: Context, events: ContractEvent[]): Promise<string[]> {
+async function replay({ ingester, team, token }: Context, events: ContractEvent[]): Promise<string[]> {
+    await outputTails()
     const uuids: string[] = []
     for (const event of events) {
         const builder = new EventBuilder(team, event.distinct_id)
@@ -113,9 +151,10 @@ async function replay({ ingester, team, token, kafkaProducer }: Context, events:
         }
         const built = builder.build()
         uuids.push(built.uuid)
-        await ingester.handleKafkaBatch(createKafkaMessages([built], token))
+        const { backgroundTask } = await ingester.handleKafkaBatch(createKafkaMessages([built], token))
+        // The batch's warnings and events are on Kafka once this settles, which is what lets a later read prove an absence.
+        await backgroundTask
     }
-    await waitForKafkaMessages(kafkaProducer)
     return uuids
 }
 
@@ -149,30 +188,48 @@ function expectedPersons(persons: ContractPerson[]): unknown[] {
         }))
 }
 
+interface EventOutputs {
+    warnings: string[]
+    disposition: Disposition
+}
+
+async function observedOutputs(uuids: string[]): Promise<EventOutputs[]> {
+    const outputs = await readOutputs()
+    const uuidsOn = (messages: Record<string, any>[]): Set<string> => new Set(messages.map((message) => message.uuid))
+    const stored = uuidsOn(outputs.stored)
+    const deadLettered = uuidsOn(outputs.deadLettered)
+    const warnings = outputs.warnings.map((warning) => ({
+        type: warning.type as string,
+        eventUuid: (typeof warning.details === 'string' ? parseJSON(warning.details) : warning.details)?.eventUuid,
+    }))
+    return uuids.map((uuid) => ({
+        warnings: [...new Set(warnings.filter((warning) => warning.eventUuid === uuid).map(({ type }) => type))].sort(),
+        disposition: stored.has(uuid) ? 'stored' : deadLettered.has(uuid) ? 'dead_lettered' : 'dropped',
+    }))
+}
+
+/** `perEvent` holds each `when` event to the whole outcome; otherwise the events share it, as one case's events do. */
 async function expectOutcome(
     context: Context,
-    clickhouse: Clickhouse,
     whenUuids: string[],
-    outcome: ContractOutcome
+    outcome: ContractOutcome,
+    perEvent = false
 ): Promise<void> {
     await waitForExpect(async () => {
         expect(await observedPersons(context)).toEqual(expectedPersons(outcome.persons))
-
-        const warnings = await fetchIngestionWarnings(clickhouse, context.team.id)
-        const emittedByWhen = warnings
-            .filter((warning) => whenUuids.includes(warning.details?.eventUuid))
-            .map((warning) => warning.type)
-        expect([...new Set(emittedByWhen)].sort()).toEqual([...outcome.warnings].sort())
-
-        const stored = (await fetchEvents(clickhouse, context.team.id)).map((event) => event.uuid)
-        expect(whenUuids.filter((uuid) => stored.includes(uuid))).toEqual(outcome.when_events ? [] : whenUuids)
     })
+
+    const observed = await observedOutputs(whenUuids)
+    const expectedWarnings = [...outcome.warnings].sort()
+    if (perEvent) {
+        expect(observed.map(({ warnings }) => warnings)).toEqual(whenUuids.map(() => expectedWarnings))
+    } else {
+        expect([...new Set(observed.flatMap(({ warnings }) => warnings))].sort()).toEqual(expectedWarnings)
+    }
+    expect(observed.map(({ disposition }) => disposition)).toEqual(whenUuids.map(() => outcome.when_events ?? 'stored'))
 }
 
-/**
- * Every value of a table in one project. Each value gets its own target, so the persons of
- * different values stay apart.
- */
+/** Every value of a table in one project, each with its own target so the persons of different values stay apart. */
 function tableAsCase(template: ContractEvent, table: ValueTable): Pick<ContractCase, 'when' | 'then'> {
     const targetFor = (index: number): string => `${template.distinct_id}/${index}`
     const substitute = (text: string, value: string, index: number): string =>
@@ -208,17 +265,6 @@ describe('identity-resolution contract (PostHog/sdk-specs)', () => {
         return new AnalyticsTestIngester({ ...infra.config, ...stack.config })
     })
 
-    let clickhouse: Clickhouse
-
-    beforeAll(async () => {
-        clickhouse = Clickhouse.create()
-        await ensureIngestionE2EInfraReady()
-    })
-
-    afterAll(() => {
-        clickhouse.close()
-    })
-
     it('runs the examples file that SOURCE.json records', () => {
         const source = parseJSON(readFileSync(path.join(FIXTURE_DIR, 'SOURCE.json'), 'utf8')) as {
             files: Record<string, string>
@@ -233,7 +279,7 @@ describe('identity-resolution contract (PostHog/sdk-specs)', () => {
             async (context) => {
                 await replay(context, contractCase.given)
                 const whenUuids = await replay(context, contractCase.when)
-                await expectOutcome(context, clickhouse, whenUuids, contractCase.then)
+                await expectOutcome(context, whenUuids, contractCase.then)
             }
         )
     }
@@ -246,7 +292,7 @@ describe('identity-resolution contract (PostHog/sdk-specs)', () => {
             async (context) => {
                 await replay(context, contractCase.given)
                 const whenUuids = await replay(context, contractCase.when)
-                await expectOutcome(context, clickhouse, whenUuids, contractCase.intended!)
+                await expectOutcome(context, whenUuids, contractCase.intended!)
             }
         )
     }
@@ -256,7 +302,7 @@ describe('identity-resolution contract (PostHog/sdk-specs)', () => {
         testWithTeamIngester(table.scenario, {}, async (context) => {
             const { when, then } = tableAsCase(template, table)
             const whenUuids = await replay(context, when)
-            await expectOutcome(context, clickhouse, whenUuids, then)
+            await expectOutcome(context, whenUuids, then, true)
         })
     }
 })
