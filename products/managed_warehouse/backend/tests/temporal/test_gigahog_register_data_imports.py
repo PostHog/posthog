@@ -668,11 +668,32 @@ def test_a_generation_over_the_file_limit_is_refused_before_anything_is_read(gig
     uri = _landing_uri()
     paths = [f"{uri}/{index}.parquet" for index in range(REPLACEMENT_MAX_FILES + 1)]
 
-    with pytest.raises(ApplicationError, match="at most 10000") as raised:
+    with pytest.raises(ApplicationError, match=f"at most {REPLACEMENT_MAX_FILES}") as raised:
         _register(files, uri, paths)
 
     assert raised.value.non_retryable is True
     assert gigahog.tables == {} and gigahog.creations == {}
+
+
+def test_a_column_change_over_the_definition_limit_is_refused_before_anything_is_copied(
+    gigahog, files, monkeypatch
+) -> None:
+    old_table = _first_generation_with_only_ids(gigahog, files)
+    old_files = gigahog.live_files[("team_42", TABLE)]
+    uri = _landing_uri("2000000000_bbbbbbbb")
+    paths = _write_generation(files, uri, {"a.parquet": _charges(1), "b.parquet": _charges(2)})
+    monkeypatch.setattr(
+        "products.managed_warehouse.backend.temporal.gigahog_register_data_imports.TABLE_DEFINITION_MAX_FILES", 1
+    )
+
+    with pytest.raises(ApplicationError, match="new table definition with at most 1") as raised:
+        _register(files, uri, paths)
+
+    assert raised.value.non_retryable is True
+    assert gigahog.creations == {}
+    assert gigahog.tables[("team_42", TABLE)] == old_table
+    assert gigahog.live_files[("team_42", TABLE)] == old_files
+    assert not any(files.local(path).exists() for path in paths)
 
 
 @pytest.mark.parametrize(

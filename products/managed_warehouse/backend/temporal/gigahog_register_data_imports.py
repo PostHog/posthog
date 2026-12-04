@@ -47,9 +47,12 @@ LOGGER = structlog.get_logger(__name__)
 
 _FOOTER_READ_CONCURRENCY = 16
 # One replacement must carry the whole generation to stay atomic, so a larger generation is refused instead of split.
-# Gigahog accepts at most this many files when it publishes a new table definition, and the writer holds a replacement
-# of the table's files to the same bound.
-REPLACEMENT_MAX_FILES = 10_000
+# Gigahog sets no bound on a replacement of a table's files, but the commit holds the catalog's commit lock, which
+# every writer of the catalog shares, for a time that grows with the file count. This bound limits that time.
+REPLACEMENT_MAX_FILES = 25_000
+# Gigahog accepts at most this many files when it publishes a new table definition, which a change of the table's
+# columns needs.
+TABLE_DEFINITION_MAX_FILES = 10_000
 COMMIT_CONFLICT_ATTEMPTS = 3
 _GIGAHOG_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,127}$")
 # The Delta writer's partition column. Gigahog registers files into an unpartitioned table, so this bucket column,
@@ -440,6 +443,12 @@ def _replace_through_write_path(
     reads it again. Gigahog accepts the files of a new definition only below its write path, so the generation is
     copied there first.
     """
+    if len(files) > TABLE_DEFINITION_MAX_FILES:
+        raise ApplicationError(
+            f"The columns of Gigahog table {table.namespace}.{table.name} changed, and the generation has "
+            f"{len(files)} files. Gigahog publishes a new table definition with at most {TABLE_DEFINITION_MAX_FILES}",
+            non_retryable=True,
+        )
     creation = _prepare_replacement(gigahog, table=table, columns=columns, attempt_token=attempt_token)
     sources = [file.path for file in files]
     destinations = _replacement_destinations(creation, team_prefix=team_prefix, landing_uri=landing_uri, paths=sources)
