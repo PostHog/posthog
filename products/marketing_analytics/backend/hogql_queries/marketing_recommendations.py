@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
@@ -77,6 +78,7 @@ GENERIC_WORDS = frozenset(
     }
 )
 WORD = re.compile(r"[a-z0-9]+")
+UNICODE_WORD = re.compile(r"[^\W_]+")
 # Words almost every ad and search contain, so sharing one says nothing about whether a search fits the ads.
 STOP_WORDS = frozenset(
     {
@@ -421,8 +423,9 @@ def _word_stems(text: str) -> frozenset[str]:
 
 
 def _close_variant_key(text: str) -> frozenset[str]:
-    # Close variants cover plurals, word order and function words, but not a swapped word, even a generic one.
-    return frozenset(_singular(word) for word in WORD.findall(text.lower()) if word not in FUNCTION_WORDS)
+    # Close variants cover plurals, word order, function words and accents, but not a swapped word, even a generic one.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
+    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded) if word not in FUNCTION_WORDS)
 
 
 def _is_keyword(status: str) -> bool:

@@ -954,6 +954,14 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("keyword_without_a_function_word", "tracking for funnels", None, None, "funnel tracking"),
             ("keyword_without_a_short_function_word", "tracking of funnels", None, None, "funnel tracking"),
             ("keyword_without_a_word_that_changes_intent", "how funnel tracking", "Search", None, "funnel tracking"),
+            (
+                "keyword_with_another_word_in_another_script",
+                "大阪 funnel tracking",
+                "Search",
+                None,
+                "東京 funnel tracking",
+            ),
+            ("keyword_with_an_accent", "tracking funnels", None, None, "fúnnel tracking"),
         ]
     )
     def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
