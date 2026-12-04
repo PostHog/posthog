@@ -92,6 +92,8 @@ _REQUEST_CAPACITY = BoundedSemaphore(_MAX_REQUESTS)
 # Busy processes skip optional context rather than accumulate unbounded work.
 _SOURCE_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="context-source")
 _SOURCE_CAPACITY = BoundedSemaphore(_MAX_REQUESTS * len(SOURCE_ENDPOINTS))
+# Rerank runs inside a `_REQUESTS` worker, so its extra gateway calls need their own pool to avoid waiting on themselves.
+_RERANK_WORKERS = ThreadPoolExecutor(max_workers=_MAX_REQUESTS, thread_name_prefix="context-rerank")
 
 
 @frozen
@@ -284,6 +286,7 @@ class ContextSelector:
         self.mode = "disabled"
         self.model = DEFAULT_DECISION_MODEL
         self.explicit: frozenset[str] = frozenset()
+        self.rerank_batch_error: str | None = None
         self.request = selection.prompt
         self.thread = ""
         if run.task.origin_product == Task.OriginProduct.SLACK:
@@ -465,11 +468,51 @@ class ContextSelector:
         return answer.probability
 
     def rerank(self, candidates: list[Candidate], deadline: float) -> list[tuple[Candidate, float]]:
-        # The gateway takes a bounded number of questions per request, and each candidate is one question.
-        scored: list[tuple[Candidate, float]] = []
-        for start in range(0, len(candidates), GATEWAY_MAX_QUESTIONS):
-            scored.extend(self.rerank_batch(candidates[start : start + GATEWAY_MAX_QUESTIONS], start, deadline))
-        return scored
+        # The gateway takes a bounded number of questions per request, and each candidate is one question. The
+        # requests run at the same time, so a long candidate list costs one round trip, not one per batch.
+        if not candidates:
+            return []
+        starts = range(0, len(candidates), GATEWAY_MAX_QUESTIONS)
+        extra = {
+            _RERANK_WORKERS.submit(copy_context().run, self.rerank_batch_in_worker, candidates, start, deadline): start
+            for start in starts[1:]
+        }
+        scored: dict[int, list[tuple[Candidate, float]]] = {}
+        errors: list[BaseException] = []
+        try:
+            scored[0] = self.rerank_batch(candidates[:GATEWAY_MAX_QUESTIONS], 0, deadline)
+        except Exception as error:
+            errors.append(error)
+        if extra:
+            done, unfinished = wait(extra, timeout=max(0, deadline - time.monotonic()))
+            for future in done:
+                try:
+                    scored[extra[future]] = future.result()
+                except Exception as error:
+                    errors.append(error)
+            for future in unfinished:
+                future.cancel()
+                errors.append(TimeoutError("selector_deadline"))
+        if errors and not scored:
+            raise errors[0]
+        if errors:
+            # The batches that answered still rank their candidates, so one failed request costs only its own.
+            self.rerank_batch_error = "TimeoutError" if is_timeout(errors[0]) else type(errors[0]).__name__
+            logger.warning(
+                "context_selection_rerank_batch_failed",
+                selection_id=self.selection_id,
+                failed=len(errors),
+                error_type=self.rerank_batch_error,
+            )
+        return [pair for start in sorted(scored) for pair in scored[start]]
+
+    def rerank_batch_in_worker(
+        self, candidates: list[Candidate], start: int, deadline: float
+    ) -> list[tuple[Candidate, float]]:
+        try:
+            return self.rerank_batch(candidates[start : start + GATEWAY_MAX_QUESTIONS], start, deadline)
+        finally:
+            connections.close_all()
 
     def rerank_batch(self, candidates: list[Candidate], offset: int, deadline: float) -> list[tuple[Candidate, float]]:
         keyed = {f"candidate_{offset + i}": candidate for i, candidate in enumerate(candidates)}
@@ -521,6 +564,7 @@ class ContextSelector:
         error_type = None
         try:
             scored += self.timed("rerank", lambda: self.rerank(rest, deadline))
+            error_type = self.rerank_batch_error
         except Exception as error:
             if not named:
                 raise

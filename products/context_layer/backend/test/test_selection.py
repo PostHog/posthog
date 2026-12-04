@@ -2,7 +2,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import BoundedSemaphore, Event
+from threading import Barrier, BoundedSemaphore, Event
 from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -411,15 +411,24 @@ class TestSelection(SimpleTestCase):
             self.assertEqual(json.loads(rendered["wiki"]["text"])["status"], "superseded")
         self.assertNotIn("2026-11-01-activation", json.dumps(capture.call_args.kwargs["properties"]["candidates"]))
 
-    def test_more_candidates_than_one_gateway_request_takes_are_reranked_in_batches(self) -> None:
+    @parameterized.expand([("all_answer", False), ("one_batch_fails", True)])
+    def test_more_candidates_than_one_gateway_request_takes_are_reranked_in_parallel_batches(
+        self, _name: str, small_batch_fails: bool
+    ) -> None:
         gateway = GatewaySystemOneClient(
             url="https://gateway.example.com", api_key="key", headers={}, model="m", timeout=5
         )
         questions_per_call: list[int] = []
+        # Each rerank call waits for the other, so a run that sends the batches one after another breaks the barrier.
+        both_batches_in_flight = Barrier(2, timeout=10)
 
         def decide(*, state: dict[str, JsonValue], questions: dict[str, Question]) -> SystemOneResult:
             gateway._validate_questions(questions)
             questions_per_call.append(len(questions))
+            if "useful" not in questions:
+                both_batches_in_flight.wait()
+                if small_batch_fails and len(questions) < GATEWAY_MAX_QUESTIONS:
+                    raise httpx.ReadTimeout("Timed out")
             return self.decide(state=state, questions=questions)
 
         self.model.decide.side_effect = decide
@@ -480,13 +489,17 @@ class TestSelection(SimpleTestCase):
             for i in range(3)
         ]
 
-        result = self.selector.prepare(time.monotonic() + 60)
+        with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
+            result = self.selector.prepare(time.monotonic() + 60)
 
         self.assertEqual(result.reason, "selected")
         self.assertTrue(result.context)
         rerank_calls = questions_per_call[1:]
         self.assertEqual(sum(rerank_calls), 37)
         self.assertTrue(all(count <= GATEWAY_MAX_QUESTIONS for count in rerank_calls))
+        properties = capture.call_args.kwargs["properties"]
+        self.assertEqual(len(properties["candidates"]), 32 if small_batch_fails else 37)
+        self.assertEqual(properties["error_type"], "TimeoutError" if small_batch_fails else None)
 
     @parameterized.expand([(403,), (404,), (429,), (503,), (302,)])
     def test_denied_or_failed_sources_preserve_other_results(self, status: int) -> None:
