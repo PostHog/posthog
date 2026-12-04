@@ -208,6 +208,8 @@ export interface ToolFilterOptions {
     isCloud?: boolean | undefined
     /** A server-derived ceiling from {@link getHeldTools}: no tool outside it passes, `always_available` included. */
     heldTools?: ReadonlySet<string> | undefined
+    /** The API key's scopes. When set, a tool that needs a scope outside them does not pass. */
+    scopes?: string[] | undefined
 }
 
 /**
@@ -350,6 +352,8 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
         availableFeatures,
         isCloud,
         heldTools,
+        excludeTools,
+        scopes,
     } = options || {}
     const toolDefinitions = options?.definitions
         ? { ...getToolDefinitions(), ...options.definitions }
@@ -379,6 +383,14 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
 
     if (heldTools) {
         entries = entries.filter(([toolName]) => heldTools.has(toolName))
+    }
+
+    if (excludeTools?.length) {
+        entries = entries.filter(([toolName]) => !excludeTools.includes(toolName))
+    }
+
+    if (scopes) {
+        entries = entries.filter(([_, definition]) => hasScopes(scopes, definition.required_scopes ?? []))
     }
 
     // In read-only mode, only expose tools annotated as read-only
@@ -439,12 +451,11 @@ export interface FlagGatedTool {
  * leaves them out: the hint would advertise a staff surface to a customer.
  */
 export function getFlagGatedTools(options?: ToolFilterOptions): FlagGatedTool[] {
-    const excluded = new Set(options?.excludeTools ?? [])
     const active = new Set(getToolsForFeatures(options))
     const gated: FlagGatedTool[] = []
 
     for (const [name, definition] of filterToolEntries(options, false)) {
-        if (excluded.has(name) || active.has(name)) {
+        if (active.has(name)) {
             continue
         }
         if (isStaffOnlyTool(definition.required_scopes ?? [])) {
@@ -479,13 +490,9 @@ export interface ScopeGatedTool {
  */
 export function getScopeGatedTools(scopes: string[], options?: ToolFilterOptions): ScopeGatedTool[] {
     const toolDefinitions = getToolDefinitions()
-    const excluded = new Set(options?.excludeTools ?? [])
     const gated: ScopeGatedTool[] = []
 
     for (const name of getToolsForFeatures(options)) {
-        if (excluded.has(name)) {
-            continue
-        }
         const definition = toolDefinitions[name]
         const required = definition?.required_scopes ?? []
         if (!definition || required.length === 0 || hasScopes(scopes, required)) {

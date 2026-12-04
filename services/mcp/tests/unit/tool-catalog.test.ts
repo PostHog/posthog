@@ -71,38 +71,46 @@ const DEFINITIONS: Record<string, FakeDefinition> = {
     'update-feature-flag': fakeDef({ required_scopes: ['feature_flag:write'] }),
 }
 
-vi.mock('@/tools/toolDefinitions', () => ({
-    getToolDefinitions: () => DEFINITIONS,
-    getToolDefinition: (name: string) => {
-        const def = DEFINITIONS[name]
-        if (!def) {
-            throw new Error(`Tool definition not found for: ${name}`)
-        }
-        return def
-    },
-    getToolsForFeatures: (options?: {
-        features?: string[]
-        tools?: string[]
-        readOnly?: boolean
-        aiConsentGiven?: boolean
-        featureFlags?: Record<string, boolean>
-    }) => {
-        let names = Object.keys(DEFINITIONS)
-        if (options?.features?.length) {
-            names = names.filter((n) => {
-                const def = DEFINITIONS[n]
-                return def && options.features!.includes(def.feature as string)
-            })
-        }
-        if (options?.readOnly) {
-            names = names.filter((n) => {
-                const def = DEFINITIONS[n]
-                return def?.annotations.readOnlyHint === true
-            })
-        }
-        return names
-    },
-}))
+vi.mock('@/tools/toolDefinitions', async () => {
+    const { hasScopes } = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+    return {
+        getToolDefinitions: () => DEFINITIONS,
+        getToolDefinition: (name: string) => {
+            const def = DEFINITIONS[name]
+            if (!def) {
+                throw new Error(`Tool definition not found for: ${name}`)
+            }
+            return def
+        },
+        getToolsForFeatures: (options?: {
+            features?: string[]
+            tools?: string[]
+            readOnly?: boolean
+            aiConsentGiven?: boolean
+            featureFlags?: Record<string, boolean>
+            excludeTools?: string[]
+            scopes?: string[]
+        }) => {
+            let names = Object.keys(DEFINITIONS).filter((n) => !options?.excludeTools?.includes(n))
+            if (options?.scopes) {
+                names = names.filter((n) => hasScopes(options.scopes!, DEFINITIONS[n]?.required_scopes ?? []))
+            }
+            if (options?.features?.length) {
+                names = names.filter((n) => {
+                    const def = DEFINITIONS[n]
+                    return def && options.features!.includes(def.feature as string)
+                })
+            }
+            if (options?.readOnly) {
+                names = names.filter((n) => {
+                    const def = DEFINITIONS[n]
+                    return def?.annotations.readOnlyHint === true
+                })
+            }
+            return names
+        },
+    }
+})
 
 describe('ToolCatalog', () => {
     let catalog: ToolCatalog

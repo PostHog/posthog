@@ -1498,6 +1498,7 @@ describe('Tool Filtering - Combined query tools', () => {
         'test-analytics': queryTool('test_query_bundle', {
             feature_flag: 'test-one-tool',
             combines: ['test-trends', 'test-web-overview'],
+            required_scopes: ['query:read', 'web_analytics:read'],
         }),
     }
     const featureFlags = { 'test-one-tool': true }
@@ -1531,6 +1532,13 @@ describe('Tool Filtering - Combined query tools', () => {
             expect(roster(allowing(filter, ['test-trends']))).toContain('test-trends')
         }
     )
+
+    it.each([
+        ['excludes the combined tool', { excludeTools: ['test-analytics'] }],
+        ['lacks a scope only the combined tool needs', { scopes: ['query:read'] }],
+    ])('a caller who %s keeps the wrapper it hides', (_label, options) => {
+        expect(roster(options)).toContain('test-trends')
+    })
 
     it('hides a wrapper while the combined tool that replaces it is listed', () => {
         expect(roster({})).not.toContain('test-trends')
