@@ -11,7 +11,7 @@ from posthog.models.team import Team
 
 from products.signals.backend.facade import api as signals_facade
 
-from ...merge_check.gather import docs_page, docs_source_path_by_suffix, read_docs_tree
+from ...merge_check.gather import read_docs_tree
 from ...merge_check.sources import GitHubReader, UnexpectedGitHubResponse, read_github_or_none, repository_contents_path
 from ..adapters.docs_feedback import (
     SCOUT_SOURCE_ID,
@@ -25,7 +25,9 @@ from ..facade.contracts import DocsRequest
 from ..feature_flags import docs_feedback_flag_state
 from ..settings import WriterSettings, docs_source_for, writer_settings
 from . import intake
+from .docs_pages import docs_page_key
 from .pull_requests import GITHUB_READ_ERRORS, docs_github
+from .writer_change import docs_folders_of
 
 logger = structlog.get_logger(__name__)
 
@@ -80,10 +82,10 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[Do
         logger.warning("knowledge_writer_docs_feedback_skipped", reason="docs_repository_unreadable", run_id=run_id)
         return []
     tree_paths, _ = read_docs_tree(github, writer.docs_repository, "HEAD")
-    source_path_by_suffix = docs_source_path_by_suffix(tree_paths)
+    source_path_by_page_key = docs_source_path_by_page_key(tree_paths, docs_folders_of(writer, None))
     outcomes = [
         take_finding(
-            finding, writer, github, source_path_by_suffix, team_id=team_id, check_id=record.run_id, enqueue=enqueue
+            finding, writer, github, source_path_by_page_key, team_id=team_id, check_id=record.run_id, enqueue=enqueue
         )
         for finding in findings
     ]
@@ -92,11 +94,21 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[Do
     return outcomes
 
 
+def docs_source_path_by_page_key(tree_paths: list[str], docs_folders: tuple[str, ...]) -> dict[str, str]:
+    source_path_by_page_key: dict[str, str] = {}
+    for path in tree_paths:
+        for docs_folder in docs_folders:
+            page_key = docs_page_key(path, docs_folder)
+            if page_key is not None:
+                source_path_by_page_key.setdefault(page_key, path)
+    return source_path_by_page_key
+
+
 def take_finding(
     finding: DocsFeedbackFinding,
     writer: WriterSettings,
     github: GitHubReader,
-    source_path_by_suffix: dict[str, str],
+    source_path_by_page_key: dict[str, str],
     *,
     team_id: int,
     check_id: str,
@@ -107,7 +119,7 @@ def take_finding(
     if not page_url.startswith(docs_url_prefix):
         return "failed"
     try:
-        page_text = read_page(page_url, docs_url_prefix, source_path_by_suffix, writer, github)
+        page_text = read_page(page_url, docs_url_prefix, source_path_by_page_key, writer, github)
         verdict = DocsFeedbackAdapter().assess(finding, page_url=page_url, page_text=page_text, check_id=check_id)
         if not verdict.needs_docs:
             intake.capture_verdict(verdict, team_id=team_id)
@@ -121,11 +133,11 @@ def take_finding(
 def read_page(
     page_url: str,
     docs_url_prefix: str,
-    source_path_by_suffix: dict[str, str],
+    source_path_by_page_key: dict[str, str],
     writer: WriterSettings,
     github: GitHubReader,
 ) -> str | None:
-    source_path = docs_page(page_url, docs_url_prefix, source_path_by_suffix).source_path
+    source_path = source_path_by_page_key.get(page_url.removeprefix(docs_url_prefix).strip("/"))
     contents_path = repository_contents_path(writer.docs_repository, source_path) if source_path else None
     if contents_path is None:
         return None

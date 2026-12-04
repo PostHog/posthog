@@ -40,12 +40,20 @@ PAGE_TEXT = "Recordings are kept for 30 days by default.\n"
 QUOTE = "Recordings are kept for 30 days by default."
 KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
 PAGE_SOURCE_PATH = "contents/docs/session-replay/retention.mdx"
+PAGE_SUFFIX_OUTSIDE_THE_DOCS = "contents/session-replay/retention.md"
+PAGE_SUFFIX_DEEPER_IN_THE_DOCS = "contents/docs/ai/session-replay/retention.md"
 
 
 def _docs_github(page_text: str) -> MagicMock:
     def api_request(method: str, path: str, *, endpoint: str, **kwargs: object) -> MagicMock:
         if endpoint.endswith("/git/trees/{tree_sha}"):
-            tree = {"tree": [{"path": PAGE_SOURCE_PATH, "type": "blob"}]}
+            tree = {
+                "tree": [
+                    {"path": PAGE_SUFFIX_OUTSIDE_THE_DOCS, "type": "blob"},
+                    {"path": PAGE_SUFFIX_DEEPER_IN_THE_DOCS, "type": "blob"},
+                    {"path": PAGE_SOURCE_PATH, "type": "blob"},
+                ]
+            }
             return MagicMock(status_code=200, json=MagicMock(return_value=tree))
         assert path.endswith(PAGE_SOURCE_PATH)
         return MagicMock(status_code=200, text=page_text)
