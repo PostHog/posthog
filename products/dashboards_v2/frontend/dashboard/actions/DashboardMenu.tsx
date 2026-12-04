@@ -92,7 +92,7 @@ function useDashboardActions(): MenuAction[] {
             actions.push(colorTheme)
         }
         const tooltipsReason = disabledReasonFor('setHoverTooltips')
-        const hoverTooltips = dashboard.hoverTooltips ?? 'hovered'
+        const hoverTooltips = dashboard.hoverTooltips ?? 'single'
         actions.push({
             key: 'hover-tooltips',
             label: 'Hover tooltips',
@@ -102,7 +102,7 @@ function useDashboardActions(): MenuAction[] {
             choice: true,
             submenu: (
                 [
-                    ['hovered', 'Hovered chart only'],
+                    ['single', 'Hovered chart only'],
                     ['all', 'Every chart at that time'],
                 ] as const
             ).map(([tooltips, label]) => ({

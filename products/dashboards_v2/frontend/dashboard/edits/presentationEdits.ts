@@ -11,7 +11,7 @@ export type PresentationEdit =
     | { edit: 'setTilesAppearance'; ids: string[]; appearance: AppearanceChange }
     /** Null goes back to the host's default theme. */
     | { edit: 'setColorTheme'; themeId: ColorThemeId | null }
-    | { edit: 'setHoverTooltips'; tooltips: 'hovered' | 'all' }
+    | { edit: 'setHoverTooltips'; tooltips: 'single' | 'all' }
 
 /** A null removes the setting, so the tile goes back to its default. */
 export type AppearanceChange = { [Key in keyof TileAppearance]?: TileAppearance[Key] | null }
@@ -53,6 +53,6 @@ export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEd
         case 'setColorTheme':
             return withChanges(dashboard, { colorTheme: edit.themeId })
         case 'setHoverTooltips':
-            return withChanges(dashboard, { hoverTooltips: edit.tooltips === 'hovered' ? null : edit.tooltips })
+            return withChanges(dashboard, { hoverTooltips: edit.tooltips === 'single' ? null : edit.tooltips })
     }
 }

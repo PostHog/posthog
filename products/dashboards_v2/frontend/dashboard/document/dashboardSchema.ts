@@ -140,7 +140,7 @@ export const dashboardSchema = z.object({
     /** The saved color theme every chart draws with, unless its tile or section picks its own. */
     colorTheme: colorThemeIdSchema.optional(),
     /** Whether hovering a time-series chart shows its tooltip only, or every chart's tooltip at that time. */
-    hoverTooltips: z.enum(['hovered', 'all']).optional(),
+    hoverTooltips: z.enum(['single', 'all']).optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 
