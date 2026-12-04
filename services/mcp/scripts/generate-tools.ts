@@ -2676,12 +2676,12 @@ function generateQueryWrapperDefinitionsJson(
 ): Record<string, unknown> {
     const definitions: Record<string, unknown> = {}
     for (const [name, toolConfig] of enabledWrappers) {
-        const fallbackDescription =
-            'combines' in toolConfig
-                ? `Run a query with one of ${toolConfig.combines.join(', ')}`
-                : `Run a ${toolConfig.schema_ref} query`
         definitions[name] = {
-            description: resolveDescription(toolConfig, yamlDir, fallbackDescription),
+            description: resolveDescription(
+                toolConfig,
+                yamlDir,
+                'combines' in toolConfig ? '' : `Run a ${toolConfig.schema_ref} query`
+            ),
             category: config.category,
             feature: config.feature,
             summary: toolConfig.title || name,
@@ -2734,6 +2734,11 @@ function resolveCombinedWrapper(
     config: EnabledCombinedQueryWrapperConfig,
     wrappers: Map<string, ResolvedQueryWrapper>
 ): EnabledCombinedQueryWrapperConfig {
+    if (!config.description?.trim() && !config.description_file) {
+        throw new Error(
+            `Combined query wrapper "${name}": set \`description\` or \`description_file\` to tell agents when to use it`
+        )
+    }
     const scopes = new Set(config.scopes)
     const wrapperByKind = new Map<string, string>()
     for (const combined of config.combines) {

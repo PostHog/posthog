@@ -2917,8 +2917,15 @@ describe('combined query wrappers', () => {
     const annotations = { readOnly: true, destructive: false, idempotent: true }
     const combined = (
         combines: string[],
-        gates: Partial<EnabledCombinedQueryWrapperConfig> = {}
-    ): EnabledCombinedQueryWrapperConfig => ({ combines, enabled: true, scopes: ['query:read'], annotations, ...gates })
+        overrides: Partial<EnabledCombinedQueryWrapperConfig> = {}
+    ): EnabledCombinedQueryWrapperConfig => ({
+        combines,
+        enabled: true,
+        scopes: ['query:read'],
+        annotations,
+        description: 'Run a trends, recordings or web overview query.',
+        ...overrides,
+    })
     const wrapper = (
         schema_ref: string,
         kind: string,
@@ -2965,6 +2972,11 @@ describe('combined query wrappers', () => {
     })
 
     it.each([
+        [
+            'a tool without a description',
+            combined(['query-trends', 'query-web-overview'], { description: undefined }),
+            'set `description` or `description_file`',
+        ],
         ['a missing wrapper', combined(['query-trends', 'query-gone']), '"query-gone" is not an enabled query wrapper'],
         [
             'two wrappers of one kind',

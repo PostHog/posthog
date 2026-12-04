@@ -219,6 +219,7 @@ A call through it skips the gates of the wrappers it combines, so the generator 
 
 - It needs every scope of those wrappers. The generator adds any you leave out.
 - A wrapper behind a `feature_flag` or `feature_entitlement` can only be combined by a tool with the same gate.
+- It needs a `description` or `description_file`, since that is all an agent reads to choose it.
 - Each kind can come from one wrapper only. The actors wrappers all run `InsightActorsQuery`, so combine at most one of them.
 
 The combined wrappers stay registered.
