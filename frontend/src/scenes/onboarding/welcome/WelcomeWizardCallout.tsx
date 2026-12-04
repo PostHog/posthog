@@ -1,10 +1,14 @@
+import { useActions } from 'kea'
+
 import { CommandBlock } from 'lib/components/CommandBlock/CommandBlock'
 
 import { useWizardCommand } from '../shared/useWizardCommand'
 import { WizardHog } from '../shared/wizardHog'
+import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 
 export function WelcomeWizardCallout(): JSX.Element | null {
     const { wizardCommand, isCloudOrDev } = useWizardCommand()
+    const { reportInstallCopied } = useActions(onboardingWelcomeLogic)
 
     // The wizard only targets cloud and dev instances.
     if (!isCloudOrDev) {
@@ -29,6 +33,7 @@ export function WelcomeWizardCallout(): JSX.Element | null {
                 copyLabel="Wizard command"
                 ariaLabel="Copy wizard command"
                 decoration="rainbow"
+                onCopy={() => reportInstallCopied('wizard_command')}
             />
         </div>
     )
