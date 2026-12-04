@@ -78,7 +78,6 @@ GENERIC_WORDS = frozenset(
     }
 )
 WORD = re.compile(r"[a-z0-9]+")
-UNICODE_WORD = re.compile(r"[^\W_]+")
 # Words almost every ad and search contain, so sharing one says nothing about whether a search fits the ads.
 STOP_WORDS = frozenset(
     {
@@ -435,9 +434,13 @@ def _word_stems(text: str) -> frozenset[str]:
 
 def _close_variant_key(text: str) -> frozenset[str]:
     # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
-    # ones are safe to drop depends on the language.
-    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
-    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded))
+    # ones are safe to drop depends on the language. Only the Latin accents are dropped. Other marks, such as kana
+    # voicing or Thai and Hindi vowel signs, tell words apart, so they stay inside the word.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not "\u0300" <= char <= "\u036f")
+    words = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " " for char in folded
+    ).split()
+    return frozenset(_singular(word) for word in words)
 
 
 def _is_keyword(status: str) -> bool:
@@ -554,6 +557,76 @@ def _pool_account_agnostic_rules(
         elif (pool := pooled.pop(recommendation.rule, None)) is not None:
             ordered.extend(sorted(pool, key=lambda rec: -(rec.impact or 0)))
     return ordered
+
+
+def _google_counted(campaigns: list[CampaignStats]) -> str:
+    google = sum(campaign.google_conversions or 0 for campaign in campaigns)
+    shown = ", ".join(campaign.name for campaign in campaigns[:CONVERSION_MISMATCH_CAMPAIGNS_SHOWN])
+    rest = len(campaigns) - CONVERSION_MISMATCH_CAMPAIGNS_SHOWN
+    return f"Google Ads counts {google:,.0f} conversions in {shown}{f' and {rest} more' if rest > 0 else ''}"
+
+
+def _counted_in_posthog(campaigns: list[CampaignStats]) -> str:
+    posthog = sum(campaign.conversions for campaign in campaigns)
+    return f"{_google_counted(campaigns)}, where your PostHog goals count {posthog:,.0f}"
+
+
+def _counted_none_in_posthog(campaigns: list[CampaignStats]) -> str:
+    return (
+        f"{_google_counted(campaigns)}, and your PostHog goals count none from them. PostHog ties a conversion to a "
+        "campaign through the utm_source and utm_campaign of the visit, so these visits likely arrive without them"
+    )
+
+
+def _primary_action_steps() -> tuple[Step, ...]:
+    return (
+        Step(
+            text="In Google Ads, open Goals and select View all conversion actions.",
+            url=ADS_CONVERSIONS_URL,
+            linkText="Goals",
+        ),
+        Step(
+            text="Check which actions the Action optimization column marks as primary, including in "
+            "campaigns that use their own goals instead of the account defaults. Set steps that are not "
+            "outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and "
+            "imported offline conversions. Changing primary actions restarts bid learning.",
+        ),
+        Step(
+            text="For lead actions such as sign-ups, set Count to One, and check that no goal is counted "
+            "twice, for example by both the Google tag and an imported GA4 event.",
+        ),
+    )
+
+
+def _utm_check_steps(*, campaign_level: bool) -> tuple[Step, ...]:
+    settings = (
+        Step(
+            text="In Google Ads, open Campaigns. For each campaign that PostHog counts no conversions from, open its "
+            "settings and expand Campaign URL options. A campaign's Final URL suffix or tracking template replaces "
+            "the account's, so check that it sets utm_source and utm_campaign.",
+            url=ADS_CAMPAIGNS_URL,
+            linkText="Campaigns",
+        )
+        if campaign_level
+        else Step(
+            text="In Google Ads, open Account settings and expand Tracking. Check that the Final URL suffix "
+            "or the tracking template sets utm_source and utm_campaign.",
+            url=ADS_ACCOUNT_SETTINGS_URL,
+            linkText="Account settings",
+        )
+    )
+    return (
+        settings,
+        Step(
+            text="Open your site from a link with those parameters and check that the address still has "
+            "them after any redirect.",
+        ),
+        Step(
+            text="See which utm_source and utm_campaign values PostHog matches in the marketing analytics docs.",
+            url=MARKETING_ANALYTICS_DOCS_URL,
+            linkText="marketing analytics docs",
+        ),
+    )
 
 
 def recommend(inputs: RecommendationInputs) -> list[MarketingAnalyticsRecommendation]:
@@ -757,58 +830,26 @@ class _Recommender:
         return sorted(overcounted, key=lambda campaign: -campaign.cost)
 
     def _conversion_mismatch(self, overcounted: list[CampaignStats]) -> MarketingAnalyticsRecommendation:
-        google = sum(campaign.google_conversions or 0 for campaign in overcounted)
-        posthog = sum(campaign.conversions for campaign in overcounted)
-        shown = ", ".join(campaign.name for campaign in overcounted[:CONVERSION_MISMATCH_CAMPAIGNS_SHOWN])
-        rest = len(overcounted) - CONVERSION_MISMATCH_CAMPAIGNS_SHOWN
-        counted = f"Google Ads counts {google:,.0f} conversions in {shown}{f' and {rest} more' if rest > 0 else ''}"
-        if round(posthog):
+        untagged = [campaign for campaign in overcounted if not round(campaign.conversions)]
+        tagged = [campaign for campaign in overcounted if round(campaign.conversions)]
+        bids_on_google_count = (
+            "If these campaigns bid on conversions, smart bidding learns from the Google Ads count, so it can spend "
+            "on clicks that never reach your goals."
+        )
+        if not untagged:
             action = "Check which conversion actions Google Ads bids on"
-            reason = (
-                f"{counted}, where your PostHog goals count {posthog:,.0f}. If these campaigns bid on conversions, "
-                "smart bidding learns from the Google Ads count, so it can spend on clicks that never reach your goals."
-            )
-            steps = (
-                Step(
-                    text="In Google Ads, open Goals and select View all conversion actions.",
-                    url=ADS_CONVERSIONS_URL,
-                    linkText="Goals",
-                ),
-                Step(
-                    text="Check which actions the Action optimization column marks as primary, including in "
-                    "campaigns that use their own goals instead of the account defaults. Set steps that are not "
-                    "outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and "
-                    "imported offline conversions. Changing primary actions restarts bid learning.",
-                ),
-                Step(
-                    text="For lead actions such as sign-ups, set Count to One, and check that no goal is counted "
-                    "twice, for example by both the Google tag and an imported GA4 event.",
-                ),
-            )
-        else:
+            reason = f"{_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            steps = _primary_action_steps()
+        elif not tagged:
             action = "Check that PostHog can tie visits to these campaigns"
-            reason = (
-                f"{counted}, and your PostHog goals count none from them. PostHog ties a conversion to a campaign "
-                "through the utm_source and utm_campaign of the visit, so these visits likely arrive without them."
-            )
-            steps = (
-                Step(
-                    text="In Google Ads, open Account settings and expand Tracking. Check that the Final URL suffix "
-                    "or the tracking template sets utm_source and utm_campaign.",
-                    url=ADS_ACCOUNT_SETTINGS_URL,
-                    linkText="Account settings",
-                ),
-                Step(
-                    text="Open your site from a link with those parameters and check that the address still has "
-                    "them after any redirect.",
-                ),
-                Step(
-                    text="See which utm_source and utm_campaign values PostHog matches in the marketing analytics "
-                    "docs.",
-                    url=MARKETING_ANALYTICS_DOCS_URL,
-                    linkText="marketing analytics docs",
-                ),
-            )
+            reason = f"{_counted_none_in_posthog(untagged)}."
+            steps = _utm_check_steps(campaign_level=False)
+        else:
+            action = "Check the UTM parameters and conversion actions of these campaigns"
+            reason = f"{_counted_none_in_posthog(untagged)}. {_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            # Visits from the other campaigns reach PostHog with UTM parameters, so a campaign setting that
+            # replaces the account's is a more likely cause than the account settings.
+            steps = _utm_check_steps(campaign_level=True) + _primary_action_steps()
         return self._recommendation(
             MarketingAnalyticsRecommendationRule.CONVERSION_MISMATCH,
             "account",

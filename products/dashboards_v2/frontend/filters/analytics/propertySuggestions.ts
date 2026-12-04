@@ -9,7 +9,13 @@ import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
 import { cohortsList } from 'products/cohorts/frontend/generated/api'
 
-import type { TaxonomyItem, TaxonomyKind, TaxonomyValueType, TaxonomyValuesLoader } from '../pickers/taxonomy'
+import type {
+    TaxonomyItem,
+    TaxonomyKind,
+    TaxonomyList,
+    TaxonomyValueType,
+    TaxonomyValuesLoader,
+} from '../pickers/taxonomy'
 import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 
 /** Sampling keeps the query cheap on a busy project: it reads a capped number of rows, never the whole window. */
@@ -26,8 +32,8 @@ const SAMPLE = {
 const SAMPLED_KEYS = 300
 /** Keys per definitions lookup, few enough to fit in one request's URL. */
 const LOOKUP_KEYS = 100
-/** The share column is optional, so a slow sample must not hold back the definitions that already loaded. */
-const SAMPLE_DEADLINE_MS = 5_000
+/** The list shows without the sample, so this only stops a stuck sample from showing as loading forever. */
+const SAMPLE_DEADLINE_MS = 30_000
 const DEFINED = 100
 const SEARCHED = 50
 
@@ -67,13 +73,15 @@ async function sampleKeys(source: Source, outer: AbortSignal): Promise<{ key: st
 
 async function runSample(source: Source, signal: AbortSignal): Promise<{ key: string; share: number }[]> {
     const { column, window, rows } = SAMPLE[source]
-    const sample = `SELECT ${column} AS p FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows}`
+    // One pass over the sample counts the rows and every key together. Counting the rows in a subquery reads the sample twice.
     const node: HogQLQuery = {
         kind: NodeKind.HogQLQuery,
-        query: `SELECT k, count() AS n, (SELECT count() FROM (${sample})) AS total
-FROM (${sample})
-ARRAY JOIN JSONExtractKeys(p) AS k
-GROUP BY k
+        query: `SELECT k, n, total
+FROM (
+    SELECT count() AS total, sumMap(keys, arrayMap(x -> 1, keys)) AS seen
+    FROM (SELECT JSONExtractKeys(${column}) AS keys FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows})
+)
+ARRAY JOIN tupleElement(seen, 1) AS k, tupleElement(seen, 2) AS n
 ORDER BY n DESC
 LIMIT ${SAMPLED_KEYS}`,
     }
@@ -89,7 +97,7 @@ async function definitions(
     source: Source,
     params: { search?: string; properties?: string[]; limit: number; ordering?: string; withHidden?: boolean },
     signal: AbortSignal
-): Promise<Definition[]> {
+): Promise<{ items: Definition[]; total: number }> {
     const { properties, withHidden, ...rest } = params
     const response = await propertyDefinitionsList(
         String(ApiConfig.getCurrentProjectId()),
@@ -101,12 +109,13 @@ async function definitions(
         },
         { signal }
     )
-    return response.results.map(({ name, property_type, hidden }) => ({
+    const items = response.results.map(({ name, property_type, hidden }) => ({
         key: name,
         label: labelOf(name, source),
         type: typeOf(property_type),
         hidden: !!hidden,
     }))
+    return { items, total: response.count }
 }
 
 async function lookUp(source: Source, keys: string[], signal: AbortSignal): Promise<Definition[]> {
@@ -115,7 +124,10 @@ async function lookUp(source: Source, keys: string[], signal: AbortSignal): Prom
     )
     const found = await Promise.all(
         chunks.map((chunk) =>
-            definitions(source, { properties: chunk, limit: chunk.length, withHidden: true }, signal).catch(() => [])
+            definitions(source, { properties: chunk, limit: chunk.length, withHidden: true }, signal).then(
+                ({ items }) => items,
+                () => []
+            )
         )
     )
     return found.flat()
@@ -125,32 +137,20 @@ function asItem({ hidden: _hidden, ...item }: Definition): TaxonomyItem {
     return item
 }
 
-async function suggest(source: Source, signal: AbortSignal): Promise<TaxonomyItem[]> {
-    // The sample can fail or time out on its own; the definitions still make a useful list without shares.
-    const [sampled, defined] = await Promise.all([
-        sampleKeys(source, signal).catch((error) => {
-            if (signal.aborted) {
-                throw error
-            }
-            return []
-        }),
-        definitions(source, { limit: DEFINED, ordering: '-query_usage' }, signal),
-    ])
-    const typed = new Map(defined.map((item) => [item.key, item.type]))
-    // `defined` leaves hidden properties out, but a hidden key still turns up in the sample.
-    const hidden = new Set<string>()
-    const unknown = sampled.filter(({ key }) => !typed.has(key)).map(({ key }) => key)
-    if (unknown.length > 0) {
-        const more = await lookUp(source, unknown, signal)
-        more.forEach((item) => (item.hidden ? hidden.add(item.key) : typed.set(item.key, item.type)))
-    }
-    const seen = new Set(sampled.map(({ key }) => key))
-    return [
-        ...sampled
-            .filter(({ key }) => !hidden.has(key))
-            .map(({ key, share }) => ({ key, label: labelOf(key, source), type: typed.get(key), share })),
-        ...defined.filter((item) => !seen.has(item.key)).map(asItem),
-    ]
+async function seen(source: Source, signal: AbortSignal): Promise<TaxonomyItem[]> {
+    const sampled = await sampleKeys(source, signal)
+    const found = new Map(
+        (
+            await lookUp(
+                source,
+                sampled.map(({ key }) => key),
+                signal
+            )
+        ).map((item) => [item.key, item])
+    )
+    return sampled
+        .filter(({ key }) => !found.get(key)?.hidden)
+        .map(({ key, share }) => ({ key, label: labelOf(key, source), type: found.get(key)?.type, share }))
 }
 
 function propertyKind(source: Source): TaxonomyKind {
@@ -160,26 +160,32 @@ function propertyKind(source: Source): TaxonomyKind {
         shortLabel: source === 'event' ? 'Event' : 'Person',
         icon: source,
         shareOf: 'recent events',
-        load: (search, signal) =>
-            search
-                ? definitions(source, { search, limit: SEARCHED }, signal).then((found) => found.map(asItem))
-                : suggest(source, signal),
+        load: async (search, signal): Promise<TaxonomyList> => {
+            const { items, total } = await definitions(
+                source,
+                search ? { search, limit: SEARCHED } : { limit: DEFINED, ordering: '-query_usage' },
+                signal
+            )
+            return { items: items.map(asItem), total }
+        },
+        loadSeen: (signal) => seen(source, signal),
     }
 }
 
 const COHORTS = 100
 
-async function cohorts(search: string, signal: AbortSignal): Promise<TaxonomyItem[]> {
+async function cohorts(search: string, signal: AbortSignal): Promise<TaxonomyList> {
     const response = await cohortsList(
         String(ApiConfig.getCurrentProjectId()),
         { search: search || undefined, limit: search ? SEARCHED : COHORTS, basic: true },
         { signal }
     )
-    return response.results.map(({ id, name, count }) => ({
+    const items = response.results.map(({ id, name, count }) => ({
         key: String(id),
         label: name || `Cohort ${id}`,
         count: count ?? undefined,
     }))
+    return { items, total: response.count }
 }
 
 const COHORT_KIND: TaxonomyKind = {

@@ -5,6 +5,7 @@ import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 
+import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
 import { UrlTriggerConfig } from 'lib/components/IngestionControls/types'
 import { compareVersion } from 'lib/utils/semver'
 import { sdkHealthLogic } from 'scenes/onboarding/shared/sdkHealth/sdkHealthLogic'
@@ -15,9 +16,6 @@ import { TeamPublicType, TeamType } from '~/types'
 import type { AugmentedTeamSdkVersionsInfo } from '../../onboarding/shared/sdkHealth/sdkHealthLogic'
 
 export type ReplayPlatform = 'web' | 'mobile'
-
-/** Minimum posthog-js version that understands V2 trigger groups. Older web SDKs fall back to legacy conditions. */
-export const TRIGGER_GROUPS_MIN_SDK_VERSION = '1.369.0'
 
 /**
  * Share of recent web traffic that must be on outdated SDKs before we warn / keep the legacy UI prominent.

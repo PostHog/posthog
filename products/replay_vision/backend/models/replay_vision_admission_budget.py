@@ -27,7 +27,7 @@ class ReplayVisionAdmissionBudget(models.Model):
         null=True,
         help_text="The scanner's or the organization's credit limit at the last refresh, null when none is set.",
     )
-    # Signed like the scanner column it copies, so a copy can never fail on a value that column accepts.
+    # Signed like the retired scanner column that migration 0168 copied from, so that backfill could not fail on a value the column held.
     credits_used = models.IntegerField(
         help_text="Credits counted against the limit at the last refresh: settled receipts plus in-flight reservations.",
     )

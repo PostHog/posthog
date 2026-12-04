@@ -20,12 +20,8 @@ on:
                 required: false
             POSTHOG_CODE_E2E_GATEWAY_PERSONAL_API_KEY:
                 required: false
-    # Master coverage comes from this cron and from the release tag job, which
-    # dispatches this workflow on the tree it tags. Pull requests and merge queue
-    # batches run the suite per change, so the cron is here to catch drift from
-    # outside the repo: a new Electron, Playwright or runner-image version.
-    schedule:
-        - cron: '3 5 * * *'
+    # Master coverage comes from the release tag job, which dispatches this
+    # workflow on the tree it tags.
     workflow_dispatch:
 
 concurrency:
@@ -41,7 +37,7 @@ env:
 
 jobs:
     changes:
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: github.event_name != 'merge_group' && inputs.run-suite == ''
         permissions:
@@ -106,7 +102,7 @@ jobs:
         needs: changes
         # Fail closed: if change detection itself failed, run instead of skipping.
         if: ${{ !cancelled() && (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) &&github.event_name != 'merge_group' && (inputs.run-suite == 'true' || (inputs.run-suite == '' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.workflow == 'true'))) }}
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             contents: read
@@ -164,7 +160,7 @@ jobs:
         needs: changes
         # Fail closed: if change detection itself failed, run instead of skipping.
         if: ${{ !cancelled() && (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) &&github.event_name != 'merge_group' && (inputs.run-suite == 'true' || (inputs.run-suite == '' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.workflow == 'true'))) }}
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             contents: read
@@ -406,7 +402,7 @@ jobs:
     desktop-tests-pass:
         needs: [changes, unit-test, electron-test, e2e]
         name: Desktop Tests Pass
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

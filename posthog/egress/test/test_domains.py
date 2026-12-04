@@ -9,9 +9,10 @@ from prometheus_client import Counter, Gauge
 
 import posthog.egress
 from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
-from posthog.egress.limiter.policies import _REGISTRY, Priority, resolve_policy
+from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.observability.observability import EgressMetrics
 from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.rate_budgets.policies import _REGISTRY
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
 
