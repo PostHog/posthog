@@ -7,7 +7,6 @@ imported twice keeps one subscription.
 """
 
 import re
-import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import field
@@ -46,6 +45,7 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("imported", "Devices added to people"),
     ("people_checked", "People checked for devices"),
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
+    ("unsubscribed", "Skipped because the person unsubscribed from push"),
     ("disabled", "Skipped because push is turned off on the device"),
     ("no_channel", "Skipped because PostHog has no push channel for this kind of device"),
     ("other_app", "Skipped because they belong to an app no push channel is for"),
@@ -69,8 +69,12 @@ class ImportedPushDevice:
     distinct_id: str
     token: str = field(repr=False)
     kind: PushTokenKind = PushTokenKind.TOKEN
+    # The app's bundle ID, which an Apple device must match on an Apple channel. An app name doesn't match.
     app_identifier: str = ""
+    # False when notifications are off for the app on this device.
     enabled: bool = True
+    # True when the person unsubscribed from push in the provider.
+    opted_out: bool = False
 
 
 @frozen
@@ -102,7 +106,6 @@ def push_devices_step(provider_label: str) -> ImportStepSpec:
             f"PostHog can't send to are skipped and counted."
         ),
         count_labels=PUSH_DEVICE_COUNT_LABELS,
-        requires=(CONTACTS_STEP,),
         needs=(CONTACTS_STEP,),
         counts_as_events=True,
         # Workflows can start sending push to these devices, so the person chooses it.
@@ -146,16 +149,19 @@ def fetch_push_devices(
         message = no_channel_message(provider_label)
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(message,), skipped=True))
         return
-    plan = next((plan for plan in context.people_imports.get(CONTACTS_STEP, ()) if plan.send_events), None)
-    if plan is None or not plan.chunks:
+    # A provider can save its contacts over several pages, and each page stores its own list of everyone it sent.
+    plans = [plan for plan in context.people_imports.get(CONTACTS_STEP, ()) if plan.send_events and plan.chunks]
+    if not plans:
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_PEOPLE_MESSAGE,)))
         return
-    for part in range(int(checkpoint.get("part", 0)) if checkpoint else 0, plan.chunks):
+    parts = [(plan, part) for plan in plans for part in range(plan.chunks)]
+    for index in range(int(checkpoint.get("part", 0)) if checkpoint else 0, len(parts)):
+        plan, part = parts[index]
         people = read_staged_contacts(plan.storage_prefix, part)
         yield ImportPage(
             processed=len(people),
             save=partial(save_push_devices, context, channels, read_devices(people), people_checked=len(people)),
-            checkpoint={"part": part + 1} if part + 1 < plan.chunks else None,
+            checkpoint={"part": index + 1} if index + 1 < len(parts) else None,
         )
 
 
@@ -163,6 +169,8 @@ def route_device(device: ImportedPushDevice, channels: PushChannels) -> _Routed:
     """The channel a device goes to, or why it goes to none."""
     if device.kind == PushTokenKind.FID:
         return _Routed(channel=None, skipped="fid")
+    if device.opted_out:
+        return _Routed(channel=None, skipped="unsubscribed")
     if not device.enabled:
         return _Routed(channel=None, skipped="disabled")
     if _APNS_TOKEN.match(device.token):
@@ -212,7 +220,7 @@ def save_push_devices(
 
     api_token = Team.objects.only("api_token").get(id=context.team_id).api_token
     failures: Counter[str] = Counter()
-    for app_id, (channel, subscriptions) in by_channel.items():
+    for channel, subscriptions in by_channel.values():
         for start in range(0, len(subscriptions), MAX_SUBSCRIPTIONS_PER_REQUEST):
             result = import_push_tokens(
                 channel,
@@ -220,8 +228,6 @@ def save_push_devices(
                 api_token,
                 # The person must exist, so a device never creates one the contacts step didn't import.
                 create_missing_persons=False,
-                # The same run and app give the same event IDs, so a page saved again can be recognized as a repeat.
-                import_id=uuid.uuid5(uuid.UUID(context.run_id), app_id) if context.run_id else None,
             )
             counts["imported"] += result.imported
             for failure in result.failed:

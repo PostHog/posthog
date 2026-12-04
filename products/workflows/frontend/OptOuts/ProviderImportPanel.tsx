@@ -54,7 +54,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}`}
                             />
                             {step.counts_as_events && (
-                                <Tooltip title="Each person this step adds or updates counts as one event on your bill.">
+                                <Tooltip title="Each person or device this step adds or updates counts as one event on your bill.">
                                     <LemonTag
                                         type="caution"
                                         data-attr={`${provider.key}-import-step-${step.key}-billed`}
@@ -91,8 +91,8 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 className="text-xs text-warning ml-6"
                                 data-attr={`${provider.key}-import-step-${step.key}-no-channel`}
                             >
-                                PostHog has no push channel, so no devices will be imported. In Channels, add the same
-                                Firebase project or Apple push key you use in {provider.label} first.
+                                PostHog has no push channel, so no devices will be imported. In Workflows, open Channels
+                                and add the same Firebase project or Apple push key you use in {provider.label}.
                             </div>
                         )}
                     </div>

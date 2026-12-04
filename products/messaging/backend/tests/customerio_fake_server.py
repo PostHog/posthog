@@ -153,7 +153,7 @@ class FakeCustomerIO:
                             name: person[name] for name in ("cio_id", "id", "email") if person.get(name) is not None
                         },
                         "attributes": _attributes(person),
-                        "unsubscribed": False,
+                        "unsubscribed": _text(person.get("unsubscribed", False)).lower() in ("true", "1"),
                         "devices": person.get("devices", []),
                     }
                     for person in reversed(found)
@@ -299,7 +299,10 @@ def main() -> None:
     options = parser.parse_args()
     fake = FakeCustomerIO()
     fake.workspace.people = [
-        person(number, plan="pro", unsubscribed=number % 10 == 0, **_devices(number, options.devices))
+        # People with devices unsubscribe too, so their devices are skipped.
+        person(
+            number, plan="pro", unsubscribed=number % 10 == int(options.devices), **_devices(number, options.devices)
+        )
         for number in range(options.people)
     ]
     fake.failures = [(r"POST /customers/attributes", 429, {})] * options.rate_limit

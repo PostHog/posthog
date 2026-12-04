@@ -505,7 +505,8 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         self.enterContext(
             patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=self._capture)
         )
-        self.enterContext(patch("products.messaging.backend.provider_imports.customerio_push_devices.time.sleep"))
+        for name in ("REQUEST_INTERVAL_SECONDS", "RATE_LIMIT_BACKOFF_SECONDS"):
+            self.enterContext(patch(f"products.messaging.backend.provider_imports.customerio_push_devices.{name}", 0))
 
     def _capture(self, *, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
         self.captured.extend(events)
@@ -553,6 +554,8 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             # Contacts sent them, but ingestion never created them.
             person(4, "lost@example.com", devices=[device(FCM_TOKEN + "-4")]),
             person(5, "nodevice@example.com"),
+            person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")]),
+            person(7, "quiet@example.com", devices=[device(FCM_TOKEN + "-7", push_enabled="false")]),
         ]
         self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
 
@@ -565,13 +568,23 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             "new@example.com": {(device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN)},
             "noid@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-2"), FCM_TOKEN + "-2")},
         }
-        assert progress["counts"] == {"imported": 3, "people_checked": 5, "fid": 1, "other_app": 1, "no_person": 1}
+        assert progress["counts"] == {
+            "imported": 3,
+            "people_checked": 7,
+            "fid": 1,
+            "other_app": 1,
+            "no_person": 1,
+            "unsubscribed": 1,
+            "disabled": 1,
+        }
         assert "com.other.app" in " ".join(progress["warnings"])
 
-        rerun = self._run()
+        stored = self._stored()
+        self.captured.clear()
 
-        assert rerun.progress["push_devices"]["counts"]["imported"] == 3
-        assert len({key for keys in self._stored().values() for key, _ in keys}) == 3
+        self._run()
+
+        assert self._stored() == stored
 
     def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
         self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]

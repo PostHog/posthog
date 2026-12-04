@@ -1,5 +1,6 @@
 """Reads the devices of imported people from Customer.io, for the shared push devices step."""
 
+import json
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -42,8 +43,9 @@ def _read(
             distinct_id = distinct_ids.get(key.lower() if id_type == "email" else key)
             if distinct_id is None:
                 continue
+            opted_out = _opted_out_of_push(customer)
             for device in customer.get("devices") or []:
-                if imported := _device(distinct_id, device):
+                if imported := _device(distinct_id, device, opted_out=opted_out):
                     devices.append(imported)
     return devices
 
@@ -61,7 +63,23 @@ def _customers(client: CustomerIOClient, ids: list[str], id_type: Literal["id", 
             time.sleep(RATE_LIMIT_BACKOFF_SECONDS * 2 ** (attempt - 1))
 
 
-def _device(distinct_id: str, device: Any) -> ImportedPushDevice | None:
+def _opted_out_of_push(customer: dict[str, Any]) -> bool:
+    """Customer.io's `unsubscribed` stops every message, and a person can also turn off the push channel alone."""
+    if _is_off(customer.get("unsubscribed"), off=("true", "1")):
+        return True
+    attributes = customer.get("attributes")
+    preferences: Any = attributes.get("cio_subscription_preferences") if isinstance(attributes, dict) else None
+    if isinstance(preferences, str):
+        try:
+            preferences = json.loads(preferences)
+        except ValueError:
+            # What they chose can't be read, so they get no push.
+            return True
+    channels = preferences.get("channels") if isinstance(preferences, dict) else None
+    return isinstance(channels, dict) and _is_off(channels.get("push"))
+
+
+def _device(distinct_id: str, device: Any, *, opted_out: bool) -> ImportedPushDevice | None:
     if not isinstance(device, dict) or not isinstance(device.get("id"), str) or not device["id"].strip():
         return None
     attributes = device.get("attributes")
@@ -72,4 +90,10 @@ def _device(distinct_id: str, device: Any) -> ImportedPushDevice | None:
         token=device["id"].strip(),
         kind=PushTokenKind.FID if str(attributes.get("token_type", "")).lower() == "fid" else PushTokenKind.TOKEN,
         app_identifier=str(attributes.get("app_identifier") or "").strip(),
+        enabled=not _is_off(attributes.get("push_enabled")),
+        opted_out=opted_out,
     )
+
+
+def _is_off(value: Any, off: tuple[str, ...] = ("false", "0")) -> bool:
+    return value is not None and str(value).strip().lower() in off
