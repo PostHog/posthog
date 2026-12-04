@@ -68,6 +68,7 @@ SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
 SLACK_APP_CHANNEL_CONTEXT_FLAG = "slack-app-channel-context"
+SLACK_APP_CHANNEL_CONTEXT_PROMPT_FLAG = "slack-app-channel-context-prompt"
 
 # Reading a channel's topic and purpose is a `conversations.info` call, which needs the read scope.
 CHANNEL_CONTEXT_REQUIRED_SCOPES: frozenset[str] = frozenset({"channels:read"})
@@ -310,8 +311,8 @@ def is_slack_app_web_settings_enforced(integration: IntegrationRecord) -> bool:
 
 
 def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool:
-    """Gate for building a channel's context from Slack. The context belongs to the channel, not to one person,
-    so no distinct ID is passed."""
+    """Gate for collecting a channel's context from Slack and storing it. The context belongs to the channel, not to
+    one person, so no distinct ID is passed."""
     return has_scopes(integration, CHANNEL_CONTEXT_REQUIRED_SCOPES) and _workspace_flag_enabled(
         SLACK_APP_CHANNEL_CONTEXT_FLAG,
         integration,
@@ -327,6 +328,17 @@ def is_slack_app_daily_focus_agent_enabled(integration: IntegrationRecord, disti
         integration,
         failure_log_key="slack_app_daily_focus_agent_feature_flag_check_failed",
         distinct_id=distinct_id,
+    )
+
+
+def is_slack_app_channel_context_prompt_enabled(integration: IntegrationRecord) -> bool:
+    """Gate for putting a channel's stored context into the prompt of a task started there. It is separate from
+    collecting the context, so the context can be gathered and checked before any task reads it. It reads only
+    stored data, so it needs no Slack scope."""
+    return _workspace_flag_enabled(
+        SLACK_APP_CHANNEL_CONTEXT_PROMPT_FLAG,
+        integration,
+        failure_log_key="slack_app_channel_context_prompt_feature_flag_check_failed",
     )
 
 

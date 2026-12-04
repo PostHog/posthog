@@ -40,7 +40,7 @@ class TestChannelContextForPrompt:
         SlackChannel.objects.filter(id=described_channel.id).update(updated_at=timezone.now() - age)
 
         with (
-            patch(f"{MODULE}.is_slack_app_channel_context_enabled", return_value=flag_on),
+            patch(f"{MODULE}.is_slack_app_channel_context_prompt_enabled", return_value=flag_on),
             patch(f"{MODULE}.context_layer_facade.slack_channel_page_text", return_value=page),
         ):
             context = channel_context_for_prompt(workspace_integration, channel)
@@ -56,7 +56,7 @@ class TestChannelContextForPrompt:
         self, workspace_integration, described_channel
     ) -> None:
         with (
-            patch(f"{MODULE}.is_slack_app_channel_context_enabled", return_value=True),
+            patch(f"{MODULE}.is_slack_app_channel_context_prompt_enabled", return_value=True),
             patch(f"{MODULE}.context_layer_facade.slack_channel_page_text", side_effect=TimeoutError),
         ):
             assert channel_context_for_prompt(workspace_integration, "C01") is None
