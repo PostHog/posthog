@@ -8224,8 +8224,6 @@ class TestSurveySummarizeByQuestionId(APIBaseTest):
     ):
         mock_summarize.return_value = MagicMock(summary="summary", trace_id="trace-123")
 
-        # A request by question_id alone is the path that previously passed question_index=None
-        # into getSurveyResponse() and 500'd.
         response = self.client.post(
             f"/api/projects/{self.team.id}/surveys/{self.survey.id}/summarize_responses/?{question_param}"
         )

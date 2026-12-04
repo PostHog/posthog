@@ -1020,10 +1020,8 @@ export function buildSurveyResponsesQuery(
         includeRespondentMetadata: true,
         propertyReads,
     })
-    // HogQL rejects an aggregate over a whole properties column, so the merge cannot carry the
-    // event and person properties. The survey filters are not repeated here, because the join
-    // already keeps only those events and the filters would parse every event's properties again.
-    // LIMIT 1 BY drops the extra copies an event can have until ClickHouse merges duplicate rows.
+    // HogQL rejects an aggregate over a whole properties column, so this join reads each submission's latest event.
+    // LIMIT 1 BY drops unmerged duplicate rows; repeating the survey filters would only parse every event again.
     const withProperties = `SELECT merged.*, properties AS event_properties, person.properties AS person_properties
         FROM events
         INNER JOIN (${merged}) AS merged ON events.uuid = merged.uuid

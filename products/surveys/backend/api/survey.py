@@ -3406,9 +3406,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         # open-ended "Other" responses — otherwise a predefined answer given in a non-base
         # language leaks into the free-text set fed to the summarizer. Same translation-aware
         # matching as per_question_stats' distribution.
-        exclude_values = None
-        if question_dict is not None:
-            exclude_values = list(build_choice_translation_map(question_dict).keys()) or None
+        exclude_values = list(build_choice_translation_map(question_dict).keys()) or None
 
         # Get archived response UUIDs to exclude
         archived_uuids = get_archived_response_uuids(survey_id, self.team.pk)
@@ -3417,8 +3415,6 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         responses = fetch_responses(
             survey_id=survey_id,
             question_index=question_index,
-            # The stored id, also when the request named only an index, so that getSurveyResponse
-            # reads the answer by name instead of building the key from each event's properties.
             question_id=question_dict.get("id"),
             start_date=(survey.start_date or survey.created_at).replace(hour=0, minute=0, second=0, microsecond=0),
             end_date=end_date,

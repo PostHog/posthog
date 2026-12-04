@@ -1343,7 +1343,6 @@ describe('survey utils', () => {
 
             const query = build(survey, buildFilters(survey))
 
-            // HogQL rejects an aggregate over a whole properties column of the JSON events table.
             expect(query).not.toMatch(
                 /\b(argMax|any|groupArray)\w*\((event_properties|person_properties|(person\.)?properties)(?![\w.[])/
             )
