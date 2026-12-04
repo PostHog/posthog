@@ -4,7 +4,6 @@ from products.hogs.backend.delegation import spawn_child, wait_for_children
 from products.hogs.backend.routines import add_topic_context, bind_topic_routine, routine_details
 from products.hogs.backend.scouts import create_topic_scout, set_topic_scout_enabled
 from products.hogs.backend.service import (
-    acknowledge,
     bind_conversation,
     changes,
     chat_models,
@@ -38,7 +37,6 @@ __all__ = [
     "source_providers",
     "search_server",
     "source_servers",
-    "acknowledge",
     "answer_child",
     "bind_conversation",
     "add_topic_context",

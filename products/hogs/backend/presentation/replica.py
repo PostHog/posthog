@@ -203,20 +203,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         api.topic_snapshot(self.team_id, request.user.pk, topic_id)
         return Response(self._connection())
 
-    @action(detail=False, methods=["post"], url_path="deletions/ack", required_scopes=["hogs:write"])
-    def ack(self, request: Request, **kwargs: Any) -> HttpResponse:
-        replica = serializers.UUIDField().run_validation(request.data.get("replica"))
-        topics = serializers.DictField(child=serializers.IntegerField(min_value=1)).run_validation(
-            request.data.get("topics")
-        )
-        api.acknowledge(
-            self.team_id,
-            request.user.pk,
-            replica,
-            {serializers.UUIDField().run_validation(k): v for k, v in topics.items()},
-        )
-        return HttpResponse("null", content_type="application/json")
-
     @action(
         detail=False,
         methods=["get"],

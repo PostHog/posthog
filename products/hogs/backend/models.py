@@ -67,15 +67,6 @@ class ViewReceipt(models.Model):
         constraints = [models.UniqueConstraint(fields=["view", "command_id"], name="meep_unique_view_command")]
 
 
-class DeletionReceipt(models.Model):
-    topic = models.ForeignKey(Topic, on_delete=models.CASCADE)
-    replica = models.UUIDField()
-    revision = models.PositiveBigIntegerField()
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=["topic", "replica"], name="meep_unique_deletion_receipt")]
-
-
 class FileRevision(models.Model):
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="files")
     path = models.TextField()

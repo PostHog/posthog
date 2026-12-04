@@ -16,7 +16,7 @@ from products.hogs.backend.chat import finish_turn
 from products.hogs.backend.facade.contracts import FileData, TopicDetails
 from products.hogs.backend.files import write_file
 from products.hogs.backend.github import repository_catalog
-from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, DeletionReceipt, FileRevision, Topic
+from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, FileRevision, Topic
 from products.tasks.backend.facade.api import task_owned_by_user
 from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
 from products.tasks.backend.facade.model_catalogue import (
@@ -137,13 +137,6 @@ def topic_snapshot(team_id: int, owner_id: int, topic_id: UUID, include_scouts: 
 
 def grants(team_id: int, owner_id: int) -> list[str]:
     return [str(pk) for pk in _topics(team_id, owner_id).filter(deleted=False).values_list("pk", flat=True)]
-
-
-@transaction.atomic
-def acknowledge(team_id: int, owner_id: int, replica: UUID, revisions: dict[UUID, int]) -> None:
-    for pk, revision in revisions.items():
-        topic = get_object_or_404(_topics(team_id, owner_id), pk=pk, deleted=True, revision=revision)
-        DeletionReceipt.objects.get_or_create(topic=topic, replica=replica, defaults={"revision": revision})
 
 
 def files(team_id: int, owner_id: int, topic_id: UUID) -> list[str]:
