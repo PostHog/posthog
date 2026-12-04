@@ -4759,7 +4759,6 @@ class TestPrinter(BaseTest):
         if shape == "wide":
             query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
         elif shape == "unaliased_column_names":
-            # An alias that repeats an earlier one is dropped, so ClickHouse names the column from its SQL text.
             query = f"select {', '.join([child] * 40)} from events"
         else:
             nested = "event"

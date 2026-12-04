@@ -29,16 +29,14 @@ class HogQLPrinter(BasePrinter):
         """
         if isinstance(expr, ast.Alias | ast.Field | ast.PropertyAccess | ast.SelectQuery | ast.SelectSetQuery):
             return None
-        # A constant already has a stable name in ClickHouse. Naming it would copy the value into the SQL text
-        # that should only carry it as a bound parameter.
+        # Naming a constant would copy its value into the SQL text, where it should be a bound parameter.
         if isinstance(expr, ast.Constant):
             return None
         with self.context.timings.measure("printer"):
             try:
                 return safe_identifier(self.visit(expr))
             except BaseHogQLError:
-                # A call has always raised here, for example when it exceeds the printed-size budget.
-                # Other expressions were never named before, so one that has no HogQL text stays unnamed.
+                # A call has always raised here. Any other expression with no HogQL text stays unnamed.
                 if isinstance(expr, ast.Call) or isinstance(expr.type, ast.CallType):
                     raise
                 return None
