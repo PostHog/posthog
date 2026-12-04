@@ -4458,7 +4458,7 @@ Note: `autoMaterializeTicks` was not implemented separately. It returns the tick
 
 ## Datadog — gaps
 
-Today (24): `audit_logs`, `dashboards`, `downtimes`, `error_logs`, `error_spans`, `error_tracking_issues`, `events`, `incidents`, `logs`, `metrics`, `monitor_alerts`, `monitors`, `slo_corrections`, `slo_history`, `slos`, `synthetic_tests`, `team_memberships`, `teams`, `usage_billable_summary`, `usage_estimated_cost`, `usage_historical_cost`, `usage_hourly`, `usage_summary`, `users`
+Today (29): `audit_logs`, `ci_pipeline_events`, `ci_test_events`, `dashboards`, `downtimes`, `error_logs`, `error_spans`, `error_tracking_issues`, `events`, `hosts`, `incidents`, `logs`, `metrics`, `monitor_alerts`, `monitors`, `security_signals`, `slo_corrections`, `slo_history`, `slos`, `spans`, `synthetic_tests`, `team_memberships`, `teams`, `usage_billable_summary`, `usage_estimated_cost`, `usage_historical_cost`, `usage_hourly`, `usage_summary`, `users`
 
 Diffed against: <https://raw.githubusercontent.com/DataDog/datadog-api-client-go/master/.generator/schemas/v2/openapi.yaml>
 
@@ -4466,11 +4466,11 @@ Diffed against: <https://raw.githubusercontent.com/DataDog/datadog-api-client-go
 - [x] `GET /api/v1/metrics, GET /api/v1/metrics/{metric_name}, GET /api/v1/query` — metric metadata and timeseries point query — Datadog's headline data type, entirely absent today (high)
 - [x] `GET /api/v1/usage/* (summary, billable-summary, hourly-attribution) and /api/v2/usage/hourly_usage, /estimated_cost, /cost_by_org` — billable usage and cost attribution, the most-requested Datadog warehouse use case (high)
 - [x] `GET /api/v1/slo/{slo_id}/history, /api/v1/slo/{slo_id}/corrections, GET /api/v2/slo/{slo_id}/status` — error-budget and status history for the SLOs we already sync as static definitions (high)
-- [ ] `GET /api/v1/hosts and /api/v1/hosts/totals` — host inventory with tags, agent version and muting state — the join key for infrastructure metrics (medium)
-- [ ] `POST /api/v2/security_monitoring/signals/search` — security signal events, the analytical output of the detection rules (medium)
+- [x] `GET /api/v1/hosts and /api/v1/hosts/totals` — host inventory with tags, agent version and muting state — the join key for infrastructure metrics (medium). Added as `hosts` (full refresh, every host seen in the last 7 days, with metadata and mute state). `/api/v1/hosts/totals` adds no table: it returns two current counts with no key or history.
+- [x] `POST /api/v2/security_monitoring/signals/search` — security signal events, the analytical output of the detection rules (medium). Added as `security_signals` from the equivalent `GET /api/v2/security_monitoring/signals` list, incremental on `timestamp`, off by default.
 - [ ] `POST /api/v2/rum/events/search` — RUM event stream for real-user performance and session analysis (medium)
-- [ ] `POST /api/v2/spans/events/search` — APM span search — trace-level latency and error analysis (medium)
-- [ ] `POST /api/v2/ci/pipelines/events/search and /api/v2/ci/tests/events/search` — CI Visibility pipeline and test execution events for build reliability reporting (medium)
+- [x] `POST /api/v2/spans/events/search` — APM span search — trace-level latency and error analysis (medium). Added as `spans` from the equivalent `GET /api/v2/spans/events` list, incremental on `start_timestamp`, off by default, with the same page cap as `error_spans`.
+- [x] `POST /api/v2/ci/pipelines/events/search and /api/v2/ci/tests/events/search` — CI Visibility pipeline and test execution events for build reliability reporting (medium). Added as `ci_pipeline_events` and `ci_test_events` from the equivalent GET lists, incremental on a `timestamp` column derived from `attributes.start` (epoch nanoseconds), off by default.
 - [ ] `GET /api/v2/cases and /api/v2/cases/projects` — Case Management records, the sibling workflow to the incidents we already sync (medium)
 - [ ] `GET /api/v2/roles and /api/v2/roles/{role_id}/users` — lookup resolving role assignments for the users table we already sync (medium)
 - [ ] `GET /api/v2/services/definitions and /api/v2/catalog/entity` — Software Catalog service definitions — lookup resolving the service names on monitors, incidents and spans (medium)
