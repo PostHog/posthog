@@ -95,6 +95,7 @@ def scout_config_options() -> dict[str, Any]:
         "structured_output_schema": findings_schema(),
         "tags": [SCOUT_TAG],
         "emit": True,
+        "write_scopes": [],
         "output_destinations": {"inbox": False},
         "repositories": ["PostHog/posthog.com", "PostHog/posthog"],
         "run_interval_minutes": WEEK_IN_MINUTES,
