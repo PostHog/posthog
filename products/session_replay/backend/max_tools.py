@@ -25,9 +25,6 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
 from posthog.scopes.catalog import APIScopeObject
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
-from posthog.session_recordings.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
-from posthog.session_recordings.queries.utils import SessionRecordingQueryResult, expand_test_account_filters
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
@@ -43,6 +40,9 @@ from products.session_replay.backend.prompts import (
     SESSION_REPLAY_EXAMPLES_PROMPT,
     USER_FILTER_OPTIONS_PROMPT,
 )
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
+from products.session_replay.backend.queries.utils import SessionRecordingQueryResult, expand_test_account_filters
 from products.session_replay.backend.temporal.count_playlist_items import convert_filters_to_recordings_query
 
 from ee.hogai.chat_agent.taxonomy.agent import TaxonomyAgent

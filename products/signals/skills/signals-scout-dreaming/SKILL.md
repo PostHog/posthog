@@ -179,7 +179,11 @@ From smallest to largest:
 - **Retire** an entry by rewriting it with its content unchanged and `expires_at` a few minutes ahead. `remember` drops an `expires_at` that is already past and leaves the entry durable, so never set it to now or earlier. A retired entry stays readable with `include_expired=true` until the janitor removes it, so rewriting it without an expiry undoes the retirement.
 
 A superseded snapshot rarely has only one older sibling.
-A listing of the owner's keys in the same family (`key_prefix` set to the family, `keys_only=true`) shows the others, which may have a date in the key or another spelling of it.
+A key with a date in it is a snapshot, and the owner's live undated key for the same scan supersedes it, whatever report or value the snapshot points at: dated `report:<scan>:<date>` pointers beside a live `report:<scan>:daily`, or dated `noise:<scan>:<date>-window` entries beside a live `pattern:<scan>:cursor`.
+When you retire one dated snapshot, list the whole family in the same pass: `skill_name` set to the owner, `keys_only=true`, and `key_prefix` set to the family, or `text` set to the scan's name when the live key sits under another prefix.
+Set `limit` above the family's size, because the default of 20 returns only the newest 20, and walk back with `date_to` when a page is full.
+Then retire every dated sibling older than the live key's last update, not only the ones your evidence names.
+Leave a dated key that the owner's skill or run summaries say it reads on purpose, such as a pinned baseline or the record of one incident.
 
 Every rewrite carries the whole entry, content and expiry together, so a rewrite without `expires_at` clears the expiry the entry had.
 Every write passes `if_updated_at` with the `updated_at` you read.
