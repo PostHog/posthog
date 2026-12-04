@@ -275,6 +275,16 @@ class TestBuildDatabaseRootNode(TestCase):
 
         assert "gone" not in database.get_table("alias").fields
 
+    def test_pruning_a_lazy_catalog_keeps_helper_tables_without_loading_any_table(self) -> None:
+        database = Database()
+        database.tables = build_database_root_node()
+        slots = [node.__dict__[LAZY_TABLE_KEY] for _path, node in _table_nodes(database.tables)]
+
+        database.prune_to_table_names(set())
+
+        assert set(database.tables.children) == {"numbers", "range", "generate_series"}
+        assert all(slot.loaded_table() is None for slot in slots)
+
     def test_foreign_key_join_entry_points_index_loaded_targets_once(self) -> None:
         target = TableNode(name="target")
         slot = LazyTableSlot(LazyTableGroup(loader=lambda: [Table(name="target", fields={})]), 0, ())

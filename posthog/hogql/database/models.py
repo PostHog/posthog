@@ -419,14 +419,22 @@ class LazyTableSlot:
     `join_targets` lists the slot table's lazy joins that pruning could remove, as the pristine table holds them: the
     target's name, and whether the join names its table by string rather than holding the table. Joins pruning always
     keeps (a helper function table, a table without a string name) are left out. It lets the catalog decide whether
-    pruning would change the table without loading it."""
+    pruning would change the table without loading it. `is_helper_function_table` lets pruning keep a helper function
+    table, such as `numbers`, without loading it either."""
 
-    __slots__ = ("group", "index", "join_targets")
+    __slots__ = ("group", "index", "is_helper_function_table", "join_targets")
 
-    def __init__(self, group: LazyTableGroup, index: int, join_targets: tuple[tuple[str, bool], ...]) -> None:
+    def __init__(
+        self,
+        group: LazyTableGroup,
+        index: int,
+        join_targets: tuple[tuple[str, bool], ...],
+        is_helper_function_table: bool = False,
+    ) -> None:
         self.group = group
         self.index = index
         self.join_targets = join_targets
+        self.is_helper_function_table = is_helper_function_table
 
     def load(self) -> "FieldOrTable":
         with _lazy_table_lock:
@@ -525,6 +533,11 @@ class TableNode(BaseModel):
         """The lazy joins of a table that has not loaded yet, as LazyTableSlot describes them, or None once it has."""
         slot = self.__dict__.get(LAZY_TABLE_KEY)
         return slot.join_targets if slot is not None and slot.group.tables is None else None
+
+    def lazy_is_helper_function_table(self) -> Optional[bool]:
+        """Whether the table this node has not read yet is a helper function table, or None once the node holds it."""
+        slot = self.__dict__.get(LAZY_TABLE_KEY)
+        return slot.is_helper_function_table if slot is not None else None
 
     def __copy__(self) -> Self:
         self._materialize_table()

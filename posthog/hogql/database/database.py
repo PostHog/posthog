@@ -777,7 +777,9 @@ def _pickle_lazy_catalog(root: TableNode) -> bytes:
     for node in slot_nodes:
         table_id = id(node.table)
         group, index = slot_for_table[table_id]
-        slot = LazyTableSlot(group, index, join_targets[table_id])
+        slot = LazyTableSlot(
+            group, index, join_targets[table_id], Database._is_helper_function_table(distinct_tables[table_id])
+        )
         object.__setattr__(
             node,
             "__dict__",
@@ -3846,7 +3848,7 @@ def _prune_table_node(node: TableNode, chain: list[str], allowed_table_names: se
     collection instead of being freed when its last reference goes."""
     full_name = ".".join(chain)
     keep_table = node.has_table() and (
-        full_name in allowed_table_names or (len(chain) > 0 and Database._is_helper_function_table(node.table))
+        full_name in allowed_table_names or (len(chain) > 0 and _holds_helper_function_table(node))
     )
 
     pruned_children: dict[str, TableNode] = {}
@@ -3856,6 +3858,11 @@ def _prune_table_node(node: TableNode, chain: list[str], allowed_table_names: se
     node.children = pruned_children
 
     return node.name == "root" or keep_table or len(node.children) > 0
+
+
+def _holds_helper_function_table(node: TableNode) -> bool:
+    is_helper = node.lazy_is_helper_function_table()
+    return is_helper if is_helper is not None else Database._is_helper_function_table(node.table)
 
 
 def _awaiting_first_sync_message(table_name: str, *, failed: bool) -> str:
