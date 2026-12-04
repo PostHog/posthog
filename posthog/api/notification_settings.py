@@ -87,7 +87,8 @@ def _validate_team_ids(incoming: dict, merged: dict) -> None:
         del merged[team_id]
     if len(merged) > MAX_MESSAGING_FAILURE_PROJECTS:
         raise serializers.ValidationError(
-            f"messaging_failures_disabled cannot have more than {MAX_MESSAGING_FAILURE_PROJECTS} entries",
+            f"You can turn off workflow failure emails for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects. "
+            "Turn off fewer projects, or turn some back on.",
             code="invalid_input",
         )
 

@@ -3192,18 +3192,23 @@ class TestUserAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("pipeline_notifications_disabled", MAX_PIPELINE_NOTIFICATIONS, "hog_function:fake-{}"),
-            ("messaging_failures_disabled", MAX_MESSAGING_FAILURE_PROJECTS, "{}"),
+            ("pipeline_notifications_disabled", MAX_PIPELINE_NOTIFICATIONS, "hog_function:fake-{}", "more than"),
+            (
+                "messaging_failures_disabled",
+                MAX_MESSAGING_FAILURE_PROJECTS,
+                "{}",
+                "You can turn off workflow failure emails for at most 1,000 projects.",
+            ),
         ]
     )
-    def test_notification_maps_cap_total_entries(self, key, cap, key_format):
+    def test_notification_maps_cap_total_entries(self, key, cap, key_format, expected_detail):
         too_many = {key_format.format(i + 1): True for i in range(cap + 1)}
         response = self.client.patch(
             "/api/users/@me/",
             {"notification_settings": {key: too_many}},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("more than", response.json()["detail"])
+        self.assertIn(expected_detail, response.json()["detail"])
 
     def test_invalid_notification_settings_returns_error(self):
         response = self.client.patch("/api/users/@me/", {"notification_settings": {"invalid_key": True}})
