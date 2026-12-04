@@ -292,6 +292,7 @@ function parseMissingScopes(errorData: any): string[] | undefined {
         return scopes.length > 0 ? scopes : undefined
     }
     // A self-hosted PostHog from before `extra.missing_scopes` names the scope only in this detail.
+    // nosemgrep: mcp-reads-api-error-fields-not-text
     const legacyMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData?.detail || '')
     return legacyMatch ? [legacyMatch[1]!] : undefined
 }
