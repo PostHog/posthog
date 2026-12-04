@@ -818,6 +818,18 @@ describe('SesWebhookHandler', () => {
                 210,
                 'transactional_api',
             ],
+            [
+                'cc-only delivery event for an email that copies a cc recipient',
+                {
+                    ...confirmedMail,
+                    destination: ['to@example.com', 'cc@example.com'],
+                    commonHeaders: { to: ['to@example.com'], cc: ['cc@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 235 },
+                235,
+                'transactional_api',
+            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, mail, delivery, processingTimeMillis, source) => {
