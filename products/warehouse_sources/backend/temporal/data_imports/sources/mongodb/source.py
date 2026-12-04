@@ -72,6 +72,11 @@ _MONGO_UNESCAPED_CREDENTIALS_MESSAGE = (
     "example with urllib.parse.quote_plus — and update the connection string."
 )
 
+_MONGO_PERCENT_ENCODED_HOST_MESSAGE = (
+    "A host name in your MongoDB connection string contains percent-encoding. Write the host name "
+    "with plain characters, then try again."
+)
+
 _MONGO_ATLAS_SQL_MESSAGE = (
     "This connection string points at a MongoDB Atlas SQL / Data Federation endpoint "
     "(its host ends in .query.mongodb.net), which PostHog can't import from — those endpoints "
@@ -225,6 +230,10 @@ _SRV_NO_ANSWER_MARKER = "The DNS response does not contain an answer to the ques
 # address and version numbers; this fragment stays fixed.
 _SERVER_TOO_OLD_MARKER = "version of PyMongo requires at least"
 
+# pymongo raises InvalidURI with this fragment before any network call when a host name in the
+# connection string holds a percent-encoded character. Only an edited connection string recovers.
+_PERCENT_ENCODED_HOST_MARKER = "not in hostnames"
+
 # pymongo's OP_MSG reply parser raises ProtocolError with one of four fixed "Unsupported OP_MSG
 # ..." messages (an unexpected checksum flag, an unrecognized flag, a non-zero payload type, or
 # more than one payload section) when the bytes it receives don't match the single-section OP_MSG
@@ -362,6 +371,7 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
             # reserved characters are ambiguous with the URI's own delimiters — so retrying never
             # recovers. Match the stable RFC-3986 fragment, not the volatile surrounding text.
             "must be escaped according to RFC 3986": _MONGO_UNESCAPED_CREDENTIALS_MESSAGE,
+            _PERCENT_ENCODED_HOST_MARKER: _MONGO_PERCENT_ENCODED_HOST_MESSAGE,
             # pymongo raises OperationFailure with codeName 'AuthenticationFailed' (code 18) and
             # errmsg 'Authentication failed.' when the credentials are wrong. Non-retryable error
             # matching is case-sensitive, so the previous lowercase "authentication failed" never
@@ -661,6 +671,8 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
                 return False, _MONGO_SERVER_TOO_OLD_MESSAGE
             if "must be escaped according to RFC 3986" in message:
                 return False, _MONGO_UNESCAPED_CREDENTIALS_MESSAGE
+            if _PERCENT_ENCODED_HOST_MARKER in message:
+                return False, _MONGO_PERCENT_ENCODED_HOST_MESSAGE
             if _GSSAPI_AUTH_UNSUPPORTED_MARKER in message:
                 return False, _MONGO_GSSAPI_UNSUPPORTED_MESSAGE
             if _MONGO_AWS_AUTH_UNSUPPORTED_MARKER in message:

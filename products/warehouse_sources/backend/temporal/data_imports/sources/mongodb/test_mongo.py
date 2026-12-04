@@ -561,6 +561,11 @@ class TestMongoDBNonRetryableErrors(SimpleTestCase):
                 "Port contains non-digit characters. Hint: username and password must be escaped "
                 "according to RFC 3986, use urllib.parse.quote_plus",
             ),
+            # pymongo's InvalidURI for a percent-encoded host name, raised before any network call.
+            (
+                "percent_encoded_host",
+                "Percent-encoding is only allowed in Unix domain socket paths and IPv6 zone indexes, not in hostnames",
+            ),
             # The resolver says the cluster host name does not exist. pymongo reports it as a
             # server-selection timeout, but the OS marker makes it a connection-string mistake that
             # no retry recovers, unlike the bare topology timeout below.
