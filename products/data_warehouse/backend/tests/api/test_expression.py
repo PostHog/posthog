@@ -21,7 +21,8 @@ from posthog.models.scoping import team_scope
 
 from products.actions.backend.facade.testing import create_action
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
-from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
+from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.data_tools.backend.models.expression import DataWarehouseExpression
 from products.data_warehouse.backend.presentation.views.expression import (
     MAX_EXPRESSION_LENGTH,
     DataWarehouseExpressionSerializer,
