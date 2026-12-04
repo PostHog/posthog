@@ -58,9 +58,9 @@ def workflow_refused(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
         why="PostHog sends a transactional email only through an enabled workflow that starts from an API trigger. "
         "This email's workflow is turned off, archived or deleted, or its trigger changed.",
         fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')} and check "
-        "that it's enabled, not archived, and starts from the API trigger. If the workflow was deleted, make the "
-        "email's template transactional again, or send an email without a saved template again to get a new "
-        "workflow. Then send the email again.",
+        "that it's enabled, not archived, and starts from the API trigger, then send the email again. If the "
+        "workflow was deleted, make the email's template transactional again, then send the email again. An email "
+        "without a saved template gets a new workflow when you send it again.",
         docs_url=ERRORS_DOCS,
     )
 
