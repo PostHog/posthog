@@ -615,7 +615,7 @@ def salesforce_source(
 ) -> Resource:
     auth = SalesforceAuth(refresh_token, access_token, instance_url)
     if endpoint in ENDPOINTS:
-        cursor_field = "SystemModstamp"
+        cursor_field: str | None = "SystemModstamp"
         resource = get_resource(endpoint, should_use_incremental_field, api_version)
     else:
         obj = SalesforceMetadata(auth, api_version).describe_object(endpoint)

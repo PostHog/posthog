@@ -4,7 +4,10 @@ from urllib.parse import urlsplit
 
 from posthog.dataclasses import frozen
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import make_tracked_session
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import (
+    default_request_timeout,
+    make_tracked_session,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.auth import SalesforceAuth
 
 OBJECT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
@@ -54,7 +57,7 @@ class SalesforceMetadata:
 
     def _get(self, url: str) -> dict[str, Any]:
         with make_tracked_session(allow_redirects=False, capture=False) as session:
-            response = session.get(url, auth=self.auth)
+            response = session.get(url, auth=self.auth, timeout=default_request_timeout())
             response.raise_for_status()
             if response.status_code != 200:
                 raise ValueError("Unexpected Salesforce metadata response")
