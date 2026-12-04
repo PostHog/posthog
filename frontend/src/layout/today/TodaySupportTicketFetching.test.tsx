@@ -1,12 +1,19 @@
-import { render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { DropdownMenu, DropdownMenuContent } from '@posthog/quill'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import * as featureFlags from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { SidePanelSupport } from '~/layout/navigation-3000/sidepanel/panels/support/SidePanelSupport'
+import { SupportBookingCallout } from '~/layout/support/SupportBookingCallout'
+import { QuillSupportBookingCard } from '~/layout/support/SupportBookingCard'
+import preflightJson from '~/mocks/fixtures/_preflight.json'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import {
@@ -23,6 +30,7 @@ describe('support ticket fetching', () => {
 
     beforeEach(() => {
         window.localStorage.clear()
+        useMocks({ get: { '/_preflight': { ...preflightJson, cloud: true, realm: 'cloud' } } })
         initKeaTests()
         getTickets = jest.fn().mockResolvedValue({ results: [] })
         ;(posthog as any).conversations = { isAvailable: () => true, getTickets }
@@ -31,6 +39,7 @@ describe('support ticket fetching', () => {
     })
 
     afterEach(() => {
+        cleanup()
         delete (posthog as any).conversations
     })
 
@@ -67,6 +76,32 @@ describe('support ticket fetching', () => {
     })
 
     it.each([
+        ['sidebar', FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED, QuillSupportBookingCard],
+        [
+            'popup',
+            FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED,
+            () => <SupportBookingCallout onClose={() => {}} />,
+        ],
+    ])('uses the %s flag payload for its booking link, with a safe fallback', (_placement, flag, Surface) => {
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+        })
+        const payload = jest
+            .spyOn(featureFlags, 'getFeatureFlagPayload')
+            .mockImplementation((key) => (key === flag ? { url: 'https://example.com/book' } : undefined))
+        const { getByLabelText, rerender } = render(<Surface />)
+        const href = (): string | null => getByLabelText('Book a call (opens in a new tab)').getAttribute('href')
+        expect(href()).toBe('https://example.com/book')
+
+        for (const invalid of [undefined, { url: '' }, { url: 'javascript:alert(1)' }]) {
+            payload.mockReturnValue(invalid)
+            rerender(<Surface />)
+            expect(href()).toBe('https://calendly.com/posthog-onboarding-team')
+        }
+        payload.mockRestore()
+    })
+
+    it.each([
         ['the Today panel', TodaySupportPanel],
         ['the side panel', SidePanelSupport],
     ])('fetches from %s and keeps existing tickets reachable on a free plan', async (_case, Surface) => {
@@ -76,6 +111,60 @@ describe('support ticket fetching', () => {
         const { findByText, unmount } = render(<Surface />)
 
         expect(await findByText('Your tickets')).toBeTruthy()
+        unmount()
+    })
+
+    it.each([
+        ['the Today panel', TodaySupportPanel],
+        ['the classic side panel', SidePanelSupport],
+    ])('offers and tracks booking for the test variant in %s', async (_case, Surface) => {
+        const bookingLinkLabel = 'Book a call (opens in a new tab)'
+        const eventProperties = { placement: 'support_panel' }
+        const capture = jest.spyOn(posthog, 'capture')
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'control',
+        })
+        const { findByText, getByLabelText, queryByLabelText, unmount } = render(<Surface />)
+        await findByText('Chat with PostHog AI')
+        expect(queryByLabelText(bookingLinkLabel)).toBeNull()
+        expect(capture).not.toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
+
+        act(() => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+            })
+        })
+        const link = getByLabelText(bookingLinkLabel)
+        expect(link.getAttribute('href')).toBe('https://calendly.com/posthog-onboarding-team')
+        expect(link.getAttribute('target')).toBe('_blank')
+        expect(capture).toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
+        expect(capture).not.toHaveBeenCalledWith('onboarding-book-call-clicked', { location: 'support_sidebar' })
+        fireEvent.click(link)
+        expect(capture).toHaveBeenCalledWith('onboarding-book-call-clicked', { location: 'support_sidebar' })
+
+        unmount()
+        capture.mockRestore()
+    })
+
+    it.each([
+        ['the Today panel', TodaySupportPanel],
+        ['the classic side panel', SidePanelSupport],
+    ])('shows the focused teammate’s bio in %s', async (_case, Surface) => {
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+        })
+        const { findByLabelText, findByRole, unmount } = render(<Surface />)
+        await act(async () => {
+            await expectLogic(preflightLogic).toFinishAllListeners()
+        })
+        const portrait = await findByLabelText('Jordan Terry')
+        fireEvent.keyDown(document.body, { key: 'Tab' })
+        act(() => portrait.focus())
+
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('Jordan Terry')
+        const tooltip = within(await findByRole('tooltip'))
+        expect(tooltip.getByText('Jordan Terry')).toBeTruthy()
+        expect(tooltip.getByText(/background in software engineering and customer support/)).toBeTruthy()
         unmount()
     })
 })

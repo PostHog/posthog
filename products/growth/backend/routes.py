@@ -5,6 +5,7 @@ from products.growth.backend.api.identity_matching import IdentityMatchingLinkVi
 from products.growth.backend.api.product_push import ProductPushCampaignViewSet
 from products.growth.backend.presentation.views.rescore import GrowthEnrichmentViewSet
 from products.growth.backend.presentation.views.scoring import ScoringViewSet
+from products.growth.backend.presentation.views.support_booking_popup import SupportBookingPopupViewSet
 
 
 def register_routes(routers: RouterRegistry) -> None:
@@ -16,6 +17,9 @@ def register_routes(routers: RouterRegistry) -> None:
         ProductPushCampaignViewSet,
         "organization_product_push_campaign",
         ["organization_id"],
+    )
+    routers.organizations.register(
+        r"support_booking_popup", SupportBookingPopupViewSet, "organization_support_booking_popup", ["organization_id"]
     )
     # Staff-only, unscoped: prompt configs are instance-global, not team/org scoped.
     routers.root.register(r"growth_ai_enrichment", AIEnrichmentViewSet, "growth_ai_enrichment")

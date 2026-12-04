@@ -14,6 +14,7 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { QuillSupportBookingCard } from '~/layout/support/SupportBookingCard'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingPlan, BillingType, SidePanelTab } from '~/types'
 
@@ -200,7 +201,7 @@ export function SidePanelSupport(): JSX.Element {
     const { openSidePanel, closeSidePanel } = useActions(sidePanelStateLogic)
     const { billing, billingLoading, billingPlan } = useValues(billingLogic)
     useMountedLogic(liveTicketsLogic)
-    const { canAccessTickets, canCreateTicket, myTicketsUrl } = useValues(sidepanelTicketsLogic)
+    const { canAccessTickets, canCreateTicket, myTicketsUrl, view } = useValues(sidepanelTicketsLogic)
 
     const isCloudOrDev = preflight?.cloud || process.env.NODE_ENV === 'development'
     const showMaxAI = isCloudOrDev
@@ -271,6 +272,10 @@ export function SidePanelSupport(): JSX.Element {
                                 choices to message our support engineers.
                             </p>
                         </Section>
+                    )}
+
+                    {isCloudOrDev && isBillingLoaded && (!showTickets || view === 'list') && (
+                        <QuillSupportBookingCard className="mb-6" />
                     )}
 
                     {/* Community forum */}

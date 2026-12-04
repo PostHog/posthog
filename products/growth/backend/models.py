@@ -345,6 +345,15 @@ class EnrichmentSignupSnapshot(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class SupportBookingPopupImpression(models.Model):
+    organization = models.OneToOneField(
+        "posthog.Organization", on_delete=models.CASCADE, primary_key=True, db_constraint=False, related_name="+"
+    )
+    shown_at = models.DateTimeField(null=True, blank=True)
+    reservation_id = models.UUIDField(null=True, blank=True)
+    reserved_until = models.DateTimeField(null=True, blank=True)
+
+
 class SdkVersionsDaily(models.Model):
     """Events per SDK version for one environment and one UTC day.
 

@@ -223,3 +223,16 @@ export const GrowthEnrichmentScoringSaveCreateBody = /* @__PURE__ */ zod.object(
         .describe('Unique name for the new scoring version.'),
     base_config_id: zod.uuid().describe('Configuration whose curated tags and investors to retain.'),
 })
+
+/**
+ * Claim the one-time booking popup display for an eligible organization.
+ */
+export const supportBookingPopupClaimCreateBodyShownDefault = false
+
+export const SupportBookingPopupClaimCreateBody = /* @__PURE__ */ zod.object({
+    reservation_id: zod.uuid().describe("Unique identifier for this browser tab's reservation."),
+    shown: zod
+        .boolean()
+        .default(supportBookingPopupClaimCreateBodyShownDefault)
+        .describe('Confirm that the popup has been displayed.'),
+})
