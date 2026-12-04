@@ -20,6 +20,10 @@ rules:
               - services/mcp/src
           exclude:
               - '**/*.test.ts'
+              # Its filter path exists only in `detail`, because the error comes from inside serializer
+              # validation, which rebuilds it. A `nosemgrep` comment would change the hook's source hash
+              # and ship a new hook version that older hog builds drop.
+              - services/mcp/src/tools/featureFlags/updateFeatureFlagHooks.ts
       pattern-either:
           - patterns:
                 - pattern-either:
