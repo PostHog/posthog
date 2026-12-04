@@ -6,9 +6,9 @@ const PUSH_SEND_PATH = /\/messaging\/send\/push(_batch)?(\.\w+)?\/?(\?|#|$)/
 // A workflow, broadcast or destination test send, which carries the typed push content and the test person's properties.
 const HOG_FLOW_TEST_SEND_PATH = /\/hog_(flows|functions)\/[^/?#]+\/invocations(\.\w+)?\/?(\?|#|$)/
 // The push log lists each send's title and recipient, and its numbers name each push notification.
-const PUSH_LOG_PATH = /\/transactional_push_log(\.\w+|\/[^?#]*)?(\?|#|$)/
+const PUSH_LOG_PATH = /\/transactional_push_log(\.\w+)?(\/[^?#]*)?(\?|#|$)/
 // The email log lists each send's recipient address. Its counts under stats/ hold no recipient.
-const EMAIL_LOG_PATH = /\/transactional_email_log(\.\w+|\/(?!stats)[^?#]*)(\?|#|$)/
+const EMAIL_LOG_PATH = /\/transactional_email_log(\.\w+)?(\/(?!stats)[^?#]*)?(\?|#|$)/
 
 const isSet = (body: unknown): boolean => body !== undefined && body !== null
 
