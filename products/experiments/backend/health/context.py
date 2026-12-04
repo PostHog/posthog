@@ -1027,7 +1027,8 @@ def _release_group(group: object) -> FlagReleaseGroup:
 def _load_flag_state(experiment: Experiment) -> FlagState | None:
     # django-stubs types the id as int, but an unsaved instance can carry None.
     feature_flag_id: int | None = experiment.feature_flag_id
-    if feature_flag_id is None:
+    # The flag of a rule-linked experiment is in config version 2, whose v1 accessors below raise.
+    if feature_flag_id is None or experiment.is_rule_linked:
         return None
     flag = experiment.feature_flag
     return parse_flag_state(
