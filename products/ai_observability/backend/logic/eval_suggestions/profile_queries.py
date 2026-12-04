@@ -83,7 +83,9 @@ LIMIT 20
 # Keys with too many values are dropped in the query, so no LIMIT can cut one down to a false segment.
 # Reads the properties text in ai_events, because the native events table rebuilds each document to list its keys.
 # ai_events can store an event more than once, so each generation counts once by uuid.
-# A missing trace id is '' here but NULL on events, where the sample drops it, so notEmpty drops it here too.
+# ai_events is sorted by trace id, not by time, so a time window prunes nothing there. The sampled trace ids
+# come from events, where the window prunes, and the trace id filter narrows the ai_events read on its sort key.
+# A missing trace id is '' here, so notEmpty keeps those generations out even when an event sets an empty trace id.
 _SEGMENTS_SQL = """
 SELECT key, tupleElement(pair, 1) AS value, tupleElement(pair, 2) AS generations
 FROM (
@@ -97,8 +99,15 @@ FROM (
                 tupleElement(kv, 1) AS key,
                 replaceRegexpAll(tupleElement(kv, 2), {numeric_suffix}, '') AS value
             FROM posthog.ai_events AS ai_events
-            WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
-              AND notEmpty(trace_id) AND cityHash64(trace_id) % 1000 < {per_mille}
+            WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end} AND notEmpty(trace_id)
+              AND trace_id IN (
+                  SELECT toString(properties.$ai_trace_id)
+                  FROM events
+                  WHERE event = '$ai_generation'
+                    AND timestamp >= {start}
+                    AND timestamp < {end}
+                    AND cityHash64(toString(properties.$ai_trace_id)) % 1000 < {per_mille}
+              )
         )
         WHERE NOT startsWith(key, '$') AND notEmpty(value) AND length(value) <= {max_value_length}
         GROUP BY key, value

@@ -67,7 +67,7 @@ class TestSampleItemsInWindowActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
-    async def test_sample_traces_passes_size_filter(self, mock_team):
+    async def test_sample_traces_passes_event_count_filter(self, mock_team):
         from posthog.temporal.ai_observability.trace_summarization.constants import MAX_TRACE_EVENTS_LIMIT
 
         inputs = BatchSummarizationInputs(
@@ -116,7 +116,7 @@ class TestSampleItemsInWindowActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
-    async def test_sample_generations_passes_size_filter(self, mock_team):
+    async def test_sample_generations_passes_event_count_filter(self, mock_team):
         from posthog.temporal.ai_observability.trace_summarization.constants import MAX_TRACE_EVENTS_LIMIT
 
         inputs = BatchSummarizationInputs(
