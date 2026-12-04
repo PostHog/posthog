@@ -71,9 +71,9 @@
         "model": "~deepseek/deepseek-pro-latest",
         "cost": {
             "default": {
-                "prompt_token": 2.741e-7,
+                "prompt_token": 2.951e-7,
                 "completion_token": 0.0000044,
-                "cache_read_token": 2.7e-7
+                "cache_read_token": 3e-7
             }
         }
     },
@@ -212,8 +212,7 @@
                 "prompt_token": 0.000008,
                 "completion_token": 0.00004,
                 "cache_read_token": 4e-7,
-                "cache_write_token": 0.00001,
-                "web_search": 0.01
+                "cache_write_token": 0.00001
             }
         }
     },
@@ -224,8 +223,7 @@
                 "prompt_token": 1e-7,
                 "completion_token": 5e-7,
                 "cache_read_token": 1e-8,
-                "cache_write_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_write_token": 1.25e-7
             }
         }
     },
@@ -235,8 +233,7 @@
             "default": {
                 "prompt_token": 7.5e-7,
                 "completion_token": 0.0000045,
-                "cache_read_token": 7.5e-8,
-                "web_search": 0.01
+                "cache_read_token": 7.5e-8
             }
         }
     },
@@ -247,8 +244,7 @@
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
                 "cache_read_token": 1e-7,
-                "cache_write_token": 0.0000025,
-                "web_search": 0.01
+                "cache_write_token": 0.0000025
             }
         }
     },
@@ -259,8 +255,7 @@
                 "prompt_token": 0.000001,
                 "completion_token": 0.000005,
                 "cache_read_token": 5e-8,
-                "cache_write_token": 0.00000125,
-                "web_search": 0.01
+                "cache_write_token": 0.00000125
             }
         }
     },
@@ -333,8 +328,7 @@
             "default": {
                 "prompt_token": 0.000002,
                 "completion_token": 0.000006,
-                "cache_read_token": 5e-7,
-                "web_search": 0.01
+                "cache_read_token": 5e-7
             }
         }
     },
@@ -364,7 +358,7 @@
             "default": {
                 "prompt_token": 0.0000012,
                 "completion_token": 0.000004,
-                "cache_read_token": 1e-7
+                "cache_read_token": 2.2e-7
             }
         }
     },
@@ -462,20 +456,17 @@
             "default": {
                 "prompt_token": 0.000001,
                 "completion_token": 0.000003,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             },
             "amazon-bedrock-global": {
                 "prompt_token": 0.000001,
                 "completion_token": 0.000003,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             },
             "amazon-bedrock-us": {
                 "prompt_token": 0.0000011,
                 "completion_token": 0.0000033,
-                "cache_read_token": 3.3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3.3e-8
             },
             "chutes-mxfp4": {
                 "prompt_token": 8.5e-7,
@@ -1935,6 +1926,45 @@
         }
     },
     {
+        "model": "cohere/embed-english-v3.0",
+        "cost": {
+            "default": {
+                "prompt_token": 1e-7,
+                "completion_token": 0
+            },
+            "amazon-bedrock-eu-west-1": {
+                "prompt_token": 1e-7,
+                "completion_token": 0
+            }
+        }
+    },
+    {
+        "model": "cohere/embed-multilingual-v3.0",
+        "cost": {
+            "default": {
+                "prompt_token": 1e-7,
+                "completion_token": 0
+            },
+            "amazon-bedrock-eu-west-1": {
+                "prompt_token": 1e-7,
+                "completion_token": 0
+            }
+        }
+    },
+    {
+        "model": "cohere/embed-v4",
+        "cost": {
+            "default": {
+                "prompt_token": 1.2e-7,
+                "completion_token": 0
+            },
+            "amazon-bedrock-eu-west-1": {
+                "prompt_token": 1.2e-7,
+                "completion_token": 0
+            }
+        }
+    },
+    {
         "model": "deepseek/deepseek-chat",
         "cost": {
             "default": {
@@ -1961,11 +1991,6 @@
             "default": {
                 "prompt_token": 2.5e-7,
                 "completion_token": 0.000001
-            },
-            "featherless-fp4": {
-                "prompt_token": 0.000001,
-                "completion_token": 0.000002625,
-                "cache_read_token": 2e-8
             },
             "siliconflow-fp8": {
                 "prompt_token": 2.5e-7,
@@ -2014,11 +2039,6 @@
                 "prompt_token": 4e-7,
                 "completion_token": 0.00000172,
                 "cache_read_token": 2.8e-7
-            },
-            "featherless-fp4": {
-                "prompt_token": 0.000001,
-                "completion_token": 0.000002625,
-                "cache_read_token": 2e-8
             },
             "siliconflow-fp8": {
                 "prompt_token": 5e-7,
@@ -2109,6 +2129,11 @@
                 "completion_token": 2.8e-7,
                 "cache_read_token": 2.8e-8
             },
+            "cohere-fp8": {
+                "prompt_token": 7e-8,
+                "completion_token": 1.4e-7,
+                "cache_read_token": 1.4e-8
+            },
             "deepinfra-fp8": {
                 "prompt_token": 9e-8,
                 "completion_token": 1.8e-7,
@@ -2165,9 +2190,9 @@
         "model": "deepseek/deepseek-v4-flash-0731",
         "cost": {
             "default": {
-                "prompt_token": 1.3e-7,
-                "completion_token": 2.3e-7,
-                "cache_read_token": 1.25e-7
+                "prompt_token": 4.58e-8,
+                "completion_token": 2.7e-7,
+                "cache_read_token": 3.5e-8
             },
             "alibaba": {
                 "prompt_token": 3.52e-7,
@@ -2285,7 +2310,7 @@
                 "cache_read_token": 1.25e-7
             },
             "wafer-us": {
-                "prompt_token": 1.3e-7,
+                "prompt_token": 4.58e-8,
                 "completion_token": 2.7e-7,
                 "cache_read_token": 3.5e-8
             }
@@ -2335,8 +2360,8 @@
         "model": "deepseek/deepseek-v4-pro",
         "cost": {
             "default": {
-                "prompt_token": 8.88188e-7,
-                "completion_token": 0.0000015082,
+                "prompt_token": 8.9e-7,
+                "completion_token": 0.0000015069,
                 "cache_read_token": 2e-7
             },
             "alibaba-fp8": {
@@ -2375,8 +2400,8 @@
                 "cache_read_token": 1.5e-7
             },
             "relace-fp4": {
-                "prompt_token": 8.88188e-7,
-                "completion_token": 0.0000015082,
+                "prompt_token": 8.9e-7,
+                "completion_token": 0.0000015069,
                 "cache_read_token": 2e-7
             },
             "siliconflow-fp8": {
@@ -2395,9 +2420,9 @@
         "model": "deepseek/deepseek-v4-pro-0813",
         "cost": {
             "default": {
-                "prompt_token": 2.741e-7,
+                "prompt_token": 2.951e-7,
                 "completion_token": 0.0000044,
-                "cache_read_token": 2.7e-7
+                "cache_read_token": 3e-7
             },
             "alibaba": {
                 "prompt_token": 0.000001122,
@@ -2470,9 +2495,9 @@
                 "cache_read_token": 4.3e-8
             },
             "relace-fp4": {
-                "prompt_token": 2.741e-7,
+                "prompt_token": 2.951e-7,
                 "completion_token": 0.0000044,
-                "cache_read_token": 2.7e-7
+                "cache_read_token": 3e-7
             },
             "siliconflow-fp8": {
                 "prompt_token": 0.00000132,
@@ -2495,7 +2520,7 @@
                 "cache_read_token": 2.74e-7
             },
             "wafer-us": {
-                "prompt_token": 4.5e-7,
+                "prompt_token": 0.000001,
                 "completion_token": 0.0000043,
                 "cache_read_token": 9.7e-8
             }
@@ -2505,7 +2530,7 @@
         "model": "deepseek/deepseek-v4.1-flash",
         "cost": {
             "default": {
-                "prompt_token": 5.1e-8,
+                "prompt_token": 5.05e-8,
                 "completion_token": 4.8e-7,
                 "cache_read_token": 1.8e-8
             },
@@ -2670,7 +2695,7 @@
                 "cache_read_token": 1.2e-8
             },
             "wafer-us": {
-                "prompt_token": 5.1e-8,
+                "prompt_token": 5.05e-8,
                 "completion_token": 4.8e-7,
                 "cache_read_token": 1.8e-8
             }
@@ -2720,8 +2745,8 @@
                 "cache_read_token": 3e-9
             },
             "cohere-fp8": {
-                "prompt_token": 1.15e-7,
-                "completion_token": 4e-7,
+                "prompt_token": 4.5e-8,
+                "completion_token": 2.7e-7,
                 "cache_read_token": 2.5e-9
             },
             "coreweave-fp8": {
@@ -2790,7 +2815,7 @@
                 "cache_read_token": 6e-9
             },
             "inceptron-fp4": {
-                "prompt_token": 1.5e-7,
+                "prompt_token": 1.7e-7,
                 "completion_token": 8e-7,
                 "cache_read_token": 6e-9
             },
@@ -2808,11 +2833,6 @@
                 "prompt_token": 2.1e-7,
                 "completion_token": 6.2e-7,
                 "cache_read_token": 1.05e-8
-            },
-            "krea-fp8": {
-                "prompt_token": 2.9e-7,
-                "completion_token": 0.00000116,
-                "cache_read_token": 6.8e-9
             },
             "makora-fp8": {
                 "prompt_token": 1.5e-7,
@@ -2833,11 +2853,6 @@
                 "prompt_token": 5e-7,
                 "completion_token": 0.000002,
                 "cache_read_token": 1e-8
-            },
-            "modelrun-fp4": {
-                "prompt_token": 1e-7,
-                "completion_token": 5e-7,
-                "cache_read_token": 3e-9
             },
             "morph-fast": {
                 "prompt_token": 6e-7,
@@ -2873,6 +2888,11 @@
                 "prompt_token": 5e-8,
                 "completion_token": 9e-7,
                 "cache_read_token": 3e-9
+            },
+            "particle-ai-us-fast": {
+                "prompt_token": 5e-7,
+                "completion_token": 0.000002,
+                "cache_read_token": 1e-8
             },
             "particle-ai-us-flex": {
                 "prompt_token": 4e-8,
@@ -2930,9 +2950,9 @@
                 "cache_read_token": 6e-9
             },
             "tenstorrent-fp8": {
-                "prompt_token": 5.4e-8,
-                "completion_token": 3e-7,
-                "cache_read_token": 2.4e-9
+                "prompt_token": 5.1e-8,
+                "completion_token": 2.5e-7,
+                "cache_read_token": 2.1e-9
             },
             "together": {
                 "prompt_token": 3e-7,
@@ -4942,9 +4962,9 @@
                 "cache_read_token": 5e-8
             },
             "primeintellect-bf16": {
-                "prompt_token": 1e-7,
-                "completion_token": 3.6e-7,
-                "cache_read_token": 5e-8
+                "prompt_token": 5.1e-8,
+                "completion_token": 1.82e-7,
+                "cache_read_token": 2.5e-8
             },
             "primeintellect-fast": {
                 "prompt_token": 2e-7,
@@ -4952,9 +4972,9 @@
                 "cache_read_token": 1e-7
             },
             "primeintellect-flex": {
-                "prompt_token": 5e-8,
-                "completion_token": 1.8e-7,
-                "cache_read_token": 2.5e-8
+                "prompt_token": 4.7e-8,
+                "completion_token": 1.71e-7,
+                "cache_read_token": 2.4e-8
             },
             "siliconflow-fp8": {
                 "prompt_token": 1.4e-7,
@@ -5034,11 +5054,6 @@
                 "completion_token": 1e-7,
                 "cache_read_token": 1e-7
             },
-            "modelrun-fp4": {
-                "prompt_token": 1.25e-7,
-                "completion_token": 3.4e-7,
-                "cache_read_token": 7.5e-8
-            },
             "nextbit-fp4": {
                 "prompt_token": 1.25e-7,
                 "completion_token": 3.4e-7,
@@ -5055,9 +5070,9 @@
                 "cache_read_token": 6e-8
             },
             "primeintellect-fp8": {
-                "prompt_token": 1.98e-7,
-                "completion_token": 3.31e-7,
-                "cache_read_token": 9.9e-8
+                "prompt_token": 1.95e-7,
+                "completion_token": 3.27e-7,
+                "cache_read_token": 9.8e-8
             },
             "sambanova": {
                 "prompt_token": 3.8e-7,
@@ -5171,11 +5186,6 @@
                 "prompt_token": 6e-8,
                 "completion_token": 1.5e-7,
                 "cache_read_token": 1.5e-8
-            },
-            "deepinfra-bf16": {
-                "prompt_token": 6e-8,
-                "completion_token": 2.5e-7,
-                "cache_read_token": 1.5e-8
             }
         }
     },
@@ -5218,9 +5228,9 @@
         "model": "inclusionai/ling-3.1-flash",
         "cost": {
             "default": {
-                "prompt_token": 7.5e-8,
-                "completion_token": 2.25e-7,
-                "cache_read_token": 1.5e-8
+                "prompt_token": 3e-7,
+                "completion_token": 9e-7,
+                "cache_read_token": 6e-8
             },
             "antdigital-fp8": {
                 "prompt_token": 3e-7,
@@ -5637,14 +5647,12 @@
             "default": {
                 "prompt_token": 1e-7,
                 "completion_token": 5e-7,
-                "cache_read_token": 4e-9,
-                "web_search": 0.01
+                "cache_read_token": 4e-9
             },
             "google-vertex-global": {
                 "prompt_token": 1e-7,
                 "completion_token": 5e-7,
-                "cache_read_token": 4e-9,
-                "web_search": 0.01
+                "cache_read_token": 4e-9
             },
             "meta": {
                 "prompt_token": 1e-7,
@@ -5659,19 +5667,14 @@
         "model": "meta/muse-glimmer-30b",
         "cost": {
             "default": {
-                "prompt_token": 2.5e-7,
-                "completion_token": 0.0000011,
-                "cache_read_token": 3e-8
+                "prompt_token": 3e-7,
+                "completion_token": 0.0000012,
+                "cache_read_token": 4e-8
             },
             "deepinfra-bf16": {
                 "prompt_token": 3e-7,
                 "completion_token": 0.0000012,
                 "cache_read_token": 4e-8
-            },
-            "modelrun-bf16": {
-                "prompt_token": 2.5e-7,
-                "completion_token": 0.0000011,
-                "cache_read_token": 3e-8
             },
             "together": {
                 "prompt_token": 3.5e-7,
@@ -5757,14 +5760,12 @@
             "default": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00000425,
-                "cache_read_token": 1.5e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.5e-7
             },
             "google-vertex-global": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00000425,
-                "cache_read_token": 1.5e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.5e-7
             },
             "meta": {
                 "prompt_token": 0.00000125,
@@ -5832,14 +5833,12 @@
             "default": {
                 "prompt_token": 0.000004,
                 "completion_token": 0.00002,
-                "cache_read_token": 2e-7,
-                "web_search": 0.01
+                "cache_read_token": 2e-7
             },
             "google-vertex-global": {
                 "prompt_token": 0.000004,
                 "completion_token": 0.00002,
-                "cache_read_token": 2e-7,
-                "web_search": 0.01
+                "cache_read_token": 2e-7
             },
             "meta": {
                 "prompt_token": 0.000004,
@@ -6018,11 +6017,6 @@
                 "completion_token": 6e-7,
                 "cache_read_token": 1.5e-8
             },
-            "modelrun-fp4": {
-                "prompt_token": 1.35e-7,
-                "completion_token": 5.4e-7,
-                "cache_read_token": 1.35e-8
-            },
             "nebius-fp4": {
                 "prompt_token": 1.5e-7,
                 "completion_token": 6e-7,
@@ -6042,6 +6036,21 @@
                 "prompt_token": 1.5e-7,
                 "completion_token": 6e-7,
                 "cache_read_token": 1.5e-8
+            }
+        }
+    },
+    {
+        "model": "minimax/minimax-m4",
+        "cost": {
+            "default": {
+                "prompt_token": 8e-7,
+                "completion_token": 0.0000031,
+                "cache_read_token": 5e-8
+            },
+            "minimax": {
+                "prompt_token": 8e-7,
+                "completion_token": 0.0000031,
+                "cache_read_token": 5e-8
             }
         }
     },
@@ -6596,8 +6605,8 @@
                 "cache_read_token": 1.14e-7
             },
             "inceptron-int4": {
-                "prompt_token": 9.975e-7,
-                "completion_token": 0.0000048,
+                "prompt_token": 6.825e-7,
+                "completion_token": 0.0000036,
                 "cache_read_token": 1.6e-7
             },
             "moonshotai": {
@@ -6748,9 +6757,9 @@
                 "cache_read_token": 3e-7
             },
             "makora-fp4": {
-                "prompt_token": 9e-7,
+                "prompt_token": 0.0000012,
                 "completion_token": 0.000018,
-                "cache_read_token": 6e-7
+                "cache_read_token": 4e-7
             },
             "modal-mxfp4": {
                 "prompt_token": 0.000003,
@@ -6902,12 +6911,12 @@
             "inference-net-mxfp4": {
                 "prompt_token": 0.0000018,
                 "completion_token": 0.000009,
-                "cache_read_token": 1.98e-7
+                "cache_read_token": 2.07e-7
             },
             "inference-net-mxfp4-us": {
                 "prompt_token": 0.0000018,
                 "completion_token": 0.000009,
-                "cache_read_token": 1.98e-7
+                "cache_read_token": 2.07e-7
             },
             "inference-net-us-fast": {
                 "prompt_token": 0.0000027,
@@ -6935,18 +6944,13 @@
                 "cache_read_token": 2e-7
             },
             "morph-fp8": {
-                "prompt_token": 0.000001306,
-                "completion_token": 0.00000855,
-                "cache_read_token": 1.63e-7
+                "prompt_token": 0.000001375,
+                "completion_token": 0.000009,
+                "cache_read_token": 1.72e-7
             },
             "nebius-fp4": {
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
-                "cache_read_token": 2e-7
-            },
-            "nex-agi-fast": {
-                "prompt_token": 0.000004,
-                "completion_token": 0.00002,
                 "cache_read_token": 2e-7
             },
             "nex-agi-mxfp4": {
@@ -7339,9 +7343,9 @@
         "model": "nvidia/nemotron-3.5-lightning",
         "cost": {
             "default": {
-                "prompt_token": 5e-8,
+                "prompt_token": 6e-8,
                 "completion_token": 1.6e-7,
-                "cache_read_token": 1e-8
+                "cache_read_token": 3e-8
             },
             "coreweave-bf16": {
                 "prompt_token": 7e-8,
@@ -7361,11 +7365,6 @@
             "fireworks": {
                 "prompt_token": 5e-8,
                 "completion_token": 2e-7,
-                "cache_read_token": 1e-8
-            },
-            "modelrun-fp4": {
-                "prompt_token": 5e-8,
-                "completion_token": 1.6e-7,
                 "cache_read_token": 1e-8
             },
             "venice-fp4": {
@@ -7429,6 +7428,11 @@
                 "prompt_token": 3e-7,
                 "completion_token": 9e-7,
                 "cache_read_token": 6e-8
+            },
+            "primalabs-nvfp4": {
+                "prompt_token": 1.5e-7,
+                "completion_token": 5e-7,
+                "cache_read_token": 2e-8
             },
             "primeintellect-nvfp4": {
                 "prompt_token": 1.5e-7,
@@ -7525,8 +7529,7 @@
             "azure": {
                 "prompt_token": 0.000002,
                 "completion_token": 0.000008,
-                "cache_read_token": 5e-7,
-                "web_search": 0.01
+                "cache_read_token": 5e-7
             },
             "openai": {
                 "prompt_token": 0.000002,
@@ -7548,8 +7551,7 @@
             "azure": {
                 "prompt_token": 4e-7,
                 "completion_token": 0.0000016,
-                "cache_read_token": 1e-7,
-                "web_search": 0.01
+                "cache_read_token": 1e-7
             },
             "openai": {
                 "prompt_token": 4e-7,
@@ -7576,14 +7578,12 @@
             "default": {
                 "prompt_token": 1e-7,
                 "completion_token": 4e-7,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             },
             "azure": {
                 "prompt_token": 1e-7,
                 "completion_token": 4e-7,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             }
         }
     },
@@ -7706,8 +7706,7 @@
             "default": {
                 "prompt_token": 7.5e-8,
                 "completion_token": 3e-7,
-                "cache_read_token": 3.75e-8,
-                "web_search": 0.01
+                "cache_read_token": 3.75e-8
             }
         }
     },
@@ -7717,8 +7716,7 @@
             "default": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.000005,
-                "cache_read_token": 6.25e-7,
-                "web_search": 0.01
+                "cache_read_token": 6.25e-7
             }
         }
     },
@@ -7734,8 +7732,7 @@
             "azure": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.25e-7
             },
             "openai-default": {
                 "prompt_token": 0.00000125,
@@ -7776,8 +7773,7 @@
             "azure": {
                 "prompt_token": 2.5e-7,
                 "completion_token": 0.000002,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             },
             "openai": {
                 "prompt_token": 2.5e-7,
@@ -7816,8 +7812,7 @@
             "azure": {
                 "prompt_token": 5e-8,
                 "completion_token": 4e-7,
-                "cache_read_token": 1e-8,
-                "web_search": 0.01
+                "cache_read_token": 1e-8
             },
             "openai": {
                 "prompt_token": 5e-8,
@@ -7898,8 +7893,7 @@
             "azure": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.3e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.3e-7
             },
             "openai": {
                 "prompt_token": 0.00000125,
@@ -7927,14 +7921,12 @@
             "default": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.3e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.3e-7
             },
             "azure": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.3e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.3e-7
             }
         }
     },
@@ -7944,14 +7936,12 @@
             "default": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.25e-7
             },
             "azure": {
                 "prompt_token": 0.00000125,
                 "completion_token": 0.00001,
-                "cache_read_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.25e-7
             }
         }
     },
@@ -7961,14 +7951,12 @@
             "default": {
                 "prompt_token": 2.5e-7,
                 "completion_token": 0.000002,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             },
             "azure": {
                 "prompt_token": 2.5e-7,
                 "completion_token": 0.000002,
-                "cache_read_token": 3e-8,
-                "web_search": 0.01
+                "cache_read_token": 3e-8
             }
         }
     },
@@ -7995,8 +7983,7 @@
             "azure": {
                 "prompt_token": 0.00000175,
                 "completion_token": 0.000014,
-                "cache_read_token": 1.75e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.75e-7
             },
             "openai": {
                 "prompt_token": 0.00000175,
@@ -8024,8 +8011,7 @@
             "default": {
                 "prompt_token": 0.00000175,
                 "completion_token": 0.000014,
-                "cache_read_token": 1.75e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.75e-7
             }
         }
     },
@@ -8035,14 +8021,12 @@
             "default": {
                 "prompt_token": 0.00000175,
                 "completion_token": 0.000014,
-                "cache_read_token": 1.75e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.75e-7
             },
             "azure": {
                 "prompt_token": 0.00000175,
                 "completion_token": 0.000014,
-                "cache_read_token": 1.75e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.75e-7
             }
         }
     },
@@ -8094,8 +8078,7 @@
             "azure": {
                 "prompt_token": 0.00000175,
                 "completion_token": 0.000014,
-                "cache_read_token": 1.75e-7,
-                "web_search": 0.01
+                "cache_read_token": 1.75e-7
             },
             "openai": {
                 "prompt_token": 0.00000175,
@@ -8123,8 +8106,7 @@
             "azure": {
                 "prompt_token": 0.0000025,
                 "completion_token": 0.000015,
-                "cache_read_token": 2.5e-7,
-                "web_search": 0.01
+                "cache_read_token": 2.5e-7
             },
             "openai": {
                 "prompt_token": 0.0000025,
@@ -8177,8 +8159,7 @@
             "azure": {
                 "prompt_token": 7.5e-7,
                 "completion_token": 0.0000045,
-                "cache_read_token": 7.5e-8,
-                "web_search": 0.01
+                "cache_read_token": 7.5e-8
             },
             "openai": {
                 "prompt_token": 7.5e-7,
@@ -8223,8 +8204,7 @@
             "azure": {
                 "prompt_token": 2e-7,
                 "completion_token": 0.00000125,
-                "cache_read_token": 2e-8,
-                "web_search": 0.01
+                "cache_read_token": 2e-8
             },
             "openai": {
                 "prompt_token": 2e-7,
@@ -8261,8 +8241,7 @@
             },
             "azure": {
                 "prompt_token": 0.00003,
-                "completion_token": 0.00018,
-                "web_search": 0.01
+                "completion_token": 0.00018
             },
             "openai": {
                 "prompt_token": 0.00003,
@@ -8377,8 +8356,7 @@
                 "prompt_token": 2e-7,
                 "completion_token": 0.0000012,
                 "cache_read_token": 2e-8,
-                "cache_write_token": 2.5e-7,
-                "web_search": 0.01
+                "cache_write_token": 2.5e-7
             },
             "azure": {
                 "prompt_token": 2e-7,
@@ -8498,8 +8476,7 @@
                 "prompt_token": 0.000005,
                 "completion_token": 0.00003,
                 "cache_read_token": 5e-7,
-                "cache_write_token": 0.00000625,
-                "web_search": 0.01
+                "cache_write_token": 0.00000625
             },
             "azure": {
                 "prompt_token": 0.000005,
@@ -8737,8 +8714,7 @@
                 "prompt_token": 0.00001,
                 "completion_token": 0.00005,
                 "cache_read_token": 0.000001,
-                "cache_write_token": 0.0000125,
-                "web_search": 0.01
+                "cache_write_token": 0.0000125
             },
             "azure": {
                 "prompt_token": 0.00001,
@@ -8876,8 +8852,7 @@
                 "prompt_token": 1e-7,
                 "completion_token": 5e-7,
                 "cache_read_token": 1e-8,
-                "cache_write_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_write_token": 1.25e-7
             },
             "azure": {
                 "prompt_token": 1e-7,
@@ -8890,8 +8865,7 @@
                 "prompt_token": 1e-7,
                 "completion_token": 5e-7,
                 "cache_read_token": 1e-8,
-                "cache_write_token": 1.25e-7,
-                "web_search": 0.01
+                "cache_write_token": 1.25e-7
             },
             "openai": {
                 "prompt_token": 1e-7,
@@ -8921,13 +8895,11 @@
         "cost": {
             "default": {
                 "prompt_token": 1e-7,
-                "completion_token": 0,
-                "web_search": 0.01
+                "completion_token": 0
             },
             "openai": {
                 "prompt_token": 1e-7,
-                "completion_token": 0,
-                "web_search": 0.01
+                "completion_token": 0
             }
         }
     },
@@ -9023,8 +8995,7 @@
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
                 "cache_read_token": 2e-7,
-                "cache_write_token": 0.0000025,
-                "web_search": 0.01
+                "cache_write_token": 0.0000025
             },
             "azure": {
                 "prompt_token": 0.000002,
@@ -9148,8 +9119,7 @@
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
                 "cache_read_token": 1e-7,
-                "cache_write_token": 0.0000025,
-                "web_search": 0.01
+                "cache_write_token": 0.0000025
             },
             "azure": {
                 "prompt_token": 0.000002,
@@ -9294,8 +9264,7 @@
                 "prompt_token": 0.000001,
                 "completion_token": 0.000005,
                 "cache_read_token": 5e-8,
-                "cache_write_token": 0.00000125,
-                "web_search": 0.01
+                "cache_write_token": 0.00000125
             },
             "openai": {
                 "prompt_token": 0.000001,
@@ -9412,8 +9381,7 @@
                 "prompt_token": 0.000008,
                 "completion_token": 0.00004,
                 "cache_read_token": 4e-7,
-                "cache_write_token": 0.00001,
-                "web_search": 0.01
+                "cache_write_token": 0.00001
             },
             "azure": {
                 "prompt_token": 0.000008,
@@ -9426,8 +9394,7 @@
                 "prompt_token": 0.000008,
                 "completion_token": 0.00004,
                 "cache_read_token": 4e-7,
-                "cache_write_token": 0.00001,
-                "web_search": 0.01
+                "cache_write_token": 0.00001
             },
             "openai": {
                 "prompt_token": 0.000008,
@@ -9544,8 +9511,7 @@
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
                 "cache_read_token": 1e-7,
-                "cache_write_token": 0.0000025,
-                "web_search": 0.01
+                "cache_write_token": 0.0000025
             },
             "azure": {
                 "prompt_token": 0.000002,
@@ -9558,8 +9524,7 @@
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
                 "cache_read_token": 1e-7,
-                "cache_write_token": 0.0000025,
-                "web_search": 0.01
+                "cache_write_token": 0.0000025
             },
             "openai": {
                 "prompt_token": 0.000002,
@@ -9803,9 +9768,9 @@
                 "cache_read_token": 5.5e-8
             },
             "primeintellect-fp4": {
-                "prompt_token": 3.41e-7,
-                "completion_token": 7.31e-7,
-                "cache_read_token": 3.07e-7
+                "prompt_token": 3.13e-7,
+                "completion_token": 6.71e-7,
+                "cache_read_token": 2.82e-7
             },
             "sambanova": {
                 "prompt_token": 1.4e-7,
@@ -10951,9 +10916,9 @@
                 "cache_read_token": 1.53e-7
             },
             "primeintellect-flex": {
-                "prompt_token": 3.8e-8,
-                "completion_token": 5.7e-8,
-                "cache_read_token": 3.5e-8
+                "prompt_token": 4.25e-8,
+                "completion_token": 6.25e-8,
+                "cache_read_token": 3.825e-8
             },
             "siliconflow-fp8": {
                 "prompt_token": 1e-7,
@@ -11054,9 +11019,9 @@
         "model": "qwen/qwen3.6-35b-a3b",
         "cost": {
             "default": {
-                "prompt_token": 1.16e-7,
-                "completion_token": 8.67e-7,
-                "cache_read_token": 1.04e-7
+                "prompt_token": 1.2e-7,
+                "completion_token": 9e-7,
+                "cache_read_token": 1.08e-7
             },
             "akashml-fp8": {
                 "prompt_token": 1e-7,
@@ -11104,9 +11069,9 @@
                 "cache_read_token": 5.4e-8
             },
             "primeintellect-fp8": {
-                "prompt_token": 1.16e-7,
-                "completion_token": 8.67e-7,
-                "cache_read_token": 1.04e-7
+                "prompt_token": 1.2e-7,
+                "completion_token": 9e-7,
+                "cache_read_token": 1.08e-7
             },
             "siliconflow-fp8": {
                 "prompt_token": 2.4e-7,
@@ -11309,11 +11274,6 @@
                 "completion_token": 0.0000023,
                 "cache_read_token": 2e-8
             },
-            "modelrun-fp4": {
-                "prompt_token": 2e-7,
-                "completion_token": 0.0000025,
-                "cache_read_token": 9e-8
-            },
             "near-ai-fp8": {
                 "prompt_token": 4e-8,
                 "completion_token": 0.00000135,
@@ -11340,9 +11300,9 @@
                 "cache_read_token": 5e-8
             },
             "primeintellect-flex": {
-                "prompt_token": 6e-8,
-                "completion_token": 0.00000195,
-                "cache_read_token": 5e-8
+                "prompt_token": 4.7e-8,
+                "completion_token": 0.000001517,
+                "cache_read_token": 3.9e-8
             },
             "primeintellect-fp8": {
                 "prompt_token": 2.4e-7,
@@ -11674,14 +11634,9 @@
         "model": "ricursiveai/ripple-65b-preview",
         "cost": {
             "default": {
-                "prompt_token": 1e-7,
-                "completion_token": 3e-7,
-                "cache_read_token": 2.5e-8
-            },
-            "primeintellect-bf16": {
-                "prompt_token": 1e-7,
-                "completion_token": 3e-7,
-                "cache_read_token": 2.5e-8
+                "prompt_token": 2e-7,
+                "completion_token": 6e-7,
+                "cache_read_token": 2e-8
             },
             "together": {
                 "prompt_token": 2e-7,
@@ -11745,15 +11700,15 @@
         "model": "sakana/sakana-namazu",
         "cost": {
             "default": {
-                "prompt_token": 9.5e-7,
-                "completion_token": 0.000004,
-                "cache_read_token": 1.5e-7,
+                "prompt_token": 0.0000019,
+                "completion_token": 0.000006,
+                "cache_read_token": 3e-7,
                 "web_search": 0.007
             },
             "sakana": {
-                "prompt_token": 9.5e-7,
-                "completion_token": 0.000004,
-                "cache_read_token": 1.5e-7,
+                "prompt_token": 0.0000019,
+                "completion_token": 0.000006,
+                "cache_read_token": 3e-7,
                 "web_search": 0.007
             }
         }
@@ -11915,6 +11870,11 @@
                 "prompt_token": 0.000001,
                 "completion_token": 0.0000027,
                 "cache_read_token": 1e-7
+            },
+            "together": {
+                "prompt_token": 0.000001,
+                "completion_token": 0.0000027,
+                "cache_read_token": 1e-7
             }
         }
     },
@@ -11980,7 +11940,7 @@
                 "completion_token": 0.0000012505,
                 "cache_read_token": 2.1e-8
             },
-            "deepinfra-fp4": {
+            "deepinfra-fp8": {
                 "prompt_token": 8.34e-7,
                 "completion_token": 0.000002501,
                 "cache_read_token": 4.2e-8
@@ -12005,7 +11965,7 @@
                 "completion_token": 2.81e-7,
                 "cache_read_token": 3e-9
             },
-            "deepinfra-fp4": {
+            "deepinfra-fp8": {
                 "prompt_token": 7e-8,
                 "completion_token": 2.81e-7,
                 "cache_read_token": 3e-9
@@ -12263,21 +12223,6 @@
                 "prompt_token": 3.6e-7,
                 "completion_token": 9.6e-7,
                 "cache_read_token": 8e-8
-            }
-        }
-    },
-    {
-        "model": "tngtech/deepseek-r1t2-chimera",
-        "cost": {
-            "default": {
-                "prompt_token": 0.000001,
-                "completion_token": 0.000002625,
-                "cache_read_token": 2e-8
-            },
-            "featherless-fp4": {
-                "prompt_token": 0.000001,
-                "completion_token": 0.000002625,
-                "cache_read_token": 2e-8
             }
         }
     },
@@ -12676,8 +12621,7 @@
             "amazon-bedrock-global": {
                 "prompt_token": 0.000002,
                 "completion_token": 0.000006,
-                "cache_read_token": 5e-7,
-                "web_search": 0.01
+                "cache_read_token": 5e-7
             },
             "xai": {
                 "prompt_token": 0.000002,
@@ -12751,9 +12695,9 @@
                 "cache_read_token": 5e-8
             },
             "makora-fp8": {
-                "prompt_token": 1.4e-7,
-                "completion_token": 2.8e-7,
-                "cache_read_token": 4e-9
+                "prompt_token": 1.5e-7,
+                "completion_token": 3.5e-7,
+                "cache_read_token": 1e-8
             },
             "tenstorrent-fp8": {
                 "prompt_token": 1.65e-7,
@@ -13319,8 +13263,8 @@
             },
             "inceptron-fp4": {
                 "prompt_token": 0.000001,
-                "completion_token": 0.000002961,
-                "cache_read_token": 9.28e-8
+                "completion_token": 0.00000282,
+                "cache_read_token": 9.53e-8
             },
             "inference-net-fp4": {
                 "prompt_token": 8.4e-8,
@@ -13331,11 +13275,6 @@
                 "prompt_token": 8.4e-8,
                 "completion_token": 0.00000378,
                 "cache_read_token": 7.9e-8
-            },
-            "krea-fp4": {
-                "prompt_token": 8.3e-7,
-                "completion_token": 0.00000262,
-                "cache_read_token": 1.5e-7
             },
             "makora-fp4": {
                 "prompt_token": 0.0000015,
@@ -13356,11 +13295,6 @@
                 "prompt_token": 0.0000014,
                 "completion_token": 0.0000044,
                 "cache_read_token": 2.6e-7
-            },
-            "modelrun-fp4": {
-                "prompt_token": 6e-7,
-                "completion_token": 0.0000018,
-                "cache_read_token": 1e-7
             },
             "nebius-fp4": {
                 "prompt_token": 0.0000014,
@@ -13383,9 +13317,9 @@
                 "cache_read_token": 3e-8
             },
             "reka": {
-                "prompt_token": 0.0000014,
-                "completion_token": 0.0000044,
-                "cache_read_token": 2.6e-7
+                "prompt_token": 7.5e-7,
+                "completion_token": 0.000003,
+                "cache_read_token": 1.5e-7
             },
             "relace-fp4": {
                 "prompt_token": 6.98e-8,
@@ -13523,9 +13457,9 @@
                 "cache_read_token": 3e-8
             },
             "inceptron-fp8": {
-                "prompt_token": 1.4e-7,
+                "prompt_token": 1.5e-7,
                 "completion_token": 5e-7,
-                "cache_read_token": 4e-8
+                "cache_read_token": 4.5e-8
             },
             "inference-net-fp4": {
                 "prompt_token": 1.08e-7,
@@ -13765,7 +13699,7 @@
             "baseten-fp8": {
                 "prompt_token": 0.0000014,
                 "completion_token": 0.0000044,
-                "cache_read_token": 1.4e-7
+                "cache_read_token": 1.8e-7
             },
             "crusoe-fp8": {
                 "prompt_token": 0.0000014,
@@ -13790,7 +13724,7 @@
             "primeintellect": {
                 "prompt_token": 0.0000012,
                 "completion_token": 0.000004,
-                "cache_read_token": 1e-7
+                "cache_read_token": 2.2e-7
             },
             "z-ai-fp8": {
                 "prompt_token": 0.0000014,
