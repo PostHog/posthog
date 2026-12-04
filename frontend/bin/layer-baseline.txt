@@ -159,7 +159,6 @@ frontend/src/lib/components/IngestionControls/TriggerMatchChoice.tsx -> frontend
 frontend/src/lib/components/IngestionControls/triggers/EventTrigger.tsx -> frontend/src/scenes/settings/environment/replayTriggersLogic.ts
 frontend/src/lib/components/IngestionControls/triggers/FlagTrigger/flagTriggerLogic.ts -> frontend/src/scenes/feature-flags/featureFlagLogic.ts
 frontend/src/lib/components/IngestionControls/triggers/UrlConfig.tsx -> frontend/src/scenes/session-recordings/components/AiRegexHelper/AiRegexHelper.tsx
-frontend/src/lib/components/IngestionControls/triggers/triggerGroups/TriggerGroupsEditor.tsx -> frontend/src/scenes/settings/environment/ReplayTriggers.tsx
 frontend/src/lib/components/IngestionControls/triggers/triggerGroups/TriggerGroupsEditor.tsx -> frontend/src/scenes/settings/environment/SessionRecordingSettings.tsx
 frontend/src/lib/components/InsightLabel/index.tsx -> frontend/src/scenes/insights/utils/resultSeries.ts
 frontend/src/lib/components/InsightLabel/index.tsx -> products/product_analytics/frontend/insights/trends/mathsLogic.tsx
